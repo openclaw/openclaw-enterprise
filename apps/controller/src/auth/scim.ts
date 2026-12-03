@@ -157,7 +157,7 @@ export function registerScim(
         resourceType: "User",
         created: new Date(resource.created).toISOString(),
         lastModified: new Date(resource.modified).toISOString(),
-        location: baseUrl + "/Users/" + resource.id,
+        location: baseUrl + "/Users/" + encodeURIComponent(resource.id),
       },
     };
   }
@@ -205,7 +205,7 @@ export function registerScim(
         reply.type(media).header("Cache-Control", "no-store");
         const retryAfter = config.rateLimit.consume(req.ip);
         if (retryAfter !== undefined) {
-          reply.header("Retry-After", retryAfter);
+          reply.header("Retry-After", String(retryAfter));
           throw new ScimError(429, "Too many provisioning requests.");
         }
         const enabled = await configuration.authorized(

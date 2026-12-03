@@ -557,7 +557,7 @@ export const requestExamples = {
   issueScimToken: { expectedVersion: 1 },
   rotateScimToken: { expectedVersion: 2 },
   disableScim: { expectedVersion: 3 },
-  revokeScimToken: { expectedVersion: 4 },
+  revokeScimToken: { expectedVersion: 2 },
   createAuthAccount: {
     email: "admin@example.com",
     name: "Documentation administrator",
@@ -999,9 +999,9 @@ export const responseExamples = {
     status: {
       ...scimStatus,
       lastOperation: "revoke",
-      enabled: false,
-      version: 5,
-      token: { active: false, generation: 3 },
+      enabled: true,
+      version: 3,
+      token: { active: false, generation: 2 },
     },
   },
   createAuthAccount: {

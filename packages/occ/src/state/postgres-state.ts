@@ -1864,7 +1864,7 @@ function prefixPattern(prefix: string): string {
  * Preserves `0` as unlimited, unit-suffixed values (`ms`/`s`/`min`/`h`/`d`), tighter caller
  * `SET LOCAL` values, and transaction-local scope (failing closed on unknown parameters).
  */
-async function capLocalTimeoutsMs(
+export async function capLocalTimeoutsMs(
   query: (
     statement: string,
     parameters?: readonly unknown[],

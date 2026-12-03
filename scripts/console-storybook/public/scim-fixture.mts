@@ -11,7 +11,6 @@ const initialOperations = {
   missing_oidc: null,
   missing_recovery: null,
   provider_mismatch: "issue",
-  mode_mismatch: "issue",
 } as const;
 
 export interface ScimFixtureScenario {
@@ -26,8 +25,7 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
     selected === "missing_source" ||
     selected === "missing_oidc" ||
     selected === "missing_recovery" ||
-    selected === "provider_mismatch" ||
-    selected === "mode_mismatch";
+    selected === "provider_mismatch";
   const enabled = configured && selected !== "disabled";
   const active = enabled && selected !== "revoked";
   const status: ScimConfigurationStatus = {

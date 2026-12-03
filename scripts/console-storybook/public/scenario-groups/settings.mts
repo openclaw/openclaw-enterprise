@@ -107,14 +107,6 @@ export const settingsScenarios = {
     description:
       "The provider changed. Administrators can still disable SCIM or revoke the token. Rotation and group enablement require the original provider. API responses are simulated.",
   },
-  scimModeMismatch: {
-    group: "Pages/Settings",
-    name: "SCIM identity mode changed",
-    path: "/console/settings",
-    scimState: "mode_mismatch",
-    description:
-      "The identity mode changed. Administrators can still disable SCIM or revoke the token. Rotation and group enablement require the original mode. API responses are simulated.",
-  },
   scimTokenDisplay: {
     group: "Pages/Settings",
     name: "SCIM token display",

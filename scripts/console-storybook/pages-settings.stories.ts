@@ -24,10 +24,6 @@ export const ScimProviderMismatch = {
   ...story("scimProviderMismatch"),
   name: "SCIM provider changed",
 };
-export const ScimModeMismatch = {
-  ...story("scimModeMismatch"),
-  name: "SCIM identity mode changed",
-};
 export const ScimTokenDisplay = { ...story("scimTokenDisplay"), name: "SCIM token display" };
 export const ScimTokenUnconfirmed = {
   ...story("scimTokenUnconfirmed"),

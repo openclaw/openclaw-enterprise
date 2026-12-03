@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { evaluateAuthorization } from "@openclaw-enterprise/iam";
-import type { PostgresPlatformState } from "./postgres-state.ts";
+import { capLocalTimeoutsMs, type PostgresPlatformState } from "./postgres-state.ts";
 import type { AuthorizedScimContext } from "./scim-configuration.ts";
 import { ScimError } from "./scim-users.ts";
 
@@ -71,10 +71,9 @@ export class PostgresScimGroups {
   }
 
   private async holdMutation(context: AuthorizedScimContext): Promise<void> {
-    await this.query(
-      context,
-      `SELECT set_config('lock_timeout', '5s', true) FROM pg_settings
-       WHERE name='lock_timeout' AND (setting::int = 0 OR setting::int > 5000)`,
+    await capLocalTimeoutsMs(
+      (statement, parameters) => this.query(context, statement, [...(parameters ?? [])]),
+      [["lock_timeout", 5000]],
     );
     await this.query(context, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
       JSON.stringify(["scim-membership", context.installationId, context.sourceId]),

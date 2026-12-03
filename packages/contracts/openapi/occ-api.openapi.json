@@ -420,8 +420,7 @@
                       { "const": "missing_oidc", "type": "string" },
                       { "const": "missing_recovery", "type": "string" },
                       { "const": "missing_source", "type": "string" },
-                      { "const": "provider_mismatch", "type": "string" },
-                      { "const": "mode_mismatch", "type": "string" }
+                      { "const": "provider_mismatch", "type": "string" }
                     ]
                   }
                 },
@@ -12281,7 +12280,7 @@
           "content": {
             "application/json": {
               "examples": {
-                "example": { "summary": "Example request", "value": { "expectedVersion": 4 } }
+                "example": { "summary": "Example request", "value": { "expectedVersion": 2 } }
               },
               "schema": {
                 "additionalProperties": false,
@@ -12309,7 +12308,7 @@
                           "baseUrl": "https://control.example.com/scim/v2",
                           "capabilities": { "groups": false, "users": true },
                           "configured": true,
-                          "enabled": false,
+                          "enabled": true,
                           "enrollmentBlocked": true,
                           "lastOperation": "revoke",
                           "oidc": {
@@ -12319,8 +12318,8 @@
                           },
                           "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                           "sourceId": "directory",
-                          "token": { "active": false, "generation": 3 },
-                          "version": 5
+                          "token": { "active": false, "generation": 2 },
+                          "version": 3
                         }
                       },
                       "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }

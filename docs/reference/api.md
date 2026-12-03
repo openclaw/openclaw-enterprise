@@ -2026,7 +2026,7 @@ Revoke the SCIM bearer token
 Example request
 ```json
 {
-  "expectedVersion": 4
+  "expectedVersion": 2
 }
 ```
 
@@ -2082,7 +2082,7 @@ Example response
         "users": true
       },
       "configured": true,
-      "enabled": false,
+      "enabled": true,
       "enrollmentBlocked": true,
       "lastOperation": "revoke",
       "oidc": {
@@ -2094,9 +2094,9 @@ Example response
       "sourceId": "directory",
       "token": {
         "active": false,
-        "generation": 3
+        "generation": 2
       },
-      "version": 5
+      "version": 3
     }
   },
   "meta": {

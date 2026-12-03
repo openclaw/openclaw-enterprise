@@ -37,8 +37,6 @@ const prerequisites = {
   missing_recovery: "Configure a working recovery administrator before enabling SCIM.",
   provider_mismatch:
     "The configured identity provider differs from this directory. Ask an installation operator to resolve the provider configuration.",
-  mode_mismatch:
-    "The selected SCIM identity mode differs from this directory. Ask an installation operator to resolve the source configuration.",
 } satisfies Record<
   Extract<ScimConfigurationStatus["availability"], { available: false }>["reason"],
   string

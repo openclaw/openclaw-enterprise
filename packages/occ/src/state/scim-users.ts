@@ -90,6 +90,18 @@ export class PostgresScimUsers {
     count: number,
     filter?: readonly Filter[],
   ) {
+    if (
+      !Number.isSafeInteger(start) ||
+      start < 1 ||
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      count > 200
+    ) {
+      throw new ScimError(400, "Invalid User pagination.", "invalidValue");
+    }
+    if ((filter?.length ?? 0) > 8) {
+      throw new ScimError(400, "Invalid User filter.", "invalidFilter");
+    }
     const { unit } = context;
     const args: unknown[] = this.key(context);
     let condition = scope;
@@ -112,10 +124,15 @@ export class PostgresScimUsers {
     }
     const rows = await this.state.queryInTransaction(
       unit,
-      `WITH matches AS MATERIALIZED (SELECT ${projection} FROM ${joined} WHERE ${condition}),
-       page AS (SELECT * FROM matches ORDER BY id OFFSET $${args.length + 1} LIMIT $${args.length + 2})
+      `WITH matches AS MATERIALIZED (
+         SELECT u.user_id, u.resource_id AS id FROM ${joined} WHERE ${condition}
+       ), selected AS (
+         SELECT user_id FROM matches ORDER BY id OFFSET $${args.length + 1} LIMIT $${args.length + 2}
+       )
        SELECT (SELECT count(*)::int FROM matches) AS total,
-       coalesce((SELECT json_agg(page ORDER BY id) FROM page),'[]'::json) AS records`,
+         coalesce((SELECT json_agg(record ORDER BY record.id) FROM (
+           SELECT ${projection} FROM ${joined} JOIN selected s USING (user_id)
+         ) record),'[]'::json) AS records`,
       [...args, start - 1, count],
     );
     return rows.rows[0] as { total: number; records: ScimUserRecord[] };
@@ -344,6 +361,9 @@ export class PostgresScimUsers {
        WHERE ${scope} AND u.resource_id=$4 FOR UPDATE OF a`,
       [...this.key(context), id],
     );
+    if (!locked.rows[0]) {
+      throw new ScimError(404, "User not found.");
+    }
     const current = await this.get(context, id, true);
     const userId = (locked.rows[0] as { id: string }).id;
     const next = transform === null ? null : transform(current);

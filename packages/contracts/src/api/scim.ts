@@ -44,7 +44,6 @@ export const ScimConfigurationStatusSchema = Type.Object(
             Type.Literal("missing_recovery"),
             Type.Literal("missing_source"),
             Type.Literal("provider_mismatch"),
-            Type.Literal("mode_mismatch"),
           ]),
         },
         strict,
