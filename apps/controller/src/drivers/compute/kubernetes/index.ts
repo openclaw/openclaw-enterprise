@@ -7121,8 +7121,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
       return { state: "unknown" };
     }
     const gatewayNamespace = await this.requireGatewayNamespace(revision, namespace);
-    const gatewayName = `gateway-${sha256Hex(revision.agentId, 12)}`;
+    const suffix = sha256Hex(revision.agentId, 12);
+    const gatewayName = `gateway-${suffix}`;
     const gatewayOwner = { namespaceId: revision.namespaceId, agentId: revision.agentId };
+    const harnessOwner = { ...gatewayOwner, servicePrincipalId: revision.servicePrincipalId };
     const consumer = this.repositoryConsumer(revision);
     const [gateway, harness, node] = await Promise.all([
       this.getOwned("Deployment", gatewayName, gatewayNamespace, gatewayOwner),
@@ -7152,16 +7154,32 @@ export class KubernetesComputeDriver implements ComputeDriver {
     ) {
       return { state: "unknown" };
     }
-    const [endpoints, gatewayPod, harnessPod] = await Promise.all([
+    const [gatewayEndpoints, harnessEndpoints, gatewayPod, harnessPod] = await Promise.all([
       this.readGatewayEndpoints(gatewayOwner, gatewayName, gatewayNamespace, undefined, gateway),
+      this.readServiceEndpoints(harnessOwner, `agent-${suffix}`, namespace),
       this.privateStatusPod(revision, gatewayNamespace, "gateway", true),
       this.privateStatusPod(revision, namespace, "agent", true),
     ]);
     if (
-      !endpoints ||
+      !gatewayEndpoints ||
+      !harnessEndpoints ||
+      // A DNS alias bypasses the EndpointSlices even if the old ones are still present.
+      harnessEndpoints.service.spec?.type === "ExternalName" ||
       !gatewayPod ||
       !harnessPod ||
-      !this.preparedGatewayTargetsPod(endpoints.service, endpoints.slices, gatewayPod) ||
+      !this.preparedServiceTargetsPod(
+        gatewayEndpoints,
+        gatewayPod,
+        this.options.network.gatewayPort,
+      ) ||
+      !this.preparedServiceTargetsPod(harnessEndpoints, harnessPod, AGENT_TRANSPORT_PORT) ||
+      // Only a Gateway following an enabled Codex plugin polls the Harness Service for status.
+      (Object.values(revision.plugins?.plugins ?? {}).some((selection) => selection.enabled) &&
+        !this.preparedServiceTargetsPod(
+          harnessEndpoints,
+          harnessPod,
+          PLUGIN_RUNTIME_STATUS_PORT,
+        )) ||
       !(await enrollment.isConnected(endpoint, device, this.operationSignal()))
     ) {
       return { state: "unknown" };
@@ -14391,7 +14409,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     preparingRevisionId?: string,
     observedDeployment?: ManagedKubernetesObject,
   ) {
-    const clients = await this.clients(namespace.plane);
     const deployment =
       observedDeployment ?? (await this.getOwned("Deployment", gatewayName, namespace, ownership));
     if (deployment === undefined) {
@@ -14409,14 +14426,23 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     if (!this.deploymentRolledOut(deployment)) {
       return undefined;
     }
-    const service = await this.getOwned("Service", gatewayName, namespace, ownership);
+    return this.readServiceEndpoints(ownership, gatewayName, namespace);
+  }
+
+  private async readServiceEndpoints(
+    ownership: Ownership,
+    name: string,
+    namespace: KubernetesNamespaceAddress,
+  ) {
+    const service = await this.getOwned("Service", name, namespace, ownership);
     if (service === undefined) {
       return undefined;
     }
+    const clients = await this.clients(namespace.plane);
     const slices = await this.request(() =>
       clients.discovery.listNamespacedEndpointSlice({
         namespace: namespace.name,
-        labelSelector: `kubernetes.io/service-name=${gatewayName}`,
+        labelSelector: `kubernetes.io/service-name=${name}`,
         timeoutSeconds: Math.ceil(REQUEST_TIMEOUT_MS / 1000),
       }),
     );
@@ -14425,11 +14451,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
 
   // A ready endpoint alone cannot establish that the Service routes to the Pod
   // whose status we use to retain the Agent after native Git withdrawal.
-  private preparedGatewayTargetsPod(
-    service: ManagedKubernetesObject<"Service">,
-    listed: V1EndpointSliceList,
+  private preparedServiceTargetsPod(
+    endpoints: { service: ManagedKubernetesObject<"Service">; slices: V1EndpointSliceList },
     pod: KubernetesRecord,
+    port: number,
   ): boolean {
+    const { service, slices: listed } = endpoints;
     const metadata = asRecord(pod.metadata);
     const status = asRecord(pod.status);
     const { name, namespace, uid } = service.metadata;
@@ -14443,7 +14470,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ) {
       return false;
     }
-    const port = this.options.network.gatewayPort;
     // HTTPRoute selects by number. A second protocol on the same number
     // can make the route and this check select different Service ports.
     const servicePorts = Array.isArray(service.spec?.ports)

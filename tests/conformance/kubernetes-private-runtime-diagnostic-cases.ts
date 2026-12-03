@@ -104,6 +104,9 @@ type EndpointList = InstanceType<KubernetesSdk["V1EndpointSliceList"]>;
 type EndpointCase = {
   name: string;
   state: "running" | "unknown";
+  harness?: true;
+  withPlugin?: true;
+  externalName?: string;
   extraPort?: { name: string; protocol: "TCP" | "UDP"; port: number; targetPort: number };
   change?(list: EndpointList, slice: EndpointSlice, endpoint: Endpoint): void;
 };
@@ -122,7 +125,62 @@ function withPeer(
   };
 }
 
+function changePluginPort(_list: EndpointList, slice: EndpointSlice) {
+  const port = slice.ports?.find(({ name }) => name === "plugin-status");
+  assert.ok(port);
+  port.port = 19000;
+}
+
 const endpointCases: EndpointCase[] = [
+  {
+    name: "Harness Service is now a DNS alias but its old slice still matches",
+    state: "unknown",
+    harness: true,
+    externalName: "other.example.test",
+  },
+  {
+    name: "stale Harness endpoint UID",
+    state: "unknown",
+    harness: true,
+    change(_list, _slice, endpoint) {
+      assert.ok(endpoint.targetRef);
+      endpoint.targetRef.uid = "previous-agent-uid";
+    },
+  },
+  {
+    name: "Harness endpoint still serves the previous Pod",
+    state: "unknown",
+    harness: true,
+    change(_list, _slice, endpoint) {
+      assert.ok(endpoint.targetRef);
+      endpoint.addresses = ["10.42.0.19"];
+      endpoint.targetRef.name = "agent-previous-pod";
+      endpoint.targetRef.uid = "previous-agent-uid";
+    },
+  },
+  {
+    name: "Harness WebSocket port differs from the serving port",
+    state: "unknown",
+    harness: true,
+    change(_list, slice) {
+      const port = slice.ports?.find(({ name }) => name === "websocket");
+      assert.ok(port);
+      port.port = 18791;
+    },
+  },
+  {
+    name: "the Gateway polls the Harness Service for an enabled plugin",
+    state: "unknown",
+    harness: true,
+    withPlugin: true,
+    change: changePluginPort,
+  },
+  {
+    name: "without plugins the Gateway only uses the Harness WebSocket",
+    state: "running",
+    harness: true,
+    change: changePluginPort,
+  },
   {
     name: "the numeric Gateway port also names a UDP port",
     state: "unknown",
@@ -261,6 +319,7 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
     const endpointCase = typeof scenario === "string" ? undefined : scenario;
     const fault = typeof scenario === "string" ? scenario : "none";
     await context.test(endpointCase?.name ?? fault, async (t) => {
+      let repaired = false;
       let connectionChecked = false;
       let gatewayReplaced = false;
       let podLists = 0;
@@ -292,6 +351,17 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
         },
       );
       const revision = routedRevision(driver, {
+        ...(endpointCase?.withPlugin && {
+          plugins: {
+            driver: { id: "codex-plugin", implementation: "occ/codex-plugin" },
+            plugins: {
+              "codex-plugin:example": {
+                enabled: true,
+                toolDefaults: { approval: "provider_default" },
+              },
+            },
+          },
+        }),
         repositoryCredentials: {
           driver: { id: "repository", implementation: "github" },
           bindings: [
@@ -314,6 +384,8 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
       const agentDigest = digest(revision.agentId);
       const gateway = `gateway-${agentDigest}`;
       const harness = `agent-${agentDigest}-rev-${digest(revision.id)}`;
+      const harnessService = `agent-${agentDigest}`;
+      const harnessSelector = driver["agentServiceSelector"](revision, harness);
       const node = `workspace-node-${agentDigest}-${digest("harness:codex")}`;
       const namespaceObject = {
         ...driver["manifest"]("v1", "Namespace", namespace, { namespaceId: tenant.id }),
@@ -326,7 +398,7 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
           (connectionChecked && fault === "replaced container") ||
           (role === "gateway" && gatewayReplaced);
         const generation = replaced ? 2 : 1;
-        return privateRuntimePod(revision, role, {
+        const result = privateRuntimePod(revision, role, {
           name: `${role}-native-pod`,
           namespace,
           uid: `${role}-uid`,
@@ -343,6 +415,10 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
             ],
           },
         });
+        if (role === "agent") {
+          Object.assign(result.metadata.labels, harnessSelector);
+        }
+        return result;
       };
       // The fixture serves the real runtime status response shape. Readiness
       // comes from the kubelet, not a diagnostics array in the status response.
@@ -357,13 +433,29 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
           return namespaceObject;
         },
         async readNamespacedService({ name }: { name: string }) {
-          assert.equal(name, gateway);
-          const service = driver["service"](name, owner, address, pod("gateway").metadata.labels);
-          if (endpointCase?.extraPort) {
+          assert.ok(name === gateway || name === harnessService);
+          const service =
+            name === gateway
+              ? driver["service"](name, owner, address, pod("gateway").metadata.labels)
+              : driver["service"](
+                  name,
+                  { ...owner, servicePrincipalId: revision.servicePrincipalId },
+                  address,
+                  harnessSelector,
+                );
+          if (name === gateway && endpointCase?.extraPort) {
             assert.ok(Array.isArray(service.spec?.ports));
             service.spec.ports.unshift(endpointCase.extraPort);
           }
-          return { ...service, metadata: { ...service.metadata, uid: `${name}-uid` } };
+          const spec =
+            name === harnessService && endpointCase?.externalName && !repaired
+              ? {
+                  type: "ExternalName",
+                  externalName: endpointCase.externalName,
+                  ports: service.spec?.ports,
+                }
+              : service.spec;
+          return { ...service, spec, metadata: { ...service.metadata, uid: `${name}-uid` } };
         },
         async readNamespacedSecret({ name }: { name: string }) {
           assert.equal(name, node);
@@ -451,12 +543,16 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
             },
           },
           discovery: {
-            async listNamespacedEndpointSlice() {
-              const [owned] = readyServiceEndpointSliceList(gateway).items;
+            async listNamespacedEndpointSlice({ labelSelector }: { labelSelector: string }) {
+              const service = labelSelectorLabels(labelSelector)["kubernetes.io/service-name"];
+              assert.ok(service === gateway || service === harnessService);
+              const isHarness = service === harnessService;
+              const [owned] = readyServiceEndpointSliceList(service).items;
               assert.ok(owned);
-              const { metadata } = pod("gateway");
+              const { metadata, status } = pod(isHarness ? "agent" : "gateway");
+              assert.ok(status.podIP);
               const endpoint: Endpoint = {
-                addresses: ["10.42.0.10"],
+                addresses: [status.podIP],
                 conditions: { ready: true },
                 targetRef: { kind: "Pod", namespace, name: metadata.name, uid: metadata.uid },
               };
@@ -464,7 +560,7 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
                 ...owned,
                 metadata: {
                   ...owned.metadata,
-                  name: "gateway-v4",
+                  name: isHarness ? "harness-v4" : "gateway-v4",
                   namespace,
                   ownerReferences: owned.metadata.ownerReferences.map((owner) => ({
                     ...owner,
@@ -472,10 +568,18 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
                   })),
                 },
                 addressType: "IPv4",
-                ports: [{ name: "http", port: 8080, protocol: "TCP" }],
+                ports: isHarness
+                  ? [
+                      { name: "websocket", port: 18790, protocol: "TCP" },
+                      { name: "plugin-status", port: 18791, protocol: "TCP" },
+                    ]
+                  : [{ name: "http", port: 8080, protocol: "TCP" }],
                 endpoints: [endpoint],
               };
               const list: EndpointList = { items: [slice] };
+              if (repaired || isHarness !== Boolean(endpointCase?.harness)) {
+                return list;
+              }
               if (endpointCase?.extraPort) {
                 const { name, protocol, targetPort } = endpointCase.extraPort;
                 assert.ok(slice.ports);
@@ -491,6 +595,11 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
         assert.deepEqual(await driver.observeRevision(revision, t.signal), {
           state: endpointCase.state,
         });
+        if (endpointCase.harness && endpointCase.state === "unknown") {
+          repaired = true;
+          podLists = 0;
+          assert.deepEqual(await driver.observeRevision(revision, t.signal), { state: "running" });
+        }
         return;
       }
       if (fault === "foreign status") {

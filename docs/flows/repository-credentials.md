@@ -1,7 +1,7 @@
 ---
 created: "2026-09-17"
 updated: 2026-12-03
-last_updated_session: authoring-run/85213802-995c-4d54-9338-9a11b3239fc8
+last_updated_session: authoring-run/5ee0e9ca-8976-4a24-bf44-a8ea5e063e8c
 ---
 
 # Repository credential service flow
@@ -309,10 +309,10 @@ the claim and receipt under the attempt lock. Committed receipts supply missing
 session IDs. Unconfirmed locked reads stay pending. Without an initial terminal
 receipt, the original sender handles disposal.
 
-PostgreSQL fences finite native removal. The Worker verifies disposal, token custody,
-draft outcomes and model authority. Retention requires the same ready Gateway and Harness
-and a connected workspace node. Usable Gateway Service endpoints must match the
-observed Gateway Pod. Uncertain routing keeps withdrawal pending.
+PostgreSQL fences finite native removal. Workers check disposal, token custody, draft
+outcomes and model authority. Retaining unprotected, Compute-owned dedicated Codex
+(prepared Git, no Sandbox Driver) requires a connected workspace node. Gateway and
+Harness Service endpoints must match their ready Pods.
 
 Only committed observations survive restart. The original issuer owns unresolved
 custody. Unpublished failures count against `pendingAuxiliary` until disposed.
@@ -359,6 +359,8 @@ client and alternate-adapter checks; qualify live providers separately.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 14:56: Codex routing. (authoring-run/5ee0e9ca-8976-4a24-bf44-a8ea5e063e8c - cc80a91cf75e09d54adcdb6b7f589365578390ed)
 
 - 2026-12-03 13:20: Check native withdrawal endpoints. (authoring-run/85213802-995c-4d54-9338-9a11b3239fc8 - f0252bcf4718fd426064359f261b4a681a001665)
 
