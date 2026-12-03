@@ -324,12 +324,14 @@ runs:
       id: image-cache
       # Startup lanes import the shared runtime when supplied. Packaging still builds the controller.
       if: >-
-        inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration' ||
-        steps.image-mode.outputs.source-build == 'true' || inputs.lane == 'gateway-routing' ||
-        inputs.lane == 'k3d-otel' || inputs.lane == 'slack' || inputs.lane == 'production-tui' ||
-        inputs.lane == 'images-packaging' ||
-        (inputs['runtime-artifact-id'] == '' &&
-          (inputs.lane == 'images-runtime-startup' || inputs.lane == 'images-runtime-startup-2' || inputs.lane == 'images-runtime-startup-3'))
+        inputs.profile != 'podman' && (
+          inputs.lane == 'openshell' || inputs['suite-view'] == 'full-integration' ||
+          steps.image-mode.outputs.source-build == 'true' || inputs.lane == 'gateway-routing' ||
+          inputs.lane == 'k3d-otel' || inputs.lane == 'slack' || inputs.lane == 'production-tui' ||
+          inputs.lane == 'images-packaging' ||
+          (inputs['runtime-artifact-id'] == '' &&
+            (inputs.lane == 'images-runtime-startup' || inputs.lane == 'images-runtime-startup-2' || inputs.lane == 'images-runtime-startup-3'))
+        )
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       with:
         script: |

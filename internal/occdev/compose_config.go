@@ -34,6 +34,11 @@ func (r *runner) resolveCompose(ctx context.Context, state *developmentState) (a
 			envFiles = append(envFiles, value)
 		}
 	}
+	// Docker Compose takes its default --env-file list from the shell.
+	// compose-go handles the merge and .env fallback, but not this CLI default.
+	if selected := r.env["COMPOSE_ENV_FILES"]; len(envFiles) == 0 && selected != "" && r.usesDockerCompose(r.engine) {
+		envFiles = strings.Split(selected, ",")
+	}
 	for _, paths := range [][]string{files, envFiles} {
 		for i, path := range paths {
 			if !filepath.IsAbs(path) {

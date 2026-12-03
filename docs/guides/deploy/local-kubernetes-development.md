@@ -9,43 +9,49 @@ Run PostgreSQL, the OpenClaw Control Plane (OCC), and Agents in OpenClaw Enterpr
 kubectl, Helm, yq v4, and Docker or Podman. Kubernetes-only mode uses the engine for
 k3d and images, not OCE services.
 
-K3s requires the `cpuset` cgroup controller, which systemd does not delegate to
-a rootless session. Native rootless Podman cannot start this profile even with
-`cpuset` delegated; see [local cgroup troubleshooting](../operate/troubleshooting.md#local-k3s-cannot-find-the-cpuset-controller).
+K3s requires the `cpuset` cgroup controller. If you use Podman, run it rootful.
+Native rootless Podman remains unsupported. See [local cgroup troubleshooting](../operate/troubleshooting.md#local-k3s-cannot-find-the-cpuset-controller).
 
-On Linux, install Podman and `podman-compose`, then start the rootful API socket:
-
-```bash
-sudo systemctl enable --now podman.socket
-```
-
-Run the launcher through `sudo` as shown below. Startup checks the socket and
-k3d mount. Rootful and rootless Podman have separate storage.
+On Linux with native Podman, follow the [Podman-only setup](local-kubernetes-tools.md#prepare-native-rootful-podman).
+Start the system socket with `sudo systemctl start podman.socket` if it is stopped.
+Rootful and rootless Podman have separate storage.
 
 This profile starts through `./scripts/dev-up`, which selects its own Podman
 endpoint. The separate k3d test and demo lanes use `./scripts/k3d`; on a
 Podman-only Linux host, see the [system Podman socket](local-kubernetes-podman.md)
 for those lanes.
 
-On macOS or Linux without root access, use a rootful Podman machine with a
-virtualization provider, sharing the checkout and state directory. Run as your host user:
+On macOS or Linux without root access, use a rootful Podman machine as your host user.
+Share the checkout and state with the VM. For example, keep both under `$HOME` and
+`export OCC_DEVELOPMENT_STATE_DIRECTORY="$HOME/openclaw-development"` through cleanup.
+Linux needs `/dev/kvm`, `gvproxy` and `virtiofsd`. For a new machine:
 
 ```bash
-podman machine stop
-podman machine set --rootful
+podman machine init --rootful --cpus 8 --memory 16384
 podman machine start
 ```
 
-Startup resolves the engine's host API socket. Do not export
-`DOCKER_HOST` or `CONTAINER_HOST` from the path `podman info` reports: on a
-machine-backed installation that path exists only inside the virtual machine.
+To switch an existing default machine, stop its workloads. Run
+`podman machine stop`, `podman machine set --rootful` and `podman machine start`.
 
-Build the CLI and start the Kubernetes-only profile, which needs no selection:
+Set `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman` to select Podman when Docker
+is also available. Startup resolves the host socket. Do not set `DOCKER_HOST` or `CONTAINER_HOST`
+from `podman info`. Its socket path is inside the VM.
+
+Build the CLI as your user:
 
 ```bash
 go build -trimpath -o bin/occ ./cmd/occ
-./scripts/dev-up
 ```
+
+For **native Linux Podman**, start the trusted checkout with the system engine:
+
+```bash
+sudo env PATH=/usr/local/bin:/usr/bin:/bin OCC_DEVELOPMENT_CONTAINER_ENGINE=podman \
+  OCC_DEVELOPMENT_STATE_DIRECTORY=/var/lib/openclaw-development ./scripts/dev-up
+```
+
+For Docker or a rootful Podman machine, run `./scripts/dev-up` as your host user.
 
 `scripts/dev-up` does not build or refresh `bin/occ`. Run `pnpm cli:build` after
 changing or pulling Go CLI source.
@@ -149,7 +155,8 @@ For native rootful Linux Podman with Compose:
 
 ```bash
 pnpm cli:build
-sudo env PATH="$PATH" \
+sudo env PATH=/usr/local/bin:/usr/bin:/bin \
+  PODMAN_COMPOSE_PROVIDER=podman-compose \
   OCC_DEVELOPMENT_CONTAINER_ENGINE=podman \
   OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes \
   OCC_DEVELOPMENT_CONTROL_PLANE=compose \
@@ -158,16 +165,23 @@ sudo env PATH="$PATH" \
   ./scripts/dev-up
 ```
 
-Use the same environment with `dev-down` to remove the Installation and database.
+Root owns the private state directory. From your normal account, copy only the public CA.
 
-This Compose profile installs private Envoy routing in k3d,
-mounts its service key and public CA only into the controller and
-`worker-kubernetes`, and records the node hostname and Envoy NodePort in the
-Installation. It enables OCC native administration, publishes loopback HTTPS
-for console and Agent hosts, and prints the browser CA path.
+```bash
+ca_dir=$(mktemp -d) &&
+  sudo cat /var/lib/openclaw-development/browser-ca.crt > "$ca_dir/browser-ca.crt"
+```
+
+Import that copy into your usual browser. Keep the directory and credential permissions
+unchanged. In a private terminal, use `sudo cat /var/lib/openclaw-development/initial-admin-password`
+for sign-in. For [CLI checks](#verify-the-local-boundary), use `sudo kubectl --kubeconfig <path> get pods -A`
+and `sudo ./bin/occ --url <url> --service-key-file <path> installation get` with the printed values.
+
+Compose configures private Envoy routing in k3d, mounts its key and CA only in the controller
+and `worker-kubernetes`, and records the node hostname and Envoy NodePort in the Installation.
+OCC enables native administration and serves Console and Agent hosts over loopback HTTPS.
 `OCC_DEVELOPMENT_BROWSER_PORT` must differ from Compose and k3d API ports.
-Trust the printed public CA; [enable each Agent's browser origin](native-admin.md).
-No manual hybrid routing is needed. Startup does not enable Agent UIs.
+[Enable each Agent's browser origin](native-admin.md) to use its UI.
 
 Runtime changes need [explicit source verification](../../../deploy/runtime/README.md#verify-runtime-source).
 
@@ -198,13 +212,12 @@ cleanup discards the Installation.
 State stays mode `0700`; generated mounts are container-readable but inaccessible
 to other host users. The default kubeconfig and context stay unchanged.
 
-For separate stacks, select distinct state directories, cluster names, bridge
-subnets and published ports. Compose also needs a distinct `OCC_POSTGRES_PORT`;
-changing the API port alone leaves PostgreSQL on port 55432. Each Agent Gateway
-requests 2560 MiB with a 4 GiB limit, and each dedicated Codex Harness requests
-768 MiB with a 6 GiB limit, so a dedicated Codex Agent reserves 3.25 GiB, or
-5 GiB with initial workspace files; size the host or engine VM for OCC plus the Agents you run
-([measurements](installation-profiles.md)). Keep each stack's resources under the helper's lifecycle until cleanup.
+Give each stack distinct state directories, cluster names, bridge subnets and ports,
+including Compose's `OCC_POSTGRES_PORT` (default 55432). Size the host or engine VM for
+OCC and your Agents ([measurements](installation-profiles.md)). Each Gateway requests
+2560 MiB (4 GiB limit). Each dedicated Codex Harness requests 768 MiB (6 GiB limit).
+Together they reserve 3.25 GiB, or 5 GiB with initial workspace files.
+Let the helper manage each stack through cleanup.
 
 <a id="require-both-proxies-before-enabling-slack"></a>
 
@@ -339,19 +352,15 @@ Controller builds record Git `HEAD`; read it with **Debug mode** in Console
 Settings. See [controller image builds](../../contributing/local-development.md#build-a-controller-image)
 for standalone builds and source metadata limits.
 
-The environment registers immutable image digests, so running containers do not
-pick up source edits. Recreate it after controller, runtime, migration, Helm, or
-OpenShell integration changes; startup rebuilds both images from the current
-checkout unless an existing controller or runtime image was selected explicitly.
-Use this lifecycle for the Compose profile as well. Recreating the API or worker
-manually can change its IP address and invalidate the exact gateway allowlist.
+Running containers use immutable image digests. After controller, runtime, migration,
+Helm, or OpenShell integration changes, run `./scripts/dev-down` then `./scripts/dev-up`.
+Startup rebuilds both images unless you selected existing images. Recreating individual
+Compose services can change their IPs and invalidate the gateway allowlist.
 
-```bash
-./scripts/dev-down
-./scripts/dev-up
-```
+On native Linux Podman, use the same `sudo env` settings for both commands as in
+[Kubernetes-only setup](#start-the-profile) or [Compose with OpenShell](#start-the-openshell-fail-closed-profile).
 
-This deletes the owned Installation and database; it is not an in-place upgrade. If
+Teardown deletes the Installation and database. If
 repository access was enabled, check the
 [credential cleanup limitation](local-repository-credentials.md) before removing
 the cluster. For a persistent Helm-installed k3d environment, complete the
@@ -378,11 +387,15 @@ covers its node effect and the `k3d` value.
 If repository access was enabled, first follow the
 [credential cleanup guidance](local-repository-credentials.md); the launcher
 does not verify credential disposal before removing the cluster.
-Then remove only the cluster and private state the launcher recorded:
+Use the startup account, checkout and state directory.
+For native Linux Podman:
 
 ```bash
-./scripts/dev-down
+sudo env PATH=/usr/local/bin:/usr/bin:/bin OCC_DEVELOPMENT_CONTAINER_ENGINE=podman \
+  OCC_DEVELOPMENT_STATE_DIRECTORY=/var/lib/openclaw-development ./scripts/dev-down
 ```
+
+For Docker or a rootful Podman machine, run the printed cleanup command.
 
 Cleanup uses the recorded engine endpoint and cluster name. If deletion fails, it
 keeps the state directory so a retry never discovers or deletes an unrelated

@@ -141,6 +141,9 @@ func TestBootstrapPrepareBrowserTLSMountsPodman(t *testing.T) {
 	directory := privateBootstrapDirectory(t)
 	logPath := filepath.Join(repository, "podman.log")
 	t.Setenv("OCC_DEVELOPMENT_CONTAINER_ENGINE", "podman")
+	// The standalone Docker Compute launcher pins this provider but controls its own Pod mode.
+	t.Setenv("PODMAN_COMPOSE_PROVIDER", "podman-compose")
+	t.Setenv("PODMAN_COMPOSE_IN_POD", "true")
 	t.Setenv("FAKE_PODMAN_LOG", logPath)
 	fakeEngine(t, "podman", `
 "compose -f compose.yaml -f compose.podman.yaml -f compose.native-admin.yaml build browser-proxy") printf '%s\n' "$*" >>"$FAKE_PODMAN_LOG" ;;

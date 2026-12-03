@@ -135,6 +135,8 @@ export async function createQaInstallation(
     controlPlane,
     engine,
     sandbox,
+    // Both Compose profiles serve the Console over TLS. Only Sandbox none needs a native relay.
+    useNativeRelay: controlPlane === "compose" && sandbox === "none",
     directory,
     stateDirectory,
     repositoryInput,
@@ -228,6 +230,8 @@ export async function createQaInstallation(
     async compose(...args) {
       return f.run(engine, [
         "compose",
+        // This fixture pins podman-compose above and recreates the launcher's containers.
+        ...(engine === "podman" ? ["--in-pod=false"] : []),
         "-p",
         cluster,
         "-f",
@@ -484,7 +488,7 @@ export async function createQaInstallation(
   });
   f.configuration = loadYaml(await readFile(join(stateDirectory, "installation.yaml"), "utf8"));
   f.namespace = f.defaultNamespace;
-  if (controlPlane === "compose" && sandbox === "none") {
+  if (f.useNativeRelay) {
     await prepareHybridInstallation(f);
   } else if (controlPlane === "compose") {
     // Exercise the launcher's TLS proxy and routing, not the synthetic ingress
@@ -494,7 +498,11 @@ export async function createQaInstallation(
     const compose = loadYaml(await readFile(join(stateDirectory, "compose.yaml"), "utf8"));
     f.credentials = {
       email: compose.services.bootstrap.environment.OPENCLAW_DEV_EMAIL,
-      password: compose.services.bootstrap.environment.OPENCLAW_DEV_PASSWORD,
+      password: await protectedText(
+        join(stateDirectory, "initial-admin-password"),
+        "bootstrap password",
+        { trim: false },
+      ),
     };
     // Theme and Preset preparation recreate these containers. Keep the exact
     // addresses admitted by the launcher's private Envoy NetworkPolicy.
@@ -537,19 +545,7 @@ export async function createQaInstallation(
   }
   registerQaSecret(f.credentials.password);
   assertQaConsoleReady(f);
-  if (controlPlane === "compose" && sandbox === "openshell") {
-    // OpenShell leaves bundled Presets opt-in. Enable the supported defaults
-    // explicitly so this profile exercises the same chooser as other QA lanes.
-    await prepareQaBundledPresets(f);
-  }
-  f.presets = await f.api("GET", `/namespaces/${f.defaultNamespace.id}/presets`);
-  if (sandbox === "none" || controlPlane === "compose") {
-    assert.deepEqual(f.presets.map((p) => p.name).sort(), [
-      "Standard Codex",
-      "Standard OpenClaw",
-      "default-codex",
-    ]);
-  }
+  await loadQaPresets(f);
   if (disableNativeAdmin) {
     if (controlPlane === "compose") {
       f.nativeAdminComposeFile = await f.write("http-chat.compose.json", {
@@ -591,6 +587,22 @@ export async function createQaInstallation(
     containerEngine: engine,
   });
   return f;
+}
+
+export async function loadQaPresets(f) {
+  // Resolve Presets after hybrid routing selects the Namespace used for Agents.
+  // Compose with OpenShell must first opt in to bundled defaults.
+  f.presets =
+    f.controlPlane === "compose" && f.sandbox === "openshell"
+      ? await prepareQaBundledPresets(f)
+      : await f.api("GET", `/namespaces/${f.namespace.id}/presets`);
+  if (f.sandbox === "none" || f.controlPlane === "compose") {
+    assert.deepEqual(f.presets.map((p) => p.name).sort(), [
+      "Standard Codex",
+      "Standard OpenClaw",
+      "default-codex",
+    ]);
+  }
 }
 
 export async function prepareQaBundledPresets(f) {
@@ -826,7 +838,7 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
   }
   agent.configuration = configuration;
   agent.harnessAuth = auth;
-  if (f.browserCA && !httpChat) {
+  if (!f.useNativeRelay && !httpChat) {
     // Persist the same native access opt-in as Agent provisioning, including the required scope header.
     const nativeValues = prepareNativeAdminConfiguration(values, {
       publicOrigin: f.consoleUrl,

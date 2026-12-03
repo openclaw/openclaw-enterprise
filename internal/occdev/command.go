@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -98,20 +100,47 @@ func (r *runner) composeOutput(ctx context.Context, state *developmentState, arg
 }
 
 func (r *runner) invokeCompose(ctx context.Context, state *developmentState, capture bool, args ...string) ([]byte, error) {
-	return r.invokeComposeCommand(ctx, state.composeCommand(), capture, args...)
+	// Only Kubernetes Compose startup and readiness take the startup deadline.
+	// Cold builds, rollback and teardown keep their caller's cancellation budget.
+	if len(args) > 0 {
+		switch args[0] {
+		case "config", "up", "exec":
+			bounded, cancel, err := r.composeContext(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer cancel()
+			ctx = bounded
+		}
+	}
+	// The saved model already contains the resolved environment. Reopening
+	// the shell-selected files here could even load a file that --env-file
+	// overrode when we rendered it.
+	prefix := state.composeCommand()
+	if r.usesDockerCompose(r.engine) {
+		r = r.withoutComposeEnvFiles()
+	} else if r.engine == "podman" && filepath.Base(r.env["PODMAN_COMPOSE_PROVIDER"]) == "podman-compose" {
+		// The provider reads PODMAN_COMPOSE_IN_POD from the shell and .env
+		// after the saved x-podman settings. The CLI option takes precedence.
+		prefix = append(prefix, "--in-pod=false")
+	}
+	return r.invokeComposeCommand(ctx, prefix, capture, args...)
+}
+
+// Podman can delegate to Docker Compose instead of podman-compose.
+func (r *runner) usesDockerCompose(engine string) bool {
+	return engine == "docker" || (engine == "podman" && filepath.Base(r.env["PODMAN_COMPOSE_PROVIDER"]) == "docker-compose")
+}
+
+func (r *runner) withoutComposeEnvFiles() *runner {
+	next := *r
+	next.env = maps.Clone(r.env)
+	delete(next.env, "COMPOSE_ENV_FILES")
+	next.env["COMPOSE_DISABLE_ENV_FILE"] = "1"
+	return &next
 }
 
 func (r *runner) invokeComposeCommand(ctx context.Context, prefix []string, capture bool, args ...string) ([]byte, error) {
-	// Cold builds retain their caller's cancellation context without consuming
-	// the readiness budget. All startup calls use --no-build after this step.
-	if len(args) == 0 || args[0] != "build" {
-		bounded, cancel, err := r.composeContext(ctx)
-		if err != nil {
-			return nil, err
-		}
-		defer cancel()
-		ctx = bounded
-	}
 	cmd := r.command(ctx, r.engine, append(append([]string{}, prefix...), args...)...)
 	finish, err := ownComposeProcessGroup(cmd)
 	if err != nil {
@@ -146,7 +175,7 @@ func (r *runner) composeContext(ctx context.Context) (context.Context, context.C
 	return bounded, cancel, nil
 }
 
-func (r *runner) composeServiceID(ctx context.Context, state *developmentState, service string) ([]byte, error) {
+func (r *runner) composeServiceIDArgs(state *developmentState, service string) []string {
 	args := []string{"ps", "--all", "--quiet",
 		"--filter", "label=com.docker.compose.project=" + state.ComposeProject,
 		"--filter", "label=com.docker.compose.service=" + service}
@@ -155,7 +184,11 @@ func (r *runner) composeServiceID(ctx context.Context, state *developmentState, 
 	if r.engine == "docker" {
 		args = append(args, "--filter", "label=com.docker.compose.oneoff=False")
 	}
-	id, err := r.output(ctx, r.engine, args...)
+	return args
+}
+
+func (r *runner) composeServiceID(ctx context.Context, state *developmentState, service string) ([]byte, error) {
+	id, err := r.output(ctx, r.engine, r.composeServiceIDArgs(state, service)...)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +200,7 @@ func (r *runner) composeServiceID(ctx context.Context, state *developmentState, 
 
 // selectEngine selects a container engine and Compose provider for startup.
 func (r *runner) selectEngine(ctx context.Context, requested string) error {
-	return r.selectContainerEngine(ctx, requested, true, composeProvider)
+	return r.selectContainerEngine(ctx, requested, true, r.composeProvider)
 }
 
 // selectDockerComputeEngine selects a container engine for stopping a Docker
@@ -225,7 +258,7 @@ func (r *runner) selectContainerEngine(ctx context.Context, requested string, re
 			if requireCompose {
 				found, err := provider()
 				if err != nil {
-					continue
+					return errors.Join(ctx.Err(), err)
 				}
 				r.env["PODMAN_COMPOSE_PROVIDER"] = found
 			}
@@ -234,7 +267,12 @@ func (r *runner) selectContainerEngine(ctx context.Context, requested string, re
 			continue
 		}
 		if requireCompose {
-			if _, err := r.output(ctx, engine, "compose", "version"); err != nil {
+			// Provider discovery has no project or --env-file arguments.
+			probe := r
+			if r.usesDockerCompose(engine) {
+				probe = r.withoutComposeEnvFiles()
+			}
+			if _, err := probe.output(ctx, engine, "compose", "version"); err != nil {
 				continue
 			}
 		}
@@ -251,10 +289,22 @@ func (r *runner) selectContainerEngine(ctx context.Context, requested string, re
 }
 
 // composeProvider resolves the Compose provider Podman's `podman compose`
-// delegates to for Kubernetes-profile startup. Prefer docker-compose, which
-// reaches Podman through the DOCKER_HOST endpoint startup pins, and keep
-// podman-compose for hosts without it. Cleanup uses the engine directly.
-func composeProvider() (string, error) {
+// delegates to for Kubernetes-profile startup. Honor an explicit selection of
+// either supported provider before falling back to docker-compose first.
+func (r *runner) composeProvider() (string, error) {
+	configured := r.env["PODMAN_COMPOSE_PROVIDER"]
+	if configured != "" {
+		switch filepath.Base(configured) {
+		case "docker-compose", "podman-compose":
+			found, err := exec.LookPath(configured)
+			if err != nil {
+				return "", fmt.Errorf("resolve PODMAN_COMPOSE_PROVIDER: %w", err)
+			}
+			return found, nil
+		default:
+			return "", fmt.Errorf("PODMAN_COMPOSE_PROVIDER must name docker-compose or podman-compose")
+		}
+	}
 	for _, candidate := range []string{"docker-compose", "podman-compose"} {
 		if found, err := exec.LookPath(candidate); err == nil {
 			return found, nil

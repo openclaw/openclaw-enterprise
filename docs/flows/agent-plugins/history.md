@@ -8,6 +8,7 @@ This record preserves the dated changes to the Agent plugin deployment flow. See
 
 ## Changelog
 
+- 2026-11-30 13:48: Trace Namespace release publication and dedicated skill and MCP delivery. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - 4ae1eb1db6f89cc9fab76188f903ad7a5d0072ef)
 - 2026-11-25 05:24: Trace MCP discovery ownership. (authoring-run/e0f0437d-aacb-456e-800b-6f4a189cd799 - 9f6ff4c897cb780a447b555abb03ccd054b414f2)
 - 2026-11-25 05:05: Trace Plugin-owned managed MCP discovery and deployable tool names. (authoring-run/b9f24e92-44b3-482b-9d41-92c36f1baa37 - d5172886e361468c5642dddb2c49c2aee1f15950)
 - 2026-11-24 05:34: Trace Plugin account connection, Source-scoped discovery, and saved binding recovery. (authoring-run/b4223689-a451-496c-b340-82c77ada247b - 1b597e9758cee83e2a084d5a54d81c6a5be088d3)

@@ -321,7 +321,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		}
 	}()
 	startDatabase := func(ctx context.Context, r *runner) error {
-		if err := r.prepareBootstrapMounts(ctx, state.directory, state.composeCommand()); err != nil {
+		if err := r.prepareBootstrapMounts(ctx, state); err != nil {
 			return err
 		}
 		fmt.Fprintln(r.opts.Out, "Starting the Compose database, migration, and bootstrap services...")
@@ -731,6 +731,9 @@ func (r *runner) waitReady(ctx context.Context, s *developmentState, url string,
 			return false, nil
 		}
 		_, err = r.composeOutput(ctx, s, "exec", "-T", "worker-kubernetes", "node", "scripts/production-healthcheck.ts", "worker", "ready")
+		if err != nil && r.composeUnsettled.Load() {
+			return false, err
+		}
 		return err == nil, nil
 	})
 }

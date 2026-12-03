@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-03 22:58"
-last_updated_session: "authoring-run/b76562d4-4552-4390-b962-45bba5b8e025"
+updated: "2026-12-03 23:53"
+last_updated_session: "authoring-run/51f54154-d330-4025-a51e-ff03657cfa25"
 ---
 
 # Compose development startup
@@ -66,12 +66,12 @@ Build `bin/occ` with `pnpm cli:build`; arguments after `--` go to Compose.
 Compose Kubernetes requires Node without a Sandbox Driver.
 
 Engine and Compose probes select Docker or Podman despite `docker` aliases.
-Podman requires `yq` v4 and a Compose provider. Docker Compute pins standalone
-`podman-compose` for startup and cleanup. Kubernetes startup prefers
-`docker-compose`, then `podman-compose`, with absolute paths and no
-`--project-directory`; shutdown uses Podman directly. Linux rootful Podman
-requires its API socket (`systemctl enable --now podman.socket`), pinned as
-`DOCKER_HOST`. Explicit `-f FILE`, `-fFILE`, `-f=FILE`, `--file FILE`, or
+Podman Compose requires `yq` v4. Docker Compute pins `podman-compose` for
+startup and cleanup. Compose with Kubernetes Compute honors `PODMAN_COMPOSE_PROVIDER`,
+defaulting to `docker-compose` then `podman-compose`. It uses absolute paths, omits
+`--project-directory`, and cleans up directly through Podman. Native rootful Podman
+on Linux needs its API socket (`sudo systemctl start podman.socket`). Kubernetes
+startup pins the host endpoint as `DOCKER_HOST`. Explicit `-f FILE`, `-fFILE`, `-f=FILE`, `--file FILE`, or
 `--file=FILE` overrides `COMPOSE_FILE` and defaults. Attached short options become
 `--file=FILE` to avoid Podman's help parser. Empty or missing values fail before rendering.
 
@@ -108,11 +108,13 @@ Docker Compute refuses retained PostgreSQL volumes;
 After migration, bootstrap creates administrators, Installation, IAM, audit,
 service key, and a `provisioning` Namespace. Launchers authenticate before CLI export.
 
-`scripts/dev-up` resolves password precedence through
-`internal/occdev/bootstrap.go:prepareBootstrapCredentials`.
-`internal/occdev/bootstrap_mounts.go:prepareServiceMounts` inspects reader UID/GID
-and assigns private bootstrap or browser-proxy TLS copies. Originals remain
-host-owned and `0600`.
+`scripts/dev-up` and `internal/occdev/bootstrap.go:prepareBootstrapCredentials`
+resolve Compose passwords. For Docker Compute, `internal/occdev/bootstrap_mounts.go:prepareServiceMounts`
+assigns each private bootstrap or browser-proxy TLS copy to its reader's UID/GID.
+`internal/occdev/command.go:invokeComposeCommand` builds each reader before `--no-build` creation.
+`internal/occdev/bootstrap_mounts.go:composeServiceContainerID` requires one match.
+Docker queries the service. Podman filters the project listing by service label.
+From mount preparation onward, failures retain the directory. Originals stay host-owned and `0600`.
 Compose projects bootstrap-only copies; Kubernetes-only setup precreates its
 Secret with a random default password before Helm. Migration, API and
 worker receive neither credential. API/worker load committed state after initialization. See [bootstrap credentials, concurrency and recovery](../local-password-authentication.md).
@@ -242,8 +244,10 @@ validates publications; `internal/occdev/up.go:validateResourceOwnership` reject
 external or unscoped networks and volumes. Exclusive `0700` state creation
 precedes resources. `setKubernetesBridgeGateway` preserves an explicit gateway
 or selects the subnet's first usable address. A private Compose snapshot pins
-startup and cleanup against later `.env` edits. The provider validates snapshots before creating resources. Podman's `x-podman.in_pod: false`
-keeps containers out of an unlabelled Pod.
+startup and cleanup against later `.env` edits. The provider validates the snapshot
+before creating resources. For `podman-compose`, the launcher and QA fixture enforce
+`x-podman.in_pod: false` with `--in-pod=false`, overriding shell or `.env` settings
+that could create an untracked Pod.
 
 `internal/occdev/compose.go:prepareComposeBootstrapSQL` snapshots default SQL as
 `0644` for PostgreSQL. Only the default read-only bind, including checkout aliases,
@@ -265,14 +269,14 @@ and worker sidecar. Discovery checks approved references and profiles. See
 `internal/occdev/up.go:Up`, `internal/occdev/kubernetes.go:writeKubeconfigs`,
 `internal/occdev/openshell.go:prepareOpenShell`.
 
-`internal/occdev/command.go:invokeComposeCommand` builds readers separately before
-`--no-build` creation. `internal/occdev/bootstrap_mounts.go:composeServiceContainerID`
-requires one matching service: Docker selects the service; Podman filters project JSON labels.
-Builds honor cancellation outside readiness deadlines. On Linux
-and macOS, `internal/occdev/compose_process_unix.go:ownComposeProcessGroup` stops
-and drains provider descendants on cancellation or completion.
-Unconfirmed termination keeps recovery state and prevents rollback.
-`internal/occdev/command.go:composeServiceID` looks up exact project and service labels.
+`internal/occdev/bootstrap_mounts.go:prepareBootstrapMounts` excludes builds
+from the startup timeout, applying it separately to creation
+(`--no-start --no-build`) and lookup. `internal/occdev/command.go:composeServiceIDArgs`
+includes stopped containers. Exactly one must match project and service labels,
+plus `com.docker.compose.oneoff=False` for Docker.
+`internal/occdev/compose_process_unix.go:ownComposeProcessGroup` drains descendants
+on cancellation or completion. Unconfirmed termination stops readiness retries
+and preserves state without rollback.
 
 With Docker and a selected runtime, bootstrap and cluster setup overlap after
 PostgreSQL creation. After kubeconfig, OpenShell overlaps
@@ -317,7 +321,7 @@ Presets and Codex Plugin Driver after sandbox validation. Runtime settings
 include the transport Secret prefix, gateway storage class, and memory limits:
 4 GiB per gateway and 6 GiB per Harness.
 
-After kubeconfig setup, `internal/occdev/up.go:Up` creates
+With OpenShell, `internal/occdev/up.go:Up` writes the kubeconfig, then creates
 `oce-installation-secrets` for the OCC TokenService custody marker before API
 startup. Creation failure aborts startup; deleting the owned cluster removes it.
 
@@ -416,27 +420,12 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-03 23:53: Restore bootstrap lookup timeout and stop unsafe retries. (authoring-run/51f54154-d330-4025-a51e-ff03657cfa25 - d4ae0996e96b80e0af1e9fdd66980b50b5ae2508)
+
+- 2026-12-03 23:41: Reconcile provider selection, private reader mounts and cleanup in the accompanying changes. (authoring-run/990b5215-5427-45e7-aefb-4393ae2834a3 - 7ddeec1def7c6f89eab764cb62fecc49f792a538)
+
 - 2026-12-03 22:58: Reconcile service-specific reader ownership and Podman provider draining. (authoring-run/b76562d4-4552-4390-b962-45bba5b8e025 - c4071f43e31dfa0d8e1042cbbb7af28a449dbe92)
 
 - 2026-12-03 21:36: Reconcile rollback verification with the shared cleanup helper and deadlines. (authoring-run/d297cde1-2a2d-4691-aeb0-72dd622aeb40 - 3f0f98a29a5a52b980a7c26e0f20d6d4604fdfc3)
-
-- 2026-12-03 13:36: Reconcile TypeScript worker startup and Podman deadlines. (authoring-run/bade86cc-99e2-4021-a996-402f57d52c3b - 501749052cd04e81555a8b3e22e35c448e266568)
-
-- 2026-12-03 03:40: Point the worker configuration step at its TypeScript implementation. (authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e - 56d550f5bb6c5fbf39eb87b8134467b390cb0d33)
-
-- 2026-12-02 05:31: Retain kubeconfigs and deadlines. (authoring-run/add4055c-b672-497b-a914-d354ffe8968e - 6b7abb58122a284bcfb4845295357ffcc352ba17)
-
-- 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
-- 2026-11-25 09:14: Reconcile upstream TokenService custody provisioning and preserve native startup history in the accompanying rebase. (authoring-run/08ec27db-e96d-423f-93a9-a560c469d16c - 879ceacc2bb3a8d13fd4a2d55fc8f76b5e49146a)
-
-- 2026-11-24 23:47: Document private Namespace creation during Compose and OpenShell startup. (authoring-run/f9dc0945-c022-47d3-8c97-555d11f20d19 - 454af32efa)
-
-- 2026-11-17 01:37: Remove duplicate full-access probe; retain real Agent qualification. (authoring-run/28767d0f-55e0-4d91-abb6-1f25ff793a2a - 8d3f95dd5)
-
-- 2026-11-16 22:56: Add explicit container-boundary development verification without changing workspace-write defaults. (authoring-run/e151ca6f-93f3-4976-bad1-585c8dde1264 - ac72edfbf884219d7392f32fd245173dffccf922)
-
-- 2026-11-16 15:50: Resolve Compose password precedence, prepare private mounts, refuse retained PostgreSQL storage, and verify before export. (authoring-run/a92d5e93-e5c6-44c1-acf1-b4d08ee54a70 - 8d64b41e408e3d3f093d3547beb3a71fec3f4f88)
-
-- 2026-11-16 09:42: Replace output-volume extraction with private credential preparation and authenticated Installation discovery in the accompanying uncommitted implementation. (authoring-run/e8039d10-1e3b-41aa-82f2-0d2c709b421f - 81ab0a9fbe38cd2eea88f599a5e0ac9aad9c4f92)
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

@@ -2,6 +2,27 @@
 
 Start from the OCE checkout on a Linux AMD64 or ARM64 host with Bash, sudo access and space for the container images. Install the host tools globally so a fresh shell can resume the quickstart.
 
+Choose the [Podman](#prepare-native-rootful-podman) or [Docker](#prepare-docker-and-host-utilities) instructions. Then install the common tools below.
+
+## Prepare native rootful Podman
+
+From a trusted checkout on Ubuntu 24.04 AMD64, install Podman and the same standalone Compose provider as the native Podman advisory. The pinned wheel hashes match CPython 3.12 on this platform.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl git jq openssl tar xz-utils podman python3-venv
+sudo install -d -m 755 /opt/oce-tools /usr/local/bin
+sudo python3 -m venv /opt/oce-tools/podman-compose
+sudo /opt/oce-tools/podman-compose/bin/pip install --require-hashes --only-binary=:all: \
+  -r scripts/ci/podman-compose-requirements.txt
+sudo ln -sfn /opt/oce-tools/podman-compose/bin/podman-compose /usr/local/bin/podman-compose
+sudo systemctl start podman.socket
+sudo podman info --format '{{.Host.Security.Rootless}}' # expect false
+/usr/local/bin/podman-compose version
+```
+
+Skip the Docker section. Continue with [Node, pnpm, Go and the Kubernetes tools](#install-node-pnpm-go-and-the-kubernetes-tools).
+
 ## Prepare Docker and host utilities
 
 Choose your Linux distribution, then run the Docker checks below.
@@ -83,7 +104,26 @@ export PATH="/usr/local/bin:$PATH"
 sudo env PATH="/usr/local/bin:/usr/bin:/bin" corepack enable --install-directory /usr/local/bin pnpm
 ```
 
-Use the repository's k3d tool installer. It checks the Docker daemon and downloads checksum-verified kubectl, k3d, Helm and yq when they cannot be reused from `PATH`. On Linux, kubectl, k3d and yq are reused only when their bytes match the repository's platform checksum; Helm is reused when its version matches the pinned version. Copy the selected binaries into `/usr/local/bin`. Corepack reads the pnpm version and integrity hash from the checkout's `package.json`; run pnpm as your operator account so its cache remains user-owned.
+Choose one installer below. Both profiles download checksum-verified kubectl, k3d, Helm and yq when they cannot reuse them from `PATH`. On Linux, kubectl, k3d and yq must match the repository's platform checksum. Helm must match the pinned version.
+
+**Native rootful Podman.** Run the Podman profile as root so its `podman info` check uses the launcher's engine. Stage the tools in a private root-owned directory.
+
+```bash
+sudo env PATH=/usr/local/bin:/usr/bin:/bin bash <<'BASH'
+set -euo pipefail
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+RUNNER_TEMP="$stage" bash scripts/ci/setup-tools.sh podman
+for command in kubectl k3d helm yq; do
+  binary=$(PATH="$stage/bin:$PATH" command -v "$command")
+  if [[ $binary != "/usr/local/bin/$command" ]]; then
+    install -m 755 "$binary" "/usr/local/bin/$command"
+  fi
+done
+BASH
+```
+
+**Docker.** Run the k3d profile as the account with Docker access.
 
 ```bash
 # Stage the pinned tools, then install them globally.
@@ -94,6 +134,11 @@ for command in kubectl k3d helm yq; do
     sudo install -m 755 "$binary" "/usr/local/bin/$command"
   fi
 done
+```
+
+**Both engines.** Corepack reads the pnpm version and integrity hash from the checkout's `package.json`. Run pnpm as your operator account so its cache remains user-owned.
+
+```bash
 rm -rf -- "$tools"
 
 # Verify without shell startup files or the temporary download directory.

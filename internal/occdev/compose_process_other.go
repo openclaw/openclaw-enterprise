@@ -1,12 +1,9 @@
-//go:build !linux && !darwin
+//go:build !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd
 
 package occdev
 
-import (
-	"fmt"
-	"os/exec"
-)
+import "os/exec"
 
 func ownComposeProcessGroup(*exec.Cmd) (func() error, error) {
-	return nil, fmt.Errorf("Kubernetes development requires Linux or macOS process groups")
+	return nil, checkKubernetesPlatform()
 }

@@ -85,6 +85,7 @@ function developmentCli() {
 type ContainerEngine = "docker" | "podman";
 type StartupScenario =
   | "success"
+  | "bootstrap-prepare-failed"
   | "bootstrap-failed"
   | "browser-proxy-exited"
   | "migrate-running"
@@ -313,6 +314,14 @@ function engineCommand(
   }
   if (command === "build") {
     exit(0);
+  }
+  if (
+    command === "up" &&
+    args.includes("--no-start") &&
+    args.at(-1) === "bootstrap" &&
+    scenario === "bootstrap-prepare-failed"
+  ) {
+    exit(42, "bootstrap preparation failed");
   }
   if (command === "up" || command === "down") {
     exit(0);

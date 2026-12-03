@@ -14,7 +14,7 @@ func PrepareBootstrapMounts(ctx context.Context, opts Options, directory string)
 	if err != nil {
 		return err
 	}
-	return r.prepareBootstrapMounts(ctx, directory, append([]string{"compose"}, opts.ComposeArgs...))
+	return r.prepareServiceMounts(ctx, directory, append([]string{"compose"}, opts.ComposeArgs...), "bootstrap", bootstrapMountFiles())
 }
 
 // PrepareBrowserTLSMounts assigns ownership on disposable browser-proxy TLS mount copies
@@ -37,8 +37,35 @@ func mountPreparationRunner(opts Options) (*runner, error) {
 	return r, nil
 }
 
-func (r *runner) prepareBootstrapMounts(ctx context.Context, directory string, prefix []string) error {
-	return r.prepareServiceMounts(ctx, directory, prefix, "bootstrap", []string{"mount-admin-password", "mount-admin-service-key"})
+func bootstrapMountFiles() []string {
+	return []string{"mount-admin-password", "mount-admin-service-key"}
+}
+
+func (r *runner) prepareBootstrapMounts(ctx context.Context, state *developmentState) error {
+	// The Kubernetes launcher builds outside its readiness budget and must
+	// drain the Compose provider before rollback can remove credential inputs.
+	if err := r.compose(ctx, state, "build", "bootstrap"); err != nil {
+		return err
+	}
+	if err := r.compose(ctx, state, "up", "--no-start", "--no-build", "--no-deps", "bootstrap"); err != nil {
+		return err
+	}
+	// The direct engine lookup needs its own startup deadline and the same
+	// process-group cleanup as the Compose command that created the container.
+	lookup, cancel, err := r.composeContext(ctx)
+	if err != nil {
+		return err
+	}
+	ids, err := r.invokeComposeCommand(lookup, nil, true, r.composeServiceIDArgs(state, "bootstrap")...)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("look up bootstrap container: %w", err)
+	}
+	matches := strings.Fields(string(ids))
+	if len(matches) != 1 {
+		return fmt.Errorf("expected one bootstrap container for credential ownership")
+	}
+	return r.assignServiceMounts(ctx, state.directory, "bootstrap", matches[0], bootstrapMountFiles())
 }
 
 func (r *runner) prepareServiceMounts(ctx context.Context, directory string, prefix []string, service string, files []string) error {
@@ -55,6 +82,10 @@ func (r *runner) prepareServiceMounts(ctx context.Context, directory string, pre
 	if err != nil {
 		return err
 	}
+	return r.assignServiceMounts(ctx, directory, service, id, files)
+}
+
+func (r *runner) assignServiceMounts(ctx context.Context, directory, service, id string, files []string) error {
 	data, err := r.output(ctx, r.engine, "inspect", "--format", `{"image":{{json .Image}},"user":{{json .Config.User}}}`, id)
 	if err != nil {
 		return err

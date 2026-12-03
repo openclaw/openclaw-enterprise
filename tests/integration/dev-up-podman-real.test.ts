@@ -31,7 +31,9 @@ for (const [scenario, command] of [
     `Podman dev-up bounds ${scenario} and removes only its owned resources`,
     {
       skip: process.env.OCC_TEST_DEV_UP_PODMAN_REAL !== "1",
-      timeout: 180_000,
+      // Allow two cold pulls, launcher startup/rollback, inventory and cleanup. Three
+      // cases plus the 20-minute routing case fit the CI runner's 60-minute file limit.
+      timeout: 12 * 60_000,
     },
     async (t) => {
       const root = await mkdtemp(join(tmpdir(), "oce-podman-failure-"));
@@ -44,6 +46,9 @@ for (const [scenario, command] of [
       const [apiPort, postgresPort, browserPort, kubePort] = [...ports];
       const env = {
         ...launcherEnvironment(),
+        PODMAN_COMPOSE_PROVIDER: "podman-compose",
+        // This provider setting overrides the saved model unless the launcher pins the CLI flag.
+        ...(scenario === "failed initialization" ? { PODMAN_COMPOSE_IN_POD: "true" } : {}),
         OCC_DEVELOPMENT_CONTAINER_ENGINE: "podman",
         OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
         OCC_DEVELOPMENT_CONTROL_PLANE: "compose",
@@ -90,43 +95,64 @@ for (const [scenario, command] of [
       });
 
       const postgres = loadYaml(await readFile(join(repository, "compose.postgres.yaml"), "utf8"));
-      // Use the real database image for the failing one-shot processes too. This
-      // exercises actual dependency waits without building an unrelated runtime.
       const image = postgres.services.postgres.image;
-      await run("podman", ["pull", image], 90_000);
+      // Before migration can start, the launcher runs Node in the bootstrap image
+      // to identify its non-root credential reader and assign private mount copies.
+      const bootstrapImage = process.env.NODE_BASE_IMAGE || "docker.io/library/node:24-bookworm";
+      for (const reference of [image, bootstrapImage]) {
+        try {
+          await run("podman", ["image", "exists", reference]);
+        } catch (error) {
+          // Only exit 1 means absent. A storage or connection error must fail the test.
+          if (
+            !(error instanceof Error && "code" in error && error.code === 1) ||
+            ("killed" in error && error.killed)
+          ) {
+            throw error;
+          }
+          await run("podman", ["pull", reference], 90_000);
+        }
+      }
       const override = join(root, "failure.yaml");
       const markerDirectory = join(root, "migration");
+      const buildDirectory = join(root, "build");
       await mkdir(markerDirectory, { mode: 0o700 });
-      await writeFile(
-        override,
-        `services:
-  migrate:
-    build: !reset null
+      if (scenario === "cancelled build") {
+        // A unique, real build step stays busy long enough to inspect and cancel
+        // the actual Podman -> provider -> engine-client process tree.
+        // Keep generated bootstrap credentials out of the remote build context.
+        await mkdir(buildDirectory, { mode: 0o700 });
+        await writeFile(
+          join(buildDirectory, "Containerfile"),
+          `FROM ${image} AS development\nRUN echo ${project}-building; sleep 35\n`,
+        );
+      }
+      const migration =
+        scenario === "cancelled build"
+          ? `    image: localhost/${project}:cancelled
+    build:
+      context: ${buildDirectory}
+      dockerfile: Containerfile`
+          : `    build: !reset null
     image: ${image}
     entrypoint: ["/bin/sh", "-c"]
     command: ["touch /proof/started; ${command}"]
     volumes:
-      - "${markerDirectory}:/proof:Z"
+      - "${markerDirectory}:/proof:Z"`;
+      await writeFile(
+        override,
+        `services:
+  migrate:
+${migration}
   bootstrap:
     build: !reset null
-    image: ${image}
+    image: ${bootstrapImage}
+    user: "1000:1000"
     entrypoint: ["/bin/sh", "-c"]
     command: ["exit 0"]
 `,
         { mode: 0o600 },
       );
-      if (scenario === "cancelled build") {
-        // A unique, real build step stays busy long enough to inspect and cancel
-        // the actual Podman -> provider -> engine-client process tree.
-        await writeFile(
-          join(root, "Containerfile"),
-          `FROM ${image} AS development\nRUN echo ${project}-building; sleep 35\n`,
-        );
-        await writeFile(
-          override,
-          `services:\n  migrate:\n    image: localhost/${project}:cancelled\n    build:\n      context: ${root}\n      dockerfile: Containerfile\n  bootstrap:\n    build: !reset null\n    image: ${image}\n`,
-        );
-      }
       const started = Date.now();
       let failed = false;
       if (scenario === "cancelled build") {
@@ -199,9 +225,11 @@ for (const [scenario, command] of [
             error instanceof Error && "code" in error && "stdout" in error && "stderr" in error,
           );
           assert.equal(typeof error.code, "number", "launcher must exit, not hit the test timeout");
-          assert.match(String(error.stdout), /Starting the Compose database/);
+          assert.ok(/Starting the Compose database/.test(String(error.stdout)), "database startup");
           if (scenario === "blocked initialization") {
-            assert.match(String(error.stderr), /context deadline exceeded/);
+            assert.ok(/context deadline exceeded/.test(String(error.stderr)), "startup deadline");
+          } else {
+            assert.ok(/\bmigrate exited with 42\b/.test(String(error.stderr)), "migration exit 42");
           }
           failed = true;
         }
@@ -219,29 +247,28 @@ for (const [scenario, command] of [
         false,
         "successful rollback removes recovery state",
       );
+      const inventoryTimeout = 15_000;
       for (const kind of ["container", "volume", "network"]) {
         const args = [kind, "ls", "--quiet"];
         if (kind === "container") {
           args.push("--all");
         }
         for (const prefix of ["com.docker.compose", "io.podman.compose"]) {
-          const result = await run("podman", [
-            ...args,
-            "--filter",
-            `label=${prefix}.project=${project}`,
-          ]);
+          const result = await run(
+            "podman",
+            [...args, "--filter", `label=${prefix}.project=${project}`],
+            inventoryTimeout,
+          );
           assert.equal(result.stdout.trim(), "", `owned ${kind} remains after rollback`);
         }
       }
-      const pods = await run("podman", [
-        "pod",
-        "ls",
-        "--quiet",
-        "--filter",
-        `name=^pod_${project}$`,
-      ]);
+      const pods = await run(
+        "podman",
+        ["pod", "ls", "--quiet", "--filter", `name=^pod_${project}$`],
+        inventoryTimeout,
+      );
       assert.equal(pods.stdout.trim(), "", "provider must not leave an unowned Pod");
-      await run("podman", ["volume", "inspect", sentinel]);
+      await run("podman", ["volume", "inspect", sentinel], inventoryTimeout);
     },
   );
 }
@@ -275,6 +302,14 @@ test(
         ])
       ).trim();
       assert.equal(id.split(/\s+/).filter(Boolean).length, 1);
+      // Check the provider that actually created the controller and its Pod membership.
+      const provider = await f.run("podman", [
+        "inspect",
+        "--format",
+        '{{index .Config.Labels "io.podman.compose.version"}} {{json .Pod}}',
+        id,
+      ]);
+      assert.match(provider.trim(), /^\d+\.\d+\.\d+\S* ""$/, "podman-compose outside a Pod");
       // A TLS-verified 404 from Envoy proves the actual private network path.
       // No Agent route exists yet, and no model credential is needed.
       const status = await f.run(
@@ -304,15 +339,19 @@ test(
         { timeout: 15_000 },
       );
       assert.equal(status, "404");
+      return id;
     };
-    await probe();
+    const original = await probe();
     // Model-ui QA makes these same reconfigurations. The fixture pins the
     // admitted addresses; this checks the real Envoy path with those addresses,
     // not recovery after Podman assigns a new IP outside the exact source policy.
+    // The fixture invokes Compose itself after the launcher process has exited.
+    Object.assign(f.env, { PODMAN_COMPOSE_IN_POD: "true" });
     await prepareQaConsoleTheme(f);
-    await probe();
+    const themed = await probe();
+    assert.notEqual(themed, original, "theme preparation must recreate the controller");
     const presets = await prepareQaBundledPresets(f);
     assert.ok(presets.some(({ name }: { name: string }) => name === "Standard Codex"));
-    await probe();
+    assert.notEqual(await probe(), themed, "Preset preparation must recreate the controller");
   },
 );

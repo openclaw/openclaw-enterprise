@@ -4,11 +4,61 @@ package occdev
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWaitReadyRetriesOnlySettledComposeFailures(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/api/auth/session" {
+			http.NotFound(w, req)
+		}
+	}))
+	defer api.Close()
+	for _, tc := range []struct {
+		name      string
+		unsettled bool
+	}{
+		{"unsettled", true},
+		{"transient", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fakeEngine(t, "docker", `"compose "*" exec -T worker-kubernetes node scripts/production-healthcheck.ts worker ready")
+  if [ ! -f "$PROBED" ]; then echo probe > "$PROBED"; exit 42; fi
+  echo probe >> "$PROBED" ;;
+`)
+			r := newRunner(Options{Repository: dir})
+			r.engine = "docker"
+			r.env["PROBED"] = filepath.Join(dir, "probed")
+			r.env["OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS"] = "5"
+			// Model an unconfirmed drain without leaving a real process behind.
+			// The same failing worker probe succeeds on retry if retry is safe.
+			r.composeUnsettled.Store(tc.unsettled)
+			err := r.waitReady(context.Background(), &developmentState{directory: dir, ComposeProject: "occ-dev-ready"}, api.URL, 5*time.Second)
+			wantProbes := "probe\nprobe\n"
+			if tc.unsettled {
+				wantProbes = "probe\n"
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 42 {
+					t.Fatalf("want original worker probe error, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("transient worker failure should recover: %v", err)
+			}
+			if got, err := os.ReadFile(r.env["PROBED"]); err != nil || string(got) != wantProbes {
+				t.Fatalf("worker probes = %q, %v, want %q", got, err, wantProbes)
+			}
+		})
+	}
+}
 
 func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVolume(t *testing.T) {
 	for _, tc := range []struct {
@@ -40,9 +90,8 @@ func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVo
 				"docker": `
 "compose "*" config --quiet") ;;
 "compose "*" build bootstrap"|"compose "*" up --no-start --no-build --no-deps bootstrap") ;;
-"compose "*" ps --all --quiet bootstrap") echo bootstrap-id ;;
-"ps --all --quiet --filter "*" --filter label=com.docker.compose.service=migrate "*) echo migrate-id ;;
-"ps --all --quiet --filter "*" --filter label=com.docker.compose.service=bootstrap "*) echo bootstrap-id ;;
+"ps --all --quiet --filter "*" --filter label=com.docker.compose.service=migrate --filter label=com.docker.compose.oneoff=False") echo migrate-id ;;
+"ps --all --quiet --filter "*" --filter label=com.docker.compose.service=bootstrap --filter label=com.docker.compose.oneoff=False") echo bootstrap-id ;;
 "inspect --format "*" bootstrap-id")
   case "$*" in
   *State.Status*) echo exited ;;
@@ -57,7 +106,7 @@ func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVo
 "run "*" -p "*) echo '[1000,1000]' ;;
 "run "*" CHOWN "*) ;;
 "compose "*" build postgres migrate bootstrap"|"compose "*" up --no-build -d postgres migrate bootstrap") ;;
-"exec k3d-occ-dev-hybrid-server-0 nslookup "*) ;;
+"exec k3d-occ-dev-hybrid-server-0 nslookup registry-1.docker.io") ;;
 "compose "*" stop controller worker-kubernetes") ;;
 "compose "*" down --volumes") ;;
 "volume ls --filter label=k3d.cluster=occ-dev-hybrid --format {{.Name}}") ` + tc.volumeOutput + ` ;;

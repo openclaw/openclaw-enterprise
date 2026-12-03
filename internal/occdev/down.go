@@ -122,9 +122,8 @@ func Down(ctx context.Context, opts Options) error {
 		if err != nil {
 			return unusable(err)
 		}
-		// Every checkout shares the default state directory. Following it
-		// without a selection must not stop another checkout's stack.
-		if choice.Reason == downRecordedState && !sameCheckout(state.Repository, opts.Repository) {
+		// A state directory can be shared across checkouts, even when set explicitly.
+		if (choice.Reason == downRecordedState || choice.Reason == downStateDirectorySelected) && !sameCheckout(state.Repository, opts.Repository) {
 			return fmt.Errorf("development state directory %s records the Kubernetes development stack %s of checkout %s, not this checkout %s; "+
 				"occ dev down stopped nothing; run occ dev down from %s, or select OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes to stop that stack from here "+
 				"(OCC_DEVELOPMENT_COMPUTE_DRIVER=docker stops this checkout's Docker-compatible stack)",
@@ -135,16 +134,6 @@ func Down(ctx context.Context, opts Options) error {
 		r.useEndpoint(state.DockerHost)
 		cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		if r.engine == "podman" && state.DeploymentMode == "" {
-			// The same provider preference as startup, so every host that can
-			// start the Compose control plane can also stop it.
-			provider, err := composeProvider()
-			if err != nil {
-				// Host image custody does not depend on the Compose executable.
-				return errors.Join(err, r.reconcileOpenShellImageTag(cleanupCtx, state))
-			}
-			r.env["PODMAN_COMPOSE_PROVIDER"] = provider
-		}
 		if err := r.cleanup(cleanupCtx, state, true); err != nil {
 			var setupErr k3dDeleteSetupError
 			if errors.As(err, &setupErr) {

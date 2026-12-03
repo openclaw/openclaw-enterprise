@@ -150,8 +150,9 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_OPENSHELL_HELM_CHART` — Optional absolute OpenShell Gateway chart directory or archive; set it together with the workspace chart override.
 - `OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART` — Optional absolute OpenShell workspace chart directory or archive; set it together with the Gateway chart override.
 - `OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST` — Optional absolute Agent Sandbox manifest; otherwise the helper downloads its checksum-verified pinned manifest.
+- `PODMAN_COMPOSE_PROVIDER` — Select `podman-compose` or `docker-compose` for Compose with Kubernetes Compute on Podman. Without a selection, the launcher looks for `docker-compose` first.
 - `OCC_CONTAINER_ENGINE_SOCKET` — Podman API socket; the development helper supplies it automatically.
-- `DOCKER_HOST`, `DOCKER_CONTEXT` — Docker endpoint or named context; an explicit context takes precedence. The Kubernetes profile requires a local `unix:///` socket and records the selected endpoint.
+- `DOCKER_HOST`, `DOCKER_CONTEXT` — Set only one. With both set, Docker probes the context but the Kubernetes launcher uses `DOCKER_HOST`. It requires a local `unix:///` socket and records the endpoint.
 - `CONTAINER_CONNECTION`, `CONTAINER_HOST` — Podman's connection selection; preserved during Docker-profile cleanup when Podman is the engine.
 
 ### First Agent and local model credentials

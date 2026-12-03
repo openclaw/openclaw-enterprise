@@ -133,7 +133,8 @@ The `dev-up-podman` lane uses native rootful Podman and the pinned
 `podman-compose` version. It checks rollback after failed and blocked
 initialization and an interrupted build. It also checks private Envoy routing
 from the fixture's pinned Compose addresses. The accompanying QA matrix job
-exercises the Codex model and Console through the trusted browser endpoint.
+runs OpenClaw `model-ui` on Compose with OpenShell. It checks a real model turn,
+Console sign-in and the native Agent UI over trusted TLS.
 
 Both jobs follow the trusted full-advisory selection on main and on eligible
 same-repository PRs with `full-qa`. The required checks omit this lane, and a fork

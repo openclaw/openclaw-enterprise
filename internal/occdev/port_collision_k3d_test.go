@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestK3dStartupRejectsConflictingHostPortsBeforeSetup(t *testing.T) {
@@ -77,6 +79,107 @@ func TestComposeKubernetesStartupLetsAnEnvFileMoveTheDefaultAPIPort(t *testing.T
 	}
 }
 
+// Inspect both outputs at the first provider call. The bootstrap password
+// has already left the Compose model by the time the engine reads it.
+func TestComposeKubernetesStartupSelectsEnvironmentFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, selected, inherited, password, secret string
+		args                                        []string
+	}{
+		{name: "repository default", password: "repo-password", secret: "repo-secret"},
+		{name: "ordered shell list", selected: "first.env,last.env", password: "last-password", secret: "first-secret"},
+		{
+			name: "inherited environment wins", selected: "first.env,last.env", inherited: "shell-secret",
+			password: "last-password", secret: "shell-secret",
+		},
+		{
+			name: "explicit files replace shell list", selected: "missing.env",
+			args:     []string{"--env-file", "first.env", "--env-file=explicit.env"},
+			password: "explicit-password", secret: "first-secret",
+		},
+		{name: "selected file replaces repository defaults", selected: "last.env", password: "last-password", secret: "model-secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := t.TempDir()
+			// A provider that receives the overridden missing file would try
+			// to open it. Let valid selectors reach the credential assertions.
+			composeAPIPortCollisionFixture(t, "", "4000", "6443", map[string]string{
+				"docker": `
+"compose version")
+  [ "$COMPOSE_ENV_FILES" != missing.env ] || exit 42 ;;
+"compose "*" config --quiet")
+  [ "$COMPOSE_ENV_FILES" != missing.env ] || exit 42
+  cp "$OCC_DEVELOPMENT_STATE_DIRECTORY/initial-admin-password" "$OCC_DEVELOPMENT_STATE_DIRECTORY/compose.yaml" ` + shellQuote(captured) + ` || exit 43
+  exit 41 ;;
+`,
+			})
+			repository := os.Getenv("OCC_TEST_REPOSITORY")
+			for name, data := range map[string]string{
+				"compose.native-admin.yaml": `x-openclaw-bootstrap-password: ${OPENCLAW_DEV_PASSWORD:-model-password}
+services:
+  controller:
+    environment:
+      OCC_AUTH_SECRET: ${OCC_AUTH_SECRET:-model-secret}
+`,
+				".env":         "OPENCLAW_DEV_PASSWORD=repo-password\nOCC_AUTH_SECRET=repo-secret\n",
+				"first.env":    "OPENCLAW_DEV_PASSWORD=first-password\nOCC_AUTH_SECRET=first-secret\n",
+				"last.env":     "OPENCLAW_DEV_PASSWORD=last-password\n",
+				"explicit.env": "OPENCLAW_DEV_PASSWORD=explicit-password\n",
+			} {
+				if err := os.WriteFile(filepath.Join(repository, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("COMPOSE_ENV_FILES", tc.selected)
+			for _, key := range []string{"OPENCLAW_DEV_PASSWORD", "OCC_AUTH_SECRET"} {
+				t.Setenv(key, "")
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.inherited != "" {
+				t.Setenv("OCC_AUTH_SECRET", tc.inherited)
+			}
+			err := Up(context.Background(), Options{Repository: repository, ComposeArgs: tc.args})
+			if err == nil || !strings.Contains(err.Error(), "exit status 41") {
+				t.Fatalf("expected the provider to reject the captured snapshot, got %v", err)
+			}
+			password, err := os.ReadFile(filepath.Join(captured, "initial-admin-password"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(password) != tc.password {
+				t.Fatal("bootstrap password did not use the selected environment")
+			}
+			data, err := os.ReadFile(filepath.Join(captured, "compose.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var snapshot struct {
+				Services map[string]struct{ Environment map[string]string }
+			}
+			if err := yaml.Unmarshal(data, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.Services["controller"].Environment["OCC_AUTH_SECRET"] != tc.secret {
+				t.Fatal("frozen controller secret did not use the selected environment")
+			}
+		})
+	}
+}
+
+func TestComposeKubernetesStartupRejectsMissingSelectedEnvironment(t *testing.T) {
+	composeAPIPortCollisionFixture(t, "", "4000", "6443")
+	t.Setenv("COMPOSE_ENV_FILES", ".env,private-missing.env")
+	err := Up(context.Background(), Options{Repository: os.Getenv("OCC_TEST_REPOSITORY")})
+	if err == nil || err.Error() != "could not load Compose environment files; check their paths and syntax" {
+		t.Fatalf("expected the sanitized environment file error, got %v", err)
+	}
+	if _, err := os.Stat(os.Getenv("OCC_DEVELOPMENT_STATE_DIRECTORY")); !os.IsNotExist(err) {
+		t.Fatalf("expected rejection before state creation, got %v", err)
+	}
+}
+
 func composeAPIPortCollision(t *testing.T, shellAPI, renderedAPI, kubernetes string) {
 	commands := composeAPIPortCollisionFixture(t, shellAPI, renderedAPI, kubernetes)
 	state := os.Getenv("OCC_DEVELOPMENT_STATE_DIRECTORY")
@@ -117,9 +220,10 @@ func composeAPIPortCollisionFixture(t *testing.T, shellAPI, renderedAPI, kuberne
 		}
 	}
 	commands := fakeProfileCommands(t, scripts)
-	for _, key := range []string{"OCC_DEVELOPMENT_CONTROLLER_IMAGE", "OCC_KUBERNETES_RUNTIME_IMAGE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting, "DOCKER_CONTEXT"} {
+	for _, key := range []string{"OCC_DEVELOPMENT_CONTROLLER_IMAGE", "OCC_KUBERNETES_RUNTIME_IMAGE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting, "DOCKER_CONTEXT", "COMPOSE_ENV_FILES"} {
 		t.Setenv(key, "")
 	}
+	t.Setenv("COMPOSE_DISABLE_ENV_FILE", "false")
 	t.Setenv("DOCKER_HOST", "unix:///run/occ-test/docker.sock")
 	t.Setenv("OCC_DEVELOPMENT_CONTAINER_ENGINE", "docker")
 	t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "compose")
@@ -179,7 +283,7 @@ func TestComposeSelectedRuntimeStartupDrainsBeforeRollback(t *testing.T) {
 				"docker": `
 "compose "*" config --quiet") ;;
 "compose "*" build bootstrap"|"compose "*" up --no-start --no-build --no-deps bootstrap") ;;
-"compose "*" ps --all --quiet bootstrap") echo bootstrap-id ;;
+"ps --all --quiet --filter "*" --filter label=com.docker.compose.service=bootstrap --filter label=com.docker.compose.oneoff=False") echo bootstrap-id ;;
 "inspect --format "*" bootstrap-id") echo '{"image":"controller","user":"1000:1000"}' ;;
 "run "*" -p "*) echo '[1000,1000]' ;;
 "run "*" CHOWN "*) ;;

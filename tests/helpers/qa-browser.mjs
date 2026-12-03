@@ -22,7 +22,7 @@ export async function createQaBrowser(f, { themed }) {
   let relay;
   let upstream;
   const sockets = new Set();
-  if (!f.browserCA) {
+  if (f.useNativeRelay) {
     const key = join(f.directory, "browser-tls.key");
     // The native relay has its own identity; preserve the launcher's Console CA.
     const relayCa = join(f.directory, "native-browser-ca.crt");
@@ -137,7 +137,7 @@ export async function createQaBrowser(f, { themed }) {
     tls: new URL(f.consoleUrl).protocol === "https:",
   });
   return {
-    nativeOrigin: f.browserCA ? undefined : nativeOrigin,
+    nativeOrigin,
     async verifySecrets(agent) {
       const secretsPage = await browser.newPage();
       const base = `/namespaces/${agent.namespaceId}`;
@@ -293,12 +293,12 @@ export async function createQaBrowser(f, { themed }) {
           "/console/theme/logo.png",
         );
         operation = "native UI Gateway discovery";
-        const gateway = f.browserCA
-          ? { pod: await f.pod(agent, "gateway") }
-          : await f.gatewayUrl(agent);
+        const gateway = f.useNativeRelay
+          ? await f.gatewayUrl(agent)
+          : { pod: await f.pod(agent, "gateway") };
         operation = "native UI origin discovery";
         let origin = nativeOrigin;
-        if (!f.browserCA) {
+        if (f.useNativeRelay) {
           upstream = new URL(gateway.url);
         } else {
           const path = `/namespaces/${agent.namespaceId}/agents/${agent.id}/native-admin`;
@@ -322,7 +322,7 @@ export async function createQaBrowser(f, { themed }) {
           const response = await native.goto(origin);
           assert.ok(response?.ok(), "native UI must load through its trusted endpoint");
           operation = "native UI WebSocket turn";
-          const authenticate = !f.browserCA
+          const authenticate = f.useNativeRelay
             ? async () => {
                 const credential = native.locator("#login-gate-credential");
                 await credential.waitFor({ state: "attached", timeout: 60_000 });

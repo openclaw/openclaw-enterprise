@@ -60,6 +60,7 @@ jobs:
       openshell: ${{ steps.selection.outputs.openshell }}
       installation: ${{ steps.selection.outputs.installation }}
       qa: ${{ steps.selection.outputs.qa }}
+      full-advisory: ${{ steps.selection.outputs.full-advisory }}
       oidc: ${{ steps.selection.outputs.oidc }}
       oidc-file: ${{ steps.selection.outputs.oidc-file }}
       focused: ${{ steps.selection.outputs.focused }}
@@ -140,7 +141,8 @@ jobs:
           let oidc = full;
           let oidcFile = '';
           const testFile = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? (event.inputs?.test_file ?? '') : '';
-          if (testFile !== '' && testFile !== 'all') {
+          const hasFileFilter = testFile !== '' && testFile !== 'all';
+          if (hasFileFilter) {
             assert.equal(process.env.GITHUB_REF, 'refs/heads/main', 'test_file requires refs/heads/main.');
             const candidates = {
               ...groups,
@@ -178,6 +180,7 @@ jobs:
           for (const [name, include] of Object.entries(groups)) {
             appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${include.length > 0}\n${name}-matrix=${JSON.stringify({ include })}\n`);
           }
+          appendFileSync(process.env.GITHUB_OUTPUT, `full-advisory=${full && !hasFileFilter}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `oidc=${oidc}\nfocused=${focused}\n`);
           if (oidcFile) {
             appendFileSync(process.env.GITHUB_OUTPUT, `oidc-file=${oidcFile}\n`);
@@ -289,7 +292,7 @@ jobs:
   podman:
     name: QA advisory (native Podman and OpenShell, ${{ matrix.lane }})
     needs: eligibility
-    if: needs.eligibility.outputs.oidc == 'true'
+    if: needs.eligibility.outputs.full-advisory == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     environment: integration-qa-pr
@@ -305,9 +308,10 @@ jobs:
       OCC_TEST_QA_CONTAINER_ENGINE: podman
       OCC_TEST_QA_SANDBOX_DRIVER: openshell
       OCC_TEST_QA_INSTALLATION: compose
-      OCC_TEST_QA_PRESET: Codex
+      OCC_TEST_QA_PRESET: OpenClaw
       OCC_TEST_QA_SCENARIOS: model-ui
-      OCC_TEST_QA_CODEX_MODEL: ${{ vars.OCC_TEST_QA_CODEX_MODEL }}
+      OCC_TEST_QA_OPENAI_MODEL: ${{ vars.OCC_TEST_OPENAI_MODEL }}
+      OCC_TEST_BROWSER_EXECUTABLE: /usr/bin/google-chrome
       NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -338,8 +342,14 @@ jobs:
       - name: Materialize selected QA credentials
         if: matrix.lane == 'qa-matrix'
         env:
-          CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
-        run: node scripts/ci/qa-matrix-credentials.mjs
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          assert(process.env.OPENAI_API_KEY?.trim(), 'Podman OpenClaw QA requires OPENAI_API_KEY.');
+          assert(process.env.OCC_TEST_QA_OPENAI_MODEL?.trim(), 'Podman OpenClaw QA requires OCC_TEST_OPENAI_MODEL.');
+          await import('./scripts/ci/qa-matrix-credentials.mjs');
+          JS
       - uses: ./.github/actions/run-ci-lane
         with:
           lane: ${{ matrix.lane }}

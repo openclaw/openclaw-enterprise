@@ -35,8 +35,18 @@ func TestDownImageVolumeRecovery(t *testing.T) {
 		{"delete-fails/podman-compose", "podman", "", "fail", "", "k3d failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			directory, log, sentinel := downVolumeFixture(t, tc.engine, tc.mode, tc.cluster, false)
+			directory, log, sentinel := downVolumeFixture(t, tc.engine, tc.mode, tc.cluster)
 			t.Setenv("DOWN_VOLUME", tc.volume)
+			t.Setenv("DOWN_STOP_DELAY", "")
+			switch tc.name {
+			case "absent/docker-compose":
+				// A normal stop can take longer than the configured startup budget.
+				t.Setenv("OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS", "1")
+				t.Setenv("DOWN_STOP_DELAY", "2")
+			case "already-absent/docker-compose":
+				// Recovery must also work when the inherited startup value is invalid.
+				t.Setenv("OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS", "invalid")
+			}
 			checkKubeconfigs := k3dDeleteKubeconfigFixture(t, filepath.Dir(directory), "occ-dev-recorded")
 			config := filepath.Join(directory, "kubeconfig")
 			if err := os.WriteFile(config, []byte(k3dFixtureKubeconfig), 0600); err != nil {
@@ -168,7 +178,7 @@ fi
 }
 
 func TestDownRetriesOriginalDefaultStateAfterUnsafeDeleteTempDirectory(t *testing.T) {
-	directory, log, sentinel := downVolumeFixture(t, "docker", "k3d", "success", false)
+	directory, log, sentinel := downVolumeFixture(t, "docker", "k3d", "success")
 	root := filepath.Dir(directory)
 	unsafeDir := filepath.Join(root, "path with 'quotes'"+string(os.PathListSeparator)+"list")
 	if err := os.Mkdir(unsafeDir, 0700); err != nil {
@@ -249,7 +259,7 @@ func TestDownRetriesOriginalDefaultStateAfterUnsafeDeleteTempDirectory(t *testin
 
 // Reuse the recorded-state, endpoint, cluster and unrelated-marker fixture.
 // Only the selected engine gets the additional exact cleanup grammar.
-func downVolumeFixture(t *testing.T, engine, mode, cluster string, bothProviders bool) (string, string, string) {
+func downVolumeFixture(t *testing.T, engine, mode, cluster string) (string, string, string) {
 	t.Helper()
 	directory, log, sentinel := recoveryFixture(t, "oce-system", "none", engine, cluster)
 	state, err := readState(directory)
@@ -278,24 +288,15 @@ func downVolumeFixture(t *testing.T, engine, mode, cluster string, bothProviders
 `
 		} else {
 			prefix := strings.Join(state.composeCommand(), " ")
-			cleanupCases = shellQuote(prefix+" stop controller worker-kubernetes") + "|" + shellQuote(prefix+" down --volumes") + ") ;;\n"
+			cleanupCases = shellQuote(prefix+" stop controller worker-kubernetes") + `)
+  if [ -n "$DOWN_STOP_DELAY" ]; then /bin/sleep "$DOWN_STOP_DELAY"; fi ;;
+` + shellQuote(prefix+" down --volumes") + ") ;;\n"
 		}
 	}
 	if err := rewriteState(state); err != nil {
 		t.Fatal(err)
 	}
 	bin := os.Getenv("PATH") // recoveryFixture supplies an isolated, inert PATH.
-	if engine == "podman" && mode == "" {
-		// Match startup discovery in the isolated PATH. Cleanup must not run it.
-		if err := os.WriteFile(filepath.Join(bin, "podman-compose"), []byte("#!/bin/sh\nexit 96\n"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if bothProviders {
-			if err := os.WriteFile(filepath.Join(bin, "docker-compose"), []byte("#!/bin/sh\nexit 96\n"), 0700); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	script := `#!/bin/sh
 [ "$DOCKER_HOST" = unix:///recorded-engine.sock ] || exit 91
 [ -z "$DOCKER_CONTEXT$DOCKER_TLS_VERIFY$DOCKER_CERT_PATH" ] || exit 92
@@ -322,21 +323,35 @@ esac
 }
 
 func TestDownKubernetesComposeModeDoesNotRequireWorkingProvider(t *testing.T) {
-	// Podman cleanup uses exact project labels through the engine. A broken
-	// Compose provider must not prevent shutdown or retain recovered state.
-	directory, _, sentinel := downVolumeFixture(t, "podman", "", "absent", true)
-	var output bytes.Buffer
-	if err := Down(context.Background(), Options{Repository: filepath.Dir(directory), Out: &output}); err != nil {
-		t.Fatalf("Down: %v", err)
-	}
-	if output.String() != "Stopped Kubernetes development stack occ-dev-recorded.\n" {
-		t.Errorf("unexpected output: %q", output.String())
-	}
-	if _, err := os.Stat(directory); !os.IsNotExist(err) {
-		t.Errorf("state remains: %v", err)
-	}
-	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
-		t.Fatalf("unrelated fixture changed: %q, %v", data, err)
+	// Podman cleanup uses only the recorded engine. Even a stale explicit
+	// selection with another provider on PATH must not block recovery.
+	for _, scenario := range []string{"absent", "broken", "stale selection"} {
+		t.Run(scenario, func(t *testing.T) {
+			directory, _, sentinel := downVolumeFixture(t, "podman", "", "absent")
+			bin := os.Getenv("PATH") // recoveryFixture supplies an isolated, inert PATH.
+			t.Setenv("PODMAN_COMPOSE_PROVIDER", "")
+			if scenario != "absent" {
+				if err := os.WriteFile(filepath.Join(bin, "docker-compose"), []byte("#!/bin/sh\nexit 96\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "stale selection" {
+				t.Setenv("PODMAN_COMPOSE_PROVIDER", filepath.Join(bin, "podman-compose"))
+			}
+			var output bytes.Buffer
+			if err := Down(context.Background(), Options{Repository: filepath.Dir(directory), Out: &output}); err != nil {
+				t.Fatalf("Down: %v", err)
+			}
+			if output.String() != "Stopped Kubernetes development stack occ-dev-recorded.\n" {
+				t.Errorf("unexpected output: %q", output.String())
+			}
+			if _, err := os.Stat(directory); !os.IsNotExist(err) {
+				t.Errorf("state remains: %v", err)
+			}
+			if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+				t.Fatalf("unrelated fixture changed: %q, %v", data, err)
+			}
+		})
 	}
 }
 
@@ -380,7 +395,7 @@ func moveFixtureToDefaultStateDirectory(t *testing.T, directory, engine string) 
 func TestDownFollowsRecordedStateWithoutComputeSelection(t *testing.T) {
 	for _, mode := range []string{"k3d", ""} {
 		t.Run("mode="+mode, func(t *testing.T) {
-			directory, log, sentinel := downVolumeFixture(t, "docker", mode, "success", false)
+			directory, log, sentinel := downVolumeFixture(t, "docker", mode, "success")
 			directory = moveFixtureToDefaultStateDirectory(t, directory, "docker")
 			t.Setenv("DOWN_VOLUME", "")
 			for _, key := range []string{"OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE", "OCC_DEVELOPMENT_SANDBOX_DRIVER"} {
@@ -410,11 +425,21 @@ func TestDownFollowsRecordedStateWithoutComputeSelection(t *testing.T) {
 	}
 }
 
-// Every checkout shares the default state directory, so an unselected down
-// in another checkout must not stop the stack this state records.
 func TestDownRefusesRecordedStateOfAnotherCheckout(t *testing.T) {
-	directory, log, sentinel := downVolumeFixture(t, "docker", "k3d", "success", false)
-	directory = moveFixtureToDefaultStateDirectory(t, directory, "docker")
+	t.Run("default state directory", func(t *testing.T) {
+		checkOtherCheckoutRefused(t, "k3d", true)
+	})
+	t.Run("explicit state directory", func(t *testing.T) {
+		checkOtherCheckoutRefused(t, "", false)
+	})
+}
+
+func checkOtherCheckoutRefused(t *testing.T, mode string, useDefault bool) {
+	t.Helper()
+	directory, log, sentinel := downVolumeFixture(t, "docker", mode, "success")
+	if useDefault {
+		directory = moveFixtureToDefaultStateDirectory(t, directory, "docker")
+	}
 	for _, key := range []string{"OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE", "OCC_DEVELOPMENT_SANDBOX_DRIVER"} {
 		t.Setenv(key, "")
 	}
@@ -466,7 +491,7 @@ func TestDownRefusesRecordedStateOfAnotherCheckout(t *testing.T) {
 // An explicit Kubernetes selection keeps stopping the recorded stack from any
 // checkout.
 func TestDownExplicitKubernetesStopsAnotherCheckoutsStack(t *testing.T) {
-	directory, log, _ := downVolumeFixture(t, "docker", "k3d", "success", false)
+	directory, log, _ := downVolumeFixture(t, "docker", "k3d", "success")
 	t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
 	t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "")
 	t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "")
@@ -506,7 +531,7 @@ func TestDownRefusesUnusableRecordedState(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			directory, log, _ := downVolumeFixture(t, "docker", "k3d", "success", false)
+			directory, log, _ := downVolumeFixture(t, "docker", "k3d", "success")
 			directory = moveFixtureToDefaultStateDirectory(t, directory, "docker")
 			for _, key := range []string{"OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE", "OCC_DEVELOPMENT_SANDBOX_DRIVER"} {
 				t.Setenv(key, "")
@@ -566,7 +591,7 @@ func TestDownExplicitStateDirectoryNeverFallsBackToDocker(t *testing.T) {
 func TestDownRejectsUnsupportedControlPlane(t *testing.T) {
 	for _, compute := range []string{"", "docker", "kubernetes"} {
 		t.Run("compute="+compute, func(t *testing.T) {
-			directory, log, sentinel := downVolumeFixture(t, "docker", "k3d", "success", false)
+			directory, log, sentinel := downVolumeFixture(t, "docker", "k3d", "success")
 			t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", compute)
 			t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "bogus")
 			t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "")
