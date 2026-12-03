@@ -33,8 +33,9 @@ For the experimental two-cluster profile, first
 
 ## Prepare the release
 
-For stock Strands Box, [check the image pair](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
-before upgrading the controller. Some releases need the matching companion first.
+For managed stock Box, [confirm retirement](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
+with the original API and Worker before replacing or rolling back the controller.
+Check the image pair first. Some releases need the matching companion before the controller.
 
 For retained conversations, send a unique nonsecret marker through the approved
 interface. Privately record its Agent and location.
@@ -86,12 +87,7 @@ Use an Installation-scoped OCC service key with Installation `read` and
 Agents with a selected revision and no pending deployment also require Agent
 `deploy` and selected AgentRevision `read`.
 
-Before shutdown, controller-only upgrades require each retained running Agent's
-readable Harness settings (`occ agent revision`) and an accepted
-[restart assessment](../../reference/repository-credentials/worker-replacement.md).
-Missing assessments block retention. Prepare again if inventory changes. Check
-[Git session continuity](upgrade-checklist.md#record-the-starting-state) and
-[apply the release in order](upgrade-checklist.md#apply-the-release-in-dependency-order).
+Before stopping writers, controller-only upgrades require each retained running Agent's saved Harness settings (`occ agent revision`) and an accepted [repository restart assessment](../../reference/repository-credentials/worker-replacement.md). Missing assessments block retention. Prepare again after inventory changes. Check [Git continuity](upgrade-checklist.md#record-the-starting-state) and [release order](upgrade-checklist.md#apply-the-release-in-dependency-order).
 
 For runtime upgrades, review drafts. The OCC key needs Configuration and
 replacement AgentRevision `read`. Doctor needs Kubernetes reads of replacement
@@ -101,12 +97,7 @@ For OpenShell, changed Harness commands require fresh Agent revisions. Existing
 Sandboxes require the original launch specification. Plan an authorized
 redeployment from reviewed drafts, even with an unchanged runtime image.
 
-Changed Pod specs in controller-only releases restart affected Agent Pods once on
-the same image. A broker restart recreates dedicated Codex Pods and can leave
-sessions the worker cannot replace. Plan the interruption and authorized
-replacements. Review affected drafts and deploy grants. Stop if recovery is
-unsafe. Follow the
-[broker recovery procedure](../repository-credentials/installation.md#install-and-verify).
+In controller-only releases, changed Pod specs restart affected Agent Pods once on the same image. Broker restarts recreate dedicated Codex Pods and can leave sessions the Worker cannot replace. Review the interruption, drafts, deploy grants and authorized replacements. Stop if recovery is unsafe and follow [broker recovery](../repository-credentials/installation.md#install-and-verify).
 
 In the reviewed checkout, use a dedicated Bash shell. Set `OCC_CA_BUNDLE` only
 for a private certificate authority.
@@ -415,9 +406,9 @@ Migration `0037` adds the human sign-in state, and `helm rollback` never reverse
 
 - No canary, batching, general runtime compatibility check, automatic rollback,
   or cluster-wide upgrade lock.
-- Agent deployments use current drafts rather than recreating selected versions.
-- One runtime image is used for both gateway and Agent containers.
-- Verify functional workflows and restores separately.
+- Redeployment uses current drafts.
+- The runtime flag selects one image for both roles.
+- Verify workflows and restores separately.
 
 See the [production image upgrade flow](../../flows/coordinated-production-upgrade.md)
 for implementation details and failure boundaries.
