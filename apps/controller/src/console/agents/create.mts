@@ -88,7 +88,7 @@ import { provisioningJob } from "./provisioning-job.mjs";
 import { createPluginDiscovery } from "./plugin-discovery.mjs";
 import {
   pluginConnectionControl,
-  type PluginAccountSlot,
+  retirePluginConsent,
   type SlotConnection,
 } from "./plugin-connection.mjs";
 import { createSlackApproverField } from "./slack-approvers.mjs";
@@ -2117,13 +2117,13 @@ function renderAgentForm(
       pluginDiscovery.fields.refresh();
     },
     async refreshSlot(slot) {
-      await pluginDiscovery.refreshCatalog();
-      return pluginSlots.find(
+      const page = await pluginDiscovery.refreshCatalog();
+      return page?.credentialSlots?.find(
         (candidate) =>
           candidate.pluginId === slot.pluginId &&
           candidate.id === slot.id &&
           candidate.releaseSha256 === slot.releaseSha256,
-      ) as PluginAccountSlot | undefined;
+      );
     },
     async attach(slot, sourceId, stage) {
       pluginConnectionNotice = {
@@ -2149,6 +2149,15 @@ function renderAgentForm(
       harnessId: harness.value,
       ...body,
     }),
+    onCatalogRetired() {
+      retirePluginConsent(draftConnection);
+      pluginConnectionNotice = undefined;
+    },
+    deniedMessage: () =>
+      "Plugins could not be refreshed. Your draft is unchanged. Check permission to create Agents in this Namespace" +
+      (discoveryCredential()?.credentialSource
+        ? " and to use the selected Credential Source."
+        : "."),
     onCatalogPage(page) {
       pluginSlots = page.credentialSlots ?? [];
       const policies = installationCapabilities?.pluginCatalogs?.find(
@@ -2207,7 +2216,6 @@ function renderAgentForm(
       plugins.value = "{}";
       pluginsError.clear();
       pluginSlots = [];
-      pluginConnectionNotice = undefined;
       applyPluginCapabilities();
     }
     pluginDiscovery.reset();

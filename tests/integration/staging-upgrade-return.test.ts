@@ -17,6 +17,7 @@ import {
   assertProtectedEqual,
   bindLocalRehearsalCluster,
   createRehearsalCustody,
+  FixtureCommandError,
   localRehearsalEnvironment,
   runFixtureCommand,
   writeFixtureObject,
@@ -1286,6 +1287,35 @@ test("populated return observations bind Kubernetes times to the initializer and
       ],
     },
   }));
+  const phasesMs = {
+    modules: 100,
+    configuration: 20,
+    database: 10,
+    identity: 4,
+    computePreflight: 1,
+    authentication: 2,
+    controller: 3,
+    routes: 30,
+    ready: 18,
+    listen: 0,
+  };
+  const listening = {
+    severity: "INFO",
+    service: "occ-api",
+    time: readyAt,
+    event: "listening",
+    host: marker,
+    port: 8080,
+    startupMs: 189,
+    phasesMs: { ...phasesMs, [marker]: 6 },
+  };
+  const line = JSON.stringify(listening);
+  const apiPod = items[1];
+  assert.ok(apiPod);
+  let logs: string | Error = `{"event":"other","message":"${marker}"}\n${line}\n`;
+  let after: unknown = apiPod;
+  const diagnostics: string[] = [];
+  let limitedResponse: string | undefined;
   const inputs: Parameters<typeof rehearsalPlane>[0] = {
     release,
     namespace,
@@ -1314,7 +1344,43 @@ test("populated return observations bind Kubernetes times to the initializer and
       assert.ok(resource.startsWith("serviceaccount/"));
       return { metadata };
     },
-    run: async () => "fixture-db",
+    run: async (command, args, options) => {
+      if (args.includes("exec")) {
+        return "fixture-db";
+      }
+      assert.equal(command, "kubectl");
+      assert.deepEqual(args.slice(0, 3), [
+        "--kubeconfig=fixture",
+        "--context=fixture",
+        `--namespace=${namespace}`,
+      ]);
+      assert.ok(options?.protectedInput);
+      assert.ok(options.timeout && options.timeout > 0 && options.timeout < 120_000);
+      assert.equal(options.maxStdoutBytes, 1_048_576);
+      const operation = args[3];
+      assert.ok(operation);
+      diagnostics.push(operation);
+      assert.equal(args[4], "pod/api-pod");
+      if (operation === "logs") {
+        assert.equal(args[args.indexOf("-c") + 1], "api");
+        if (logs instanceof Error) {
+          throw logs;
+        }
+        if (limitedResponse !== undefined) {
+          const limited = args.some((arg) => arg.startsWith("--limit-bytes"));
+          return runFixtureCommand(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], {
+            ...options,
+            input: limited ? limitedResponse : logs,
+          });
+        }
+        return logs;
+      }
+      assert.equal(operation, "get");
+      if (after instanceof Error) {
+        throw after;
+      }
+      return JSON.stringify(after);
+    },
   };
   const plane = rehearsalPlane({ ...inputs, recordRehearsalDetails: true });
   assert.deepEqual((await plane.getInitializer()).observation, {
@@ -1341,11 +1407,101 @@ test("populated return observations bind Kubernetes times to the initializer and
   assert.equal(worker?.createdAt, undefined);
   assert.equal(worker?.containerStartedAt, undefined);
   assert.equal(worker?.readyTransitionAt, undefined);
+  assert.deepEqual(api?.apiStartup, { startupMs: 189, phasesMs });
+  assert.ok(worker && !("apiStartup" in worker));
+  assert.deepEqual(diagnostics, ["logs", "get"]);
   assert.ok(!JSON.stringify([successor, api, worker]).includes(marker));
 
+  // A Pod or API container replacement during the log read invalidates the attribution.
+  const observe = () => plane.controlPlane(image, "fixture-db", secretName);
+  const unmeasured = async () => {
+    const [observed] = await observe();
+    assert.equal(observed?.readyTransitionAt, readyAt);
+    assert.equal(observed?.apiStartup, undefined);
+  };
+  after = { ...apiPod, metadata: { ...apiPod.metadata, uid: randomUUID() } };
+  await unmeasured();
+  for (const change of [
+    { containerID: "containerd://replacement" },
+    { state: { terminated: { exitCode: 0 } } },
+  ]) {
+    after = {
+      ...apiPod,
+      status: {
+        ...apiPod.status,
+        containerStatuses: apiPod.status.containerStatuses.map((status) =>
+          status.name === "api" ? { ...status, ...change } : status,
+        ),
+      },
+    };
+    await unmeasured();
+  }
+  after = null;
+  await unmeasured();
+  after = apiPod;
+
+  // A server byte limit can stop one byte short, at a complete line before a second event.
+  // Pass the selected response through the real command capture.
+  limitedResponse = `${line}\n`.padEnd(1_048_575, "\n");
+  logs = `${limitedResponse}${line}\n`;
+  await unmeasured();
+  // Even a unique event is unavailable if the full response exceeds local capture.
+  logs = `${limitedResponse}\n\n`;
+  await unmeasured();
+  logs = `${limitedResponse}\n`;
+  assert.deepEqual((await observe())[0]?.apiStartup, { startupMs: 189, phasesMs });
+  limitedResponse = undefined;
+
+  for (const invalid of [
+    "",
+    `{"service":"occ-api","event":"listening"}\n`,
+    `${line}\n${line}\n`,
+    `{"service":"occ-api","service":"other","event":"listening"}\n${line}\n`,
+    `${line}\n{"service":"occ-api","event":"listening","event":"other"}\n`,
+    line.replace('"startupMs":189', '"startupMs":200,"startupMs":189'),
+    `${line}\n{"event":`,
+    JSON.stringify({ ...listening, service: "other" }),
+    JSON.stringify({ ...listening, event: "other" }),
+    JSON.stringify({ ...listening, startupMs: marker }),
+    JSON.stringify({ ...listening, startupMs: 1.5 }),
+    JSON.stringify({ ...listening, phasesMs: { ...phasesMs, ready: -1 } }),
+    JSON.stringify({ ...listening, phasesMs: { [marker]: 1 } }),
+  ]) {
+    logs = invalid;
+    await unmeasured();
+  }
+
+  // Only a settled read failure can be treated as missing data. Cleanup still owns an
+  // interrupted command or an uncertain timeout, including during the identity recheck.
+  const failed = {
+    exitCode: 1,
+    signal: null,
+    timedOut: false,
+    interrupted: false,
+    spawned: true,
+    terminationFailed: false,
+  };
+  logs = new FixtureCommandError("protected read failed", failed);
+  await unmeasured();
+  logs = new FixtureCommandError("timeout", {
+    ...failed,
+    timedOut: true,
+    timeoutCleanupConfirmed: true,
+  });
+  await unmeasured();
+  logs = new FixtureCommandError("interrupted", { ...failed, interrupted: true });
+  await assert.rejects(observe(), (error) => error === logs);
+  logs = `${line}\n`;
+  after = new FixtureCommandError("protected read failed", failed);
+  await unmeasured();
+  after = new FixtureCommandError("timeout", { ...failed, exitCode: null, timedOut: true });
+  await assert.rejects(observe(), (error) => error === after);
+
   // The sign-in fixture compares its existing control-plane snapshots.
+  diagnostics.length = 0;
   const [signin] = await rehearsalPlane(inputs).controlPlane(image, "fixture-db", secretName);
-  assert.ok(signin && !("readyTransitionAt" in signin));
+  assert.ok(signin && !("readyTransitionAt" in signin) && !("apiStartup" in signin));
+  assert.deepEqual(diagnostics, []);
 });
 
 test(
@@ -2572,6 +2728,25 @@ test(
     assert.ok(Number(await readFile(heartbeat, "utf8")) > before);
   },
 );
+
+test("bounded fixture stdout counts bytes across writes and never returns an oversized prefix", async () => {
+  const value = "private-output-€";
+  const script = `
+    const bytes = Buffer.from(${JSON.stringify(value)});
+    process.stdout.write(bytes.subarray(0, -1));
+    setTimeout(() => process.stdout.end(bytes.subarray(-1)), 50);
+  `;
+  const read = (maxStdoutBytes: number) =>
+    runFixtureCommand(process.execPath, ["-e", script], { protectedInput: true, maxStdoutBytes });
+  assert.equal(await read(Buffer.byteLength(value)), value);
+  await assert.rejects(read(Buffer.byteLength(value) - 1), (error) => {
+    assert.ok(error instanceof FixtureCommandError);
+    assert.ok(error.settled);
+    assert.equal(error.outcome.exitCode, 0);
+    assert.doesNotMatch(error.message, /private-output/u);
+    return true;
+  });
+});
 
 test("fixture command reports independently signalled child as unsettled", async () => {
   await assert.rejects(
