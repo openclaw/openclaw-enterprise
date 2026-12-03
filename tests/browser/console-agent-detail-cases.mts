@@ -3064,10 +3064,11 @@ export function registerSharingCredentialsAndChannelsCases(
         await loading.waitFor();
         await check(scroll);
         assert.equal(page.url(), sameRoute);
-        await page
-          .locator(".page-header--agent .page-back")
-          .evaluate((link: HTMLElement) => link.focus({ preventScroll: true }));
-        await page.keyboard.press("Tab");
+        // The revealed toolbar has actions between Back and Copy. Namespace follows Copy.
+        const selector = page.getByRole("combobox", { name: "Namespace", exact: true });
+        await selector.evaluate((control: HTMLElement) => control.focus({ preventScroll: true }));
+        assert.ok(await selector.evaluate((control) => document.activeElement === control));
+        await page.keyboard.press("Shift+Tab");
         assert.ok(await copy.evaluate((button) => document.activeElement === button));
         if (refuse) {
           denyRevisionRead(fixture, namespace, active.revision);
