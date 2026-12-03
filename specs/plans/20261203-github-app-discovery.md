@@ -6,24 +6,20 @@ rfc: ../rfcs/20261203-github-app-discovery.md
 
 **RFC-20261203-github-app-discovery** · Planned · [Decision and acceptance criteria](../rfcs/20261203-github-app-discovery.md)
 
-An administrator should register the App once, approve accounts and repositories by
-name and deploy an Agent from the Console. Adding a repository must work without changing
-a ConfigMap or restarting the API or Worker.
+This plan amends GitHub registration in [Credential Design 1.0](../rfcs/20261124-credential-design-1-0/index.md).
+Keep configured Git available for operators who supply policy at startup.
+Use one policy source for each Installation.
 
-Build on the merged [#7870](https://github.com/openclaw/openclaw-enterprise/pull/7870). Its configured
-registration already accepts an empty repository list but still needs an App ID and a
-configured installation URL. Keep its scoped issuance, delivery and cleanup. Neither
-OpenShell proposal blocks this work.
-
-## 1. Submit the contract and add discovery
-
-Submit the RFC before changing Drivers. Put the API definitions, generated schema and
-client together. Follow with the implementation and its integration coverage.
+## 1. Verify the App and register the key
 
 **Verify before storage.** Extend [Client administration](../../packages/occ/src/credential-client-administration.ts)
 and the [Console form](../../apps/controller/src/console/credential-clients.mts). Authorize
-each request before reading credentials. Use one short-lived form for preview and Save.
-Expire it after five minutes. Send only reviewed selections with the same file on Save.
+each request before reading credentials. Offer only scopes the selected TokenService
+supports. Keep the file in browser memory for five minutes at most. Send it over the
+protected connection for preview and again with reviewed selections on Save.
+Clear it on completion, cancellation, failure or expiry. Release it after each server
+request. Exclude keys, App credentials and discovery tokens from responses, Sources,
+Agents, logs and audit records. Audit who used the key.
 Recheck origin, App, account, status and permissions. Reject empty, duplicate or changed
 selections. Derive exact URLs before reserving storage.
 
@@ -33,8 +29,9 @@ Resolve lost replies without duplicating a Client. A late write can follow an ab
 Keep uncertain registrations unavailable. Delete only confirmed orphans. With reveal enabled,
 check possible exposure before cleanup and flag the need for upstream key revocation.
 
-**Sign inside TokenService.** Use one RS256 signer with the numeric App ID as issuer and
-fixed short expiry. For stored keys serialize with rotation and retirement. Resolve the
+**Sign inside TokenService.** Issue a short-lived App JSON Web Token (JWT)
+using the shared RS256 signer and numeric App ID as issuer. Serialize stored-key
+reads with rotation and retirement. Resolve the
 published Client and original store on the server. Match scope, App and TokenService.
 
 - With OCC custody sign inside the private store’s `withValue` callback.
@@ -44,7 +41,8 @@ published Client and original store on the server. Match scope, App and TokenSer
   [RevealSecret](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/secret.rs#L787-L831)
   selects by name. Recheck identity and resource version afterwards. Discard on change.
   Keep names exclusive because a replacement could already have exposed its value.
-  Keep `operatorTls`. Explain the [Gateway-wide trust decision](../rfcs/20261203-github-app-discovery.md#what-openshell-reveal-allows)
+  A revealed key or JWT can authorize actions outside the Provider URLs.
+  Revoke exposed keys at GitHub. Keep `operatorTls`. Explain the [Gateway-wide trust decision](../rfcs/20261203-github-app-discovery.md#where-the-key-goes)
   before Save. Having an operator client cannot prove reveal is enabled.
 
 Release key references even on errors. Keep the runtime OAuth guard on `resolveClientSecret`.
@@ -60,10 +58,10 @@ Keep the discovery token checks separate from Agent token scope validation.
 - For an approved installation request `{"permissions":{"metadata":"read"}}` at its
   exact URL without a repository filter. Omitting permissions can grant full access.
   Reject any other returned permissions or invalid expiry. Verify installation permissions
-  separately. Use the token only for `GET /installation/repositories` and revocation.
+  separately. Never create a Provider for discovery. Use the token only for `GET /installation/repositories` and revocation.
 - Page both lists on the trusted origin and expected path. Refuse redirects and inconsistent
   IDs. Bound time, bytes and pages. Bind cursors to caller, scope, selection and policy
-  version. Reauthorize and filter names, counts and cursors. Allow retry on incomplete
+  version if exposing pages to callers. Filter names, counts and cursors. Allow retry on incomplete
   results. A missing page cannot prove removal.
 - Attempt `DELETE /installation/token` even after invalid scope, errors or cancellation.
   Use a fresh cleanup deadline. Report possible exposure until expiry on uncertain results.
@@ -73,24 +71,35 @@ Keep the discovery token checks separate from Agent token scope validation.
 Replace file policy for Source-backed Git. Remove both the registry and
 `repositoryNetworkPolicyCeiling` as startup requirements for this path, including Helm.
 Keep Backend identity, trusted origin, duration, delivery and `sandboxNetworkPolicyCeiling`.
-Use one source of policy per Installation. Require fresh setup for incompatible state.
+Require fresh setup for incompatible state.
 Skip import, dual writes and migration shims. Never bypass custom policy or infer a grant.
 
 Wire the GitHub calls through [controller composition](../../apps/controller/src/composition/installation-config.ts).
 Pass verified facts to OCC. Load versioned PostgreSQL policy before synchronous checks.
 Reuse the [bundled policy](../../apps/controller/src/drivers/repo/github/policy.ts) for
 `listCatalog`, `resolveBindings` and grants. Keep programmatic callers and standing
-approval checks intact. [Driver retirement](https://github.com/openclaw/openclaw-enterprise/pull/5186)
-can proceed separately.
+approval checks intact. Discovery needs neither a new public Repo Driver operation
+nor an Agent Plugin. It can ship independently of Repo Driver retirement and changes
+to the REST routes an Agent can use.
 
-Let the Installation administrator choose repositories once, set limits and assign
-the permitted subset to Namespaces with the Client, installation, profiles, permissions
-and API limits. Enforce uniqueness, scope and version checks. Reuse the same checks in
-[repository options](../../packages/occ/src/repository-policy.ts), direct writes and the
-[Agent editor](../../apps/controller/src/console/agents/repositories.mts). Require Namespace
-Agent create or exact Agent update. Preserve separate disclosure checks for limits.
-Carry the selected IDs forward. Save reviewed names and operations. Clear incompatible
-selections on account change. Permit removal during outages.
+On one repository selection, let the Installation administrator set the shared
+Installation limit and assign access to Namespaces for this Client and account.
+Keep pull request creation explicit. Narrow existing assignments when a shared
+limit falls. Raising it must never restore removed access. Check scope, uniqueness
+and the reviewed policy version on each save.
+
+Fix the [Agent editor](../../apps/controller/src/console/agents/repositories.mts).
+Today `hasPolicy` and `accessIntent` can drop the Client when no repositories
+are selected. Save the Client and account independently of the list. Reload an
+empty assignment as assigned. Issue no Source for it. Require Installation
+`administer` to set, change or clear the pair. Let an editor remove the last
+repository without clearing the assignment, even during an outage.
+
+Check Namespace Agent create or exact Agent update. Apply the same rules to
+[repository options](../../packages/occ/src/repository-policy.ts) and direct writes.
+Respect separate disclosure rights. Show the assigned account and only eligible
+repositories. Carry IDs forward. Require explicit review for a rename, transfer,
+reused path or broader access. Clear incompatible choices on account change.
 
 ## 3. Deploy, recheck and withdraw
 
@@ -101,20 +110,21 @@ incompatible permission maps and more than 16 repositories. Require caller `oper
 for reuse or Source create for enrollment. Preserve deploy, Agent ServicePrincipal,
 topology and publication checks. Never widen an unchanged draft.
 
+Keep the original custodian and placement on reuse and retirement.
 Do discovery outside admission locks. Recheck authority, draft, versions, owner, Source
 and grants under lock. Reject conflicts. Repeat validation before Worker activation.
 Retire unused preparations. Recheck current limits during OCC renewal and delivery,
 including Box. Keep Gateway renewal independent with the approved Provider URL.
 
+Never fall back to configured Git if live verification fails.
 On reductions or confirmed loss, block new use and record withdrawal for affected queued
 and serving revisions. Reapproval cannot cancel pending withdrawal. Keep immutable evidence
 until the Worker confirms removal. Retain shared Sources for peers. Retry cleanup. Retire
 unused automatic Sources after the deployment window and outstanding references clear.
 Delete manual Sources explicitly. An outage alone cannot prove loss.
 
-Rotate for the same App without changing approvals. With OCC custody approve new URLs
-locally. OpenShell accepts 1–16 fixed URLs at creation. For additions register a separate
-Client with a supplied key. Never copy a revealed key. For removal deny locally first.
+OpenShell custody remains a development preview. It accepts 1–16 fixed URLs at
+creation. Never copy a revealed key to another Client. For removal deny locally first.
 Move remaining users and retire the old Secret before reporting remote removal.
 [OpenShell #6141](https://github.com/ai-openshell/openshell/issues/6141) only affects
 editing URLs in place. [#6188](https://github.com/ai-openshell/openshell/issues/6188)
@@ -128,14 +138,15 @@ failure cases from live evidence.
 
 - **AC-1.** Exercise preview, cancellation, expiry, invalid keys, changed selections,
   lost rights, pagination failures, late writes and lost replies. Verify cleanup and audit.
-- **AC-2.** With a real test App, record configuration hashes, API and Worker process starts,
-  Pod IDs and restart counts. Register by account name. Add a private repository at GitHub
-  after startup. As Installation administrator, set the limit, assign the Namespace and
-  select the Agent’s Client and installation. As a separate editor, verify that switching
-  the pair fails. Select the permitted repository and deploy a Dedicated Agent. Fetch a known
-  commit and verify an allowed push upstream. Discover a second installation without
-  uploading a key. Verify it has no automatic access. Compare processes and configuration.
-  Repeat with OCC custody and development OpenShell custody with reveal enabled.
+- **AC-2.** For each custodian, use a real App and a private test repository. Enable
+  reveal for OpenShell. Record configuration hashes, API and Worker start times, Pod
+  IDs and restart counts. Register once. Add the repository at GitHub after startup.
+  As administrator, set both limits and save an Agent with the assigned account and
+  zero repositories. Reload. As a separate editor, verify that switching or clearing
+  the pair fails. Select the first repository. Deploy, fetch a known commit and verify
+  push denial. Then authorize Write, redeploy and verify a push upstream. Discover
+  another account without uploading the key. Check that it has no automatic grants.
+  Compare the configuration and processes with the original records.
 - **AC-3.** Extend [PostgreSQL admission](../../tests/integration/postgres-staged-github-source-admission.test.ts).
   Deny cross-Namespace reads, unauthorized account switches on direct writes, reuse without rights, stale policy and
   path reuse across mixed grants. Remove membership or lower Write before admission and
@@ -149,14 +160,8 @@ failure cases from live evidence.
 - **AC-5.** Check signer identity, authorization before reads, replacement during reveal,
   exact URLs, metadata-only scope, revocation and redaction. With reveal disabled on a real
   Gateway, verify preview succeeds and stored-key discovery fails, including reuse and
-  activation. Compare with configured Git on the merged baseline. Verify existing Provider
+  activation. Check configured Git separately. Verify existing Provider
   renewal still needs no reveal after discovery changes.
 
 Update Console stories, API, Driver references, affected cheat sheets, setup and Source
 flow with implementation. Capture both simulated UI and real workflow evidence.
-
-## Change record
-
-2026-12-03 · Drafted on main `637ad46e`.
-
-2026-12-04 · Prepared for review on [main after #7870](https://github.com/openclaw/openclaw-enterprise/commit/8f970020a1e93918b279bfdf16b479d36dd1a69a).
