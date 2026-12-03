@@ -4215,7 +4215,9 @@ test(
           "CREDENTIAL_WITHDRAWAL_PENDING",
           staticRevision,
         );
-        assert.ok(staticOnly.statuses.every((status) => status.state !== "failed"));
+        assert.ok(
+          staticOnly.statuses.every((status) => status !== undefined && status.state !== "failed"),
+        );
         assert.equal(staticOnly.work?.reasonCode, "CREDENTIAL_WITHDRAWAL_PENDING");
         assert.equal(
           (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
