@@ -2928,6 +2928,49 @@ test("Preset marks referenced variables without defaults as required before rend
   assert.equal(await (await usePreset(page)).inputValue(), "Required Agent");
 });
 
+test("composing a Preset variable does not use the Preset until Enter is pressed again", async (t) => {
+  const { fixture, namespace } = await presetNamespace(t, "Composed Preset variable");
+  const preset = await createPreset(fixture, namespace.id, structuredClone(standardCodexPreset));
+
+  const { page } = await newPage(t, fixture);
+  await routeInstallationWithoutProvisioning(page, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
+  const chooser = page.locator(".create-preset");
+  await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-composed-key");
+  await chooser.getByLabel("Model", { exact: true }).fill("gpt-5.1");
+  const name = page.getByLabel("Name", { exact: true });
+  await name.fill("Agent");
+  await name.press("End");
+  const applied = page.getByText(/^From Preset · /);
+
+  // Let Chromium own the preedit so the chooser receives a real composing Enter. Every variable
+  // is valid, so an Enter that used the Preset here would replace the Name being composed.
+  const events = await chooser.evaluateHandle((section) => {
+    const seen = { composingEnter: false };
+    section.addEventListener("keydown", (event) => {
+      if (event instanceof KeyboardEvent && event.key === "Enter") {
+        seen.composingEnter = event.isTrusted && event.isComposing;
+      }
+    });
+    return seen;
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "김", selectionStart: 1, selectionEnd: 1 });
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await events.jsonValue(), { composingEnter: true });
+  assert.equal(await name.inputValue(), "Agent김");
+  assert.equal(await hasFocus(name), true, "the variable being composed stays editable");
+  assert.equal(await applied.count(), 0);
+
+  // Commit the full name, then use the Preset deliberately with ordinary Enter.
+  await page.keyboard.insertText("김민서");
+  await page.keyboard.press("Enter");
+  await applied.waitFor();
+  assert.deepEqual(await events.jsonValue(), { composingEnter: false });
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "Agent김민서");
+});
+
 type VariablePresetTemplate = (typeof standardCodexPreset)["template"] & {
   configuration: {
     values: {

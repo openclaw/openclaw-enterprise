@@ -608,11 +608,12 @@ export function createPresetFields(
     applyButton,
     feedback,
   );
-  // Enter in a variable uses the Preset; it never submits the form around the chooser.
+  // Enter in a variable uses the Preset; it never submits the form around the chooser. Enter
+  // that confirms composed text does neither: using the Preset replaces the input being typed in.
   section.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
       event.preventDefault();
-      if (!applyButton.hidden) {
+      if (!event.isComposing && !applyButton.hidden) {
         applyButton.click();
       }
     }
