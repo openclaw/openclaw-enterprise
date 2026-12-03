@@ -97,7 +97,8 @@ intact. It fails if Helm finishes before interruption.
 Compare fresh clusters with matching image digests and limits. Archive returns use
 chart defaults. Earlier fixtures used 1 CPU and 1 GiB.
 
-Match each `proof.json` row to UTC HTTP samples.
+Compare the previous, candidate, and returned controller observations in
+`proof.json` with the UTC HTTP samples.
 
 - Initializer Jobs record UID, creation, start, and completion. Optional
   `containerTimings` records Pod UID and start and finish times for
