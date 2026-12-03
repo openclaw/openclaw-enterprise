@@ -84,6 +84,8 @@ function prepare({ home, links, native }) {
     const temporary = path.join(home, "tmp");
     privateDirectory(temporary);
     process.env.TMPDIR = temporary;
+    // Set the default before OpenClaw loads .env from retained node state.
+    process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS ??= "[]";
   }
 }
 

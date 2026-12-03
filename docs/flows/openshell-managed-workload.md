@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-11-30"
-last_updated_session: authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13
+updated: "2026-12-01"
+last_updated_session: authoring-run/bd24e53f-d8c9-4c48-bdba-6926217c2323
 ---
 
 # Managed OpenShell workload flow
@@ -202,7 +202,11 @@ requires an OpenClaw worker build that supports node-owned execution settings.
 `deploy/runtime/openshell-bootstrap.cjs:prepareManaged` creates the private
 home at `/opt/oce/managed/private/home` and links retained workspace, generated images
 and Codex sessions from `/sandbox/oce`. The node state variable points to a real
-directory on that volume. OpenClaw checks the node state directory's ancestors
+directory on that volume. For Dedicated OpenClaw, the bootstrap defaults
+`OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS` to `[]` unless the launch environment
+already sets it. The `connect` child inherits the value before OpenClaw reads
+the retained node-state `.env`, so that file cannot set the ancestor policy.
+OpenClaw checks the node state directory's ancestors
 before starting its native worker. See the
 [storage requirements](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 
@@ -273,6 +277,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-01 20:07: Keep the native node ancestor policy in the launch environment. (authoring-run/bd24e53f-d8c9-4c48-bdba-6926217c2323 - 67d5a2af3cf94017df00549128f987720cec2e4b)
 
 - 2026-11-30 17:43: Remove the obsolete native Git release-pin requirement. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - bb80049225cc00b968c723d8bf25726ec157db72)
 
