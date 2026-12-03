@@ -652,6 +652,11 @@ export async function apiProcess(
   };
 }
 
+export interface ModelResourceCustody {
+  label: string;
+  recordCreated(field: "networkId" | "containerId", id: string): Promise<void>;
+}
+
 // Answer api.openai.com inside the cluster with the stand-in provider. Agent
 // Pods reach it through their ordinary model egress NetworkPolicy and verify
 // its certificate against the CA added to the runtime image. `providerImage`
@@ -665,39 +670,47 @@ export async function routeModelProvider(
     cleanup = [],
     credentialLabels,
     slackStandIn = false,
+    modelCustody,
   }: {
     journey?: string;
     cleanup?: (() => Promise<unknown>)[];
     credentialLabels?: { salt: string; hashes: Record<string, string> };
     slackStandIn?: boolean;
+    modelCustody?: ModelResourceCustody;
   } = {},
 ) {
-  await run("docker", ["network", "create", "--subnet", modelNetwork.subnet, modelNetwork.name]);
-  cleanup.push(() => run("docker", ["network", "rm", modelNetwork.name]));
+  const labelArgs = modelCustody ? ["--label", modelCustody.label] : [];
+  const { stdout: networkId } = await run("docker", [
+    "network",
+    "create",
+    ...labelArgs,
+    "--subnet",
+    modelNetwork.subnet,
+    modelNetwork.name,
+  ]);
+  const network = modelCustody ? networkId.trim() : modelNetwork.name;
+  cleanup.push(() => run("docker", ["network", "rm", network]));
+  await modelCustody?.recordCreated("networkId", network);
   // Fixed addresses: Docker would otherwise give the node the provider's address.
   await run("docker", [
     "network",
     "connect",
     "--ip",
     nodeModelAddress,
-    modelNetwork.name,
+    network,
     `k3d-${stack.state.cluster}-server-0`,
   ]);
   cleanup.push(() =>
-    run("docker", [
-      "network",
-      "disconnect",
-      modelNetwork.name,
-      `k3d-${stack.state.cluster}-server-0`,
-    ]),
+    run("docker", ["network", "disconnect", network, `k3d-${stack.state.cluster}-server-0`]),
   );
   const providerArgs = [
     "run",
     "--detach",
+    ...labelArgs,
     "--name",
     modelContainer,
     "--network",
-    modelNetwork.name,
+    network,
     "--ip",
     modelAddress,
     "--sysctl",
@@ -733,10 +746,16 @@ export async function routeModelProvider(
           }),
     },
   });
-  cleanup.push(() => run("docker", ["rm", "--force", containerId.trim()]));
+  const container = containerId.trim();
+  cleanup.push(() => run("docker", ["rm", "--force", container]));
+  await modelCustody?.recordCreated("containerId", container);
   await waitFor(
     "the stand-in provider to listen",
-    async () => ({ done: (await modelEvents()).some(({ event }) => event === "listening") }),
+    async () => ({
+      done: (await modelEvents(undefined, modelCustody ? container : modelContainer)).some(
+        ({ event }) => event === "listening",
+      ),
+    }),
     minute,
   );
   await configureModelProviderDNS({
@@ -759,8 +778,11 @@ interface ModelEvent {
   peer?: string;
 }
 
-export async function modelEvents(options?: RunOptions): Promise<ModelEvent[]> {
-  const { stdout } = await run("docker", ["logs", modelContainer], options);
+export async function modelEvents(
+  options?: RunOptions,
+  container = modelContainer,
+): Promise<ModelEvent[]> {
+  const { stdout } = await run("docker", ["logs", container], options);
   return stdout
     .split("\n")
     .filter((line) => line.startsWith("{"))
