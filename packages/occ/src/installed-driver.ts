@@ -33,7 +33,8 @@ export class InstalledDriver {
   readonly #close: (() => void | Promise<void>) | undefined;
   readonly #retiredStaticProviderRefs: readonly EgressRef[];
   readonly #repositoryOnly: boolean;
-  readonly #compatibleConfigurationIds: ReadonlySet<string>;
+  readonly #localCompatibleConfigurationIds: readonly string[];
+  readonly #compatibleConfigurationIds: Set<string>;
   #closing: Promise<void> | undefined;
 
   constructor(
@@ -70,10 +71,15 @@ export class InstalledDriver {
         .digest("hex");
     const configurationId = digest(configuration);
     this.ref = Object.freeze({ id, implementation, configurationId });
-    this.#compatibleConfigurationIds = new Set([
-      configurationId,
-      ...(selection.compatibleConfigurations ?? []).map(digest),
-    ]);
+    const localCompatible = [
+      ...new Set(
+        (selection.compatibleConfigurations ?? [])
+          .map(digest)
+          .filter((candidate) => candidate !== configurationId),
+      ),
+    ];
+    this.#localCompatibleConfigurationIds = Object.freeze(localCompatible);
+    this.#compatibleConfigurationIds = new Set([configurationId, ...localCompatible]);
     for (const [key, driver] of Object.entries(registration.capabilities)) {
       if (
         !capability(key) ||
@@ -160,6 +166,24 @@ export class InstalledDriver {
       );
     }
     return proxy.bindRepositoryGit.bind(proxy);
+  }
+
+  /** @internal Locally computed pre-normalization digests verified against this registration. */
+  localCompatibleConfigurationIds(): readonly string[] {
+    return this.#localCompatibleConfigurationIds;
+  }
+
+  /**
+   * @internal Add persisted legacy configuration digests that were previously verified to map to
+   * this exact registration's `ref` (`id`, `implementation`, `configurationId`).
+   */
+  addVerifiedConfigurationAliases(legacyConfigurationIds: readonly string[]): void {
+    for (const candidate of legacyConfigurationIds) {
+      if (typeof candidate !== "string" || !/^[a-f0-9]{64}$/u.test(candidate)) {
+        throw new DriverSelectionError("Persisted driver registration alias digest is invalid.");
+      }
+      this.#compatibleConfigurationIds.add(candidate);
+    }
   }
 
   /** Whether a persisted registration reference belongs to this exact installed Driver. */

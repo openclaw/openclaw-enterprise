@@ -42,7 +42,11 @@ import {
 } from "../../scripts/migration-catalog.ts";
 import { migrateWithHistory } from "../../scripts/migration-history.mjs";
 import { createPostgresPool } from "../../packages/occ/src/state/postgres-pool.ts";
-import { PostgresWorkQueue } from "../../packages/occ/src/index.ts";
+import {
+  InstalledDriver,
+  PostgresPlatformState,
+  PostgresWorkQueue,
+} from "../../packages/occ/src/index.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
   assertReleasedControllerCompatibility,
@@ -1840,6 +1844,7 @@ test(
       [107, "preCredentialRequestHeaders"],
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
+      [110, "preDriverRegistrationAliases"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2795,6 +2800,7 @@ test(
       [107, "preCredentialRequestHeaders"],
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
+      [110, "preDriverRegistrationAliases"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5166,6 +5172,7 @@ test(
       [107, "preCredentialRequestHeaders"],
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
+      [110, "preDriverRegistrationAliases"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5321,6 +5328,7 @@ test(
       [107, "preCredentialRequestHeaders"],
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
+      [110, "preDriverRegistrationAliases"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5550,6 +5558,7 @@ test(
       [107, "preCredentialRequestHeaders"],
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
+      [110, "preDriverRegistrationAliases"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5578,6 +5587,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [110, "GRANT"],
                 [107, "ALTER TABLE"],
                 [106, "CREATE TRIGGER"],
                 [105, "CREATE TRIGGER"],
@@ -5624,6 +5634,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (prefix === 110) {
+          // Abort 0111's final GRANT after the alias table, index, and immutability trigger exist.
+          failAt = "IF to_regclass('occ.driver_registration_aliases') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 109) {
           // Abort the final IAM restriction change after the audit tables, grants and indexes exist.
           failAt =
@@ -6435,6 +6448,121 @@ test(
       releaseSeed,
       currentGrants,
     });
+  },
+);
+
+test(
+  "Driver registration aliases cutover persists verified legacy digests and enforces immutability in PostgreSQL",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "driver_registration_aliases", {
+      prefix: 110,
+    });
+    assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
+      ok: true,
+      history: "preDriverRegistrationAliases",
+    });
+    assert.deepEqual(await runHistoryMigration(db, "production"), {
+      ok: true,
+      history: "preDriverRegistrationAliases",
+    });
+    const stubSandbox = Object.freeze({
+      capability: "sandbox",
+      id: "openshell-sandbox",
+      implementation: "openshell",
+      supportsHarnessExecutionMode: Object.freeze({
+        openclaw: Object.freeze({
+          dedicated: Object.freeze({ supported: true }),
+          embedded: Object.freeze({ supported: false }),
+        }),
+      }),
+      facets: Object.freeze(["networking"]),
+      cleanup: async () => {},
+    });
+    const makeOwner = (canonicalConfig, legacyFullConfig) =>
+      new InstalledDriver(
+        {
+          id: "openshell-sandbox",
+          implementation: "openshell",
+          configuration: canonicalConfig,
+          compatibleConfigurations: [legacyFullConfig],
+        },
+        { capabilities: { sandbox: stubSandbox } },
+      );
+
+    const canonicalA = {
+      integrationMode: "service",
+      sandboxNamePrefix: "oc",
+      endpoint: "https://gw-a.test",
+    };
+    const fullA = { ...canonicalA, networkPolicies: ["baseline"] };
+    const fullB = { ...canonicalA, networkPolicies: ["baseline", "docs-egress"] };
+    const canonicalC = {
+      integrationMode: "service",
+      sandboxNamePrefix: "oc",
+      endpoint: "https://gw-b.test",
+    };
+    const fullC = { ...canonicalC, networkPolicies: ["baseline"] };
+
+    const ownerA = makeOwner(canonicalA, fullA);
+    const ownerB = makeOwner(canonicalA, fullB);
+    const ownerC = makeOwner(canonicalC, fullC);
+    const legacyRefA = {
+      ...ownerA.ref,
+      configurationId: ownerA.localCompatibleConfigurationIds()[0],
+    };
+    assert.equal(ownerA.matchesRef(legacyRefA), true);
+    assert.equal(ownerB.matchesRef(legacyRefA), false);
+
+    const application = new URL(db.migrationUrl);
+    application.username = "occ_app";
+    application.password = "occ-app-local";
+    const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
+    try {
+      const state = new PostgresPlatformState(pool);
+      // 1. Upgrading on Config A persists the verified legacy -> canonical cutover alias.
+      await state.syncDriverRegistrationAliases([ownerA]);
+      // 2. Restarting on operationally edited Config B loads the verified alias from PostgreSQL.
+      await state.syncDriverRegistrationAliases([ownerB]);
+      assert.equal(ownerB.matchesRef(legacyRefA), true);
+      // 3. Changing endpoint to Config C produces a different canonical digest and fails closed.
+      await state.syncDriverRegistrationAliases([ownerC]);
+      assert.equal(ownerC.matchesRef(legacyRefA), false);
+      assert.equal(ownerC.matchesRef(ownerA.ref), false);
+    } finally {
+      await pool.end();
+    }
+
+    // 4. SQL immutability & least-privilege grants prevent modifying or deleting recorded aliases.
+    await assert.rejects(
+      db.app.query(
+        "UPDATE occ.driver_registration_aliases SET canonical_configuration_id = $1 WHERE legacy_configuration_id = $2",
+        [ownerC.ref.configurationId, legacyRefA.configurationId],
+      ),
+      /permission denied/,
+    );
+    await assert.rejects(
+      db.app.query(
+        "DELETE FROM occ.driver_registration_aliases WHERE legacy_configuration_id = $1",
+        [legacyRefA.configurationId],
+      ),
+      /permission denied/,
+    );
+    await assert.rejects(
+      db.migrator.query(
+        "UPDATE occ.driver_registration_aliases SET canonical_configuration_id = $1 WHERE legacy_configuration_id = $2",
+        [ownerC.ref.configurationId, legacyRefA.configurationId],
+      ),
+      /immutable/,
+    );
+    await assert.rejects(
+      db.migrator.query(
+        "DELETE FROM occ.driver_registration_aliases WHERE legacy_configuration_id = $1",
+        [legacyRefA.configurationId],
+      ),
+      /immutable/,
+    );
   },
 );
 

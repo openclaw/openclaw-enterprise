@@ -1,4 +1,5 @@
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
+import { InstalledDriver } from "../installed-driver.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
@@ -150,6 +151,7 @@ import {
   IAMRoleInUseError,
   NAMESPACE_NAME_CONFLICT,
   PRESET_NAME_CONFLICT,
+  PersistedStateInvalidError,
   ResourceConflictError,
   ResourceStateConflictError,
   SECRET_NAME_CONFLICT,
@@ -5024,6 +5026,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     operations: [],
   };
   private pending: Promise<void> = Promise.resolve();
+  private readonly driverRegistrationAliases = new Map<string, string>();
   private readonly auditSink: PlatformAuditSink | undefined;
   private readonly iamSubjects: IAMSubjectSource;
   private readonly preparedTokenProof: PreparedTokenCurrentProof;
@@ -5035,6 +5038,46 @@ export class InMemoryPlatformState implements PlatformStateStore {
       identities: immutableCopy(options.iamIdentities ?? []),
       resolve: options.resolveIAMIdentity,
     };
+  }
+
+  /**
+   * Persist verified pre-normalization configuration digests for the loaded Driver registrations
+   * and load all previously verified legacy digests mapped to each registration's canonical
+   * `configurationId`.
+   */
+  async syncDriverRegistrationAliases(
+    registrations: readonly (InstalledDriver | undefined)[],
+  ): Promise<void> {
+    const unique = [
+      ...new Set(
+        registrations.filter(
+          (registration): registration is InstalledDriver =>
+            registration instanceof InstalledDriver,
+        ),
+      ),
+    ];
+    for (const registration of unique) {
+      const { id, implementation, configurationId } = registration.ref;
+      const prefix = `${id}\0${implementation}\0`;
+      for (const legacyConfigurationId of registration.localCompatibleConfigurationIds()) {
+        const key = `${prefix}${legacyConfigurationId}`;
+        const existing = this.driverRegistrationAliases.get(key);
+        if (existing === undefined) {
+          this.driverRegistrationAliases.set(key, configurationId);
+        } else if (existing !== configurationId) {
+          throw new PersistedStateInvalidError(
+            "Persisted driver registration alias conflicts with the loaded configuration identity.",
+          );
+        }
+      }
+      const legacyIds: string[] = [];
+      for (const [key, canonical] of this.driverRegistrationAliases.entries()) {
+        if (canonical === configurationId && key.startsWith(prefix)) {
+          legacyIds.push(key.slice(prefix.length));
+        }
+      }
+      registration.addVerifiedConfigurationAliases(legacyIds);
+    }
   }
 
   pendingOperations(): readonly Readonly<PlatformOperation>[] {

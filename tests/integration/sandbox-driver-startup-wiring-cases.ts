@@ -22,6 +22,7 @@ import type {
 import {
   ConfigurationHarnessError,
   DriverSelectionError,
+  InMemoryPlatformState,
   InstalledDriver,
   OpenClawController,
   driverRegistrationMatchesRef,
@@ -289,7 +290,8 @@ export function registerSandboxDriverStartupWiringCases() {
     );
 
     // Pre-normalization legacy full-config hashes remain recognized on upgrade for the exact
-    // same Installation config, while failing closed once the backend endpoint changes.
+    // same Installation config, AND survive subsequent operational edits once startup records
+    // the verified cutover alias in platform state, while failing closed on identity changes.
     const legacyRef = new InstalledDriver(
       {
         id: initialOwner.ref.id,
@@ -308,13 +310,58 @@ export function registerSandboxDriverStartupWiringCases() {
     ).ref;
     assert.notEqual(legacyRef.configurationId, initialOwner.ref.configurationId);
     assert.equal(driverRegistrationMatchesRef(initialOwner, legacyRef), true);
+    assert.equal(
+      driverRegistrationMatchesRef(updated.credentialDeliveryRegistration, legacyRef),
+      false,
+      "without a prior cutover on Config A, Config B alone cannot verify hash(A)",
+    );
 
-    // Genuine transport, placement, and security-boundary changes must invalidate the registration.
+    const state = new InMemoryPlatformState();
+    await state.syncDriverRegistrationAliases([initialOwner]);
+    await state.syncDriverRegistrationAliases([updated.credentialDeliveryRegistration]);
+    assert.equal(
+      driverRegistrationMatchesRef(updated.credentialDeliveryRegistration, legacyRef),
+      true,
+      "after upgrading on Config A, later operational edits preserve legacy registration matches",
+    );
+
+    // Mixed protected execution (ProxyPlan) also preserves legacy matches after cutover + edit.
+    const mixedLegacyConfigurationId =
+      mixedInitial.protectedDriver!.localCompatibleConfigurationIds()[0];
+    assert.ok(mixedLegacyConfigurationId);
+    const mixedLegacyPlan = {
+      id: "plan-legacy-1",
+      generation: 1,
+      execution: {
+        installationId: "ins_00000000-0000-4000-8000-000000000001",
+        namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+        agentId: "agt_00000000-0000-4000-8000-000000000001",
+        servicePrincipalId: "sp_00000000-0000-4000-8000-000000000001",
+        revisionId: "rev_00000000-0000-4000-8000-000000000001",
+        executionId: "exe_00000000-0000-4000-8000-000000000001",
+      },
+      sandboxDriverId: mixedInitial.protectedDriver!.require("sandbox").id,
+      egressDriverId: mixedInitial.protectedDriver!.require("credential_proxy").id,
+      driver: {
+        ...mixedInitial.protectedDriver!.ref,
+        configurationId: mixedLegacyConfigurationId,
+      },
+      routes: [],
+    };
+    assert.equal(mixedInitial.protectedDriver!.ownsProxyPlan(mixedLegacyPlan), true);
+    assert.equal(mixedUpdated.protectedDriver!.ownsProxyPlan(mixedLegacyPlan), false);
+    await state.syncDriverRegistrationAliases([mixedInitial.protectedDriver]);
+    await state.syncDriverRegistrationAliases([mixedUpdated.protectedDriver]);
+    assert.equal(mixedUpdated.protectedDriver!.ownsProxyPlan(mixedLegacyPlan), true);
+
+    // Genuine transport, placement, and security-boundary changes must invalidate the registration,
+    // even after a verified legacy cutover is persisted in platform state.
     const changedEndpointConfig = standalone({
       endpoint: "https://openshell-b.example.test:8080",
       auth: { mode: "bearerTokenFile", path: "/etc/openclaw/openshell/token" },
     });
     const changedEndpoint = (await loadInstallationFile(t, changedEndpointConfig))!;
+    await state.syncDriverRegistrationAliases([changedEndpoint.credentialDeliveryRegistration]);
     assert.notDeepEqual(changedEndpoint.credentialDeliveryRegistration!.ref, initialOwner.ref);
     assert.equal(
       driverRegistrationMatchesRef(changedEndpoint.credentialDeliveryRegistration, legacyRef),

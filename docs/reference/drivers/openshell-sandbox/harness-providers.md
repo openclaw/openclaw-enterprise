@@ -136,3 +136,27 @@ of these codes:
 
 The event omits the exception message and provider response. Match `workId` or
 `revisionId` with `worker.completed` for the attempt outcome.
+
+## Registration identity and operational edits
+
+Bundled OpenShell `InstalledDriver` registrations hash only transport,
+placement, and security-boundary fields into `ref.configurationId`:
+`integrationMode`, `sandboxNamePrefix`, `gateway.managedPluginMiddleware`,
+`egress`, and Backend `id`, `type`, `drivers`, and connection/auth/TLS settings
+(excluding `requestTimeoutMs`), plus `credential_proxy`, repository authority
+identity, and Namespace binding when configured.
+
+Operational defaults (`policy.*`, `kubernetes.agentResources`,
+`agentResourceOverrides`, readiness and workspace templates, `startupDelayMs`,
+`logLevel`, `providers`) are excluded so routine edits preserve staged and
+protected registration matches across Stop, Delete, credential renewal, and
+supported mutable redeploys. Redeploying onto a retained managed Sandbox still
+refuses `agentResources` edits (`SANDBOX_WORKLOAD_IMMUTABLE`) and static
+`policy.filesystem` or `policy.process` edits.
+
+To preserve pre-upgrade revisions pinned to full-configuration digests across
+later operational edits, upgrade and start the controller on the unchanged
+Installation configuration first so startup records the verified cutover alias
+in `occ.driver_registration_aliases`. Changing gateway endpoint, auth,
+`sandboxNamePrefix`, `integrationMode`, or Driver identity changes
+`ref.configurationId` and fails closed for both current and legacy references.

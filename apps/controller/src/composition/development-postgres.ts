@@ -143,6 +143,10 @@ export async function composePostgresDevelopment(
     if (persistedInstallation === undefined) {
       throw new Error("The platform Installation must be bootstrapped before development startup.");
     }
+    await state.syncDriverRegistrationAliases([
+      drivers?.protectedDriver,
+      drivers?.credentialDeliveryRegistration,
+    ]);
     const installationId = persistedInstallation.id;
 
     const computeDriver = options.computeDriver ?? createDevelopmentDockerComputeDriver();

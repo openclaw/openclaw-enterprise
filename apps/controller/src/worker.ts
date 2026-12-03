@@ -1748,6 +1748,10 @@ export class ControllerWorker {
             this.repositoryAdmission,
           );
     const sandboxOwner = this.protectedDriver ?? this.credentialDeliveryRegistration;
+    await this.state.syncDriverRegistrationAliases([
+      this.protectedDriver,
+      this.credentialDeliveryRegistration,
+    ]);
     const selectedSandboxDrivers = {
       sandboxDriver: this.sandbox,
       protectedDriver: this.protectedDriver,

@@ -308,7 +308,7 @@ export async function installTokenServiceDriver(
         revision.executionAdmission.mode !== "standalone" ||
         revision.sandboxDriverId !== delivery.id ||
         deployment?.proxyDriverId !== delivery.id ||
-        !isDeepStrictEqual(deployment.driver, drivers.credentialDeliveryRegistration?.ref) ||
+        !driverRegistrationMatchesRef(drivers?.credentialDeliveryRegistration, deployment.driver) ||
         deployment.bindings.some(
           ({ sourceRef: bound }) => bound.namespaceId !== sourceRef.namespaceId,
         ) ||
@@ -427,7 +427,7 @@ export async function installTokenServiceDriver(
           candidateRevision.sandboxDriverId !== deliveryId ||
           candidateDeployment?.proxyDriverId !== deliveryId ||
           !driverRegistrationMatchesRef(
-            drivers.credentialDeliveryRegistration,
+            drivers?.credentialDeliveryRegistration,
             candidateDeployment.driver,
           ) ||
           candidateDeployment.bindings.some(
