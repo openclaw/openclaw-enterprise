@@ -165,6 +165,11 @@ Each confidential Client uses one Workspace Secret (maximum 8,192 UTF-8 bytes).
 Supply up to 16 exact canonical HTTPS token URLs without queries (maximum 2,048 UTF-8 bytes each).
 Rotation preserves the Secret and destinations.
 
+Retire Clients before deleting the Workspace. If deletion has already started,
+the Worker can still remove a retired Client's matching Secret. Retry Workspace
+deletion after cleanup. If the original Gateway confirms the Workspace is gone,
+the Worker finishes retirement. A replacement with the same name blocks cleanup.
+
 After failed registration, the Worker checks the original Workspace and records
 the Secret ID before deleting an orphan. A missing Secret can mean a write is still in progress.
 Follow [registration recovery](../connection-templates.md#recover-an-interrupted-client-registration).

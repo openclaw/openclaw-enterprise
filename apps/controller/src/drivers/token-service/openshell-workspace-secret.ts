@@ -257,7 +257,10 @@ export class OpenShellClientSecrets {
     if (!found) {
       return;
     }
+    const active = found.phase === "WORKSPACE_PHASE_ACTIVE" || found.phase === 1;
+    const terminating = found.phase === "WORKSPACE_PHASE_TERMINATING" || found.phase === 2;
     if (
+      (!active && !terminating) ||
       found.name !== workspace ||
       found.id !== workspaceId ||
       found.labels[MANAGED_BY_LABEL] !== MANAGED_BY ||
@@ -265,12 +268,12 @@ export class OpenShellClientSecrets {
     ) {
       conflict();
     }
-    return { gateway, workspace, phase: found.phase };
+    return { gateway, active };
   }
 
   private async live(client: CredentialClientSecretInstance, signal: AbortSignal) {
     const placed = await this.originalWorkspace(client, signal);
-    if (!placed || (placed.phase !== "WORKSPACE_PHASE_ACTIVE" && placed.phase !== 1)) {
+    if (!placed?.active) {
       conflict();
     }
     return this.locate(client, placed.gateway, signal);
@@ -353,7 +356,12 @@ export class OpenShellClientSecrets {
 
   async remove(client: CredentialClientSecretInstance, signal: AbortSignal) {
     const id = receipt(client);
-    const placed = await this.live(client, signal);
+    // OpenShell waits for Secrets to be removed before it can finish deleting a Workspace.
+    const original = await this.originalWorkspace(client, signal);
+    if (!original) {
+      return;
+    }
+    const placed = await this.locate(client, original.gateway, signal);
     const secret = await placed.secrets.getSecret(placed.workspace, placed.name, signal);
     if (secret) {
       requireMatchingSecret(placed, secret, id);
