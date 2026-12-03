@@ -192,7 +192,7 @@ export function strandsBoxAgentModelGrant({
 
 export const supportsStrandsBoxCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }) => {
+> = ({ sandbox, proxy, policy, explain }) => {
   if (
     !(sandbox instanceof StrandsBoxSandboxDriver) ||
     !(proxy instanceof StrandsBoxCredentialProxyDriver)
@@ -201,8 +201,7 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
   }
   const grant = sandbox.agentResponsesGrant;
   const model = policy.bindings.find(({ consumer }) => consumer.kind === "model");
-  let refusal: string | undefined;
-  const supported =
+  return (
     grant !== undefined &&
     sandbox.id === proxy.id &&
     model?.sourceRef.id === grant.sourceId &&
@@ -212,9 +211,7 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
     supportsStockPolicy(policy, {
       endpoints: sandbox.configuredNetworkEndpoints,
       allowRepositoryAccess: grant.allowRepositoryAccess,
-      explain: (reason) => {
-        refusal ??= reason;
-      },
-    });
-  return supported || (refusal ?? false);
+      ...(explain ? { explain } : {}),
+    })
+  );
 };

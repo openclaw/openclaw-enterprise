@@ -200,14 +200,15 @@ interface PreparedModelCredentialDeployment {
   readonly sandbox: SandboxDriver;
 }
 
-/** True when the pair enforces the policy; a string refuses it with a reason the owner can act on. */
 export type SupportsCredentialDeployment = (input: {
   readonly sandbox: SandboxDriver;
   readonly proxy: CredentialProxyDriver;
   readonly policy: DeploymentPolicy;
   /** Current Source Templates supplied at admission; required when native qualification depends on Template method bounds (for example OpenShell GET-implies-HEAD). */
   readonly templates?: ReadonlyMap<string, ConnectionTemplateVersion>;
-}) => boolean | string;
+  /** Receives a refusal reason the Agent's owner can act on. The result alone decides support. */
+  readonly explain?: (reason: string) => void;
+}) => boolean;
 
 export interface DeploymentAdmissionDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
@@ -901,7 +902,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         };
       }),
     };
-    let supported: boolean | string | undefined = false;
+    let supported = false;
+    let refusal: string | undefined;
     try {
       supported =
         sandboxNetworkGrantsWithinCeiling(
@@ -913,21 +915,23 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           proxy: delivery.proxy,
           policy,
           templates,
-        });
+          explain: (reason) => {
+            refusal ??= reason;
+          },
+        }) === true;
     } catch {
       // Qualification failure has the same fixed admission refusal as an unsupported pair.
     }
-    if (supported !== true) {
+    if (!supported) {
       throw new ResourceStateConflictError(
-        typeof supported === "string"
-          ? supported
-          : descriptions.size > 0 && directBindings.length > 0
+        refusal ??
+          (descriptions.size > 0 && directBindings.length > 0
             ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin or credential source policy. On OpenShell, a Plugin Template that permits GET must also permit HEAD for the same host, port and path."
             : descriptions.size > 0
               ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path."
               : directBindings.length > 0
                 ? "The selected Sandbox and Credential Proxy cannot enforce the credential source policy."
-                : "The staged model credential and network policy cannot be enforced.",
+                : "The staged model credential and network policy cannot be enforced."),
       );
     }
     return immutableCopy({

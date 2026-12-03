@@ -25,7 +25,9 @@ import {
   strandsBoxPullRequestCreationRequest,
   strandsBoxRepositoryCredentialRequests,
   strandsBoxRepositoryMetadataRequest,
+  supportsStrandsBoxCredentialDeployment,
 } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import {
   supportsStockPolicy,
   validStockConfiguration,
@@ -2099,4 +2101,53 @@ test("stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores
     },
     expires_at: "2026-12-01T01:00:00.000Z",
   });
+});
+
+test("the Box credential deployment hook returns false for a refusal it names", async () => {
+  const { sandbox, deployment } = await stagedStockFixture();
+  const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy: deployment }),
+    true,
+  );
+  const id = "cs_unlisted";
+  const request = {
+    subject: "agent" as const,
+    host: "api.unlisted.example",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/**" },
+  };
+  const bindingRef = `credential_source:${id}`;
+  const policy = {
+    ...deployment,
+    bindings: [
+      ...deployment.bindings,
+      {
+        bindingRef,
+        sourceRef: { ...deployment.bindings[0]!.sourceRef, id },
+        consumer: { kind: "credential_source" as const, sourceId: id },
+        projection: { environment: "UNLISTED_TOKEN" },
+      },
+    ],
+    injectionPolicies: [
+      ...deployment.injectionPolicies,
+      { bindingRef, allowedRequests: [{ ...request, presentation: { header: "authorization" } }] },
+    ],
+    networkAccessPolicy: { allowed: [...deployment.networkAccessPolicy.allowed, request] },
+  };
+  // The Worker rechecks a staged revision with this hook and refuses unless it returns true.
+  assert.equal(supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy }), false);
+  const reasons: string[] = [];
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({
+      sandbox,
+      proxy,
+      policy,
+      explain: (reason) => reasons.push(reason),
+    }),
+    false,
+  );
+  assert.deepEqual(reasons, [
+    "Strands Box does not list api.unlisted.example:443 in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.",
+  ]);
 });
