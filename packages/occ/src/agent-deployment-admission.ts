@@ -327,8 +327,9 @@ function directRoutesOverlap(left: DeploymentRequestMatch, right: DeploymentRequ
   );
 }
 
-// The OpenShell Sandbox keeps the Workspace route's host and port, on every path, for node
-// enrollment, so a direct route there is admitted but never confirmed ready. Name it instead.
+// The OpenShell Sandbox adds a node enrollment rule for the Workspace route's host and port, on
+// every path unless the route is inspected, so a direct route there is admitted but never
+// confirmed ready. Refuse that host and port whatever the Template path, and name it.
 function refuseDirectWorkspaceRoute(
   workspaceEndpoint: string | undefined,
   policy: AgentRevision["credentialDeployment"],
