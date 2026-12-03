@@ -7,12 +7,12 @@ import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-
 
 import { subscribeCodexResponses } from "./codex.mjs";
 import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
-import { registerCodexGuardianSubscription } from "./guardian.mjs";
 import { registerManagedMcpAudit } from "./managed-mcp.mjs";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
 import { createAuditSink, hasAuditDestination } from "./sink.mjs";
 import {
   createToolAudit,
+  registerCodexGuardianSubscription,
   toolAdmissionBudgetMs,
   toolAdmissionRefused,
   toolAuditStartedMessage,
@@ -100,6 +100,23 @@ function recordInput({ inputs, sink }, { target, messageId, message }) {
   remember(inputs, key, { messageId, status }, maxTrackedTurns);
 }
 
+function trackActiveRun(activeRuns, runId, sessionId, isActive) {
+  if (isActive) {
+    const sessions = activeRuns.get(runId) ?? new Set();
+    sessions.add(sessionId);
+    remember(activeRuns, runId, sessions, maxTrackedTurns);
+    return;
+  }
+  const sessions = activeRuns.get(runId);
+  if (!sessions) {
+    return;
+  }
+  sessions.delete(sessionId);
+  if (sessions.size === 0) {
+    activeRuns.delete(runId);
+  }
+}
+
 function recordLifecycle({ sessionId, runId, ts, data }) {
   if (!active || !sessionId || !runId) {
     return;
@@ -109,13 +126,23 @@ function recordLifecycle({ sessionId, runId, ts, data }) {
   if (!started && (data.executionSettled !== true || isAgentLifecycleYieldedWaiting(data))) {
     return;
   }
-  const { turns, inputs, sink } = active;
+  const { turns, activeRuns, inputs, sink } = active;
   const key = JSON.stringify([sessionId, runId]);
   if (turns.get(key) === started) {
     return;
   }
+  if (!turns.has(key) && turns.size >= maxTrackedTurns) {
+    const evictedKey = turns.keys().next().value;
+    const wasStarted = turns.get(evictedKey);
+    turns.delete(evictedKey);
+    if (wasStarted) {
+      const [evictedSession, evictedRun] = JSON.parse(evictedKey);
+      trackActiveRun(activeRuns, evictedRun, evictedSession, false);
+    }
+  }
   // Repeated starts share the active run. A start after settlement opens it again.
   remember(turns, key, started, maxTrackedTurns);
+  trackActiveRun(activeRuns, runId, sessionId, started);
   const input = inputs.get(key);
   const occurredAt = isoTimestamp(ts);
   const identity = {
@@ -177,6 +204,10 @@ function managedMcpToolNames(config) {
   if (
     plugins?.enabled === false ||
     policy?.enabled !== true ||
+    (Array.isArray(plugins.allow) &&
+      !plugins.allow.some(
+        (name) => typeof name === "string" && name.trim().toLowerCase() === policyId,
+      )) ||
     plugins.deny?.some((name) => typeof name === "string" && name.trim().toLowerCase() === policyId)
   ) {
     return new Set();
@@ -184,30 +215,21 @@ function managedMcpToolNames(config) {
   return new Set(
     Object.entries(policy.config?.servers ?? {}).flatMap(([server, tools]) =>
       tools && typeof tools === "object"
-        ? Object.keys(tools).map((tool) => `${server}_${tool}`)
+        ? Object.entries(tools)
+            .filter(([, mode]) => mode === "allow" || mode === "ask")
+            .map(([tool]) => `${server}_${tool}`)
         : [],
     ),
   );
 }
 
-function resolveSession(turns, runId) {
-  let sessionId;
-  for (const [key, started] of turns) {
-    if (started) {
-      const [session, run] = JSON.parse(key);
-      if (run === runId) {
-        if (sessionId !== undefined) {
-          return;
-        }
-        sessionId = session;
-      }
-    }
-  }
-  return sessionId;
+function resolveSession(activeRuns, runId) {
+  const sessions = activeRuns.get(runId);
+  return sessions?.size === 1 ? sessions.values().next().value : undefined;
 }
 
 function resolveToolAdmissionBudget(config) {
-  const hooks = config.plugins?.entries?.[id]?.hooks;
+  const hooks = config?.plugins?.entries?.[id]?.hooks;
   const configured = hooks?.timeouts?.before_tool_call ?? hooks?.timeoutMs;
   if (Number.isSafeInteger(configured) && configured > 0) {
     return Math.min(toolAdmissionBudgetMs, Math.max(1, configured - 100));
@@ -230,7 +252,7 @@ function createService(runtime, config) {
       try {
         sink = createAuditSink();
       } catch (error) {
-        // The before_tool_call hook refuses every tool call with session, run and call IDs.
+        // The before_tool_call hook refuses every turn-scoped tool call.
         process.emitWarning(
           `Runtime audit could not start: ${error instanceof Error ? error.message : "unknown error"} ` +
             (nativeWorker
@@ -241,18 +263,28 @@ function createService(runtime, config) {
         return;
       }
       if (!sink) {
+        if (requiresAudit(config)) {
+          process.emitWarning(
+            "Runtime audit destination is missing while runtime audit is enabled. " +
+              (nativeWorker
+                ? "The Gateway refuses its own tool calls until audit starts. Worker tools still run. "
+                : "The Gateway refuses tool calls until audit starts. ") +
+              "Gateway audit records are missing.",
+          );
+        }
         return;
       }
       let started = false;
       setup.defer(() => {
         if (!started) {
-          void sink.close();
+          void sink.close().catch(() => {});
         }
       });
       const inputs = new Map();
       const turns = new Map();
+      const activeRuns = new Map();
       const mcpTools = sink.source === "openclaw" ? managedMcpToolNames(config) : new Set();
-      const sessionFor = (runId) => resolveSession(turns, runId);
+      const sessionFor = (runId) => resolveSession(activeRuns, runId);
       const workerRunsTools = sink.source === "openclaw" && nativeWorker;
       const tools = createToolAudit(
         sink,
@@ -265,7 +297,7 @@ function createService(runtime, config) {
         sessionFor,
         workerRunsTools,
       );
-      const owner = { sink, turns, inputs, tools };
+      const owner = { sink, turns, activeRuns, inputs, tools };
       setup.defer(registerManagedMcpAudit(sink, sessionFor, getPluginRuntimeGatewayRequestScope));
       setup.defer(
         onInternalDiagnosticEvent(tools.observeDiagnostic, { include: toolDiagnosticTypes }),
@@ -363,7 +395,7 @@ export default {
           if (active) {
             return active.tools.beforeToolCall(event, context);
           }
-          if (context.sessionId && context.runId && event.toolCallId) {
+          if (context?.sessionId || context?.runId) {
             return toolAdmissionRefused;
           }
         },

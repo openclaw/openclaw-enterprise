@@ -10,7 +10,11 @@ import {
 import { REDACTED, redactAuditText } from "./runtime-reference.ts";
 
 export { runtimeAuditReference } from "./runtime-reference.ts";
-export { permittedRuntimeToolText, runtimeToolArgumentSummary } from "./runtime-tool-content.ts";
+export {
+  normalizeRuntimeToolName,
+  permittedRuntimeToolText,
+  runtimeToolArgumentSummary,
+} from "./runtime-tool-content.ts";
 export {
   createRuntimeAuditReplaySigner,
   runtimeAuditReplayVerifier,

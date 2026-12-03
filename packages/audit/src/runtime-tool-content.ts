@@ -1,11 +1,42 @@
 import { redactAuditText } from "./runtime-reference.ts";
 
-// A secret value can have no known prefix. Withhold a run of 20 or more key or
-// base64 characters that mixes upper case, lower case, and digits. A slash ends
-// a run, so an ordinary mixed-case path stays readable.
+const maxArgumentBytes = 4096;
+
+export function normalizeRuntimeToolName<Name>(source: string, name: Name): Name | "exec" {
+  return source === "codex" && (name === "bash" || name === "exec_command") ? "exec" : name;
+}
+
+function hasMixedCaseAndDigit(value: string) {
+  return /[A-Z]/u.test(value) && /[a-z]/u.test(value) && /[0-9]/u.test(value);
+}
+
+// A secret value can have no known prefix. Withhold:
+// - a run of 20+ key or base64 characters mixing upper case, lower case, and digits
+// - a 32–64 character hex key mixing hex letters and digits
+// - a non-path base64 token (>= 36 chars, <= 2 slashes, not starting with / or ./)
+//   mixing upper case, lower case, and digits (e.g., 40-char AWS secret access keys)
 function opaqueCredentialRun(text: string) {
   for (const [run] of text.matchAll(/[A-Za-z0-9+_-]{20,}/gu)) {
-    if (/[A-Z]/u.test(run) && /[a-z]/u.test(run) && /[0-9]/u.test(run)) {
+    if (
+      hasMixedCaseAndDigit(run) ||
+      (/^[0-9a-fA-F]{32,64}$/u.test(run) && /[a-fA-F]/u.test(run) && /[0-9]/u.test(run))
+    ) {
+      return true;
+    }
+  }
+  for (const [rawToken] of text.matchAll(/[^\s"'`()[\]{}<>,;]+/gu)) {
+    const token = rawToken.replace(/[.!?]+$/u, "");
+    if (
+      token.length >= 36 &&
+      token.includes("/") &&
+      !token.startsWith("/") &&
+      !token.startsWith("./") &&
+      !token.startsWith("../") &&
+      !token.endsWith("/") &&
+      /^[A-Za-z0-9+/_-]+$/u.test(token) &&
+      (token.match(/\//gu)?.length ?? 0) <= 2 &&
+      hasMixedCaseAndDigit(token)
+    ) {
       return true;
     }
   }
@@ -39,7 +70,7 @@ function sensitiveToolText(text: string) {
 // Only these individual fields may leave chat history. Omit credentials,
 // URLs, environment assignments, script bodies, and unrelated tool arguments.
 export function permittedRuntimeToolText(value: unknown) {
-  if (typeof value !== "string" || !value.trim() || Buffer.byteLength(value) > 4096) {
+  if (typeof value !== "string" || !value.trim() || Buffer.byteLength(value) > maxArgumentBytes) {
     return undefined;
   }
 
@@ -74,12 +105,12 @@ export function runtimeToolArgumentSummary(name: string, args: Record<string, un
     return undefined;
   }
   const raw = args.command ?? args.cmd;
+  if (typeof raw !== "string" || Buffer.byteLength(raw) > maxArgumentBytes) {
+    return undefined;
+  }
   // Codex runs every command as `/usr/bin/bash -c '<command>'`. The shell runs
   // the quoted text unchanged, so check that text and show the full command.
-  const quoted =
-    typeof raw === "string"
-      ? /^(?:(?:\/usr)?\/bin\/)?(?:bash|sh) -l?c '([^']*)'$/u.exec(raw)?.[1]
-      : undefined;
+  const quoted = /^(?:(?:\/usr)?\/bin\/)?(?:bash|sh) -l?c '([^']*)'$/u.exec(raw)?.[1];
   const command = permittedRuntimeToolArgument(quoted ?? raw);
   // Arbitrary shell strings can embed credentials, tokens and full request bodies.
   // Show simple file operations only. Never expose a shell script or its environment.
