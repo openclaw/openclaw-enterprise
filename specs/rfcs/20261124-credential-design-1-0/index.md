@@ -121,6 +121,27 @@ Withdrawal removes the Agent's request authority and detaches its binding. Other
 
 Multiple accounts need distinct projections and a Plugin that selects the account per invocation.
 
+## GitHub installation renewal and retirement amendment
+
+This amendment supersedes the GitHub scheduling and scope rules in the cutover
+contract. The selected TokenService owns issuance. With OpenShell custody the
+Gateway signs and renews from a Workspace Secret. OCC configures the Provider
+once with explicit repository IDs and permissions. A Client authorizes exact
+installation token URLs at registration. Rotating its key preserves those URLs.
+
+At deployment OCC selects the smallest GitHub permission map that supports
+the approved operations. GitHub applies one map across the selected repositories.
+The Sandbox still enforces each repository's own rules. Reuse requires the same
+Namespace, TokenService instance, Client, App, installation, repositories and
+token permissions, plus authorization to use the Source. A change selects a
+matching Source or creates one. Never change a shared Provider's scope in place.
+
+OCC owns reference checks and retirement for both Drivers. Record which Sources
+deployment created. After outstanding deployment work and the last blocking
+reference clear, OCC can retire those Sources through the owning Driver. Preserve
+manually enrolled Sources and shared Clients. A failed cleanup remains retryable.
+Withdrawal removes the Agent binding independently of token renewal.
+
 ## Shared Git policy
 
 An Agent revision using a shared TokenService Source records the approved Repository grant, which remains valid until the OpenClaw Control Plane withdraws it or its explicit deadline passes. Each native Git request still requires a valid credential from the selected Source and must match the saved Repository policy. TokenService renews the separate GitHub installation token, which typically expires after one hour. See [original #7217 submission](https://github.com/openclaw/openclaw-enterprise/blob/1284f025f8f951a4c03a97ba3dd1785ffff96fd5/specs/rfcs/20261124-credential-cutover-pat-and-native-git/index.md#lifetime-of-source-backed-repository-policy).
