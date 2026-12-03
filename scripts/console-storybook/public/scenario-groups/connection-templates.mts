@@ -213,7 +213,32 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: openTemplate,
     description:
-      "Enter the authorization server, endpoints and destinations. Leave Use shared callback URL off unless the provider returns the exact issuer in every authorization response. The preview uses a sample callback.",
+      "Enter the authorization server, endpoints and destinations (with optional HTTP methods; leave unchecked for Plugin-only). Leave Use shared callback URL off unless the provider returns the exact issuer in every authorization response. The preview uses a sample callback.",
+  },
+  credentialsManualTemplateMethods: {
+    group: "Pages/Credentials",
+    name: "Manual OAuth template HTTP methods and GitHub hint",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [
+      ...openTemplate,
+      {
+        selector: 'tr:has(.connection-destination-methods) input[aria-label="Host"]',
+        value: "api.github.com",
+      },
+      {
+        selector: 'tr:has(.connection-destination-methods) input[aria-label="Path"]',
+        value: "/repos/**",
+      },
+      { selector: '.connection-destination-methods input[value="GET"]', click: true },
+      { selector: '.connection-destination-methods input[value="POST"]', click: true },
+    ],
+    description:
+      "Manual OAuth destinations let administrators select allowed HTTP methods for direct API access or leave every method unchecked for Plugin-only templates. Targeting github.com or api.github.com shows a non-blocking hint recommending GitHub App Repository Access.",
+    steps: [
+      "Confirm the inline hint recommends GitHub App Repository Access while keeping Save enabled.",
+      "Toggle GET and POST off to confirm Plugin-only mode, then check GET and POST again and save to verify the method summary in the catalog.",
+    ],
   },
   credentialsManualSharedCallback: {
     group: "Pages/Credentials",
