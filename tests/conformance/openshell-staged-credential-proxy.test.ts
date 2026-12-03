@@ -3802,32 +3802,41 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: "/fixture/other.git/git-upload-pack" },
   };
-  const ungrantedInjections = [
-    {
-      ...repositoryInjection,
-      allowedRequests: [...requests, ungranted].map((request) => ({
-        ...request,
-        presentation: { header: "authorization" },
-      })),
-    },
-    pluginInjection,
-  ];
-  await assert.rejects(
-    f.proxy.configureDeployment(
+  const refuses = (allowed: readonly DeploymentRequestMatch[]) => {
+    const injectionPolicies = [
       {
-        ...context,
-        revision: {
-          ...context.revision,
-          credentialDeployment: {
-            ...context.revision.credentialDeployment!,
-            networkAccessPolicy: { allowed: [...requests, ungranted, pluginRequest] },
-            injectionPolicies: ungrantedInjections,
+        ...repositoryInjection,
+        allowedRequests: allowed.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
+      },
+      pluginInjection,
+    ];
+    return assert.rejects(
+      f.proxy.configureDeployment(
+        {
+          ...context,
+          revision: {
+            ...context.revision,
+            credentialDeployment: {
+              ...context.revision.credentialDeployment!,
+              networkAccessPolicy: { allowed: [...allowed, pluginRequest] },
+              injectionPolicies,
+            },
           },
         },
-      },
-      { ...input, injectionPolicies: ungrantedInjections },
+        { ...input, injectionPolicies },
+      ),
+      DependencyUnavailableError,
+    );
+  };
+  await refuses([...requests, ungranted]);
+  // A frozen list without one granted Git path still compiles; the destination list refuses it.
+  await refuses(
+    requests.filter(
+      ({ requestPolicy }) => requestPolicy?.path !== "/fixture/write.git/git-upload-pack",
     ),
-    DependencyUnavailableError,
   );
   const configure = () => f.proxy.configureDeployment(context, input);
   const pending = { name: ActivationPendingError.name, code: "CREDENTIAL_ACTIVATION_PENDING" };
