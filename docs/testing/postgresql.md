@@ -268,32 +268,23 @@ For native runner receipts, use the prepare/run/cleanup pattern above with lane
 `postgres`. Prepare the lane without `--file`, then pass both image references
 and their revisions to `node scripts/ci/run-tests.ts run postgres` with
 `--file tests/integration/postgres-migration-compatibility.test.mjs`.
-This runs the whole migration file, including both selected compatibility cases.
-Require both selected cases to pass and inspect `releasedController` and `candidateController`
-in the file result's `imageDigests`; passing ordinary migration cases alone does
-not qualify the pair. The selectors are optional and inherited only by this file.
+The runner passes these inputs only to this file. It runs the whole file.
+Check that both compatibility cases pass and verify `releasedController` and
+`candidateController` in the file result’s `imageDigests`. Both images must
+already be local and carry the matching `org.opencontainers.image.revision`
+label. Partial input fails. Without inputs, CI omits both cases and leaves
+the pair unqualified.
 
-Each image must carry its matching `org.opencontainers.image.revision` label.
-The cases never pull images. They are registered only when at least one image or
-revision input is supplied; partial selection fails. With no inputs, ordinary
-PostgreSQL CI runs its existing cases without an extra skipped test and does not
-qualify released-image compatibility. A failed case means the image pair is not
-qualified, even when the other case passes.
+The released image initializes a fresh database. Its Fastify API, password
+session, Native IAM and worker exercise Namespace reads and writes across
+migration and restart. The candidate registers a client and completes OAuth
+consent with a simulated issuer. Both controllers must list the same saved
+source ID, and the released worker must settle work after restart. The
+candidate checks the final history without changing it. For a positive
+control, use the candidate image in both roles.
 
-The released image bootstraps and migrates a fresh database with its canonical
-commands. Its real Fastify app, password authentication, Native IAM and worker
-perform namespace reads and writes while the candidate migrator runs, then
-repeat after process restart. The candidate registers a credential client,
-starts OAuth consent and completes the callback with a simulated issuer
-response. Both controllers must list the same persisted source ID. The released
-worker must still settle namespace work, including after another restart. The
-candidate migrator then checks the final history without changing it. A failed
-read disqualifies the pair. Use the same candidate image for both roles as a
-positive harness control.
-
-The saved ID shows that the released controller can read the source metadata.
-The test stores credentials in memory. It does not verify that credentials
-survive recovery, refresh successfully or work against the external provider.
+This proves the source metadata remains readable. The test stores credentials
+in memory and cannot establish credential recovery, renewal or provider access.
 
 A second case tests configured IAM policy activation independently of saved
 connections. It keeps the same administrator session reading the same Namespace
