@@ -138,7 +138,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
       resource: login.source,
     });
     const agentPath = `/namespaces/${fixture.namespace.id}/agents/${agent.id}`;
-    // The Installation ceiling qualifies the stock preset without an Agent-authored rule.
+    // The preset approves its requests for every process, with no Agent rule or ceiling entry.
     const deployment = await fixture.request("POST", `${agentPath}/deploy`, { body: {} });
     assert.equal(deployment.status, 202, JSON.stringify(deployment.body));
     const publicRevision = fixture.fixtureResponse(
