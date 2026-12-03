@@ -37,10 +37,12 @@ jq -er '.data.key | select(type == "string")
   | select(test("\\S") and (test("[\\r\\n]") | not))
   | "x-api-key: " + .' \
   "$OCC_SERVICE_KEY_FILE" |
-  curl --fail-with-body --silent --show-error --header @- \
+  curl -q --fail-with-body --silent --show-error --header @- \
     --header 'content-type: application/json' --data-binary @preset.json \
     "$OCC_URL/namespaces/$OCC_PRESET_NAMESPACE_ID/presets"
 ```
+
+Keep `-q` first so curl ignores its default configuration file, which can enable redirects.
 
 Success returns HTTP `201` with the Preset in `data`, including its `pre_` ID.
 The example supplies a name and execution mode. It leaves model, credentials,

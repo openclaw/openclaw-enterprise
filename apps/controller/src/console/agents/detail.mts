@@ -41,6 +41,7 @@ import {
   focusSaveOutcome,
   isUnavailable,
   jsonObjectDiagnostic,
+  patchChildren,
   revealEditorError,
   revealStatus,
   setDescription,
@@ -2633,11 +2634,35 @@ export async function renderAgentDetail(
     );
   }
 
-  function markVersionOutcomes() {
-    const chooser = selector.querySelector<HTMLSelectElement>("#revision-selector");
-    if (!chooser) {
+  // Disconnecting an open native select can commit the highlighted option. Keep the
+  // chooser and its options attached while history and deployment reads settle.
+  const draftOption = element("option", { value: "draft" });
+  const chooser = element("select", { id: "revision-selector" }, draftOption);
+  chooser.addEventListener("change", () => {
+    const requested = chooser.value;
+    // Navigation can retain this page and restore its picker on a later visit.
+    chooser.value = selected;
+    if (sharingWrite) {
+      showLeaveBlock();
       return;
     }
+    change(requested, "configuration");
+  });
+  trackRevisionControl(chooser);
+  const versionDate = element("span", { className: "agent-version-date" });
+  const versionToolbar = element(
+    "div",
+    { className: "agent-version-toolbar" },
+    element(
+      "div",
+      { className: "agent-version-control" },
+      element("label", { for: chooser.id }, "Viewing version"),
+      chooser,
+    ),
+    versionDate,
+  );
+
+  function markVersionOutcomes() {
     for (const option of chooser.options) {
       const revision = visibleRevisions.find((revision) => revision.id === option.value);
       if (!revision) {
@@ -2665,16 +2690,63 @@ export async function renderAgentDetail(
     }
   }
   function labelDraftEntry() {
-    const choice = selector.querySelector("#revision-selector option[value=draft]");
-    if (choice) {
-      setText(
-        choice,
-        callerPermissions === unconfirmedPermissions
-          ? "Draft · Edit access unconfirmed"
-          : configurationReadOnly()
-            ? "Draft · Read-only Configuration"
-            : "Draft · Editable Configuration",
-      );
+    setText(
+      draftOption,
+      callerPermissions === unconfirmedPermissions
+        ? "Draft · Edit access unconfirmed"
+        : configurationReadOnly()
+          ? "Draft · Read-only Configuration"
+          : "Draft · Editable Configuration",
+    );
+  }
+  // History only grows on this page. Append new choices so an open native menu keeps
+  // the same version at its highlighted index, even when a newer version arrives.
+  const revisionOptions = new Map<string, HTMLOptionElement>();
+  function revisionOption(id: string) {
+    let option = revisionOptions.get(id);
+    if (!option) {
+      option = element("option", { value: id });
+      revisionOptions.set(id, option);
+      chooser.append(option);
+    }
+    return option;
+  }
+  let orderFrame: number | undefined;
+  function orderWhenClosed() {
+    if (chooser.matches(":open")) {
+      orderFrame = requestAnimationFrame(orderWhenClosed);
+      return;
+    }
+    orderFrame = undefined;
+    orderVersionOptions();
+  }
+  // A new interaction can arrive after dismissal but before the next frame.
+  // Restore the closed menu's order before the browser handles that input.
+  function beforePickerInput() {
+    if (orderFrame !== undefined) {
+      cancelAnimationFrame(orderFrame);
+      orderWhenClosed();
+    }
+  }
+  chooser.addEventListener("keydown", beforePickerInput);
+  chooser.addEventListener("pointerdown", beforePickerInput);
+  function orderVersionOptions() {
+    if (orderFrame !== undefined) {
+      return;
+    }
+    for (const [index, revision] of visibleRevisions.entries()) {
+      const option = revisionOptions.get(revision.id);
+      const atIndex = chooser.options.item(index + 1);
+      if (option && option !== atIndex) {
+        if (CSS.supports("selector(:open)") && chooser.matches(":open")) {
+          orderFrame = requestAnimationFrame(orderWhenClosed);
+          return;
+        }
+        chooser.insertBefore(option, atIndex);
+      }
+    }
+    if (chooser.value !== selected) {
+      chooser.value = selected;
     }
   }
   function renderVersions(
@@ -2682,42 +2754,29 @@ export async function renderAgentDetail(
     snapshot: Snapshot | null,
     revisionResult: RevisionResult,
   ) {
-    let focus: "older" | "chooser" | null = null;
-    if (selector.contains(document.activeElement)) {
-      focus = document.activeElement?.classList.contains("version-older") ? "older" : "chooser";
+    for (const revision of revisions) {
+      const option = revisionOption(revision.id);
+      if (option.disabled) {
+        option.disabled = false;
+      }
     }
-    revisionControls.clear();
-    const chooser = element(
-      "select",
-      { id: "revision-selector" },
-      element("option", { value: "draft" }),
-      ...revisions.map((revision) =>
-        element("option", { value: revision.id }, `v${revision.revision}`),
-      ),
-    );
     if (selected !== "draft" && !revisions.some((revision) => revision.id === selected)) {
-      chooser.append(
-        element(
-          "option",
-          { value: selected, disabled: !snapshot },
-          snapshot && "revision" in snapshot
-            ? `v${snapshot.revision} · Viewed version`
-            : unavailableVersionLabel(),
-        ),
+      const option = revisionOption(selected);
+      option.disabled = !snapshot;
+      setText(
+        option,
+        snapshot && "revision" in snapshot
+          ? `v${snapshot.revision} · Viewed version`
+          : unavailableVersionLabel(),
       );
     }
-    chooser.value = selected;
-    chooser.addEventListener("change", () => {
-      const requested = chooser.value;
-      // Navigation can retain this page and restore its picker on a later visit.
-      chooser.value = selected;
-      if (sharingWrite) {
-        showLeaveBlock();
-        return;
-      }
-      change(requested, "configuration");
-    });
-    trackRevisionControl(chooser);
+    orderVersionOptions();
+    const previousOlder = versionToolbar.querySelector<HTMLButtonElement>(".version-older");
+    const restoreOlderFocus = previousOlder?.matches(":focus");
+    if (previousOlder) {
+      revisionControls.delete(previousOlder);
+      previousOlder.remove();
+    }
     const older =
       olderCursor && revisionResult.status === "fulfilled"
         ? button(
@@ -2730,6 +2789,7 @@ export async function renderAgentDetail(
           )
         : null;
     if (older) {
+      versionDate.before(older);
       trackRevisionControl(older);
     }
     const viewed = revisions.find((revision) => revision.id === selected);
@@ -2737,19 +2797,9 @@ export async function renderAgentDetail(
     if (selected !== "draft") {
       viewing = viewed ? displayDate(viewed.createdAt) : "";
     }
-    selector.replaceChildren(
-      element(
-        "div",
-        { className: "agent-version-toolbar" },
-        element(
-          "div",
-          { className: "agent-version-control" },
-          element("label", { for: chooser.id }, "Viewing version"),
-          chooser,
-        ),
-        older,
-        element("span", { className: "agent-version-date" }, viewing),
-      ),
+    setText(versionDate, viewing);
+    patchChildren(selector, [
+      versionToolbar,
       element("p", { className: "agent-version-context" }, versionContext()),
       ...(olderError
         ? [statusBlock("danger", null, `Older versions unavailable. ${message(olderError)}`)]
@@ -2774,12 +2824,12 @@ export async function renderAgentDetail(
             ),
           ]
         : []),
-    );
+    ]);
     labelDraftEntry();
     markVersionOutcomes();
     updateNavigationControls();
-    if (focus) {
-      (focus === "older" && older ? older : chooser).focus({ preventScroll: true });
+    if (restoreOlderFocus) {
+      (older ?? chooser).focus({ preventScroll: true });
     }
   }
 

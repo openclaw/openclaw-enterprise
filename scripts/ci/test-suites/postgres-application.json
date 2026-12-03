@@ -153,6 +153,8 @@
         "the Worker reports a withdrawn Gateway Source before resolving or staging credentials",
         "the Worker refuses Gateway launch when the Envoy Source is withdrawn after preparation",
         "a proxy Source withdrawn from a revision without enabled channels does not require Stop",
+        "the Worker reports an OAuth reconnect requirement during activation",
+        "the Worker reports an OAuth reconnect requirement during preparation",
         "the Worker retains failed-preparation cleanup while an abandoned Gateway Source revision cannot be read"
       ]
     },

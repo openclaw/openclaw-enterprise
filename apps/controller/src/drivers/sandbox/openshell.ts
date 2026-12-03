@@ -1563,22 +1563,24 @@ try {
 // The supervisor supplies the identity-bound placeholder only when it launches the
 // workload. Keep that identity in the JWT alias so rotation preserves the binding
 // and withdrawal still revokes it. Account claims come from the trusted attachment.
+// Codex reads CODEX_ACCESS_TOKEN for this account. Verify the key inside its placeholder
+// against the attached Provider, which can use a Source-specific key.
 // Use OpenShell's documented alias format; the supervisor replaces the entire JWT
 // with the credential. Its claims provide local metadata, not injection authority.
 // Withdrawal omits the credential on restart. Let the Harness hold that failure
 // through its authenticated status endpoint instead of exiting before its loader.
 const OPENSHELL_CHATGPT_AUTH_BOOTSTRAP = String.raw`{
-  const placeholder = process.env.CODEX_ACCESS_TOKEN;
-  const binding = typeof placeholder === "string"
-    ? /^openshell:resolve:env:(s[0-9a-f]{64}_CODEX_ACCESS_TOKEN)$/.exec(placeholder)
-    : null;
-  if (placeholder !== undefined && binding === null) {
-    throw new Error("Codex OAuth requires an OpenShell refresh-managed credential binding.");
-  }
   const account = JSON.parse(process.env.OCE_CODEX_CHATGPT_ACCOUNT ?? "null");
   if (!account || typeof account.accountId !== "string" || !account.accountId ||
       typeof account.planType !== "string" || !account.planType) {
     throw new Error("Codex OAuth account metadata is unavailable.");
+  }
+  const placeholder = process.env.CODEX_ACCESS_TOKEN;
+  const binding = typeof placeholder === "string"
+    ? /^openshell:resolve:env:(s[0-9a-f]{64}_([A-Z][A-Z0-9_]*))$/.exec(placeholder)
+    : null;
+  if (placeholder !== undefined && (!binding || binding[2] !== (account.runtimeEnvironment ?? "CODEX_ACCESS_TOKEN"))) {
+    throw new Error("Codex OAuth requires an OpenShell refresh-managed credential binding.");
   }
   if (binding !== null) {
     const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");

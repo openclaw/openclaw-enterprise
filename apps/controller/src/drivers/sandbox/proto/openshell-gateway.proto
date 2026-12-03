@@ -1005,6 +1005,7 @@ message ProviderCredentialRefreshStatus {
   ProviderCredentialRefreshRecoveryAction recovery_action = 10;
   string failure_code = 11;
   google.protobuf.Timestamp last_error_time = 113;
+  map<string,string> material_secrets = 14;
 }
 
 message GetProviderRefreshStatusRequest {
@@ -1026,6 +1027,7 @@ message ConfigureProviderRefreshRequest {
   // Write-only material; never logged or returned by this client.
   map<string, string> material = 4;
   repeated string secret_material_keys = 5;
+  map<string,string> material_secrets = 9;
   string request_id = 8;
 }
 

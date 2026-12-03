@@ -10,7 +10,6 @@ import type {
   CredentialClient,
   CredentialClientSecretInstance,
   OAuthClientSecretInstance,
-  OAuthCredentialSource,
   StoredCredentialSource,
   CredentialSourceReference,
   ErrorDetail,
@@ -40,29 +39,29 @@ import {
 import type { PlatformReadView, PlatformStateStore } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import type { OAuthAccountTokens } from "../../backends/token-service/oauth-connection.ts";
-
-import { withoutMutationDeadline } from "../../admission/mutation-deadline.ts";
-import { withComputeAbortSignal } from "../compute/operation-context.ts";
+import { withoutMutationDeadline } from "../../../admission/mutation-deadline.ts";
+import type { OAuthAccountTokens } from "../../../backends/token-service/oauth-connection.ts";
+import { withComputeAbortSignal } from "../../compute/operation-context.ts";
+import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
+import { providerClockSkewMs } from "../../repo/github/access/driver/lifetime.ts";
+import type { GitHubRepositoryRegistry } from "../../repo/github/access/registry.ts";
 import {
-  pollCodexDeviceAuthorization,
+  enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
-} from "./codex-device-authorization.ts";
+} from "../codex-device-authorization.ts";
 import {
   createGitHubAppSourceIssuer,
   type GitHubAppIssuerOptions,
   type GitHubAppSourceIssuer,
-} from "./github-app-issuer.ts";
-import { parseGitHubNumericId } from "../repo/github/access/repository-grant.ts";
-import { providerClockSkewMs } from "../repo/github/access/driver/lifetime.ts";
-import type { GitHubRepositoryRegistry } from "../repo/github/access/registry.ts";
+} from "../github-app-issuer.ts";
 import {
   admitGitHubAppSourceScope,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
-} from "./github-app-source.ts";
+} from "../github-app-source.ts";
+import { buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 
 const maxSecretValueBytes: number = Reflect.get(SecretValue, "maxLength");
 const removedCredential = JSON.stringify({ removed: true });
@@ -413,29 +412,13 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     signal: AbortSignal,
   ): Promise<TokenServiceDeviceAuthorizationResult> {
     this.assertDeviceEnrollment(context);
-    const result = await pollCodexDeviceAuthorization(privateState, signal);
-    if (!result) {
-      return { status: "pending" };
-    }
-    // The control plane rechecks the exact saved Agent, session, and Namespace authority
-    // after the issuer grants and before this owner publishes any Source or custody.
-    await beforeCreate();
-    signal.throwIfAborted();
-    const { account, ...grant } = result;
-    const source = await this.createSource(
-      {
-        type: "oauth2-refresh-token",
-        namespaceId: context.namespaceId,
-        name: `Codex account ${randomUUID()}`,
-        consent: { kind: "builtin_codex", ownerPrincipalId: context.ownerPrincipalId, account },
-        grant,
-      },
+    return enrollCodexDeviceAuthorization(
+      privateState,
+      context,
+      beforeCreate,
+      this.createSource.bind(this),
       signal,
     );
-    if (source.type !== "oauth2-refresh-token") {
-      throw new ResourceStateConflictError("The TokenService returned an invalid OAuth Source.");
-    }
-    return { status: "ready", source };
   }
 
   private assertGitHubAppClient(
@@ -558,11 +541,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (!isNonEmptyString(input.namespaceId) || !isName(input.name)) {
       throw new ScopeViolationError("The credential source identity is invalid.");
     }
-    const id = `cs_${randomUUID()}`;
     const ref: CredentialSourceReference = {
       kind: "credential_source",
       namespaceId: input.namespaceId,
-      id,
+      id: `cs_${randomUUID()}`,
     };
     if (input.type === "static") {
       checkLifecycle(input.lifecycleConfig);
@@ -572,19 +554,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         if (namespace?.status !== "ready") {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
         }
-        const source: CredentialSource = {
-          id,
-          namespaceId: input.namespaceId,
-          name: input.name,
-          type: "static",
-          ownerCapability: "token_service",
-          tokenServiceInstanceId: this.tokenServiceInstanceId,
-          state: "ready",
-          config: input.config,
+        const source = {
+          ...buildStaticSource(input, ref, this.tokenServiceInstanceId),
           createdAt: new Date().toISOString(),
-          ...(input.connectionTemplateId === undefined
-            ? {}
-            : { connectionTemplateId: input.connectionTemplateId }),
         };
         await credentialSources.createCredentialSource(source);
         await withComputeAbortSignal(signal, () =>
@@ -601,33 +573,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (!oauth) {
       throw new ResourceStateConflictError("OAuth custody is unavailable for this TokenService.");
     }
-    const common = {
-      id,
-      namespaceId: input.namespaceId,
-      name: input.name,
-      type: "oauth2-refresh-token" as const,
-      ownerCapability: "token_service" as const,
-      tokenServiceInstanceId: this.tokenServiceInstanceId,
-      state: "ready" as const,
-      createdAt: new Date().toISOString(),
-    };
-    const scopes = {
-      requestedScopes: input.grant.requestedScopes,
-      grantedScopes: input.grant.grantedScopes,
-    };
-    let source: OAuthCredentialSource;
-    if (input.consent.kind === "connection_template") {
-      if (!input.connectionTemplateId) {
-        throw new ScopeViolationError("The OAuth Source requires its Connection Template.");
-      }
-      source = {
-        ...common,
-        connectionTemplateId: input.connectionTemplateId,
-        consent: { ...input.consent, ...scopes },
-      };
-    } else {
-      source = { ...common, consent: { ...input.consent, ...scopes } };
-    }
+    const source = buildOAuthSource(input, ref, this.tokenServiceInstanceId, "ready");
     return oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal);
   }
 

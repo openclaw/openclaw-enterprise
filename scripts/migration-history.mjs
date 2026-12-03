@@ -205,6 +205,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preOAuthSourcePublication";
   }
   if (count === 109 && completedCount > 109) {
+    return "preRuntimeAudit";
+  }
+  if (count === 110 && completedCount > 110) {
     return "preUpstreamProxyCredentialSources";
   }
   if (count === completedCount) {
@@ -585,9 +588,9 @@ async function checkMigration0097(client, installedCount, targetCount) {
  * @param {number} installedCount
  * @param {number} targetCount
  */
-async function checkMigration0110(client, installedCount, targetCount) {
-  // Only 0091 through 0109 store upstream proxy Namespace Secret selections.
-  if (installedCount < 91 || installedCount >= 110 || targetCount < 110) {
+async function checkMigration0111(client, installedCount, targetCount) {
+  // Only 0091 through 0110 store upstream proxy Namespace Secret selections.
+  if (installedCount < 91 || installedCount >= 111 || targetCount < 111) {
     return;
   }
   const { rows } = await client.query(
@@ -601,7 +604,7 @@ async function checkMigration0110(client, installedCount, targetCount) {
   if (rows[0]?.legacy_proxy_references === true) {
     throw Object.assign(
       new Error(
-        "Migration 0110 is blocked by legacy authenticated Network proxy selections. " +
+        "Migration 0111 is blocked by legacy authenticated Network proxy selections. " +
           "Delete affected Agents and settle their outstanding provisioning work on the current controller before retrying the upgrade.",
       ),
       { code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
@@ -685,7 +688,7 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
-      await checkMigration0110(client, installedCount, migrations.length);
+      await checkMigration0111(client, installedCount, migrations.length);
     }
     if (!checkOnly) {
       if (history === "completed") {

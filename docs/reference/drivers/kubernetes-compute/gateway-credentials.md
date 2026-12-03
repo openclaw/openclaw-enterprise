@@ -14,7 +14,7 @@ On stop, retirement, or abandonment, Compute waits for the revision's Gateway Po
 
 ## OpenShell development preview
 
-Use a **development Installation** with Kubernetes Compute, the bundled OpenShell Sandbox and Credential Proxy, and [OpenShell custody](../../credential-sources/managed-static.md#preview-openshell-custody). The stock Helm chart runs the API and Worker in production mode, which rejects OpenShell as TokenService. Its `backend.openshell.clientSecretName` mount supplies only the management client files.
+Use a **development Installation** with Kubernetes Compute, the bundled OpenShell Sandbox and Credential Proxy, and [OpenShell custody](../../credential-sources/openshell.md#configure-the-installation). The stock Helm chart runs the API and Worker in production mode, which rejects OpenShell as TokenService. Its `backend.openshell.clientSecretName` mount supplies only the management client files.
 
 The Provider keeps the original value. Management access is sufficient for native Sandbox attachment. The API needs operator access for Slack validation and directory lookup. The Worker needs it to read explicitly bound Sources for Compute.
 
@@ -66,6 +66,6 @@ NODE_ENV=development OCC_CONFIG_PATH=/etc/openclaw/installation.yaml pnpm start:
 NODE_ENV=development OCC_CONFIG_PATH=/etc/openclaw/installation.yaml pnpm start:worker
 ```
 
-Restart both after changing the [Backend](../../backends.md#openshell-gateway) or rotating the certificates. Keep management access to `GetGatewayInfo`, `GetWorkspace`, `GetProviderProfile` and `GetProvider`. TokenService checks the store, Workspace, Provider and version before and after each read. Only `GetProviderCredentials` uses the operator connection.
+Restart both after changing the [Backend](../../backends.md#openshell-gateway) or rotating the certificates. Keep management access to `GetGatewayInfo`, `GetWorkspace`, `GetProviderProfile` and `GetProvider`. TokenService checks the store, Workspace, Provider and version before and after each read. For this read, TokenService uses the operator connection only for `GetProviderCredentials`.
 
 OCC requires `operate` on the exact Source. Missing operator access, a failed read or an identity change blocks export. To verify delivery, bind a ready static Source enrolled with this owner, deploy a dedicated Agent and exercise the Gateway feature that uses it. A successful Slack directory lookup checks only the API path. This setting leaves Envoy delivery and model authentication unchanged.

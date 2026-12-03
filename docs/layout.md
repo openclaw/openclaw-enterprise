@@ -57,6 +57,7 @@ owns their deployment, workspace resource rendering, and image import.
 | `apps/controller/src/drivers/credential-proxy/`             | Native credential delivery Driver and its private OpenShell Provider handling.                                                      |
 | `apps/controller/src/drivers/plugin/google-workspace/`      | Google Workspace operation loading and request authorization for the shared plugin guard.                                           |
 | `apps/controller/src/drivers/sandbox/openshell-middleware/` | Shared OpenShell supervisor middleware transport, wire policy, and protos used by Plugin Request Guard and legacy exchange callers. |
+| `apps/controller/src/drivers/token-service/`                | [TokenService Drivers](../apps/controller/src/drivers/token-service/README.md) in `occ/` and `openshell/`, with shared helpers.     |
 | `apps/controller/src/backends/`                             | Backend implementations.                                                                                                            |
 | `apps/controller/src/gateway/`                              | Agent gateway transport and workspace access.                                                                                       |
 | `apps/controller/src/console/`                              | Browser console modules, styles, and assets.                                                                                        |
@@ -149,6 +150,7 @@ The quickstart’s shared operator-session helpers, Agent onboarding, cluster in
 | `deploy/helm/openclaw-execution/`                        | Execution-cluster access roles and authenticated Harness routing infrastructure.                 |
 | `deploy/helm/openclaw-plugin-request-guard/`             | Shared OpenShell request middleware for managed plugins in an execution cluster.                 |
 | `deploy/runtime/`, `deploy/logging/`, `deploy/examples/` | Runtime packaging, logging configuration, and deployment examples.                               |
+| `deploy/runtime/managed-runtime-audit/`                  | OCE Gateway plugin that sends runtime observations to the private audit listener.                |
 | `deploy/presets/`                                        | Installable Agent Preset requests; see [standard Codex](guides/topics/standard-codex-preset.md). |
 | `Dockerfile`, `compose*.yaml`                            | Controller image and local stack definitions or overlays.                                        |
 | `migrations/`, `drizzle.config.ts`                       | Database migrations and Drizzle tooling configuration.                                           |

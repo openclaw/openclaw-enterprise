@@ -184,6 +184,37 @@ export function openShellProfileEndpoint(endpoint: OpenShellProviderProfileEndpo
   };
 }
 
+export const OAUTH2_REFRESH_TOKEN_STRATEGY =
+  "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
+export type OpenShellRefreshStrategy = typeof OAUTH2_REFRESH_TOKEN_STRATEGY;
+
+/** Gateway-owned refresh for one profile credential; the token endpoint lives only here. */
+export interface OpenShellProfileCredentialRefresh {
+  readonly strategy: OpenShellRefreshStrategy;
+  readonly tokenUrl: string;
+  readonly material: readonly {
+    readonly name: string;
+    readonly required: boolean;
+    readonly secret: boolean;
+  }[];
+}
+
+/** Inputs to renewal. Each input comes from exactly one of these groups. */
+interface OpenShellRefreshInputs {
+  /** Public request parameters, such as client_id. */
+  readonly parameters: Readonly<Record<string, string>>;
+  /** Write-only values stored for this Provider, such as refresh_token. */
+  readonly inlineSecrets: Readonly<Record<string, string>>;
+  /** Input name to shared Workspace Secret name, such as client_secret to the Client's Secret. */
+  readonly workspaceSecretNames: Readonly<Record<string, string>>;
+}
+
+export interface OpenShellProviderRefreshConfig {
+  readonly strategy: OpenShellRefreshStrategy;
+  readonly tokenUrl: string;
+  readonly inputs: OpenShellRefreshInputs;
+}
+
 export interface OpenShellWorkspaceSecret {
   readonly name: string;
   readonly id: string;
@@ -204,6 +235,7 @@ export interface OpenShellProviderProfile {
     readonly required: boolean;
     readonly authStyle: string;
     readonly headerName: string;
+    readonly refresh?: OpenShellProfileCredentialRefresh;
     readonly stablePlaceholder?: boolean;
   }[];
   readonly files?: readonly {
@@ -249,6 +281,32 @@ export interface OpenShellProviderResponse {
   readonly labels: Readonly<Record<string, string>>;
   readonly config: Readonly<Record<string, string>>;
   readonly resourceVersion: string;
+}
+
+export interface OpenShellRefreshConfigureRequest {
+  readonly expirationTime?: string;
+  readonly workspace: string;
+  readonly provider: string;
+  /** Output of renewal. The Gateway writes the access token to this Provider credential. */
+  readonly credentialKey: string;
+  readonly strategy: OpenShellRefreshStrategy;
+  readonly inputs: OpenShellRefreshInputs;
+  readonly requestId: string;
+}
+
+/** Gateway refresh state without token values or refresh material. */
+export interface OpenShellRefreshStatus {
+  readonly providerId: string;
+  readonly provider: string;
+  readonly credentialKey: string;
+  readonly strategy: string;
+  readonly workspaceSecretNames: Readonly<Record<string, string>>;
+  readonly status: string;
+  readonly expirationTime?: string;
+  readonly nextRefreshTime?: string;
+  readonly lastRefreshTime?: string;
+  readonly recoveryAction?: string;
+  readonly failureCode?: string;
 }
 
 export interface OpenShellProviderDesiredIdentity {
@@ -392,6 +450,27 @@ export interface OpenShellPolicyStatus {
   readonly policy: Readonly<Record<string, unknown>>;
 }
 
+export interface OpenShellRefreshClient {
+  configureProviderRefresh(
+    request: OpenShellRefreshConfigureRequest,
+    signal: AbortSignal,
+  ): Promise<OpenShellRefreshStatus>;
+  rotateProviderCredential(
+    workspace: string,
+    provider: string,
+    credentialKey: string,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<OpenShellRefreshStatus>;
+  /** Undefined when the provider or its refresh state does not exist. */
+  getProviderRefreshStatus(
+    workspace: string,
+    provider: string,
+    credentialKey: string,
+    signal: AbortSignal,
+  ): Promise<OpenShellRefreshStatus | undefined>;
+}
+
 export interface OpenShellSecretClient {
   createSecret(
     workspace: string,
@@ -418,7 +497,11 @@ export interface OpenShellSecretClient {
 }
 
 export interface OpenShellGatewayClient
-  extends OpenShellSandboxLogReader, OpenShellSandboxObserver, Partial<OpenShellSecretClient> {
+  extends
+    OpenShellSandboxLogReader,
+    OpenShellSandboxObserver,
+    Partial<OpenShellSecretClient>,
+    Partial<OpenShellRefreshClient> {
   getPolicyStatus?(
     request: OpenShellPolicyRequest,
     signal: AbortSignal,
@@ -662,6 +745,9 @@ type OpenShellMethod =
   | "UpdateConfig"
   | "GetDraftPolicy"
   | "GetProviderCredentials"
+  | "ConfigureProviderRefresh"
+  | "RotateProviderCredential"
+  | "GetProviderRefreshStatus"
   | "CreateSecret"
   | "GetSecret"
   | "UpdateSecret"
@@ -981,6 +1067,32 @@ function providerResponse(value: unknown, operation: string): OpenShellProviderR
   });
 }
 
+function refreshStatus(value: unknown, operation: string): OpenShellRefreshStatus {
+  const status = asRecord(value);
+  if (typeof status?.status !== "string" || status.status.length === 0) {
+    throw new OpenShellGatewayFailure(`OpenShell ${operation} returned no refresh status.`);
+  }
+  const time = (field: unknown) => timestampText(field) ?? undefined;
+  const expirationTime = time(status.expiration_time);
+  const nextRefreshTime = time(status.next_refresh_time);
+  const lastRefreshTime = time(status.last_refresh_time);
+  return Object.freeze({
+    providerId: nonempty(String(status.provider_id ?? ""), "refresh Provider ID"),
+    provider: nonempty(String(status.provider ?? ""), "refresh Provider name"),
+    credentialKey: nonempty(String(status.credential_key ?? ""), "refresh credential key"),
+    strategy: String(status.strategy ?? ""),
+    workspaceSecretNames: stringMap(status.material_secrets, "refresh Secret references"),
+    status: status.status,
+    ...(expirationTime === undefined ? {} : { expirationTime }),
+    ...(nextRefreshTime === undefined ? {} : { nextRefreshTime }),
+    ...(lastRefreshTime === undefined ? {} : { lastRefreshTime }),
+    ...(typeof status.recovery_action === "string"
+      ? { recoveryAction: status.recovery_action }
+      : {}),
+    ...(isNonEmptyString(status.failure_code) ? { failureCode: "native_refresh_failed" } : {}),
+  });
+}
+
 function workspaceSecret(value: unknown): OpenShellWorkspaceSecret {
   const secret = asRecord(value);
   const metadata = asRecord(secret?.metadata);
@@ -1019,6 +1131,19 @@ function profileMessage(profile: OpenShellProviderProfile): RecordValue {
       ...(credential.stablePlaceholder === undefined
         ? {}
         : { stable_placeholder: credential.stablePlaceholder }),
+      ...(credential.refresh === undefined
+        ? {}
+        : {
+            refresh: {
+              strategy: credential.refresh.strategy,
+              token_url: credential.refresh.tokenUrl,
+              material: credential.refresh.material.map((item) => ({
+                name: item.name,
+                required: item.required,
+                secret: item.secret,
+              })),
+            },
+          }),
     })),
     files: (profile.files ?? []).map((file) => ({
       path: file.path,
@@ -2921,6 +3046,81 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     });
   }
 
+  async configureProviderRefresh(
+    request: OpenShellRefreshConfigureRequest,
+    signal: AbortSignal,
+  ): Promise<OpenShellRefreshStatus> {
+    const { parameters, inlineSecrets, workspaceSecretNames } = request.inputs;
+    const response = await this.unary(
+      "ConfigureProviderRefresh",
+      {
+        provider: nonempty(request.provider, "OpenShell provider name"),
+        credential_key: nonempty(request.credentialKey, "OpenShell credential key"),
+        strategy: request.strategy,
+        ...(request.expirationTime === undefined
+          ? {}
+          : { expiration_time: timestampMessage(request.expirationTime) }),
+        material: { ...parameters, ...inlineSecrets },
+        secret_material_keys: [...Object.keys(inlineSecrets), ...Object.keys(workspaceSecretNames)],
+        material_secrets: { ...workspaceSecretNames },
+        workspace_scope: { workspace: request.workspace },
+        request_id: nonempty(request.requestId, "OpenShell request ID"),
+      },
+      signal,
+    );
+    return refreshStatus(response.status, "ConfigureProviderRefresh");
+  }
+
+  async rotateProviderCredential(
+    workspace: string,
+    provider: string,
+    credentialKey: string,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<OpenShellRefreshStatus> {
+    const response = await this.unary(
+      "RotateProviderCredential",
+      {
+        provider: nonempty(provider, "OpenShell provider name"),
+        credential_key: nonempty(credentialKey, "OpenShell credential key"),
+        workspace_scope: { workspace },
+        request_id: nonempty(requestId, "OpenShell request ID"),
+      },
+      signal,
+    );
+    return refreshStatus(response.status, "RotateProviderCredential");
+  }
+
+  async getProviderRefreshStatus(
+    workspace: string,
+    provider: string,
+    credentialKey: string,
+    signal: AbortSignal,
+  ): Promise<OpenShellRefreshStatus | undefined> {
+    let response: RecordValue;
+    try {
+      response = await this.unary(
+        "GetProviderRefreshStatus",
+        {
+          provider: nonempty(provider, "OpenShell provider name"),
+          credential_key: nonempty(credentialKey, "OpenShell credential key"),
+          workspace_scope: { workspace },
+        },
+        signal,
+      );
+    } catch (error) {
+      if (await this.isStatus(error, "NOT_FOUND")) {
+        return undefined;
+      }
+      throw error;
+    }
+    const credentials = Array.isArray(response.credentials) ? response.credentials : [];
+    const match = credentials.find(
+      (candidate) => asRecord(candidate)?.credential_key === credentialKey,
+    );
+    return match === undefined ? undefined : refreshStatus(match, "GetProviderRefreshStatus");
+  }
+
   async createSecret(
     workspace: string,
     name: string,
@@ -3087,7 +3287,12 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
                 return;
               }
               // Never include server-supplied details from operations on private material.
-              if (method === "GetProviderCredentials" || method.endsWith("Secret")) {
+              if (
+                method === "GetProviderCredentials" ||
+                method.endsWith("Secret") ||
+                method.includes("ProviderRefresh") ||
+                method === "RotateProviderCredential"
+              ) {
                 reject(gatewayRequestFailure(method, error));
               } else if (
                 code === grpc.status.RESOURCE_EXHAUSTED &&

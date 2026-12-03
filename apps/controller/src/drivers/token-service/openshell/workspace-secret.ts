@@ -14,13 +14,18 @@ import {
 } from "@openclaw-enterprise/occ";
 import { sha256Hex } from "@openclaw-enterprise/utils";
 
-import { MANAGED_BY, MANAGED_BY_LABEL, type OpenShellGateway } from "../../backends/openshell.ts";
+import {
+  MANAGED_BY,
+  MANAGED_BY_LABEL,
+  ownedOpenShellWorkspace,
+  type OpenShellGateway,
+} from "../../../backends/openshell.ts";
 import {
   OpenShellSecretCreateRefusedError,
   type OpenShellGatewayClient,
   type OpenShellSecretClient,
   type OpenShellWorkspaceSecret,
-} from "../sandbox/openshell-gateway-client.ts";
+} from "../../sandbox/openshell-gateway-client.ts";
 
 interface Workspace {
   readonly client: OpenShellGatewayClient;
@@ -257,18 +262,11 @@ export class OpenShellClientSecrets {
     if (!found) {
       return;
     }
-    const active = found.phase === "WORKSPACE_PHASE_ACTIVE" || found.phase === 1;
-    const terminating = found.phase === "WORKSPACE_PHASE_TERMINATING" || found.phase === 2;
-    if (
-      (!active && !terminating) ||
-      found.name !== workspace ||
-      found.id !== workspaceId ||
-      found.labels[MANAGED_BY_LABEL] !== MANAGED_BY ||
-      found.labels["openclaw.dev/namespace-id"] !== namespaceId
-    ) {
+    const owned = ownedOpenShellWorkspace(found, workspace, namespaceId, workspaceId);
+    if (!owned) {
       conflict();
     }
-    return { gateway, active };
+    return { gateway, active: owned.active };
   }
 
   private async live(client: CredentialClientSecretInstance, signal: AbortSignal) {
@@ -316,6 +314,20 @@ export class OpenShellClientSecrets {
       id,
     );
     return { ...placed, secret };
+  }
+
+  /** The caller holds the Client row lock until the Gateway binds the Secret by ID. */
+  async reference(
+    client: OAuthClientSecretInstance,
+    workspace: string,
+    endpoint: string,
+    signal: AbortSignal,
+  ) {
+    const placed = await this.current(client, signal);
+    if (placed.workspace !== workspace || !placed.secret.allowedEndpoints.includes(endpoint)) {
+      conflict();
+    }
+    return placed.name;
   }
 
   async rotate(client: CredentialClientSecretInstance, value: string, signal: AbortSignal) {

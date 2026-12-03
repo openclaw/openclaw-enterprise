@@ -233,7 +233,7 @@ authority before preparation and activation. It passes backend metadata in
 
 - **Gateway Sources, including Slack.** `withGatewayStartupCredentials` gives
   Compute a resolver. Worker checks the claim, grants, and owner before and
-  after each TokenService read. The [OpenShell owner](../../apps/controller/src/drivers/token-service/openshell.ts)
+  after each TokenService read. The [OpenShell owner](../../apps/controller/src/drivers/token-service/openshell/driver.ts)
   uses the [operator connection](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview).
   Worker passes the value and version in memory. Compute stages a Secret for
   that revision and projects it only into the dedicated Gateway.
