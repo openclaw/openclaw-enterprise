@@ -64,6 +64,7 @@ import type {
   DeploymentRequestMatch,
   CredentialDeploymentContext,
   SandboxNetworkGrant,
+  SandboxPolicySnapshot,
   CredentialSourceReference,
   GitHubAppInstallationCredentialSource,
   SandboxDriver,
@@ -5831,7 +5832,7 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   const revisionWith = (
     deployment: Policy,
     additions: readonly SandboxNetworkGrant[],
-    snapshotDefaults: Readonly<Record<string, unknown>> = {},
+    snapshotDefaults: SandboxPolicySnapshot["defaults"] = {},
   ) => ({
     ...completeSandboxRevision({
       id: "rev_model_any_shared",
@@ -5857,7 +5858,7 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   const renderRules = (
     deployment: Policy,
     additions: readonly SandboxNetworkGrant[],
-    snapshotDefaults: Readonly<Record<string, unknown>> = {},
+    snapshotDefaults: SandboxPolicySnapshot["defaults"] = {},
   ) => {
     const revision = revisionWith(deployment, additions, snapshotDefaults);
     return Object.values(
