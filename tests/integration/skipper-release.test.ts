@@ -1098,8 +1098,10 @@ async function selectedFailureRunner({
           import assert from "node:assert/strict";
           import { join, resolve } from "node:path";
           import { readSkipperJourney, recordSkipperTestFailure } from "./scripts/ci/skipper-failure-receipt.ts";
+          import { skipperColdRecoveryProof } from "./tests/helpers/skipper-cold-recovery.ts";
           const directory = ${JSON.stringify(directory)};
           const env = {};
+          const coldRecovery = false;
           const proof = [];
           const progress = () => {};
           const testFailed = true;
