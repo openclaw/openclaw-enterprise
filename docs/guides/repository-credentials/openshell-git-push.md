@@ -38,23 +38,17 @@ with OpenShell custody remains unverified.
 ## 1. Configure Source-backed repository access
 
 Select the GitHub Backend with `repository.id` and
-`repository.configuration.sessionDurationSeconds`. With OpenShell custody, set `repository` to
-`OWNER/REPO` and `repositoryId` to the numeric ID as a string in the approved
-registry. Run `gh api repos/OWNER/REPO --jq .id` to find it. OCC custody also
-supports short names. Grant the Namespace access. In the
-Namespace entry, use `github-repository` with `nativeGit: "v1"`, `contents: write`,
-and `metadata: read`. Set `access: write` in the
-[Installation ceiling](../../reference/repository-credentials/access-levels.md#tokenservice-registry-example).
-
-Check the Sandbox's default network rules. Remove any rule that overlaps
-the managed GitHub routes, such as an unrestricted grant for `/usr/bin/git`
-on `github.com:443`. OCC rejects the deployment if it cannot enforce the
-Agent's repository policy.
-
-Set `appId` and `githubInstallationId` once in the registry. They apply to all
-its repositories. In Helm, set `repositoryCredentials.registryConfigMapName`
-to the approved registry ConfigMap. Set the Backend's `registryPath` to
+`repository.configuration.sessionDurationSeconds`. Set `appId` and
+`githubInstallationId` once in the registry. They apply to all its repositories.
+In Helm, set `repositoryCredentials.registryConfigMapName` to the registry
+ConfigMap. Set the Backend's `registryPath` to
 `/etc/openclaw/repository-registry/registry.json`.
+
+You can configure repositories now or register the key first. To start without
+repository access, set `"repositories": []` and omit `installationAccess`.
+Start the API and Worker with the same registry.
+
+### Register the Client
 
 As Installation administrator, open **Credentials → Credential clients → Register
 client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
@@ -70,9 +64,30 @@ For API registration, read `meta.githubAppRegistration` from
 as `expectedTokenUrl` on `POST /credential-clients`. The Console sends both.
 OCC rejects a mismatch before verifying or storing the key.
 
+### Configure the repository
+
+With OpenShell custody, set `repository` to
+`OWNER/REPO` and `repositoryId` to the numeric ID as a string in the approved
+registry. Run `gh api repos/OWNER/REPO --jq .id` to find it. OCC custody also
+supports short names. Grant the Namespace access. In the
+Namespace entry, use `github-repository` with `nativeGit: "v1"`, `contents: write`,
+and `metadata: read`. Set `access: write` in the
+[Installation ceiling](../../reference/repository-credentials/access-levels.md#tokenservice-registry-example).
+
+If you changed the registry or ceiling, restart the API and Worker to load the settings.
+You can keep the same Client.
+
+Check the Sandbox's default network rules. Remove any rule that overlaps
+the managed GitHub routes, such as an unrestricted grant for `/usr/bin/git`
+on `github.com:443`. OCC rejects the deployment if it cannot enforce the
+Agent's repository policy.
+
 <a id="2-bind-the-agent-and-deploy-once"></a>
 
 ## 2. Grant the Agent access and deploy
+
+Before you select **Read/write Git**, check whether this grant also lets the
+Agent [open pull requests](../../reference/repository-credentials/access-levels.md#pull-request-creation).
 
 1. In the Agent draft's **Repositories** settings, choose the registered
    Client and approved test repository. Select **Read/write Git**. Selecting
@@ -123,9 +138,7 @@ the admitted target and confirm the returned pull request number.
 /usr/local/bin/gh api --hostname github.com --method POST "repos/$repo/pulls" --input pull.json
 ```
 
-The managed Codex environment supplies the binding placeholder. Review the
-[publication requirements](../../reference/repository-credentials/access-levels.md#pull-request-creation)
-before you grant this access.
+The managed Codex environment supplies the binding placeholder.
 
 ## 4. Verify the remote ref
 

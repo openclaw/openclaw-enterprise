@@ -94,12 +94,12 @@ export function admitStrandsBoxRepositoryCredentials(
       return undefined;
     }
     const gitRequests = strandsBoxRepositoryCredentialRequests(input.grants);
-    const publication = eligibility.pullRequestRepositories.map((repository) =>
-      strandsBoxPullRequestCreationRequest(repository),
-    );
     const apiEndpointConfigured = sandbox.configuredNetworkEndpoints.some(
       ({ host, ports }) => host === "api.github.com" && ports.includes(443),
     );
+    const publication = apiEndpointConfigured
+      ? eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest)
+      : [];
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
@@ -163,8 +163,12 @@ export function strandsBoxAgentModelGrant({
             validRepositorySelection &&
             Object.keys(agent.plugins ?? {}).length === 0 &&
             agent.networkProxy === undefined &&
-            (grant.allowRepositoryAccess ||
-              !agent.credentialSources?.some(({ sourceId }) => sourceId !== grant.sourceId))
+            !agent.credentialSources?.some(
+              ({ sourceId, environment }) =>
+                sourceId !== grant.sourceId &&
+                environment === undefined &&
+                !grant.allowRepositoryAccess,
+            )
           );
         })();
   if (

@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 
+import type { V1ConfigMap } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
@@ -503,12 +504,12 @@ test(
       },
     };
     // Startup must load the real policy registry without a legacy sender or private key file.
-    const loadRuntime = async () => {
+    const loadRuntime = async (selected: typeof installation = installation) => {
       const runtime = await loadInstallationFile(
         t,
         {
-          ...installation,
-          backend: [...installation.backend, backend],
+          ...selected,
+          backend: [...selected.backend, backend],
           repository: { id: backend.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
         },
         {
@@ -1779,9 +1780,9 @@ test(
       level: "info",
       destination: logStream,
     });
-    const startRenewalAPI = async (installation = drivers.installation) => {
+    const startRenewalAPI = async (selected: typeof installation = installation) => {
       // API processes compose their own Driver registrations and share only external custody.
-      const apiRuntime = await loadRuntime();
+      const apiRuntime = await loadRuntime(selected);
       const apiCompute = apiRuntime.computeDriver;
       assert.ok(apiCompute instanceof KubernetesComputeDriver);
       t.mock.method(apiCompute, "preflight", async () => ({ warnings: [] }));
@@ -1794,7 +1795,7 @@ test(
           nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
           authSecret: "staged-repository-source-admission-secret",
           logger: renewalLogger,
-          drivers: { ...apiRuntime, installation, secretDriver: driver },
+          drivers: withInstallationSecret(apiRuntime, driver),
         },
         { githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock } },
       );
@@ -2117,8 +2118,8 @@ test(
     // The same shared token still covers both repositories. The first Agent can still write to the first repository
     // after the Installation disallows writes to the second.
     const firstRepositoryOnly = {
-      ...drivers.installation,
-      repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling!.map(
+      ...installation,
+      repositoryNetworkPolicyCeiling: installation.repositoryNetworkPolicyCeiling.map(
         ({ repository }, index) => ({
           repository,
           access: index === 0 ? ("write" as const) : ("read" as const),
@@ -2245,6 +2246,29 @@ test(
       ),
     );
     await restrictedBoth.close();
+    assert.equal((await readReceipt()).deliveryPending, true);
+
+    // Restoring the ceiling allows delivery to both running revisions, even after
+    // a Sandbox policy change gives the selected Driver a new configuration ID.
+    const reconfigured = structuredClone(installation);
+    reconfigured.drivers.sandbox.configuration.policy.networkPolicies[0]!.endpoints[0]!.host =
+      "reconfigured-baseline.example.test";
+    const reconfiguredAPI = await startRenewalAPI(reconfigured);
+    const reconfiguredRef = (await loadRuntime(reconfigured)).credentialDeliveryRegistration?.ref;
+    assert.ok(reconfiguredRef && secondRepoPeerRevision.credentialDeployment?.driver);
+    assert.notEqual(
+      reconfiguredRef.configurationId,
+      secondRepoPeerRevision.credentialDeployment.driver.configurationId,
+    );
+    await waitFor(
+      "pending renewal delivery to clear after the Driver configuration change",
+      async () => (await readReceipt()).deliveryPending === undefined || undefined,
+    );
+    const attemptsBeforeReconfiguredRotate = deliveryAttempts;
+    const reconfiguredRotate = await inject("POST", renewalPath, undefined, reconfiguredAPI);
+    await reconfiguredAPI.close();
+    assert.equal(reconfiguredRotate.statusCode, 200, reconfiguredRotate.body);
+    assert.equal(deliveryAttempts, attemptsBeforeReconfiguredRotate + 1);
 
     const peerRenewalAPI = await startRenewalAPI();
     await waitFor(
@@ -2961,6 +2985,11 @@ test(
       createServer(tls, (req, res) => handleIssuer(req, res)),
     );
 
+    const curl = {
+      binary: "/usr/bin/curl",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+    };
     const installation = {
       ...buildSandboxInstallation(),
       iam: defaultUsersIAM(),
@@ -2971,12 +3000,7 @@ test(
           host: "chatgpt.com",
           ports: [{ from: 443, to: 443 }],
         },
-        {
-          id: "repository-metadata",
-          binary: "/usr/bin/curl",
-          host: "api.github.com",
-          ports: [{ from: 443, to: 443 }],
-        },
+        { id: "repository-metadata", ...curl },
       ],
       repositoryNetworkPolicyCeiling: [{ repository: "org-a/app", access: "read" as const }],
       runtime: { nativeWorkerSupport: "custom-image" },
@@ -3441,18 +3465,81 @@ test(
     });
     assert.equal(secondAgent.statusCode, 201, secondAgent.body);
     const secondAgentId: string = secondAgent.json().data.id;
-    const mintsBeforeSecondDeploy = github.issuesOfTokens.length;
-    const secondDeploy = await tightened.request(
-      "POST",
-      `${base}/agents/${secondAgentId}/deploy`,
-      {},
+    const secondPath = `${base}/agents/${secondAgentId}`;
+    const networking = `${secondPath}/sandbox-policy/networking`;
+    const enable = await tightened.request("PATCH", `${networking}/editing`, { enabled: true });
+    assert.equal(enable.statusCode, 200, enable.body);
+    const current = await tightened.request("GET", networking);
+    assert.equal(current.statusCode, 200, current.body);
+    const saved = await tightened.request("PUT", networking, {
+      expectedVersion: current.json().data.policy.version,
+      additions: [{ id: "github", ...curl }],
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+    const bindDirect = async (path: string) => {
+      const template = await tightened.request("POST", "/connection-templates", {
+        namespaceId,
+        displayName: `Direct GET ${path}`,
+        mode: "static",
+        destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
+      });
+      assert.equal(template.statusCode, 201, template.body);
+      const source = await tightened.request("POST", `${base}/credential-sources`, {
+        name: `Direct GET ${path}`,
+        type: "static",
+        connectionTemplateId: template.json().data.id,
+        secret: randomUUID(),
+      });
+      assert.equal(source.statusCode, 201, source.body);
+      const patched = await tightened.request("PATCH", secondPath, {
+        configurationId: config.json().data.id,
+        credentialSources: [
+          { sourceId: modelSource.id },
+          { sourceId: source.json().data.id, environment: "DIRECT_API_TOKEN" },
+        ],
+      });
+      assert.equal(patched.statusCode, 200, patched.body);
+    };
+
+    // Repository metadata must stay public even when curl matches the exact direct request.
+    await bindDirect("/repos/org-b/app");
+    const collision = await tightened.request("POST", `${secondPath}/deploy`, {});
+    assert.equal(collision.statusCode, 409, collision.body);
+    assert.equal(collision.json().error.code, "RESOURCE_CONFLICT");
+    assert.match(collision.json().error.message, /public repository request/u);
+    const written = await pool.query(
+      `SELECT
+         (SELECT count(*)::int FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2) AS revisions,
+         (SELECT count(*)::int FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND revision_id IS NOT NULL) AS work`,
+      [namespaceId, secondAgentId],
     );
+    assert.deepEqual(written.rows, [{ revisions: 0, work: 0 }]);
+
+    await bindDirect("/user");
+    const mintsBeforeSecondDeploy = github.issuesOfTokens.length;
+    const secondDeploy = await tightened.request("POST", `${secondPath}/deploy`, {});
     assert.equal(secondDeploy.statusCode, 202, secondDeploy.body);
     assert.equal(github.issuesOfTokens.length, mintsBeforeSecondDeploy);
     const secondRevisions = await state.read((view) =>
       view.revisions.listRevisions(namespaceId, secondAgentId),
     );
     assert.equal(secondRevisions.length, 1);
+    const admitted = secondRevisions[0]!.credentialDeployment;
+    assert.ok(admitted);
+    const curlGet = (path: string) => ({
+      ...curl,
+      requestPolicy: { type: "http", method: "GET", path },
+    });
+    assert.deepEqual(
+      admitted.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
+      [curlGet("/repos/org-b/app"), curlGet("/user")],
+    );
+    const direct = admitted.bindings.find(({ consumer }) => consumer.kind === "credential_source");
+    assert.deepEqual(
+      admitted.injectionPolicies.find(({ bindingRef }) => bindingRef === direct?.bindingRef)
+        ?.allowedRequests,
+      [{ ...curlGet("/user"), presentation: { header: "authorization" } }],
+    );
     assert.equal(
       secondRevisions[0]!.credentialDeployment?.bindings.find(
         ({ consumer }) => consumer.kind === "repository",
@@ -3502,6 +3589,19 @@ const boxGitOptions = {
 };
 
 const boxGitCases = [
+  [
+    "Strands Box whole-Agent deployment releases Git without a GitHub API endpoint",
+    {
+      kind: "rotation",
+      during: "maintenance",
+      reason: "REVISION_INCOMPLETE",
+      omit: "api.github.com",
+    },
+  ],
+  [
+    "Strands Box whole-Agent deployment refuses Git without its HTTPS endpoint",
+    { kind: "missing-git", omit: "github.com" },
+  ],
   [
     "Strands Box whole-Agent deployment admits GitHub Git + PR publication and offline renewal authorization",
     { kind: "renewal" },
@@ -3647,6 +3747,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         envoyNamespace: "envoy",
       },
     });
+    const omit = "omit" in scenario ? scenario.omit : undefined;
     const boxOptions = boxSelection(k8sNamespace, "amd64");
     const makeBoxRuntime = async (agentGrant: {
       profile: "openai-responses";
@@ -3688,7 +3789,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                     { host: "api.openai.com", ports: [443] },
                     { host: "github.com", ports: [443] },
                     { host: "api.github.com", ports: [443] },
-                  ],
+                  ].filter(({ host }) => host !== omit),
                 },
               },
             },
@@ -3791,17 +3892,18 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     });
     assert.equal(configRes.statusCode, 201, configRes.body);
 
+    const repositoryAccess = (access: "read" | "write") => ({
+      githubAppClientId: clientId,
+      defaultProfile: "github-repository",
+      repositories: [{ repositoryRef: "app", access }],
+    });
     const agentRes = await bootstrap.request("POST", `${base}/agents`, {
       name: `Strands Box PR Agent ${randomUUID()}`,
       configurationId: configRes.json().data.id,
       executionMode: "dedicated",
       harnessAuth: { method: "credential_source", sourceId: modelSourceId },
       credentialSources: [{ sourceId: modelSourceId }],
-      repositoryAccess: {
-        githubAppClientId: clientId,
-        defaultProfile: "github-repository",
-        repositories: [{ repositoryRef: "app", access: "write" }],
-      },
+      repositoryAccess: repositoryAccess("write"),
     });
     assert.equal(agentRes.statusCode, 201, agentRes.body);
     const agentId: string = agentRes.json().data.id;
@@ -3814,6 +3916,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       allowRepositoryAccess: true,
     });
     const deployed = await active.request("POST", `${base}/agents/${agentId}/deploy`, {});
+    if (scenario.kind === "missing-git") {
+      assert.equal(deployed.statusCode, 409, deployed.body);
+      assert.equal(deployed.json().error.code, "RESOURCE_CONFLICT");
+      assert.match(deployed.json().error.message, /network policy cannot be enforced/u);
+      const saved = await state.read((view) => view.revisions.listRevisions(namespaceId, agentId));
+      assert.deepEqual(saved, []);
+      return;
+    }
     assert.equal(deployed.statusCode, 202, deployed.body);
     const revisionId: string = deployed.json().data.id;
 
@@ -3828,30 +3938,33 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       "model",
       "repository",
     ]);
-    // Every single network & injection match uses whole-Agent subject without binary mixing.
-    assert.ok(
-      deployment.networkAccessPolicy.allowed.every(
-        (m) => m.subject === "agent" && m.binary === undefined,
-      ),
-    );
-    assert.ok(
-      deployment.networkAccessPolicy.allowed.some(
-        (m) =>
-          m.host === "api.github.com" &&
-          m.requestPolicy?.type === "http" &&
-          m.requestPolicy.method === "POST" &&
-          m.requestPolicy.path === `/repos/${fixtureRepository}/pulls`,
-      ),
-    );
-    assert.ok(
-      deployment.networkAccessPolicy.allowed.some(
-        (m) =>
-          m.host === "api.github.com" &&
-          m.requestPolicy?.type === "http" &&
-          m.requestPolicy.method === "GET" &&
-          m.requestPolicy.path === `/repos/${fixtureRepository}`,
-      ),
-    );
+    // The Source can publish. Only the configured API endpoint admits REST on this revision.
+    const api = omit !== "api.github.com";
+    const request = (host: string, method: "GET" | "POST", path: string) => ({
+      subject: "agent",
+      host,
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method, path },
+    });
+    const modelRoute = request("api.openai.com", "POST", "/v1/responses");
+    const gitPath = `/${fixtureRepository}.git`;
+    const repository = [
+      request("github.com", "GET", `${gitPath}/info/refs`),
+      request("github.com", "POST", `${gitPath}/git-upload-pack`),
+      request("github.com", "POST", `${gitPath}/git-receive-pack`),
+      ...(api ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)] : []),
+    ];
+    const metadata = api ? [request("api.github.com", "GET", `/repos/${fixtureRepository}`)] : [];
+    const expected = [modelRoute, ...metadata, ...repository];
+    assert.deepEqual(deployment.networkAccessPolicy.allowed, expected);
+    const authenticated = (match: ReturnType<typeof request>) => ({
+      ...match,
+      presentation: { header: "authorization" },
+    });
+    assert.deepEqual(deployment.injectionPolicies, [
+      { bindingRef: "model", allowedRequests: [authenticated(modelRoute)] },
+      { bindingRef: "repository", allowedRequests: repository.map(authenticated) },
+    ]);
 
     // Stored revision passes Compute execution admission validation cleanly.
     active.runtime.computeDriver.validateExecutionAdmission!(revision, "stored");
@@ -3885,12 +3998,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         };
       };
     };
-    assert.ok(projected.nativeConfiguration.skills?.load?.extraDirs?.length);
-    assert.equal(projected.nativeConfiguration.skills?.entries?.github?.enabled, false);
-    assert.notEqual(
-      projected.nativeConfiguration.skills?.entries?.["github-repository-rest"]?.enabled,
-      false,
-    );
+    const skills = projected.nativeConfiguration.skills;
+    assert.equal(skills?.entries?.github?.enabled, false);
+    const restSkill = "/usr/local/lib/oce/skills/github-repository-rest";
+    assert.equal(skills?.load?.extraDirs?.includes(restSkill) ?? false, api);
+    assert.equal(skills?.entries?.["github-repository-rest"]?.enabled !== false, api);
 
     const sandbox = active.runtime.sandboxDriver;
     assert.ok(sandbox instanceof StrandsBoxSandboxDriver);
@@ -3985,6 +4097,49 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const seedUid = materialUid();
           assert.ok(releaseUid && seedUid);
           assertSeed();
+          const readConfig = () => harness.getObject<V1ConfigMap>("ConfigMap", name)?.data;
+          const config = { ...readConfig() };
+          if (!api) {
+            assert.equal(github.issuesOfTokens.at(-1)?.permissions.pull_requests, "write");
+            // Git-only admission needs exactly one connect and request permit per allowed host.
+            const policy = config["policy.dw"]!;
+            assert.ok(policy.includes(`${gitPath}/git-receive-pack`));
+            const endpoint =
+              /^permit \(principal, action == Box::Action::"([^"]+)", resource\)\nwhen \{ context\.input\.host == "([^"]+)" && context\.input\.port == (\d+)(?= && | \})/mu;
+            const permits = policy
+              .split(";")
+              .filter((rule) => /net:connect|http:request|context\.input\.host/u.test(rule))
+              .map((rule) => {
+                assert.equal(rule.match(/context\.input\.host/gu)?.length, 1);
+                return endpoint.exec(rule)?.slice(1);
+              });
+            assert.deepEqual(permits, [
+              ["net:connect", "api.openai.com", "443"],
+              ["http:request", "api.openai.com", "443"],
+              ["net:connect", "github.com", "443"],
+              ["http:request", "github.com", "443"],
+            ]);
+            const toml = config["box.toml"]!;
+            const destinations = repository.map(
+              ({ host, requestPolicy }) => `${host}:443${requestPolicy.path}`,
+            );
+            const egressField = /^[ \t]*(?:\[egress\b|destinations\s*=|secret\.ref\s*=).*$/gmu;
+            assert.deepEqual(toml.match(egressField), [
+              "[egress.model]",
+              'destinations = ["api.openai.com:443/v1/responses"]',
+              'secret.ref = "env://OPENAI_API_KEY"',
+              "[egress.github_git]",
+              `destinations = ${JSON.stringify(destinations)}`,
+              'secret.ref = "credsd://github_git"',
+            ]);
+            assert.equal(toml.includes("github_api"), false);
+            const manifest = asRecord(JSON.parse(config["workload.json"]!));
+            const sources = asRecord(manifest?.stockStaged)?.sources;
+            assert.ok(Array.isArray(sources));
+            const descriptor = sources.map(asRecord).find((entry) => entry?.sourceId === sourceId);
+            assert.equal(descriptor?.rotating, true);
+            assert.deepEqual(descriptor?.credsd, ["github_git"]);
+          }
           const listener = harness.getObject("ConfigMap", `${name}-listener`);
           assert.ok(listener && "data" in listener);
           assert.equal(asRecord(listener.data)?.podUid, harness.podUid);
@@ -4125,6 +4280,12 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assertSeed();
           assert.equal(harness.releaseCreates(), 1);
           assert.equal(github.issuesOfTokens.length, mints + 1);
+          // Rotation replaced only the credential. The saved and rendered grants stayed frozen.
+          const after = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, agentId, revisionId),
+          );
+          assert.deepEqual(after?.credentialDeployment, deployment);
+          assert.deepEqual(readConfig(), config);
         } finally {
           await worker.stop();
         }
@@ -4284,6 +4445,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
 
     // (a) Revoked IAM grant immediately blocks renewal while Worker is offline.
     const iamDriver = active.boxed.selectedDriver("iam");
+    const originalAuthorizeDescriptor = Object.getOwnPropertyDescriptor(iamDriver, "authorize");
     const originalAuthorize = iamDriver.authorize.bind(iamDriver);
     Object.assign(iamDriver, {
       async authorize(input: Parameters<typeof originalAuthorize>[0]) {
@@ -4294,7 +4456,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       },
     });
     await assertRenewal(false, "Revoked IAM access must block renewal while Worker is offline");
-    Object.assign(iamDriver, { authorize: originalAuthorize });
+    if (originalAuthorizeDescriptor) {
+      Object.defineProperty(iamDriver, "authorize", originalAuthorizeDescriptor);
+    } else {
+      Reflect.deleteProperty(iamDriver, "authorize");
+    }
     await assertRenewal(true);
 
     // (b) Persisted Agent Stop while Worker is offline immediately blocks renewal.
@@ -4440,6 +4606,101 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       revisionId,
     );
     await assertRenewal(false, "Pending Source withdrawal must block offline renewal");
+
+    // Check direct API and repository coexistence through deployment admission.
+    const ghUserTemplate = await active.request("POST", "/connection-templates", {
+      namespaceId,
+      displayName: "GitHub User Direct API",
+      mode: "static",
+      destinations: [{ host: "api.github.com", port: 443, path: "/user", method: "GET" }],
+    });
+    assert.equal(ghUserTemplate.statusCode, 201, ghUserTemplate.body);
+    const ghUserSource = await active.request("POST", `${base}/credential-sources`, {
+      name: "GitHub User Direct Source",
+      type: "static",
+      connectionTemplateId: ghUserTemplate.json().data.id,
+      secret: `ghp-user-direct-${randomUUID()}`,
+    });
+    assert.equal(ghUserSource.statusCode, 201, ghUserSource.body);
+
+    // Clear the synthetic active revision from the offline renewal checks above so we can deploy
+    // successor revisions exercising api.github.com:443 coexistence on Strands Box.
+    await pool.query(
+      `UPDATE occ.agents
+         SET active_revision_id = NULL, desired_runtime_state = 'stopped'
+       WHERE namespace_id = $1 AND id = $2`,
+      [namespaceId, agentId],
+    );
+
+    const coexistBox = await makeBoxRuntime({
+      profile: "openai-responses",
+      agentId,
+      sourceId: modelSourceId,
+      allowRepositoryAccess: true,
+    });
+    // Read has no PR route. Even when OCC deduplicates the identical GET, the
+    // repository metadata request must stay public. Write also tests a subtree
+    // that covers both metadata and PR creation.
+    for (const [access, path] of [
+      ["read", `/repos/${fixtureRepository}`],
+      ["write", `/repos/${fixtureRepository}/**`],
+    ] as const) {
+      const template = await coexistBox.request("POST", "/connection-templates", {
+        namespaceId,
+        displayName: `GitHub Repo Overlap Direct API ${access}`,
+        mode: "static",
+        destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
+      });
+      assert.equal(template.statusCode, 201, template.body);
+      const source = await coexistBox.request("POST", `${base}/credential-sources`, {
+        name: `GitHub Overlap Direct Source ${access}`,
+        type: "static",
+        connectionTemplateId: template.json().data.id,
+        secret: `ghp-overlap-direct-${randomUUID()}`,
+      });
+      assert.equal(source.statusCode, 201, source.body);
+      const patchOverlap = await coexistBox.request("PATCH", `${base}/agents/${agentId}`, {
+        repositoryAccess: repositoryAccess(access),
+        configurationId: configRes.json().data.id,
+        credentialSources: [
+          { sourceId: modelSourceId },
+          { sourceId: source.json().data.id, environment: "DIRECT_OVERLAP_TOKEN" },
+        ],
+      });
+      assert.equal(patchOverlap.statusCode, 200, patchOverlap.body);
+      const deployOverlap = await coexistBox.request(
+        "POST",
+        `${base}/agents/${agentId}/deploy`,
+        {},
+      );
+      assert.equal(deployOverlap.statusCode, 409, deployOverlap.body);
+      assert.match(
+        deployOverlap.json().error.message,
+        access === "read"
+          ? /public repository request/u
+          : /cannot enforce the credential source policy/u,
+        deployOverlap.body,
+      );
+    }
+
+    // Direct /user coexists with PR creation and public metadata.
+    const patchDisjoint = await coexistBox.request("PATCH", `${base}/agents/${agentId}`, {
+      configurationId: configRes.json().data.id,
+      credentialSources: [
+        { sourceId: modelSourceId },
+        { sourceId: ghUserSource.json().data.id, environment: "DIRECT_USER_TOKEN" },
+      ],
+    });
+    assert.equal(patchDisjoint.statusCode, 200, patchDisjoint.body);
+    const deployCoexist = await coexistBox.request("POST", `${base}/agents/${agentId}/deploy`, {});
+    assert.equal(deployCoexist.statusCode, 202, deployCoexist.body);
+    const coexistRev = await coexistBox.boxed.transact((unit) =>
+      unit.revisions.findRevision(namespaceId, agentId, deployCoexist.json().data.id),
+    );
+    assert.deepEqual(
+      coexistRev?.credentialDeployment?.bindings.map(({ consumer }) => consumer.kind).sort(),
+      ["credential_source", "model", "repository"],
+    );
   };
 }
 
@@ -4623,6 +4884,15 @@ test(
         },
       },
     ]);
+    // Renewal must enumerate the Workspace even when no Sandbox has attached a Provider yet.
+    let recipientChecks = 0;
+    gatewayClient.listSandboxes = async (targetWorkspace) => {
+      assert.equal(targetWorkspace, workspace);
+      recipientChecks++;
+      return [...gatewayClient.sandboxes.values()].filter(
+        (sandbox) => sandbox.workspace === targetWorkspace,
+      );
+    };
     const runtime = await loadInstallationFile(
       t,
       {
@@ -4751,7 +5021,14 @@ test(
     };
     const migratedResolved = await owner.resolveCredential(migratedInstance, t.signal);
     assert.equal(migratedResolved.credential, migratedToken.credential);
+    const checksBeforeRenewal = recipientChecks;
     await owner.forceRefresh(migratedInstance, t.signal);
+    assert.ok(recipientChecks > checksBeforeRenewal);
+    const renewalDelivered = await store.withValue(
+      migratedStorage,
+      async (value) => !Object.hasOwn(JSON.parse(value), "deliveryPending"),
+    );
+    assert.equal(renewalDelivered, true);
     assert.equal(github.issuesOfTokens.length, 2);
     assert.deepEqual(github.issuesOfTokens[1]!.permissions, sqlNarrowedPermissions);
     const migratedRefreshed = await owner.resolveCredential(migratedInstance, t.signal);

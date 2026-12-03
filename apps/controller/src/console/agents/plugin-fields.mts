@@ -538,7 +538,7 @@ export function createPluginFields({
   }
 
   function showConfigured(value: boolean) {
-    pendingCatalogTab = null;
+    pendingCatalogTab = !value && pendingCatalogTab ? "available" : null;
     rememberExpandedTools();
     configuredOnly = value;
     search.value = tabState().query;
@@ -1359,6 +1359,9 @@ export function createPluginFields({
     const focusedTool = active?.closest<HTMLElement>("[data-tool]")?.dataset.tool;
     const focusedHeading = active?.matches(".plugin-detail h3");
     const focusedBack = active?.matches(".plugin-back");
+    // Discovery can rename the plugin while its Enable checkbox has focus.
+    const enableSelector = ".plugin-controls > .plugin-toggle > input:enabled";
+    const focusedEnable = !focusRefusal && active?.matches(enableSelector);
     const focusedToolDisclosure = active?.matches(".plugin-tool-row > summary");
     const focusedToolControl = active?.getAttribute("data-tool-control");
     const focusedToolSwitch = focusedToolControl === "switch";
@@ -2202,6 +2205,14 @@ export function createPluginFields({
       }
     } else if ((focusedHeading || focusedBack) && focusedPlugin === tabState().activeId) {
       detail.querySelector<HTMLElement>(focusedBack ? ".plugin-back" : "h3")?.focus();
+    } else if (focusedEnable && focusedPlugin === tabState().activeId) {
+      const control = detail.querySelector<HTMLInputElement>(enableSelector);
+      if (
+        control?.checkVisibility({ visibilityProperty: true }) &&
+        !control.closest("[hidden], [inert]")
+      ) {
+        control.focus();
+      }
     } else if (
       (focused || focusedToolDisclosure || focusedToolControl) &&
       !retainedApprovers?.contains(active)

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -50,6 +51,8 @@ import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/
 import {
   admitRepositoryNetworkPolicy,
   type AgentRevision,
+  type ConnectionEndpoint,
+  type ConnectionTemplateVersion,
   type DeploymentCredentialBinding,
 } from "../../packages/contracts/src/index.ts";
 import { SandboxRevisionUnsupportedError } from "../../packages/occ/src/index.ts";
@@ -69,6 +72,13 @@ import {
   runtimeSandboxFixture,
 } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
+
+// Captured from the pre-direct launcher. Pin the serialized command, including its
+// wrapper and packed arguments, because the Gateway persists those bytes on creation.
+function assertRetainedCommand(command: unknown, expected: string): void {
+  assert.ok(Array.isArray(command));
+  assert.equal(createHash("sha256").update(JSON.stringify(command)).digest("hex"), expected);
+}
 
 export async function verifyStagedModelPolicyObservation(
   t: TestContext,
@@ -172,8 +182,16 @@ export async function verifyStagedModelPolicyObservation(
   gateway.getService = async (_workspace, name) =>
     harnessService(name, "", "http://codex.example.test:8080/");
   await driver.ensureNamespace(context);
-  await driver.provisionStagedHarness(context);
+  const modelTarget = await driver.provisionStagedHarness(context);
   const sandbox = [...gateway.sandboxes.values()][0]!;
+  if (mode === "service") {
+    assertRetainedCommand(
+      sandbox.spec!.command,
+      "75de41052399dd8e92105559b7cb38cab5a183a5c22c9e85543e1b3c4ad9fdc8",
+    );
+    assert.deepEqual(await driver.provisionStagedHarness(context), modelTarget);
+    assert.strictEqual(gateway.sandboxes.get(sandbox.name), sandbox);
+  }
   const idle = sandbox.spec!.policy as Record<string, unknown> & {
     network_policies: Record<string, unknown>;
   };
@@ -374,9 +392,17 @@ ${NATIVE_WORKER_ENTRYPOINT}
   // Exercise native Repository composition on a fresh target; the staged recipient must not
   // enter the old prepared Git broker or attach its Provider before Proxy configuration.
   gateway.sandboxes.clear();
-  await driver.provisionStagedHarness(repositoryContext);
+  const repositoryTarget = await driver.provisionStagedHarness(repositoryContext);
   const repositorySandboxName = driver.harnessResource(repositoryContext).resourceName;
   const repositorySandbox = gateway.sandboxes.get(repositorySandboxName)!;
+  if (mode === "service") {
+    assertRetainedCommand(
+      repositorySandbox.spec!.command,
+      "d322f829d40f33ca45deb35414a23f1ff19139d5ee0475ed5713a9db1b0ed6e6",
+    );
+    assert.deepEqual(await driver.provisionStagedHarness(repositoryContext), repositoryTarget);
+    assert.strictEqual(gateway.sandboxes.get(repositorySandboxName), repositorySandbox);
+  }
   const repositoryProvider = nativeSourceOwner
     ? openShellProviderName(repositoryBinding.sourceRef.id)
     : openShellCredentialProviderName(repositoryBinding);
@@ -580,11 +606,14 @@ ${NATIVE_WORKER_ENTRYPOINT}
 export async function verifyStagedCodexAccountProjection(t: TestContext): Promise<void> {
   await verifyCodexAccountLaunch(t);
   await verifyCodexAccountLaunch(t, openShellSourceCredentialEnvironment("cs_codex_fixture"));
+  // The supervisor used for revisions with direct bindings carries the same account.
+  await verifyCodexAccountLaunch(t, openShellSourceCredentialEnvironment("cs_codex_fixture"), true);
 }
 
 async function verifyCodexAccountLaunch(
   t: TestContext,
   runtimeEnvironment?: string,
+  forwardDirectPlaceholders = false,
 ): Promise<void> {
   const account = { accountId: "account-fixture", planType: "business", isFedramp: false };
   const home = await temporaryDirectory(t, "staged-codex-account-");
@@ -604,7 +633,11 @@ async function verifyCodexAccountLaunch(
     undefined,
   );
   const nodeArgs = launch.slice(RUNTIME_WRAPPER_COMMAND.indexOf("node") + 1);
-  const launcher = stagedHarnessSupervisor([process.execPath, ...nodeArgs]);
+  const launcher = stagedHarnessSupervisor(
+    [process.execPath, ...nodeArgs],
+    undefined,
+    forwardDirectPlaceholders,
+  );
   const supervisor = spawn(process.execPath, ["-e", launcher], {
     env: {
       ...process.env,
@@ -999,7 +1032,11 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
     sandbox: driver,
   });
   assert.equal(
-    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: credentialDeployment }),
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: credentialDeployment,
+    }),
     true,
   );
   const nativeBackend = {
@@ -1056,17 +1093,65 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
       allowedRequests: [{ ...pluginRequests[index]!, presentation: { header: "authorization" } }],
     })),
   };
+  const sharedGetOnlyTemplates = new Map<string, ConnectionTemplateVersion>([
+    [
+      sharedPluginSource.id,
+      {
+        mode: "static",
+        templateId: "ctp_shared",
+        version: 1,
+        createdAt: "2026-01-01T00:00:00Z",
+        destinations: pluginRequests.map(({ host }) => ({
+          host,
+          port: 443,
+          path: "/api",
+          method: "GET",
+        })),
+      },
+    ],
+  ]);
+  const sharedTemplates = new Map<string, ConnectionTemplateVersion>([
+    [
+      sharedPluginSource.id,
+      {
+        mode: "static",
+        templateId: "ctp_shared",
+        version: 1,
+        createdAt: "2026-01-01T00:00:00Z",
+        destinations: pluginRequests.flatMap(({ host }) => [
+          { host, port: 443, path: "/api", method: "GET" },
+          { host, port: 443, path: "/api", method: "HEAD" },
+        ]),
+      },
+    ],
+  ]);
   assert.equal(gateway.sandboxes.size, 0);
+  assert.equal(
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: duplicateSource,
+      templates: sharedGetOnlyTemplates,
+    }),
+    false,
+    "static GET-only templates must not implicitly admit HEAD on OpenShell",
+  );
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: nativeDriver,
       proxy: nativeProxy,
       policy: duplicateSource,
+      templates: sharedTemplates,
     }),
     false,
   );
   assert.equal(
-    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: duplicateSource }),
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: duplicateSource,
+      templates: sharedTemplates,
+    }),
     true,
   );
   const conflictingHeaders = {
@@ -1114,7 +1199,11 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
     ],
   };
   assert.equal(
-    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: movedPolicy }),
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: movedPolicy,
+    }),
     false,
   );
 
@@ -1653,12 +1742,35 @@ ${NATIVE_WORKER_ENTRYPOINT}
         },
       },
     ];
+  const calendar = { host: googleRequest.host, port: 443, path: "/calendar/v3/colors" };
+  const googleTemplates = (destinations: readonly ConnectionEndpoint[]) =>
+    new Map<string, ConnectionTemplateVersion>([
+      [
+        googleSource.id,
+        {
+          mode: "manual",
+          templateId: "ctp_google",
+          version: 1,
+          createdAt: "2026-01-01T00:00:00Z",
+          issuer: "https://accounts.google.com",
+          authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+          tokenUrl: "https://oauth2.googleapis.com/token",
+          scopes: [],
+          authorizationParameters: {},
+          destinations,
+          useSharedCallback: false,
+          configured: true,
+        },
+      ],
+    ]);
+  const templates = googleTemplates([calendar]);
   for (const unsafe of unsafeRevisions) {
     assert.equal(
       supportsOpenShellCredentialDeployment({
         sandbox: driver,
         proxy,
         policy: unsafe.revision.credentialDeployment!,
+        templates,
       }),
       false,
       unsafe.reason,
@@ -1687,10 +1799,27 @@ ${NATIVE_WORKER_ENTRYPOINT}
       },
     ],
   };
+  const qualifies = (destinations: readonly ConnectionEndpoint[]) =>
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: pluginOnly,
+      templates: googleTemplates(destinations),
+    });
+  const get: ConnectionEndpoint = { ...calendar, methods: ["GET"] };
+  const head: ConnectionEndpoint = { ...calendar, methods: ["HEAD"] };
   assert.equal(
     supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: pluginOnly }),
-    true,
+    false,
+    "a GET cannot be qualified without its Source Template",
   );
+  assert.equal(qualifies([calendar]), true);
+  assert.equal(qualifies([get]), false, "a native GET also admits HEAD");
+  assert.equal(qualifies([{ ...calendar, methods: ["GET", "HEAD"] }]), true);
+  assert.equal(qualifies([get, { ...head, path: "/calendar/**" }]), true);
+  assert.equal(qualifies([get, { ...head, path: "/calendar/v3/colors/child" }]), false);
+  assert.equal(qualifies([get, { ...head, host: "other.googleapis.com" }]), false);
+  assert.equal(qualifies([get, { ...head, port: 8443 }]), false);
   await assert.rejects(
     driver.provisionStagedHarness({
       ...context,
@@ -1727,6 +1856,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
       sandbox: driver,
       proxy,
       policy: revision.credentialDeployment!,
+      templates,
     }),
     true,
   );
@@ -1734,6 +1864,21 @@ ${NATIVE_WORKER_ENTRYPOINT}
   assert.equal(target.sandboxId, "sandbox-fixture");
   // The next worker may find the idle Sandbox if creation succeeded before Compute
   // recorded its identity. It must adopt that exact Sandbox before any Provider attachment.
+  const retained = [...gateway.sandboxes.values()][0]!;
+  const retainedCommand = retained.spec!.command;
+  assert.ok(Array.isArray(retainedCommand));
+  assertRetainedCommand(
+    retainedCommand,
+    "901d7aa193da1648c2c1455c04ccf61e50e46a0c7b0a69b8723d71657fa98013",
+  );
+  gateway.sandboxes.set(retained.name, {
+    ...retained,
+    spec: { ...retained.spec!, command: [...retainedCommand, "foreign-argument"] },
+  });
+  await assert.rejects(driver.provisionStagedHarness(context), {
+    diagnosticCode: "OPENSHELL_SANDBOX_OWNERSHIP_MISMATCH",
+  });
+  gateway.sandboxes.set(retained.name, retained);
   const recovered = await driver.provisionStagedHarness(context);
   assert.deepEqual(recovered, target);
   assert.deepEqual(events, ["create-idle"]);

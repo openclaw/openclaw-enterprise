@@ -147,7 +147,7 @@ Secret for other accounts. Revoke the upstream grant separately at the issuer.
 
 1. [Configure repository access](../../guides/repository-credentials/openshell-git-push.md#1-configure-source-backed-repository-access).
    Set `appId` and `githubInstallationId` in the registry. To register the key
-   before choosing repositories, set `repositories: []` and omit
+   before choosing repositories, set `"repositories": []` and omit
    `installationAccess`. This grants no repository access.
 2. Use a generated placement for the Agent's ready Namespace. Give the API
    and Worker the [operator identity](#configure-the-installation).

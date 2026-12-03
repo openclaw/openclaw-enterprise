@@ -1,13 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
-import { injectionRequestMatch } from "@openclaw-enterprise/contracts";
-import type {
-  AgentRevision,
-  CredentialInjectionRule,
-  DeploymentRequestMatch,
-  AdmittedRepositoryBinding,
-  GitHubAppInstallationCredentialSource,
-  RepositoryNetworkGrant,
-  RepositoryNetworkPolicyCeiling,
+import {
+  injectionRequestMatch,
+  pathCovered,
+  type AdmittedRepositoryBinding,
+  type AgentRevision,
+  type ConnectionTemplateVersion,
+  type CredentialInjectionRule,
+  type DeploymentRequestMatch,
+  type GitHubAppInstallationCredentialSource,
+  type RepositoryNetworkGrant,
+  type RepositoryNetworkPolicyCeiling,
 } from "@openclaw-enterprise/contracts";
 import {
   repositoryNetworkLimitForSelection,
@@ -30,14 +32,41 @@ import {
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
-import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell/credential-policy.ts";
+import {
+  compileOpenShellCredentialPolicy,
+  openShellHostedPluginMethodLimits,
+} from "../drivers/sandbox/openshell/credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
 import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
+
+function templateAllowsRouteMethod(
+  template: ConnectionTemplateVersion,
+  route: { readonly host: string; readonly port: number; readonly path: string },
+  method: "HEAD",
+): boolean {
+  const routeHost = route.host.toLowerCase();
+  if (template.mode === "static") {
+    return template.destinations.some(
+      ({ host, port, path, method: allowed }) =>
+        host.toLowerCase() === routeHost &&
+        port === route.port &&
+        pathCovered(route.path, path) &&
+        allowed === method,
+    );
+  }
+  return template.destinations.some(
+    ({ host, port, path, methods }) =>
+      host.toLowerCase() === routeHost &&
+      port === route.port &&
+      pathCovered(route.path, path) &&
+      (methods === undefined || methods.includes(method)),
+  );
+}
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
 export const supportsOpenShellCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }): boolean => {
+> = ({ sandbox, proxy, policy, templates }): boolean => {
   if (
     !(sandbox instanceof OpenShellSandboxDriver) ||
     !(proxy instanceof OpenShellCredentialProxyDriver) ||
@@ -52,11 +81,48 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
     return false;
   }
   try {
-    compileOpenShellCredentialPolicy(
+    const { credentialRoutes } = compileOpenShellCredentialPolicy(
       policy,
       sandbox.admitNetworkPolicy([], 1).defaults,
       proxy.nativeSourceOwner,
     );
+    // OpenShell also accepts HEAD for a GET rule unless deny_rules explicitly blocks HEAD.
+    // Direct credential_source GET-only routes emit explicit HEAD deny_rules via
+    // openShellHostedPluginMethodLimits; check any remaining GET route against the Source's Template.
+    for (const route of credentialRoutes) {
+      if (
+        (route.binding.consumer.kind !== "plugin" &&
+          route.binding.consumer.kind !== "credential_source") ||
+        route.protocol !== "rest" ||
+        !route.rules.some(({ allow }) => allow.method === "GET")
+      ) {
+        continue;
+      }
+      const { deny_rules } = openShellHostedPluginMethodLimits(route);
+      if (deny_rules) {
+        // A deny wins across matching endpoints, even when a narrower route grants HEAD.
+        // Only fresh admissions must reject this. Withdrawal still compiles saved policies.
+        if (
+          credentialRoutes.some(
+            (grant) =>
+              grant.protocol === "rest" &&
+              grant.binding.bindingRef === route.binding.bindingRef &&
+              grant.binary === route.binary &&
+              grant.host.toLowerCase() === route.host.toLowerCase() &&
+              grant.port === route.port &&
+              grant.rules.some(({ allow }) => allow.method === "HEAD") &&
+              deny_rules.some((deny) => pathCovered(grant.path, deny.path)),
+          )
+        ) {
+          return false;
+        }
+        continue;
+      }
+      const template = templates?.get(route.binding.sourceRef.id);
+      if (!template || !templateAllowsRouteMethod(template, route, "HEAD")) {
+        return false;
+      }
+    }
     // TODO(1.0 strict policy): require HTTPS and exact executable matching when native support is available.
     return true;
   } catch {
