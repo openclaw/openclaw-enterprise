@@ -275,3 +275,80 @@ test("prepared Git binds the session origin to the selected broker Service", asy
     });
   }
 });
+
+test("Dedicated Codex redeploys without the expired predecessor's Git material", async (t) => {
+  const { f } = await preparedIngressFixture({ hostname: "git.credentials.svc.cluster.local" });
+  const originalContext = f.context([runtimeBinding()]);
+  await f.driver.prepareRevision(f.revision, originalContext);
+  f.markReady();
+  await f.driver.activateRevision(f.revision, originalContext);
+  assert.equal(f.secrets().length, 1);
+  assert.ok(
+    f
+      .requireConsumer()
+      .spec.template.spec.initContainers.some(({ name }) => name === "prepare-repository-material"),
+  );
+
+  const storageClaims = () =>
+    Object.fromEntries(
+      f
+        .deployments()
+        .map(({ spec: { template } }) => [
+          present(template.metadata.labels["openclaw.dev/workload-role"]),
+          present(
+            template.spec.volumes.find(({ persistentVolumeClaim }) => persistentVolumeClaim)
+              ?.persistentVolumeClaim?.claimName,
+          ),
+        ]),
+    );
+  const modelCredential = () => {
+    const { env } = f.requireConsumer().spec.template.spec.containers[0];
+    const ref = present(env.find(({ name }) => name === "OPENAI_API_KEY")?.valueFrom?.secretKeyRef);
+    const secret = present(f.objects.get(`Secret:${f.namespace}:${present(ref.name)}`));
+    return { name: secret.metadata.name, value: present(secret.data?.[ref.key]) };
+  };
+  const originalClaims = storageClaims();
+  assert.ok(originalClaims.gateway && originalClaims.agent);
+  assert.notEqual(originalClaims.gateway, originalClaims.agent);
+  const originalModel = modelCredential();
+
+  // The new revision has no bindings. The expired predecessor's Pods disappear
+  // through the fixture's Pod list, as they would during a normal stop.
+  const expiresAt = present(f.revision.repositoryCredentials).deadlineWallMs;
+  t.mock.method(Date, "now", () => expiresAt + 1);
+  f.observePods(() => f.setPods([]));
+  await f.driver.stopRevision(f.revision);
+  f.observePods(() => {});
+  const successor = { ...f.revision, id: "revision-without-git", revision: 2 };
+  delete successor.repositoryCredentials;
+  const successorContext = f.context(undefined);
+  f.enroll(successor);
+  await f.driver.prepareRevision(successor, successorContext);
+  f.markReady();
+  assert.equal((await f.driver.prepareRevision(successor, successorContext)).ready, true);
+  await f.driver.activateRevision(successor, successorContext);
+
+  assert.deepEqual(storageClaims(), originalClaims);
+  assert.ok(
+    !f.calls.some(
+      ({ operation, kind }) => operation === "delete" && kind === "PersistentVolumeClaim",
+    ),
+    "redeployment preserves the Agent's storage",
+  );
+  const selectedModel = modelCredential();
+  assert.notEqual(selectedModel.name, originalModel.name, "the model Secret is revision-owned");
+  assert.ok(selectedModel.value === originalModel.value, "retain the selected model credential");
+  assert.equal(f.secrets().length, 0);
+  for (const { spec } of f.deployments()) {
+    assert.equal(spec.template.metadata.labels["openclaw.dev/revision"], successor.id);
+    const { volumes, initContainers, containers } = spec.template.spec;
+    assert.ok(
+      containers.every(({ volumeMounts }) =>
+        volumeMounts.every(({ mountPath }) => mountPath !== "/run/oce/repository-credentials"),
+      ),
+      "the successor must not mount the predecessor's repository material",
+    );
+    assert.ok(volumes.every(({ name }) => !name.startsWith("repository-material")));
+    assert.ok(initContainers.every(({ name }) => !name.startsWith("prepare-repository-")));
+  }
+});

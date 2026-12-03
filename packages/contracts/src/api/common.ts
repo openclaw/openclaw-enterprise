@@ -1407,6 +1407,7 @@ export const PresetTemplateSchema = Type.Object(
               "executionMode",
               "backendId",
               "harnessAuth",
+              "credentialSources",
               "plugins",
               "pluginApprovers",
               "repositoryAccess",

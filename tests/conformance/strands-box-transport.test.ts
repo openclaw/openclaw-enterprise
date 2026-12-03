@@ -78,6 +78,27 @@ function tcpPort(server: Pick<Server, "address">): number {
   return address.port;
 }
 
+async function testSocketPath(t: TestContext, name: string) {
+  return join(await socketDirectory(t, "box-", { longest: name }), name);
+}
+
+async function controlPair(
+  t: TestContext,
+  tls: Awaited<ReturnType<typeof harnessTlsFixture>>,
+  name: string,
+) {
+  const path = await testSocketPath(t, name);
+  const [listener, launcher] = await Promise.all([
+    acceptStockControl(tls.cert, path, tls.certPath),
+    connectStockControl(path),
+  ]);
+  t.after(() => {
+    listener.destroy();
+    launcher.destroy();
+  });
+  return { listener, launcher };
+}
+
 async function supervisor(
   t: TestContext,
   options?: {
@@ -92,7 +113,7 @@ async function supervisor(
   const staged = options?.staged;
   const heldStatus = options?.heldStatus;
   const tls = staged?.tls ?? (await harnessTlsFixture(t));
-  const probePath = join(tls.directory, "probe.sock");
+  const probePath = await testSocketPath(t, "probe.sock");
   const reader = new PassThrough();
   const writer = new PassThrough();
   const token: string = randomUUID();
@@ -1460,7 +1481,7 @@ test(
   async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "stock-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
-    const path = join(directory, "control.sock");
+    const path = await testSocketPath(t, "control.sock");
     const receipt = join(directory, "certificate");
     const { cert } = await harnessTlsFixture(t);
     const waiting = acceptStockControl(cert, path, receipt, 3000);
@@ -1488,7 +1509,7 @@ test(
 test("a missing pin or a replacement Pod cannot activate stock control", async (t) => {
   const first = await harnessTlsFixture(t);
   const replacement = await harnessTlsFixture(t);
-  const path = join(first.directory, "control.sock");
+  const path = await testSocketPath(t, "control.sock");
   const receipt = join(first.directory, "receipt");
   await assert.rejects(acceptStockControl(first.cert, path, receipt, 10), /receipt timed out/u);
   await writeFile(receipt, first.cert);
@@ -1529,20 +1550,8 @@ test(
   { timeout: 10000 },
   async (t) => {
     const tls = await harnessTlsFixture(t);
-    const { directory, cert, certPath } = tls;
-    async function controlPair(name: string) {
-      const path = join(directory, name);
-      const [listener, launcher] = await Promise.all([
-        acceptStockControl(cert, path, certPath),
-        connectStockControl(path),
-      ]);
-      t.after(() => {
-        listener.destroy();
-        launcher.destroy();
-      });
-      return { listener, launcher };
-    }
-    const { listener, launcher } = await controlPair("control.sock");
+    const { directory } = tls;
+    const { listener, launcher } = await controlPair(t, tls, "control.sock");
     const target = { sourceId: `cs_${randomUUID()}`, configurationId: `cfg_${randomUUID()}` };
     const owner = {
       configurationId: target.configurationId,
@@ -1606,7 +1615,7 @@ test(
     await closed;
 
     // Even a fresh control connection with the same files cannot replay the first release.
-    const { launcher: nextLauncher } = await controlPair("next.sock");
+    const { launcher: nextLauncher } = await controlPair(t, tls, "next.sock");
     await assert.rejects(hold(nextLauncher), /Invalid stock Strands Box release/u);
     for (const invalid of [
       { ...owner, deliveries: [delivery] },
@@ -1624,9 +1633,7 @@ test(
   "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads",
   { timeout: 5000 },
   async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), "strands-outcome-"));
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const socketPath = join(directory, "outcome.sock");
+    const socketPath = await testSocketPath(t, "outcome.sock");
     let payload = "";
     const server = createTcpServer((socket) => {
       socket.end(payload);
@@ -1694,19 +1701,7 @@ test(
   { timeout: 10000 },
   async (t) => {
     const tls = await harnessTlsFixture(t);
-    const { directory, cert, certPath } = tls;
-    async function controlPair(name: string) {
-      const path = join(directory, name);
-      const [listener, launcher] = await Promise.all([
-        acceptStockControl(cert, path, certPath),
-        connectStockControl(path),
-      ]);
-      t.after(() => {
-        listener.destroy();
-        launcher.destroy();
-      });
-      return { listener, launcher };
-    }
+    const { directory } = tls;
     const modelSourceId = `cs_${randomUUID()}`;
     const staticDirectId = `cs_${randomUUID()}`;
     const oauthDirectId = `cs_${randomUUID()}`;
@@ -1757,7 +1752,7 @@ test(
       value: "lin-oauth-synthetic-value-9012",
       expiresAt: "2026-12-01T02:00:00.000Z",
     };
-    const { listener, launcher } = await controlPair("direct-control.sock");
+    const { listener, launcher } = await controlPair(t, tls, "direct-control.sock");
     const { diagnostic } = await supervisor(t, {
       staged: { tls, control: listener, target },
     });
@@ -1866,7 +1861,7 @@ test(
         [target.sources[0]!, target.sources[1]!, { ...target.sources[2]!, credsd: ["api_0"] }],
       ],
     ] as const) {
-      const { launcher: badControl } = await controlPair(`bad-${label}.sock`);
+      const { launcher: badControl } = await controlPair(t, tls, `bad-${label}.sock`);
       await assert.rejects(
         holdStockCredentials(
           badControl,

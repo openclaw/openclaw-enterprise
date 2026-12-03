@@ -209,15 +209,19 @@ unverified.
 
 ## Chat after model Source withdrawal
 
-The Agent can still show `active` and **Selected for service**. If HTTP chat
-was available, OCC refuses new `POST /agents/:agentId/chat` requests with
-`503 DEPENDENCY_UNAVAILABLE` as soon as it records that version's model Source
-withdrawal.
+The Agent can still show `active` and **Selected for service**. For Strands Box,
+OCC returns `503 DEPENDENCY_UNAVAILABLE` for new `POST /agents/:agentId/chat`
+requests while withdrawal of the running Agent revision's Harness model Source
+is pending. For OpenShell, withdrawal does not by itself block HTTP chat
+admission. OCC can still [forward the request](../agent-http-chat.md#availability-and-failures)
+while withdrawal is pending or after revocation. The model call can then fail.
+
 The Console's **Open chat** and **Open Agent UI** use a separate Gateway
 connection. After native revocation, Codex can keep retrying the model
 connection without naming the withdrawal.
 
-Other failures also return `503`. Check the withdrawal before taking the Agent offline.
+A `503` can have other causes, and forwarding does not confirm model access.
+Check the withdrawal before taking the Agent offline.
 
 1. In the selected version's **Configuration snapshot**, find the Source ID
    under **Harness authentication**. This requires `agent_revision:read` on

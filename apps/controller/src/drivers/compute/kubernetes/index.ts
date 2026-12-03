@@ -8238,6 +8238,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
               }
               sandboxId = targetRef.sandboxId;
               await this.credentialDeploymentTarget(revision, targetNamespace, sandboxId);
+            } else if (sandboxDriver.enrollStagedHarnessAudit !== undefined) {
+              // Provisioning binds a new Sandbox for audit; a retained one is bound here, after
+              // this pass registered the Gateway grant (audit on again, a replaced grant).
+              const retained = sandboxId;
+              await this.prepareRevisionStage("sandbox_provision", () =>
+                sandboxDriver.enrollStagedHarnessAudit!(harnessContext, retained),
+              );
             }
             expected = {
               targetRef: { ...deployment, sandboxId },

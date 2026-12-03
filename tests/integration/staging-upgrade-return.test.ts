@@ -1,4 +1,5 @@
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
+import candidateContract from "../../packages/contracts/openapi/occ-api.openapi.json" with { type: "json" };
 import type { AgentRuntimePodStatus } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -16,6 +17,7 @@ import {
   assertProtectedEqual,
   bindLocalRehearsalCluster,
   createRehearsalCustody,
+  FixtureCommandError,
   localRehearsalEnvironment,
   runFixtureCommand,
   writeFixtureObject,
@@ -25,8 +27,10 @@ import {
   assertDistinctControllers,
   assertReturnedAgents,
   assertRunningController,
+  createReturnTemplate,
   measureUpgradeAvailability,
   readGatewayContinuity,
+  readReturnTemplate,
   rehearsalMigrationProbeArgs,
   rehearsalPlane,
   returnedDatabaseConnections,
@@ -203,6 +207,162 @@ test("return readback rejects a stale restore and a recreated Agent with the sam
       ]),
     /missing or changed preexisting Agent agt_before/u,
   );
+});
+
+const templateId = "ctp_00000000-0000-4000-8000-000000000001";
+const templateNamespace = "ns_00000000-0000-4000-8000-000000000002";
+const templateDestination = {
+  host: "api.rehearsal.test",
+  port: 443,
+  path: "/profile",
+  methods: ["GET"],
+};
+const templateRow = {
+  id: templateId,
+  namespaceId: templateNamespace,
+  current: {
+    templateId,
+    version: 1,
+    mode: "manual",
+    destinations: [templateDestination],
+  },
+};
+
+test("in-place template probe uses the candidate manual POST and verifies both reads", async () => {
+  const requests: string[] = [];
+  const result = await createReturnTemplate(
+    async (method, path, body, status) => {
+      requests.push(`${method} ${path} ${status}`);
+      if (method === "POST") {
+        assert.ok(body && "destinations" in body && "namespaceId" in body);
+        assert.equal(body.namespaceId, templateNamespace);
+        assert.deepEqual(body.destinations, [templateDestination]);
+      }
+      return method === "GET" && path === "/connection-templates" ? [templateRow] : templateRow;
+    },
+    templateNamespace,
+    candidateContract,
+  );
+  assert.equal(result.status, "acknowledged");
+  assert.deepEqual(requests, [
+    "POST /connection-templates 201",
+    `GET /connection-templates/${templateId} 200`,
+    "GET /connection-templates 200",
+  ]);
+});
+
+test("only the older closed manual destination contract permits omitting the template probe", async () => {
+  const contract = structuredClone(candidateContract);
+  const branches =
+    contract.paths["/connection-templates"].post.requestBody.content["application/json"].schema
+      .anyOf;
+  const manual = branches.find((branch) => branch.properties.mode.const === "manual");
+  assert.ok(manual?.properties.destinations);
+  const item = manual.properties.destinations.items;
+  const methods = item.properties.methods;
+  // The current response schema still mentions methods. Only the manual create
+  // branch determines whether the candidate can accept this write.
+  Reflect.deleteProperty(item.properties, "methods");
+  let requests = 0;
+  const noRequest = async () => {
+    requests++;
+    throw new Error("unexpected template request");
+  };
+  const probe = (input: unknown) => createReturnTemplate(noRequest, templateNamespace, input);
+  assert.equal((await probe(contract)).status, "not-exercised");
+  const invalid = /unrecognized candidate/u;
+  item.additionalProperties = true;
+  await assert.rejects(probe(contract), invalid);
+  item.additionalProperties = false;
+  Object.assign(item.properties, {
+    methods: { ...methods, items: { anyOf: [{ type: "string", const: "POST" }] } },
+  });
+  await assert.rejects(probe(contract), invalid);
+  Object.assign(item.properties, { methods });
+  branches.push(manual);
+  await assert.rejects(probe(contract), invalid);
+  await assert.rejects(probe({}), invalid);
+  assert.equal(requests, 0);
+});
+
+test("template readback rejects changed scope, identity, destination or methods on either endpoint", async () => {
+  const current = templateRow.current;
+  const read = (individual: unknown, list: unknown) =>
+    readReturnTemplate(
+      async (_method, path) => (path === "/connection-templates" ? list : individual),
+      templateId,
+      templateNamespace,
+    );
+  for (const changed of [
+    { ...templateRow, namespaceId: undefined },
+    { ...templateRow, id: "ctp_00000000-0000-4000-8000-000000000003" },
+    { ...templateRow, current: { ...current, mode: "mcp_discovery" } },
+    ...[
+      { ...templateDestination, host: "private-response.test" },
+      { host: templateDestination.host, port: 443, path: "/profile" },
+      { ...templateDestination, methods: ["GET", "POST"] },
+    ].map((destination) => ({
+      ...templateRow,
+      current: { ...current, destinations: [destination] },
+    })),
+  ]) {
+    const checkFailure = (error: unknown) => {
+      assert.ok(
+        error instanceof Error &&
+          /missing or changed|changed GET-only|expected the acknowledged/u.test(error.message),
+      );
+      assert.doesNotMatch(inspect(error), /private-response/u);
+      return true;
+    };
+    await assert.rejects(read(changed, [templateRow]), checkFailure);
+    await assert.rejects(read(templateRow, [changed]), checkFailure);
+  }
+  for (const list of [[], [templateRow, templateRow]]) {
+    await assert.rejects(read(templateRow, list), /exactly once/u);
+  }
+  await assert.rejects(read(templateRow, [null, templateRow]), /invalid connection template list/u);
+});
+
+test("template HTTP failures are terminal and do not expose response bodies", async () => {
+  const requests: string[] = [];
+  await assert.rejects(
+    createReturnTemplate(
+      async (method) => {
+        requests.push(method);
+        assert.equal(400, 201, "private-response");
+      },
+      templateNamespace,
+      candidateContract,
+    ),
+    { message: "POST /connection-templates failed (HTTP 400)" },
+  );
+  assert.deepEqual(requests, ["POST"]);
+  await assert.rejects(
+    createReturnTemplate(
+      async () => ({
+        ...templateRow,
+        current: { ...templateRow.current, destinations: [] },
+      }),
+      templateNamespace,
+      candidateContract,
+    ),
+    /changed GET-only/u,
+  );
+  for (const failingPath of [`/connection-templates/${templateId}`, "/connection-templates"]) {
+    await assert.rejects(
+      readReturnTemplate(
+        async (_method, path) => {
+          if (path === failingPath) {
+            assert.equal(500, 200, "private-response");
+          }
+          return templateRow;
+        },
+        templateId,
+        templateNamespace,
+      ),
+      { message: `GET ${failingPath} failed (HTTP 500)` },
+    );
+  }
 });
 
 test("return readback requires both serving Pods to use the restored database", () => {
@@ -1127,6 +1287,35 @@ test("populated return observations bind Kubernetes times to the initializer and
       ],
     },
   }));
+  const phasesMs = {
+    modules: 100,
+    configuration: 20,
+    database: 10,
+    identity: 4,
+    computePreflight: 1,
+    authentication: 2,
+    controller: 3,
+    routes: 30,
+    ready: 18,
+    listen: 0,
+  };
+  const listening = {
+    severity: "INFO",
+    service: "occ-api",
+    time: readyAt,
+    event: "listening",
+    host: marker,
+    port: 8080,
+    startupMs: 189,
+    phasesMs: { ...phasesMs, [marker]: 6 },
+  };
+  const line = JSON.stringify(listening);
+  const apiPod = items[1];
+  assert.ok(apiPod);
+  let logs: string | Error = `{"event":"other","message":"${marker}"}\n${line}\n`;
+  let after: unknown = apiPod;
+  const diagnostics: string[] = [];
+  let limitedResponse: string | undefined;
   const inputs: Parameters<typeof rehearsalPlane>[0] = {
     release,
     namespace,
@@ -1155,7 +1344,43 @@ test("populated return observations bind Kubernetes times to the initializer and
       assert.ok(resource.startsWith("serviceaccount/"));
       return { metadata };
     },
-    run: async () => "fixture-db",
+    run: async (command, args, options) => {
+      if (args.includes("exec")) {
+        return "fixture-db";
+      }
+      assert.equal(command, "kubectl");
+      assert.deepEqual(args.slice(0, 3), [
+        "--kubeconfig=fixture",
+        "--context=fixture",
+        `--namespace=${namespace}`,
+      ]);
+      assert.ok(options?.protectedInput);
+      assert.ok(options.timeout && options.timeout > 0 && options.timeout < 120_000);
+      assert.equal(options.maxStdoutBytes, 1_048_576);
+      const operation = args[3];
+      assert.ok(operation);
+      diagnostics.push(operation);
+      assert.equal(args[4], "pod/api-pod");
+      if (operation === "logs") {
+        assert.equal(args[args.indexOf("-c") + 1], "api");
+        if (logs instanceof Error) {
+          throw logs;
+        }
+        if (limitedResponse !== undefined) {
+          const limited = args.some((arg) => arg.startsWith("--limit-bytes"));
+          return runFixtureCommand(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], {
+            ...options,
+            input: limited ? limitedResponse : logs,
+          });
+        }
+        return logs;
+      }
+      assert.equal(operation, "get");
+      if (after instanceof Error) {
+        throw after;
+      }
+      return JSON.stringify(after);
+    },
   };
   const plane = rehearsalPlane({ ...inputs, recordRehearsalDetails: true });
   assert.deepEqual((await plane.getInitializer()).observation, {
@@ -1182,11 +1407,101 @@ test("populated return observations bind Kubernetes times to the initializer and
   assert.equal(worker?.createdAt, undefined);
   assert.equal(worker?.containerStartedAt, undefined);
   assert.equal(worker?.readyTransitionAt, undefined);
+  assert.deepEqual(api?.apiStartup, { startupMs: 189, phasesMs });
+  assert.ok(worker && !("apiStartup" in worker));
+  assert.deepEqual(diagnostics, ["logs", "get"]);
   assert.ok(!JSON.stringify([successor, api, worker]).includes(marker));
 
+  // A Pod or API container replacement during the log read invalidates the attribution.
+  const observe = () => plane.controlPlane(image, "fixture-db", secretName);
+  const unmeasured = async () => {
+    const [observed] = await observe();
+    assert.equal(observed?.readyTransitionAt, readyAt);
+    assert.equal(observed?.apiStartup, undefined);
+  };
+  after = { ...apiPod, metadata: { ...apiPod.metadata, uid: randomUUID() } };
+  await unmeasured();
+  for (const change of [
+    { containerID: "containerd://replacement" },
+    { state: { terminated: { exitCode: 0 } } },
+  ]) {
+    after = {
+      ...apiPod,
+      status: {
+        ...apiPod.status,
+        containerStatuses: apiPod.status.containerStatuses.map((status) =>
+          status.name === "api" ? { ...status, ...change } : status,
+        ),
+      },
+    };
+    await unmeasured();
+  }
+  after = null;
+  await unmeasured();
+  after = apiPod;
+
+  // A server byte limit can stop one byte short, at a complete line before a second event.
+  // Pass the selected response through the real command capture.
+  limitedResponse = `${line}\n`.padEnd(1_048_575, "\n");
+  logs = `${limitedResponse}${line}\n`;
+  await unmeasured();
+  // Even a unique event is unavailable if the full response exceeds local capture.
+  logs = `${limitedResponse}\n\n`;
+  await unmeasured();
+  logs = `${limitedResponse}\n`;
+  assert.deepEqual((await observe())[0]?.apiStartup, { startupMs: 189, phasesMs });
+  limitedResponse = undefined;
+
+  for (const invalid of [
+    "",
+    `{"service":"occ-api","event":"listening"}\n`,
+    `${line}\n${line}\n`,
+    `{"service":"occ-api","service":"other","event":"listening"}\n${line}\n`,
+    `${line}\n{"service":"occ-api","event":"listening","event":"other"}\n`,
+    line.replace('"startupMs":189', '"startupMs":200,"startupMs":189'),
+    `${line}\n{"event":`,
+    JSON.stringify({ ...listening, service: "other" }),
+    JSON.stringify({ ...listening, event: "other" }),
+    JSON.stringify({ ...listening, startupMs: marker }),
+    JSON.stringify({ ...listening, startupMs: 1.5 }),
+    JSON.stringify({ ...listening, phasesMs: { ...phasesMs, ready: -1 } }),
+    JSON.stringify({ ...listening, phasesMs: { [marker]: 1 } }),
+  ]) {
+    logs = invalid;
+    await unmeasured();
+  }
+
+  // Only a settled read failure can be treated as missing data. Cleanup still owns an
+  // interrupted command or an uncertain timeout, including during the identity recheck.
+  const failed = {
+    exitCode: 1,
+    signal: null,
+    timedOut: false,
+    interrupted: false,
+    spawned: true,
+    terminationFailed: false,
+  };
+  logs = new FixtureCommandError("protected read failed", failed);
+  await unmeasured();
+  logs = new FixtureCommandError("timeout", {
+    ...failed,
+    timedOut: true,
+    timeoutCleanupConfirmed: true,
+  });
+  await unmeasured();
+  logs = new FixtureCommandError("interrupted", { ...failed, interrupted: true });
+  await assert.rejects(observe(), (error) => error === logs);
+  logs = `${line}\n`;
+  after = new FixtureCommandError("protected read failed", failed);
+  await unmeasured();
+  after = new FixtureCommandError("timeout", { ...failed, exitCode: null, timedOut: true });
+  await assert.rejects(observe(), (error) => error === after);
+
   // The sign-in fixture compares its existing control-plane snapshots.
+  diagnostics.length = 0;
   const [signin] = await rehearsalPlane(inputs).controlPlane(image, "fixture-db", secretName);
-  assert.ok(signin && !("readyTransitionAt" in signin));
+  assert.ok(signin && !("readyTransitionAt" in signin) && !("apiStartup" in signin));
+  assert.deepEqual(diagnostics, []);
 });
 
 test(
@@ -2413,6 +2728,25 @@ test(
     assert.ok(Number(await readFile(heartbeat, "utf8")) > before);
   },
 );
+
+test("bounded fixture stdout counts bytes across writes and never returns an oversized prefix", async () => {
+  const value = "private-output-€";
+  const script = `
+    const bytes = Buffer.from(${JSON.stringify(value)});
+    process.stdout.write(bytes.subarray(0, -1));
+    setTimeout(() => process.stdout.end(bytes.subarray(-1)), 50);
+  `;
+  const read = (maxStdoutBytes: number) =>
+    runFixtureCommand(process.execPath, ["-e", script], { protectedInput: true, maxStdoutBytes });
+  assert.equal(await read(Buffer.byteLength(value)), value);
+  await assert.rejects(read(Buffer.byteLength(value) - 1), (error) => {
+    assert.ok(error instanceof FixtureCommandError);
+    assert.ok(error.settled);
+    assert.equal(error.outcome.exitCode, 0);
+    assert.doesNotMatch(error.message, /private-output/u);
+    return true;
+  });
+});
 
 test("fixture command reports independently signalled child as unsettled", async () => {
   await assert.rejects(

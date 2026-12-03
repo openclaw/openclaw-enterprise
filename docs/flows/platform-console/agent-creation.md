@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-11-26
-last_updated_session: authoring-run/d31dceff-ccfa-45ce-87c9-dd7496e7e787
+updated: 2026-12-03
+last_updated_session: authoring-run/acadd204-2bb5-4e95-b510-6a14e3d7fbac
 ---
 
 # Console Agent creation
@@ -79,6 +79,8 @@ discovery resets both tabs.
 a ready model CredentialSource reference for [credential-scoped Codex discovery](../agent-plugins.md#credential-scoped-discovery).
 Console does not send a Secret or raw token for discovery. Pagination is upstream;
 filtering is local. Credential, provider, and Harness changes invalidate pending reads.
+Catalog `403` clears cached choices, details, setup, and pagination but retains the draft and query. The refusal shows the request ID and **Load plugins**.
+Check Namespace Agent `create` or hosted Credential Source `operate`. Submission checks still apply.
 
 Model Secrets use the shared [Secret picker](agent-editing.md#4-render-draft-revision-or-channels).
 On first opening, `renderCreateAgent` reads `GET /namespaces/:namespaceId/permissions/secrets`,
@@ -287,6 +289,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-03 12:46: Trace catalog refusal and reload. (authoring-run/acadd204-2bb5-4e95-b510-6a14e3d7fbac - 0f7b19331790b5e487fb1b1917283b555a5603f1)
 - 2026-11-25 18:02: Trace the Model credential picker. (authoring-run/8e16452d-53c6-4819-8002-1f5cbb5601bc - e80a503b866e06351b5557ef874183d96ab1f6b8)
 - 2026-11-25 17:02: Trace reuse of a saved built-in Codex OAuth Source in the accompanying Console changes. (authoring-run/8b9726b9-2263-4930-b132-f170f536f67e - 3b195612619556d60097c9fbd0fbfbbd3ba9b0e7)
 - 2026-11-25 11:30: Trace reuse and replacement of an existing managed model Source. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)

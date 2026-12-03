@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -1165,18 +1165,22 @@ test("stock-credsd never restores a superseded token across Git and draft lookup
   await expectToken("github_git", "x-access-token:third-token", extended.expiresAt);
 });
 
-test("stock-credsd checks the projected version on the first lookup, even when already expired", async (t) => {
+test("stock-credsd checks expiry on first lookup and follows projected Secret updates", async (t) => {
   const dir = await temporaryDirectory(t, "strands-first-");
   const socketPath = await credsdSocketPath(t);
   const refreshPath = join(dir, "tokens.json");
   const initial = { version: "seed", value: "seed-token", expiresAt: "2026-12-01T02:00:00Z" };
   const fresh = { version: "different", value: "fresh-token", expiresAt: "2026-12-01T01:30:00Z" };
+  // Kubernetes keeps the visible key symlink stable and switches its ..data target.
+  await mkdir(join(dir, "..first"));
   await writeFile(
-    refreshPath,
+    join(dir, "..first", "tokens.json"),
     JSON.stringify({
       tokens: { live: fresh, expired: { ...fresh, expiresAt: "2026-12-01T00:59:59Z" } },
     }),
   );
+  await symlink("..first", join(dir, "..data"));
+  await symlink("..data/tokens.json", refreshPath);
   const server = await startStockCredsd({
     socketPath,
     refreshPath,
@@ -1188,13 +1192,16 @@ test("stock-credsd checks the projected version on the first lookup, even when a
   });
   t.after(() => server.close());
   const rpc = credsdClient(socketPath);
-  assert.deepEqual(
-    (await rpc({ method: "credential/get", params: { credential: "live" } })).result,
-    {
-      material: { type: "access_token", token: fresh.value, token_type: "Bearer" },
-      expires_at: fresh.expiresAt,
-    },
-  );
+  const expectLive = async (token: typeof fresh) => {
+    assert.deepEqual(
+      (await rpc({ method: "credential/get", params: { credential: "live" } })).result,
+      {
+        material: { type: "access_token", token: token.value, token_type: "Bearer" },
+        expires_at: token.expiresAt,
+      },
+    );
+  };
+  await expectLive(fresh);
   const refused = await rpc({ method: "credential/get", params: { credential: "expired" } });
   assert.equal(refused.result, undefined);
   assert.deepEqual(refused.error, {
@@ -1202,6 +1209,17 @@ test("stock-credsd checks the projected version on the first lookup, even when a
     message: "Credential expired",
     data: { code: "REAUTH_REQUIRED" },
   });
+
+  // Keep the first generation readable and valid so a cached path would serve stale material.
+  const renewed = { version: "renewed", value: "renewed-token", expiresAt: "2026-12-01T03:00:00Z" };
+  await mkdir(join(dir, "..second"));
+  await writeFile(
+    join(dir, "..second", "tokens.json"),
+    JSON.stringify({ tokens: { live: renewed } }),
+  );
+  await symlink("..second", join(dir, "..data_tmp"));
+  await rename(join(dir, "..data_tmp"), join(dir, "..data"));
+  await expectLive(renewed);
 });
 
 test("stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json", async (t) => {
@@ -2052,7 +2070,7 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
 
 test("stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties", async (t) => {
   const dir = await temporaryDirectory(t, "strands-credsd-proto-");
-  const socketPath = join(dir, "credsd.sock");
+  const socketPath = await credsdSocketPath(t);
   const refreshPath = join(dir, "tokens.json");
   await writeFile(refreshPath, JSON.stringify({ tokens: {} }));
   const nowMs = Date.parse("2026-12-01T00:00:00.000Z");

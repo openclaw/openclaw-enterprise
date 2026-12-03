@@ -78,6 +78,7 @@ export const PluginsSetupReminder = story("createPluginsSetupReminder");
 export const PluginsSecondPage = story("createPluginsSecondPage");
 export const PluginsEmpty = story("createPluginsEmpty");
 export const PluginsLoading = story("createPluginsLoading");
+export const PluginsRefreshDenied = story("createPluginsRefreshDenied");
 export const PluginsRejected = story("createPluginsRejected");
 export const PluginsError = story("createPluginsError");
 export const PluginsDetailsError = story("createPluginsDetailsError");

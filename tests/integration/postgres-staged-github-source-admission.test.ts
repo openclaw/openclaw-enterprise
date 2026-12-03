@@ -2211,9 +2211,10 @@ test(
       mainProcessInstanceId: randomUUID(),
     });
 
-    // After a Sandbox Driver configuration change both running revisions record a driver that
-    // differs from the selected one only in configurationId: they stay authorized recipients.
+    // After a Sandbox Driver identity-bearing configuration change both running revisions record a
+    // driver that differs from the selected one only in configurationId: they stay authorized recipients.
     const reconfigured = structuredClone(installation);
+    reconfigured.backend[0]!.configuration.port = 50052;
     reconfigured.drivers.sandbox.configuration.policy.networkPolicies[0]!.endpoints[0]!.host =
       "reconfigured-baseline.example.test";
     const reconfiguredAPI = await startRenewalAPI(reconfigured);

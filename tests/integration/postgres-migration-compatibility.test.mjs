@@ -1845,7 +1845,8 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
-      [111, "preDriverRegistrationAliases"],
+      [111, "preSandboxAudit"],
+      [112, "preDriverRegistrationAliases"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3296,7 +3297,8 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
-      [111, "preDriverRegistrationAliases"],
+      [111, "preSandboxAudit"],
+      [112, "preDriverRegistrationAliases"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5686,7 +5688,8 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
-      [111, "preDriverRegistrationAliases"],
+      [111, "preSandboxAudit"],
+      [112, "preDriverRegistrationAliases"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5843,7 +5846,8 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
-      [111, "preDriverRegistrationAliases"],
+      [111, "preSandboxAudit"],
+      [112, "preDriverRegistrationAliases"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6074,7 +6078,8 @@ test(
       [108, "preOAuthSourcePublication"],
       [109, "preRuntimeAudit"],
       [110, "preDirectTemplateCredentialSources"],
-      [111, "preDriverRegistrationAliases"],
+      [111, "preSandboxAudit"],
+      [112, "preDriverRegistrationAliases"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6152,9 +6157,13 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
-        } else if (prefix === 111) {
-          // Abort 0112's final GRANT after the alias table, index, and immutability trigger exist.
+        } else if (prefix === 112) {
+          // Abort 0113's final GRANT after the alias table, index, and immutability trigger exist.
           failAt = "IF to_regclass('occ.driver_registration_aliases') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preSandboxAudit") {
+          // Abort the final grant after the Sandbox table, index and headroom trigger exist.
+          failAt =
+            "IF to_regclass('occ.audit_events_auto_review_idx') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 110) {
           // Abort 0111 at its last function replacement after retiring the old validator.
           failAt =
@@ -7013,7 +7022,7 @@ test(
   async (context) => {
     const fixture = await migrationHistoryFixture();
     const db = await historyDatabase(context, fixture, "driver_registration_aliases", {
-      prefix: 111,
+      prefix: 112,
     });
     assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
       ok: true,

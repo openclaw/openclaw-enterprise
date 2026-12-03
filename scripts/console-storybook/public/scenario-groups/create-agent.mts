@@ -281,6 +281,19 @@ const pluginDiscoveryForm: StoryAction[] = [
   click("Configure plugins"),
 ];
 
+const openclawPluginCatalogs = [
+  {
+    harnessId: "openclaw",
+    pluginPolicies: {
+      driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      toolDefaults: { enabled: false, approval: [], reviewer: [] },
+      tools: { enabled: false, approval: [], reviewer: [] },
+      driverPolicySchema: {},
+    },
+    pluginDiscovery: { credential: "none" },
+  },
+] satisfies InstallationCapabilities["pluginCatalogs"];
+
 const pluginDiscoveryGap =
   "The real Create Agent controls enroll a simulated Source and call simulated discovery by Source reference. Catalog pages and policy capabilities are fixtures. This verifies UI discovery and draft JSON editing, not live plugin-service access or runtime enforcement.";
 
@@ -708,18 +721,7 @@ export const createAgentFormScenarios = {
     name: "Connect an account before creating the Agent",
     path: create,
     oauthCatalog: "plugin-consent",
-    pluginCatalogs: [
-      {
-        harnessId: "openclaw",
-        pluginPolicies: {
-          driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-          toolDefaults: { enabled: false, approval: [], reviewer: [] },
-          tools: { enabled: false, approval: [], reviewer: [] },
-          driverPolicySchema: {},
-        },
-        pluginDiscovery: { credential: "none" },
-      },
-    ],
+    pluginCatalogs: openclawPluginCatalogs,
     pluginDiscovery: {
       pages: {
         initial: {
@@ -974,6 +976,53 @@ export const createAgentFormScenarios = {
     description:
       "A pending discovery request disables duplicate loading. Editing the token clears the pending catalog and fences its eventual response.",
     gap: pluginDiscoveryGap,
+  },
+  createPluginsRefreshDenied: {
+    group: "Pages/Create Agent",
+    name: "Retry a refused plugin catalog refresh",
+    path: create,
+    pluginCatalogs: openclawPluginCatalogs,
+    pluginDiscovery: {
+      pages: {
+        initial: {
+          plugins: [
+            { id: "occ-plugin:google@1.0.0", name: "Google Workspace", tools: [] },
+            { id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] },
+          ],
+          nextCursor: null,
+        },
+      },
+      details: {},
+    },
+    actions: [
+      ...form,
+      { selector: "#agent-harness", value: "openclaw" },
+      { selector: "#execution-mode", value: "dedicated" },
+      { selector: ".plugin-json > summary", click: true },
+      {
+        selector: "#agent-plugins",
+        value: JSON.stringify({ "occ-plugin:slack@1.0.0": { enabled: false } }, null, 2),
+      },
+      click("Configure plugins"),
+    ],
+    rules: [
+      {
+        suffix: "/agents/plugins",
+        method: "POST",
+        skip: 1,
+        once: true,
+        status: 403,
+        code: "FORBIDDEN",
+      },
+    ],
+    description:
+      "The first refresh is refused. The next one restores the catalog in the same draft.",
+    steps: [
+      "Choose Load plugins. Check the refusal and its request ID. Google Workspace should no longer be available to add.",
+      "Check Configured for the disabled Slack selection. Return to Available and choose Load plugins again.",
+      "Open Google Workspace. Add should be available again. Choose Done and check that the draft still contains only Slack.",
+    ],
+    gap: "The catalog and the permission refusal are simulated. No Agent is created.",
   },
   createPluginsRejected: {
     group: "Pages/Create Agent",
