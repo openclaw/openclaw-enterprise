@@ -87,8 +87,9 @@ approval checks intact. Discovery needs neither a new public Repo Driver operati
 nor an Agent Plugin. It can ship independently of Repo Driver retirement and changes
 to the REST routes an Agent can use.
 
-On one repository selection, let the Installation administrator set the shared
-Installation limit and assign access to Namespaces for this Client and account.
+On one repository selection, let the Installation administrator set the maximum
+across Clients for that repository ID and assign access through this Client and
+account. For a Namespace-scoped Client, offer only its Namespace for assignment.
 Keep pull request creation explicit. Narrow existing assignments when a shared
 limit falls. Raising it must never restore removed access. Check scope, uniqueness
 and the reviewed policy version on each save.

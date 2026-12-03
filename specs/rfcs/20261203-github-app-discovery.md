@@ -20,7 +20,7 @@ in PostgreSQL. Adding a repository then needs no file edit or restart.
 ## From App registration to a running Agent
 
 A GitHub App installation connects an App to one GitHub account, such as
-`acme`. The OCE Installation sets limits across all its Namespaces.
+`acme`. An OCE Installation contains Namespaces such as Docs and Release.
 
 1. **Connect the App.** An OCE Installation administrator enters the numeric
    App ID and selects a private key file. OCC signs a short-lived App JSON Web
@@ -33,17 +33,24 @@ A GitHub App installation connects an App to one GitHub account, such as
    the JWT to request a temporary installation token with only metadata read
    access. OCC lists repositories with that token and revokes it after use.
    Refresh runs on demand. Discovery grants nothing automatically.
-3. **Approve a subset.** For `acme/site`, the administrator sets both OCE
-   limits in one form. The administrator allows Write across the OCE
-   Installation and gives the Docs Namespace Read.
+3. **Approve a subset.** For `acme/site`, the administrator sets the maximum
+   for all Clients to Write and grants Docs Read through this Client.
+   The Console shows both settings in one form.
 4. **Assign and deploy.** The administrator assigns the Client and `acme`
    to an Agent. Saving with zero repositories grants no access. An Agent
    editor can later select `acme/site` by name. An authorized operator deploys
    the revision. It can fetch the repository but cannot push.
 
-| GitHub App | OCE Installation limit | Docs Namespace limit | Agent choice |
-| ---------- | ---------------------- | -------------------- | ------------ |
-| Write      | Write                  | Read                 | Read         |
+| GitHub App | OCE maximum across Clients | Docs through this Client | Agent choice |
+| ---------- | -------------------------- | ------------------------ | ------------ |
+| Write      | Write                      | Read                     | Read         |
+
+**Why keep a shared maximum?** With OpenShell custody, each Client serves
+one Namespace. With OCC custody, a Client can also serve several. In either
+case, Release could have Write on `acme/site` through its own Client.
+Changing the Docs grant leaves Release unchanged. Lowering the OCE
+Installation limit to Read also reduces Release to Read. Raising that
+limit grants nothing by itself.
 
 **Add another repository.** When the GitHub account owner gives the App
 access to `acme/docs`, refresh `acme`, approve the repository, select it on
