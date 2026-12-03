@@ -1700,6 +1700,25 @@ const authoredScenarios = {
     description:
       "File selection and role descriptions remain available during reads. Each file shows Loading and disables its editor until the read finishes.",
   } satisfies LocalScenario,
+  workspaceRetry: {
+    group: "Components/Workspace",
+    name: "Retry a failed read",
+    path: `${revision}&tab=workspace`,
+    deployed: true,
+    rules: [0, 2000].map((delayMs) => ({
+      suffix: "/workspace/files/AGENTS.md",
+      method: "GET",
+      status: 503,
+      once: true,
+      delayMs,
+    })),
+    description:
+      "AGENTS.md fails to load. The first retry takes two seconds and fails again. The next succeeds.",
+    steps: [
+      "Tab to Retry and press Enter. Press Enter again while the read is pending. The button keeps focus and the file stays in place when the read fails.",
+      "Press Enter once more. The file loads and focus moves to its tab, or to the Workspace file picker on a phone.",
+    ],
+  } satisfies LocalScenario,
   workspaceNavigation: {
     group: "Components/Workspace",
     name: "Keep unsaved files",
