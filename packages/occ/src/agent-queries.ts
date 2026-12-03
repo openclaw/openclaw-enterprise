@@ -64,13 +64,14 @@ const MAINTENANCE_HANDED_OVER = new Set([
 
 /**
  * The permanent maintenance failure that retired an activated revision, if one did: its latest
- * maintenance failed and its runtime retirement was registered. That failure is the deployment's
- * outcome; otherwise its status kept the first deployment's success after the runtime was gone.
- * A caller that already read the retirement row passes it.
+ * maintenance failed and its runtime retirement was registered before a newer revision was
+ * admitted. That failure is the deployment's outcome; otherwise its status kept the first
+ * deployment's success after the runtime was gone. A caller that already read the retirement
+ * row passes it.
  */
 async function retiringMaintenanceFailure(
   state: PlatformReadView,
-  revision: Pick<AgentRevision, "id" | "namespaceId" | "agentId">,
+  revision: Pick<AgentRevision, "id" | "namespaceId" | "agentId" | "revision">,
   loadedRetirement?: Readonly<ControllerWork>,
 ): Promise<Readonly<ControllerWork> | undefined> {
   const { id: revisionId, namespaceId, agentId } = revision;
@@ -96,7 +97,18 @@ async function retiringMaintenanceFailure(
   ) {
     return undefined;
   }
-  return maintenance;
+  // A failure that kept its runtime (a Git deadline) did not retire it if a newer one came first.
+  const [next] = (
+    await state.revisions.pageRevisionSummaries(namespaceId, agentId, {
+      before: revision.revision + 2,
+      limit: 1,
+    })
+  ).revisions;
+  return next !== undefined &&
+    next.revision > revision.revision &&
+    Date.parse(next.createdAt) <= retirement.createdAt.getTime()
+    ? undefined
+    : maintenance;
 }
 
 export interface AgentRevisionListPage {

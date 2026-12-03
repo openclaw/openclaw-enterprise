@@ -201,6 +201,9 @@ export function testDeadlineWithdrawal(setup: RevisionSetup) {
               newer.id,
             );
             assert.ok(stopped.every((id) => id === candidate.id));
+            // The deadline kept the runtime; the newer deployment retired it, not the failure.
+            const replaced = await fixture.deploymentStatus(owner, candidate);
+            assert.deepEqual([replaced.status, replaced.error], ["succeeded", null]);
             return;
           }
           result = "withdrawn";
