@@ -5494,7 +5494,7 @@ Create a Namespace-owned Agent
 
 **Operation ID:** `createAgent`
 
-**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires administer permission on the Installation when selecting or changing the Agent's GitHub App Client. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource listed in credentialSources, named by a credential-source harnessAuth, or selected at a Plugin connection.
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource listed in credentialSources, named by a credential-source harnessAuth, or selected at a Plugin connection.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -6645,6 +6645,24 @@ List approved repository choices for Agent creation in one Namespace
 | `meta.notConfigured` | `true` | No | Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT. |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
+Omit both IDs to see the available GitHub accounts
+```json
+{
+  "data": [],
+  "meta": {
+    "githubInstallations": [
+      {
+        "accountLogin": "example",
+        "clientName": "Example App",
+        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+        "githubInstallationId": "123"
+      }
+    ],
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 Send both IDs from one pair to see its repositories
 ```json
 {
@@ -6662,24 +6680,6 @@ Send both IDs from one pair to see its repositories
       "repositoryRef": "234"
     }
   ],
-  "meta": {
-    "githubInstallations": [
-      {
-        "accountLogin": "example",
-        "clientName": "Example App",
-        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
-        "githubInstallationId": "123"
-      }
-    ],
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
-Omit both IDs to see the available GitHub accounts
-```json
-{
-  "data": [],
   "meta": {
     "githubInstallations": [
       {
@@ -7038,7 +7038,7 @@ Replace an exact Namespace-owned Agent's editable draft
 
 **Operation ID:** `updateAgent`
 
-**Permissions:** Requires update permission on the requested Agent. Requires administer permission on the Installation when the request changes the Agent's saved gatewayManagedMode setting. Requires administer permission on the Installation when selecting or changing the Agent's GitHub App Client. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource the Agent lists or names in harnessAuth, before and after the update. Submitting Plugin selections also checks current and submitted Plugin Sources; submitting credentialSources checks the selected Plugin Sources. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions and the Agent has repository bindings after the update.
+**Permissions:** Requires update permission on the requested Agent. Requires administer permission on the Installation when the request changes the Agent's saved gatewayManagedMode setting. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource the Agent lists or names in harnessAuth, before and after the update. Submitting Plugin selections also checks current and submitted Plugin Sources; submitting credentialSources checks the selected Plugin Sources. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions and the Agent has repository bindings after the update.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -9700,6 +9700,24 @@ List approved repository choices for updating one Agent
 | `meta.notConfigured` | `true` | No | Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT. |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
+Omit both IDs to see the available GitHub accounts
+```json
+{
+  "data": [],
+  "meta": {
+    "githubInstallations": [
+      {
+        "accountLogin": "example",
+        "clientName": "Example App",
+        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+        "githubInstallationId": "123"
+      }
+    ],
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 Send both IDs from one pair to see its repositories
 ```json
 {
@@ -9717,24 +9735,6 @@ Send both IDs from one pair to see its repositories
       "repositoryRef": "234"
     }
   ],
-  "meta": {
-    "githubInstallations": [
-      {
-        "accountLogin": "example",
-        "clientName": "Example App",
-        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
-        "githubInstallationId": "123"
-      }
-    ],
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
-Omit both IDs to see the available GitHub accounts
-```json
-{
-  "data": [],
   "meta": {
     "githubInstallations": [
       {

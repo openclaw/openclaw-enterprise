@@ -1038,7 +1038,7 @@ const pickerMeta = {
   ],
 };
 export const repositoryOptionsExamples = {
-  installations: {
+  accounts: {
     summary: "Omit both IDs to see the available GitHub accounts",
     value: { data: [], meta: pickerMeta },
   },
