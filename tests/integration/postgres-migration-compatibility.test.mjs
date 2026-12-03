@@ -2046,68 +2046,147 @@ test(
   "Upstream proxy Source migration refuses a legacy authenticated selection without changing it",
   requiresHistoryPostgres,
   async (context) => {
+    const { agentDefaults, secretRef } = await import("./postgres-agent-provisioning-setup.ts");
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "upstream_proxy_source", { prefix: 113 });
-    const namespaceId = `ns_${randomUUID()}`;
-    const { agent } = await seedCanonicalAgent(db, namespaceId, {
-      executionAdmission: true,
-      harnessSettings: true,
-    });
-    // Use the old application role's writable draft fields, exactly as the saved selection used them.
     const proxyUrl = "https://proxy.example:8443";
-    const secretId = `sec_${randomUUID()}`;
-    await db.app.query(
-      `INSERT INTO occ.secrets
-        (id,namespace_id,name,driver_id,backend_namespace_name,backend_name,backend_key,backend_uid,created_at)
-       VALUES ($1,$2,'Upstream proxy token','secrets','fixture','proxy-token','value',$3,now())`,
-      [secretId, namespaceId, randomUUID()],
-    );
-    await db.app.query(
-      "UPDATE occ.agents SET network_proxy_url=$2, network_proxy_secret_id=$3 WHERE id=$1",
-      [agent, proxyUrl, secretId],
-    );
-    const before = await canonicalData(db);
-    const receipts = await historyReceipts(db.migrator);
-    // The upgrade's read-only check must catch this blocker before any Agent Stops.
-    assert.deepEqual(
-      await runHistoryCommand(
-        db,
-        "production",
-        "--check",
-        /Delete affected Agents and settle their outstanding provisioning work/,
-      ),
-      { ok: false, code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
-    );
-    assert.deepEqual(await canonicalData(db), before);
-    assert.deepEqual(await historyReceipts(db.migrator), receipts);
-    assert.deepEqual(
-      await runHistoryMigration(db, "production", undefined, undefined, (error) => {
-        const cause = error?.cause ?? error;
-        assert.match(
-          cause?.message ?? "",
-          /Legacy authenticated Network proxy selections require retirement/,
-        );
-      }),
-      { ok: false, code: "MIGRATION_FAILED" },
-    );
-    assert.deepEqual(await canonicalData(db), before);
-    assert.deepEqual(await historyReceipts(db.migrator), receipts);
 
-    // A deliberately saved unauthenticated selection still carries its configured upstream URL.
-    await db.app.query("UPDATE occ.agents SET network_proxy_secret_id=NULL WHERE id=$1", [agent]);
-    assert.deepEqual(await runHistoryMigration(db, "production"), {
-      ok: true,
-      history: "preUpstreamProxyCredentialSources",
-    });
-    assert.deepEqual(
-      (
+    // Isolate each blocker. A saved draft would otherwise mask missing checks for
+    // a previous revision or a provisioning request that has no Agent yet.
+    for (const owner of ["draft", "revision", "queued"]) {
+      const db = await historyDatabase(context, fixture, `proxy_${owner}`, { prefix: 113 });
+      const namespaceId = `ns_${randomUUID()}`;
+      const { agent, revision } = await seedCanonicalAgent(db, namespaceId, {
+        executionAdmission: true,
+        harnessSettings: true,
+      });
+      const secretId = `sec_${randomUUID()}`;
+      const modelId = `sec_${randomUUID()}`;
+      await db.app.query(
+        `INSERT INTO occ.secrets
+          (id,namespace_id,name,driver_id,backend_namespace_name,backend_name,backend_key,backend_uid,created_at)
+         VALUES ($1,$2,'Upstream proxy token','secrets','fixture','proxy-token','value',$3,now()),
+                ($4,$2,'Model key','secrets','fixture','model-key','value',$5,now())`,
+        [secretId, namespaceId, randomUUID(), modelId, randomUUID()],
+      );
+      const values = { agents: { defaults: agentDefaults() } };
+      const harnessAuth = { method: "api_key", source: secretRef(namespaceId, modelId) };
+      if (owner === "draft") {
         await db.app.query(
-          "SELECT network_proxy_url, network_proxy_credential_source_id FROM occ.agents WHERE id=$1",
-          [agent],
-        )
-      ).rows,
-      [{ network_proxy_url: proxyUrl, network_proxy_credential_source_id: null }],
-    );
+          "UPDATE occ.agents SET network_proxy_url=$2, network_proxy_secret_id=$3 WHERE id=$1",
+          [agent, proxyUrl, secretId],
+        );
+      } else if (owner === "revision") {
+        // Clearing the draft after deployment leaves the admitted proxy on the immutable revision.
+        await db.app.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,
+             network_proxy_url,network_proxy_secret_id,network_proxy_admission)
+           SELECT $1,namespace_id,agent_id,2,admitted_spec || $2::jsonb,now(),$3,$4,$5
+           FROM occ.agent_revisions WHERE id=$6`,
+          [
+            `rev_${randomUUID()}`,
+            {
+              draft_spec: values,
+              compute: { id: "kubernetes", implementation: "kubernetes" },
+              harness_auth: { ...harnessAuth, secretDriverId: "secrets" },
+              secret_driver_id: "secrets",
+            },
+            proxyUrl,
+            secretId,
+            JSON.stringify({
+              version: 1,
+              url: proxyUrl,
+              hostname: "proxy.example",
+              port: 8443,
+              addresses: ["192.168.10.20"],
+              gatewayUid: randomUUID(),
+              trust: null,
+            }),
+            revision,
+          ],
+        );
+      } else {
+        const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
+        await new PostgresWorkQueue(db.app).enqueue({
+          kind: "provisioning",
+          idempotencyKey: workId,
+          namespaceId,
+          actorId: "migration-fixture",
+        });
+        await db.app.query(
+          `INSERT INTO occ.agent_provisioning_work
+            (work_id,namespace_id,actor_id,request_id,request_fingerprint,
+             status,completed_phase,plan,progress,created_at,updated_at)
+           VALUES ($1,$2,'migration-fixture',$3,$4,'queued','admitted',$5,'{}',now(),now())`,
+          [
+            workId,
+            namespaceId,
+            randomUUID(),
+            "0".repeat(64),
+            {
+              name: "Queued Agent",
+              configuration: { kind: "agent", values },
+              harnessAuth,
+              executionMode: "dedicated",
+              gatewayManagedMode: true,
+              networkProxy: { url: proxyUrl, credentialSecretId: secretId },
+              drivers: { compute: "kubernetes", configuration: "configuration", iam: "native-iam" },
+            },
+          ],
+        );
+      }
+
+      const snapshot = async () => ({
+        data: await canonicalData(db),
+        plans: (await db.app.query("SELECT * FROM occ.agent_provisioning_work")).rows,
+        receipts: await historyReceipts(db.migrator),
+      });
+      const before = await snapshot();
+      // The upgrade's read-only check must catch each blocker before any Agent Stops.
+      assert.deepEqual(
+        await runHistoryCommand(
+          db,
+          "production",
+          "--check",
+          /Delete an Agent only if a retained revision/,
+        ),
+        { ok: false, code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
+        owner,
+      );
+      assert.deepEqual(await snapshot(), before);
+      assert.deepEqual(
+        await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+          const cause = error?.cause ?? error;
+          assert.match(
+            cause?.message ?? "",
+            /Legacy authenticated Network proxy selections require retirement/,
+          );
+        }),
+        { ok: false, code: "MIGRATION_FAILED" },
+        owner,
+      );
+      assert.deepEqual(await snapshot(), before);
+
+      if (owner === "draft") {
+        // A deliberately saved unauthenticated selection still carries its configured upstream URL.
+        await db.app.query("UPDATE occ.agents SET network_proxy_secret_id=NULL WHERE id=$1", [
+          agent,
+        ]);
+        assert.deepEqual(await runHistoryMigration(db, "production"), {
+          ok: true,
+          history: "preUpstreamProxyCredentialSources",
+        });
+        assert.deepEqual(
+          (
+            await db.app.query(
+              "SELECT network_proxy_url, network_proxy_credential_source_id FROM occ.agents WHERE id=$1",
+              [agent],
+            )
+          ).rows,
+          [{ network_proxy_url: proxyUrl, network_proxy_credential_source_id: null }],
+        );
+      }
+    }
   },
 );
 

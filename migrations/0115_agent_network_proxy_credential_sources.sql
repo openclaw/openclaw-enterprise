@@ -8,7 +8,7 @@ BEGIN
       SELECT 1 FROM occ.agent_provisioning_work
       WHERE status IN ('queued', 'running') AND (plan->'networkProxy') ? 'credentialSecretId'
     ) THEN
-    RAISE EXCEPTION 'Legacy authenticated Network proxy selections require retirement before upgrade. Delete affected Agents and clear their outstanding provisioning work.';
+    RAISE EXCEPTION 'Legacy authenticated Network proxy selections require retirement before upgrade. Check Agent drafts, retained revisions and pending provisioning work on the installed release.';
   END IF;
 END;
 $$;

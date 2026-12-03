@@ -38,6 +38,10 @@ export function registerCredentialCases() {
         "legacy-proxy-authorization",
         `Basic ${Buffer.from(`synthetic:${randomUUID()}`).toString("base64")}`,
       );
+      const { requestId, ...plan } = provisioningBody(
+        namespace.id,
+        await createProvisioningSecrets(fixture, namespace.id),
+      );
       // Reproduce the immutable plan shape saved by the old release. By upgrade time the
       // failed job is retained for status, but it cannot be executed using its legacy selection.
       await fixture.state.transact((unit) =>
@@ -45,13 +49,10 @@ export function registerCredentialCases() {
           workId,
           namespaceId: namespace.id,
           actorId,
-          requestId: randomUUID(),
+          requestId,
           requestFingerprint: "0".repeat(64),
           plan: {
-            name: "legacy-proxy-provisioning",
-            configuration: { kind: "agent", values: {} },
-            harnessAuth: { method: "runtime" },
-            executionMode: "dedicated",
+            ...plan,
             gatewayManagedMode: true,
             networkProxy: { url: "https://proxy.example:8443", credentialSecretId: proxySecret.id },
             drivers: {

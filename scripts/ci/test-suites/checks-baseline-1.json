@@ -269,7 +269,8 @@
     {
       "path": "tests/conformance/kubernetes-channel-egress-drain.test.ts",
       "expectedTests": [
-        "a channel listener cannot be reassigned until Envoy finishes draining its old chain"
+        "a channel listener cannot be reassigned until Envoy finishes draining its old chain",
+        "a refused channel proxy route clears the credential from the reserved listener"
       ]
     },
     {
