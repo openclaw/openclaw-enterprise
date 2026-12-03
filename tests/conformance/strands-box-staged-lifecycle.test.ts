@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import test from "node:test";
 import { Duplex } from "node:stream";
-import { holdStockKey } from "../../deploy/runtime/strands-box/stock-stage.mjs";
+import { isDeepStrictEqual } from "node:util";
+import {
+  holdStockCredentials,
+  holdStockKey,
+  stockStage,
+} from "../../deploy/runtime/strands-box/stock-stage.mjs";
 
 import {
   KubernetesObjectApi,
@@ -1188,6 +1193,8 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     },
   }));
 
+  const modelKey = "sk-synthetic-model-key-1234";
+  const repoToken = "ghs_initial_github_token_1234";
   const { credentialProjections } = await proxy.configureDeployment(context, {
     ...expected,
     injectionPolicies: multiDeployment.injectionPolicies,
@@ -1195,14 +1202,14 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       {
         binding: multiDeployment.bindings[0]!,
         resolveCredential: async () => ({
-          credential: "sk-synthetic-model-key-1234",
+          credential: modelKey,
           version: modelVer,
         }),
       },
       {
         binding: multiDeployment.bindings[1]!,
         resolveCredential: async () => ({
-          credential: "ghs_initial_github_token_1234",
+          credential: repoToken,
           version: repoVer,
           expiresAt: sourceExpiry,
         }),
@@ -1212,22 +1219,51 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 
   const data = (resources.get("ConfigMap/" + name) as V1ConfigMap).data!;
   const materialSecret = resources.get("Secret/" + name + "-material") as V1Secret;
-  const materialPayload: {
-    proofKey: string;
-    deliveries: { sourceId: string; expiresAt?: string }[];
-  } = JSON.parse(Buffer.from(materialSecret.data!["material.json"]!, "base64").toString("utf8"));
-  const challenge = "c".repeat(64);
-  const report = {
-    challenge,
-    materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
-      .update(challenge)
-      .update("sk-synthetic-model-key-1234")
-      .digest("hex"),
-    released: false,
-    versions: { [sourceId]: modelVer, [repoSourceId]: repoVer },
-    policyHash: sha256Hex(data["policy.dw"]!),
-    configHash: sha256Hex(data["box.toml"]!),
-  };
+  const material = Buffer.from(materialSecret.data!["material.json"]!, "base64");
+  const materialPayload: { deliveries: { sourceId: string; expiresAt?: string }[] } = JSON.parse(
+    material.toString("utf8"),
+  );
+  // Project the controller's initial Secret once. The same launcher must stay held
+  // across the expiry checks and recover the committed release after the lost reply.
+  const materialPath = directory + "/material.json";
+  const releasePath = directory + "/release";
+  writeFileSync(materialPath, material, { mode: 0o600 });
+  const target = JSON.parse(data["workload.json"]!).stockStaged;
+  const listener = stockStage(target);
+  const frames: string[] = [];
+  const sent = Promise.withResolvers<void>();
+  const control = new Duplex({
+    read() {},
+    write(chunk, _encoding, done) {
+      frames.push(chunk.toString());
+      sent.resolve();
+      done();
+    },
+  });
+  const abort = new AbortController();
+  const pending = holdStockCredentials(
+    control,
+    target,
+    podUid,
+    data["box.toml"]!,
+    data["policy.dw"]!,
+    materialPath,
+    releasePath,
+    AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
+  );
+  t.after(async () => {
+    abort.abort();
+    control.destroy();
+    await pending.catch(() => undefined);
+  });
+  await Promise.race([
+    sent.promise,
+    pending.then(() => assert.fail("launcher returned before release")),
+  ]);
+  assert.equal(frames.length, 1);
+  assert.ok(listener.consume(JSON.parse(frames[0]!)));
+  const report = (await listener.status(() => ({ state: "starting" }))).staged;
+  assert.equal(report.released, false);
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   await driver.prepareStagedHarness(context, credentialProjections);
@@ -1272,7 +1308,23 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   now = deadline;
   await driver.activateStagedHarness(context);
   assert.equal(resources.get(releaseKey), release);
-  receipt = { ...report, released: true };
+  assert.equal(frames.length, 1);
+  writeFileSync(releasePath, (release as V1ConfigMap).data!.release!, { mode: 0o600 });
+  const { env, rotating } = await pending;
+  assert.equal(frames.length, 2);
+  assert.ok(listener.consume(JSON.parse(frames[1]!)));
+  const released = (await listener.status(() => ({ state: "starting" }))).staged;
+  assert.equal(released.released, true);
+  // Compare secret-bearing results as booleans to keep values out of failure output.
+  assert.ok(isDeepStrictEqual(env, { OPENAI_API_KEY: modelKey }));
+  const initial = { version: repoVer, value: repoToken, expiresAt: sourceExpiry };
+  assert.ok(
+    isDeepStrictEqual(rotating, [
+      { credential: "github_git", sourceId: repoSourceId, format: "github_basic", initial },
+      { credential: "github_api", sourceId: repoSourceId, format: "bearer", initial },
+    ]),
+  );
+  receipt = released;
   await driver.activateStagedHarness(context);
 
   // Rotating renewal fails closed if no renewalAuthorizer is bound.
@@ -1481,9 +1533,9 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const changed = { state: "failed", code: "CREDENTIAL_SOURCE_VERSION_CHANGED" };
   const status = () => proxy.getDeploymentStatus(context, expected);
   // Even a current refresh cannot satisfy an unreleased launcher.
-  receipt = { ...report, released: false };
+  receipt = report;
   assert.deepEqual(await status(), changed);
-  receipt = { ...report, released: true };
+  receipt = released;
 
   // An acknowledged refresh must match custody, even when the actual expiry has passed.
   const refresh = resources.get(refreshKey) as V1Secret;
@@ -1510,9 +1562,9 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     if (timing === "already pending") {
       mint();
       // Neither an unreleased launcher nor a changed static model can defer failure.
-      receipt = { ...report, released: false };
+      receipt = report;
       assert.deepEqual(await status(), changed);
-      receipt = { ...report, released: true };
+      receipt = released;
       currentVersions[sourceId] = randomUUID();
       assert.deepEqual(await status(), changed);
       currentVersions[sourceId] = modelVer;
