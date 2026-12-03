@@ -100,6 +100,12 @@ import {
   SLACK_SECRET_BINDINGS,
 } from "./credentials.mjs";
 import {
+  createDirectCredentialSourcesEditor,
+  directCredentialSourceBindings,
+  nonDirectCredentialSourceBindings,
+  type DirectCredentialSourceRowDraft,
+} from "./direct-credential-sources.mjs";
+import {
   administratorMessage,
   type AgentNavigation,
   channelBindingRefusal,
@@ -219,6 +225,7 @@ export interface CreateAgentDraft {
   modelCredentialSecret: SecretMetadata | CredentialSourceReference | null | undefined;
   repositoryAccess: ReturnType<Repositories["access"]>;
   scopedGrants?: ReturnType<Repositories["scopedGrants"]>;
+  directCredentialSources?: DirectCredentialSourceRowDraft[];
   stagedChannelSecrets: SecretMetadata[];
   savedSecret: SecretMetadata | undefined;
   savedCredentialSource: RegisteredCredential | undefined;
@@ -978,6 +985,7 @@ function renderAgentForm(
         workspaceFileNames.includes(filename),
       ));
   let presetPluginApprovers: PluginApprovers | undefined;
+  let presetCredentialSources: AgentCredentialSourceBinding[] | undefined;
   // Name the first field the form cannot use, so a Preset editor knows what to fix.
   const invalidField = (() => {
     if (agent.name !== undefined && typeof agent.name !== "string") {
@@ -1008,6 +1016,25 @@ function renderAgentForm(
         return "agent.pluginApprovers must list objects with text channel and id";
       }
       presetPluginApprovers = approvers;
+    }
+    if (agent.credentialSources !== undefined) {
+      const sources = agent.credentialSources;
+      if (
+        !Array.isArray(sources) ||
+        !sources.every(
+          (entry: unknown): entry is AgentCredentialSourceBinding =>
+            isObject(entry) &&
+            typeof entry.sourceId === "string" &&
+            entry.sourceId.trim().length > 0 &&
+            (entry.environment === undefined || typeof entry.environment === "string"),
+        )
+      ) {
+        return "agent.credentialSources must list objects with text sourceId and optional text environment";
+      }
+      presetCredentialSources = sources.map(({ sourceId, environment }) => ({
+        sourceId: sourceId.trim(),
+        ...(environment !== undefined ? { environment } : {}),
+      }));
     }
     if (!hasRenderableWorkspaceFiles) {
       return `agent.initialWorkspaceFiles must be an object with only ${workspaceFileNames.join(", ")}`;
@@ -2622,6 +2649,30 @@ function renderAgentForm(
     clear: () => replaceForm({}, {}, {}),
   });
   const presetSection = presets.section;
+  const presetNonDirectSources = nonDirectCredentialSourceBindings(presetCredentialSources);
+  const directCredentialSources = createDirectCredentialSourcesEditor(context, {
+    initial:
+      draft.directCredentialSources ?? directCredentialSourceBindings(presetCredentialSources),
+    reservedSourceIds: () => {
+      const ids = new Set(presetNonDirectSources.map((entry) => entry.sourceId));
+      if (savedCredentialSource?.id) {
+        ids.add(savedCredentialSource.id);
+      }
+      if (modelCredentialSource?.kind === "credential_source") {
+        ids.add(modelCredentialSource.id);
+      }
+      if (binding?.method === "credential_source") {
+        ids.add(binding.sourceId);
+      }
+      return ids;
+    },
+    cardClass: "direct-credentials-section",
+    onChange() {
+      edited = true;
+      feedback.textContent = "";
+      updateControls();
+    },
+  });
   let repositories: Repositories;
   const basicsPanel = element(
     "div",
@@ -2641,6 +2692,7 @@ function renderAgentForm(
         "Codex uses Dedicated execution. OpenClaw uses Dedicated execution with a Sandbox Driver that provisions it, and Embedded execution without a Sandbox Driver. Slack requires Dedicated execution.",
       ),
     ),
+    directCredentialSources.section,
   );
   const repositoriesPanel = element(
     "div",
@@ -2835,6 +2887,7 @@ function renderAgentForm(
     oauthLogin: oauthLogin.capture(),
     repositoryAccess: repositories.access(),
     scopedGrants: repositories.scopedGrants(),
+    directCredentialSources: directCredentialSources.capture(),
     savedSecret,
     savedCredentialSource,
     savedConfiguration,
@@ -3190,11 +3243,14 @@ function renderAgentForm(
       ((passwordAuth && staticSourceRequired()) ||
         (!passwordAuth && canUseManagedStatic() && modelSourcePicker.creating)));
   const usesExistingModelSource = () => usesModelSourcePicker() && !modelSourcePicker.creating;
-  // TokenService enrollment and per-repository GitHub access use the draft path.
+  const hasCredentialSources = () =>
+    presetNonDirectSources.length > 0 || directCredentialSources.hasRows();
+  // TokenService enrollment, direct Credential Sources, and per-repository GitHub access use the draft path.
   const shouldProvision = () =>
     !repositories.scoped() &&
     !usesManagedStatic() &&
     !usesExistingModelSource() &&
+    !hasCredentialSources() &&
     (binding?.method ?? authMethod.value) !== "credential_source" &&
     mode.value === "dedicated" &&
     provisionableExecutionModes.has(mode.value);
@@ -3763,6 +3819,7 @@ function renderAgentForm(
     reloadRepositories.disabled = pending || outcomeUnknown;
     startNewDraft.disabled = pending || outcomeUnknown;
     repositories.setDisabled(planLocked || repositoryRetryLocked());
+    directCredentialSources.setDisabled(planLocked);
     const checkingSecret = modelCredentialPicker.pendingStatus();
     const submitUnavailable =
       Boolean(checkingSecret) ||
@@ -4400,6 +4457,12 @@ function renderAgentForm(
       repositories.section.focus();
       return;
     }
+    if (!savedAgent && !directCredentialSources.validate()) {
+      // The refused row can be on a hidden tab: show it, then focus it.
+      revealField(directCredentialSources.section);
+      directCredentialSources.validate();
+      return;
+    }
     if (!model.value.trim()) {
       feedback.textContent =
         "Choose an available model or enter a model ID before creating the Agent.";
@@ -4683,13 +4746,18 @@ function renderAgentForm(
         await submitProvisioningAttempt(provisioningAttempt);
         return;
       }
-      let credentialSources = agent.credentialSources as
-        readonly AgentCredentialSourceBinding[] | undefined;
+      let credentialSources: AgentCredentialSourceBinding[] | undefined = [
+        ...presetNonDirectSources,
+        ...directCredentialSources.entries(),
+      ];
       if (harnessAuth.method === "credential_source") {
         const { sourceId } = harnessAuth;
-        if (!credentialSources?.some((source) => source.sourceId === sourceId)) {
-          credentialSources = [...(credentialSources ?? []), { sourceId }];
+        if (!credentialSources.some((source) => source.sourceId === sourceId)) {
+          credentialSources = [...credentialSources, { sourceId }];
         }
+      }
+      if (credentialSources.length === 0) {
+        credentialSources = undefined;
       }
       if (!savedConfiguration) {
         mutationStarted = true;
@@ -4812,8 +4880,12 @@ function renderAgentForm(
           : modelSecret?.kind === "secret"
             ? modelSecret
             : undefined;
+      const directSourceGrants: CredentialReference[] = (credentialSources ?? [])
+        .filter((entry) => entry.environment !== undefined)
+        .map((entry) => ({ kind: "credential_source", namespaceId, id: entry.sourceId }));
       const needsCredentialAccess =
         modelGrant ||
+        directSourceGrants.length > 0 ||
         Object.values(savedConfiguration.secretBindings ?? {}).some(
           (binding) => binding?.source?.kind === "secret",
         );
@@ -4847,6 +4919,9 @@ function renderAgentForm(
         const grantAgent = { servicePrincipalId };
         if (modelGrant) {
           await ensureCredentialOperateBinding(context, grantAgent, modelGrant);
+        }
+        for (const directGrant of directSourceGrants) {
+          await ensureCredentialOperateBinding(context, grantAgent, directGrant);
         }
         await grantConfigurationSecretAccess(grantAgent, stagedChannelSecrets, savedConfiguration);
       }

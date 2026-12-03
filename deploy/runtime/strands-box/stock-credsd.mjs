@@ -29,10 +29,15 @@ function loadRefreshTokens(refreshPath) {
 }
 
 function resolveCurrentToken(entry, refreshPath, nowMs, rotations) {
+  if (entry.rotating === false) {
+    return entry.initial;
+  }
   const { initial, sourceId } = entry;
   const rotation = rotations.get(sourceId);
   const initialExpiry = Date.parse(initial.expiresAt);
-  const refreshed = refreshPath ? loadRefreshTokens(refreshPath)[sourceId] : undefined;
+  const refreshTokens = refreshPath ? loadRefreshTokens(refreshPath) : undefined;
+  const refreshed =
+    refreshTokens && Object.hasOwn(refreshTokens, sourceId) ? refreshTokens[sourceId] : undefined;
   if (
     !refreshed ||
     typeof refreshed !== "object" ||
@@ -86,8 +91,9 @@ function rpcError(id, code, message, domainCode) {
 
 /**
  * In-Pod credsd JSON-RPC 2.0 Unix domain socket server for unmodified Box v0.3.3.
- * Serves rotating access tokens (GitHub App installation and OAuth2) and picks up
- * renewed tokens from the Pod-owned refresh Secret without restarting Box.
+ * Serves fixed static direct API tokens (without expires_at so Box binds BoundSecret::Fixed)
+ * and rotating access tokens (GitHub App installation and OAuth2), picking up renewed
+ * rotating tokens from the Pod-owned refresh Secret without restarting Box.
  */
 export async function startStockCredsd({
   socketPath = "/run/strands-box/credsd.sock",
@@ -101,20 +107,22 @@ export async function startStockCredsd({
   const byName = new Map();
   const rotations = new Map();
   for (const entry of credentials) {
+    const rotating = entry?.rotating !== false;
     if (
       !entry ||
       !validString(entry.credential, 128) ||
       !validString(entry.sourceId, 256) ||
       (entry.format !== "github_basic" && entry.format !== "bearer") ||
+      (entry.rotating !== undefined && typeof entry.rotating !== "boolean") ||
       !entry.initial ||
       !validString(entry.initial.version, 256) ||
       !validString(entry.initial.value, 4096) ||
-      !validExpiry(entry.initial.expiresAt) ||
+      (rotating ? !validExpiry(entry.initial.expiresAt) : entry.initial.expiresAt !== undefined) ||
       byName.has(entry.credential)
     ) {
       throw new Error("Invalid stock-credsd credential entry");
     }
-    byName.set(entry.credential, entry);
+    byName.set(entry.credential, { ...entry, rotating });
   }
   try {
     unlinkSync(socketPath);
@@ -160,7 +168,7 @@ export async function startStockCredsd({
         entry.format === "github_basic" ? `x-access-token:${current.value}` : current.value;
       return rpcResult(id, {
         material: { type: "access_token", token, token_type: "Bearer" },
-        expires_at: current.expiresAt,
+        ...(current.expiresAt !== undefined ? { expires_at: current.expiresAt } : {}),
       });
     }
     return rpcError(id, -32601, "Method not found");

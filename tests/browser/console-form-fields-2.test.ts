@@ -613,6 +613,23 @@ test("Create Agent refuses what the API would refuse before any write", async (t
     assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
   });
 
+  // Direct API credentials are on Basics. A row the form refuses must select that tab from
+  // another one, or the row to correct stays hidden and takes no focus.
+  await t.test("an unfinished Direct API credential selects the Basics tab", async (t) => {
+    const { page, requests } = await createForm(t, "Direct rule", "Direct key");
+    await page.getByLabel("Agent name", { exact: true }).fill("Direct rule");
+    await page.getByRole("button", { name: "Add API credential", exact: true }).click();
+    await openCreateTab(page, "workspace");
+    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+    await page.getByText("Choose a Credential Source.", { exact: true }).waitFor();
+    assert.equal(await page.locator("#create-tab-basics").getAttribute("aria-selected"), "true");
+    const source = page
+      .locator("section.direct-credentials-section")
+      .getByLabel("Credential Source", { exact: true });
+    assert.equal(await hasFocus(source), true, "the row to correct takes focus");
+    assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
+  });
+
   // Finding 2339: the dialog checked only that its fields were filled, and its password input
   // dropped a pasted value's line breaks.
   await t.test("the inline Create Secret dialog follows the API's Secret rules", async (t) => {

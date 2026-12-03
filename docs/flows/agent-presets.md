@@ -243,11 +243,7 @@ rendered settings into editable fields and checks their form representation.
 A method-only Preset default selects API key or Service Accounts without binding a
 credential. A Secret must be in the same Namespace. **Create new Secret...** saves
 and stages its reference without reading existing bytes. Admission requires a complete binding.
-Rendered `agent.pluginApprovers` remains ordinary Agent draft data. Omission
-inherits the form default, an empty array keeps the explicit no-approver default,
-and selected channel identities are submitted through the normal Agent create
-body. The Agent API and selected Plugin Driver validate the concrete approvers
-after variable rendering.
+Rendered `agent.pluginApprovers` and `agent.credentialSources` stay ordinary Agent draft data. Direct `{ sourceId, environment }` entries populate the direct API credentials editor and bypass guided provisioning, saving via `POST /agents` for separate deployment. The Agent API and Plugin Driver validate rendered approvers and credential bindings at create.
 The approver finder uses the selected Slack bot Credential Source. OCC authorizes
 Agent creation and exact Source `operate` per lookup. Results add workspace-qualified IDs.
 Preset `agent.initialWorkspaceFiles` override matching workspace defaults,

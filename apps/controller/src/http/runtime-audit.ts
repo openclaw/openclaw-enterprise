@@ -5,6 +5,7 @@ import { AuditEventFactory, verifyRuntimeAuditReplay } from "@openclaw-enterpris
 import {
   RuntimeAuditObservationSchema,
   type RuntimeAuditObservation,
+  type RuntimeAuditSource,
 } from "@openclaw-enterprise/contracts";
 import type { GatewayRuntimeAuditGrant, PostgresPlatformState } from "@openclaw-enterprise/occ";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
@@ -14,6 +15,9 @@ import { Check } from "typebox/value";
 import { canonicalFailure, failure, requestFailure, unstorableTextFailure } from "./errors.ts";
 import { RequestRateLimiter } from "./request-rate-limiter.ts";
 
+type RuntimeGrant = Omit<GatewayRuntimeAuditGrant, "runtimeSource"> & {
+  runtimeSource: RuntimeAuditSource;
+};
 export type GatewayRuntimeAuditWriter = Pick<
   PostgresPlatformState,
   "appendGatewayRuntimeAudit" | "appendGatewayRuntimeAuditReplay"
@@ -78,7 +82,7 @@ function parseObservation(body: unknown): RuntimeAuditObservation {
 }
 
 // Separate each producer's IDs so a producer cannot reserve an ID for another revision.
-function auditId(installationId: string, grant: GatewayRuntimeAuditGrant, eventId: string): string {
+function auditId(installationId: string, grant: RuntimeGrant, eventId: string): string {
   const digest = createHash("sha256")
     .update(JSON.stringify([installationId, grant.agentRevisionId, grant.runtimeSource, eventId]))
     .digest("hex");
@@ -87,6 +91,18 @@ function auditId(installationId: string, grant: GatewayRuntimeAuditGrant, eventI
 }
 
 function eventOutcome(event: RuntimeAuditObservation) {
+  if ("decision" in event) {
+    if (event.decision === "deny") {
+      return "denied";
+    }
+    if (
+      event.decision === "expired" ||
+      event.decision === "cancelled" ||
+      event.decision === "unavailable"
+    ) {
+      return "failure";
+    }
+  }
   if (event.action === "openclaw.runtime.model_attempt.observed") {
     // HTTP headers describe this request only. The turn has its own result.
     return event.failureCode !== undefined || event.httpStatus! >= 400 ? "failure" : "success";
@@ -101,6 +117,20 @@ function eventOutcome(event: RuntimeAuditObservation) {
 }
 
 function checkSourceRole(grant: GatewayRuntimeAuditGrant, event: RuntimeAuditObservation) {
+  if (
+    ("policy" in event &&
+      ((event.policy === "codex_guardian" && grant.runtimeSource !== "codex") ||
+        (event.policy === "exec_policy" && grant.runtimeSource !== "openclaw"))) ||
+    ("observedBy" in event &&
+      event.observedBy === "managed_mcp" &&
+      grant.runtimeSource !== "openclaw") ||
+    ("reviewerType" in event &&
+      event.reviewerType === "auto" &&
+      (event.observedBy !== "runtime" ||
+        (grant.runtimeSource === "codex" && event.reviewTrigger !== "unavailable")))
+  ) {
+    throw failure(403, "FORBIDDEN", "The runtime source cannot report this review.");
+  }
   if (
     ((event.action === "openclaw.runtime.model_response.observed" ||
       event.action === "openclaw.runtime.model_attempt.observed" ||
@@ -122,9 +152,11 @@ function checkSourceRole(grant: GatewayRuntimeAuditGrant, event: RuntimeAuditObs
   }
 }
 
-function auditEvidence(installationId: string, grant: GatewayRuntimeAuditGrant, body: unknown) {
-  const event = parseObservation(body);
-  checkSourceRole(grant, event);
+export function auditEvidence(
+  installationId: string,
+  grant: RuntimeGrant,
+  event: RuntimeAuditObservation,
+) {
   const { action, eventId, occurredAt, ...details } = event;
   // Repeated trace exports and queue retries refer to the same HTTP attempt.
   const identity =
@@ -140,7 +172,11 @@ function auditEvidence(installationId: string, grant: GatewayRuntimeAuditGrant, 
     source: grant.runtimeSource,
     action,
     actor: { unresolved: true },
-    resource: { kind: "agent", id: grant.agentId, namespaceId: grant.namespaceId },
+    resource: {
+      kind: "agent",
+      id: grant.agentId,
+      namespaceId: grant.namespaceId,
+    },
     outcome: eventOutcome(event),
     details: {
       ...details,
@@ -153,6 +189,16 @@ function auditEvidence(installationId: string, grant: GatewayRuntimeAuditGrant, 
     throw failure(400, "INVALID_REQUEST", "The runtime audit metadata is invalid.");
   }
   return evidence;
+}
+
+function gatewayAuditEvidence(
+  installationId: string,
+  grant: GatewayRuntimeAuditGrant,
+  body: unknown,
+) {
+  const event = parseObservation(body);
+  checkSourceRole(grant, event);
+  return auditEvidence(installationId, grant, event);
 }
 
 const privateRuntimeAuditApps = new WeakMap<FastifyInstance, FastifyInstance>();
@@ -204,7 +250,10 @@ export async function startGatewayRuntimeAuditListener(
   options: {
     readonly host: string;
     readonly port: number;
-    readonly loadTls: () => Promise<{ readonly key: Buffer; readonly cert: Buffer }>;
+    readonly loadTls: () => Promise<{
+      readonly key: Buffer;
+      readonly cert: Buffer;
+    }>;
     readonly onTlsReloadError: () => void;
   },
 ) {
@@ -215,7 +264,12 @@ export async function startGatewayRuntimeAuditListener(
   await privateApp.ready();
   let tls = await options.loadTls();
   const server = createServer(
-    { ...tls, requestTimeout: 5_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000 },
+    {
+      ...tls,
+      requestTimeout: 5_000,
+      headersTimeout: 5_000,
+      connectionsCheckingInterval: 1_000,
+    },
     (request, response) => {
       if (request.method !== "POST" || !request.url || request.url.includes("?")) {
         response.writeHead(404).end();
@@ -296,7 +350,7 @@ export function registerGatewayRuntimeAudit(
             "The runtime audit credential does not match the source.",
           );
         }
-        return auditEvidence(installationId, grant, request.body);
+        return gatewayAuditEvidence(installationId, grant, request.body);
       }),
     );
     if (!saved) {
@@ -324,7 +378,7 @@ export function registerGatewayRuntimeAudit(
             } catch {
               throw failure(400, "INVALID_REQUEST", "The runtime audit event is invalid.");
             }
-            return auditEvidence(installationId, original, decoded);
+            return gatewayAuditEvidence(installationId, original, decoded);
           },
         );
       });

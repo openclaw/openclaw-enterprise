@@ -160,6 +160,14 @@ export function intersectCredentialRequests(
       ) {
         continue;
       }
+      if (
+        "methods" in destination &&
+        destination.methods !== undefined &&
+        (rule.requestPolicy?.type !== "http" ||
+          !destination.methods.some((method) => method === rule.requestPolicy?.method))
+      ) {
+        continue;
+      }
       const ports = [{ from: port, to: port }];
       if (
         !validDnsHost(host) ||

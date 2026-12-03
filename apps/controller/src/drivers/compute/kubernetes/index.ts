@@ -3,7 +3,7 @@ import {
   injectionRequestMatch,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
-import { admitsRepositoryWorkspace } from "../../sandbox/repository-workspace.ts";
+import { admitsRepositoryWorkspace } from "../../sandbox/openshell/repository-workspace.ts";
 import { runtimeAuditReplayVerifier } from "@openclaw-enterprise/audit";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelRouting } from "../../channel/routing.ts";
@@ -38,7 +38,7 @@ import type {
   ChannelProviderDriver,
   CredentialPolicyWithdrawalOptions,
 } from "@openclaw-enterprise/contracts";
-import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell-sandbox-errors.ts";
+import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell/errors.ts";
 import { networkPolicySpecToJson, resolverEgress } from "../../kubernetes/network-policy.ts";
 import { podQuotaFull, podQuotaRefusal } from "../../kubernetes/pod-quota.ts";
 import {
@@ -169,6 +169,7 @@ import type {
   ComputeRevisionContext,
   RepositoryWorkerRestartDisposition,
   ProxyRevisionContext,
+  DriverRegistrationRef,
   SelectedDriverRegistration,
   ConfigurationValidationOptions,
   CredentialAttachmentStatus,
@@ -358,6 +359,7 @@ import {
   codexLaunchEntrypoint,
   COMPUTE_AGENT_RUNTIME_ENTRYPOINT,
   COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
+  LEGACY_COMPUTE_CODEX_ENTRYPOINTS,
   type CodexLaunch,
   GATEWAY_STOP_TIMEOUT_MS,
   MANAGED_PLUGIN_ENVIRONMENT,
@@ -1705,23 +1707,46 @@ const HARNESS_RETAINED_DIRECTORIES: readonly HarnessRetainedDirectory[] = Object
   { purpose: "sessions", name: "codex-sessions", path: "/home/node/.codex/sessions" },
 ]);
 const GATEWAY_SESSION_DIRECTORY = "/home/node/.openclaw/agents/main/sessions";
+
+// The published schema exposes mutable objects and arrays. Changing one cluster's
+// list of authentication modes must leave the other cluster's list intact.
+function kubernetesAuthenticationSchema() {
+  return {
+    type: "object",
+    required: ["mode"],
+    additionalProperties: false,
+    properties: {
+      mode: { enum: ["inCluster", "kubeconfig"] },
+      kubeconfigPath: { type: "string" },
+      context: { type: "string" },
+    },
+  };
+}
+
+function executionCidrListSchema() {
+  return { type: "array", minItems: 1, items: { type: "string" } };
+}
+
+function nodeSelectorSchema() {
+  return { type: "object", additionalProperties: { type: "string" }, writeOnly: true };
+}
+
+function resourceQuantitiesSchema() {
+  return {
+    type: "object",
+    required: ["cpu", "memory"],
+    additionalProperties: false,
+    properties: { cpu: { type: "string" }, memory: { type: "string" } },
+  };
+}
+
 const RESOURCE_REQUIREMENTS_SCHEMA = Object.freeze({
   type: "object",
   required: ["requests", "limits"],
   additionalProperties: false,
   properties: {
-    requests: {
-      type: "object",
-      required: ["cpu", "memory"],
-      additionalProperties: false,
-      properties: { cpu: { type: "string" }, memory: { type: "string" } },
-    },
-    limits: {
-      type: "object",
-      required: ["cpu", "memory"],
-      additionalProperties: false,
-      properties: { cpu: { type: "string" }, memory: { type: "string" } },
-    },
+    requests: resourceQuantitiesSchema(),
+    limits: resourceQuantitiesSchema(),
   },
 });
 const DEDICATED_GATEWAY_NODE_SELECTOR_REQUIRED =
@@ -2568,6 +2593,23 @@ function labelsToSelector(labels: Readonly<Record<string, string>>): string {
   return Object.entries(labels)
     .map(([key, value]) => `${key}=${value}`)
     .join(",");
+}
+
+/** A staged revision's recorded Driver still names the selected Driver after a
+ * configuration change: the same identity and implementation, and a well-formed
+ * configuration digest that may differ from the current one. */
+export function sameStagedDriverAcrossConfiguration(
+  recorded: DriverRegistrationRef | undefined,
+  current: DriverRegistrationRef | undefined,
+): boolean {
+  return (
+    recorded !== undefined &&
+    current !== undefined &&
+    recorded.id === current.id &&
+    recorded.implementation === current.implementation &&
+    typeof recorded.configurationId === "string" &&
+    /^[0-9a-f]{64}$/u.test(recorded.configurationId)
+  );
 }
 
 export function kubernetesNamespaceName(namespaceId: string): string {
@@ -3658,31 +3700,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
     required: ["authentication", "images", "resources", "network", "servicePrincipalCredentials"],
     additionalProperties: false,
     properties: {
-      authentication: {
-        type: "object",
-        required: ["mode"],
-        additionalProperties: false,
-        properties: {
-          mode: { enum: ["inCluster", "kubeconfig"] },
-          kubeconfigPath: { type: "string" },
-          context: { type: "string" },
-        },
-      },
+      authentication: kubernetesAuthenticationSchema(),
       executionCluster: {
         type: "object",
         required: ["authentication", "harnessRouting", "network"],
         additionalProperties: false,
         properties: {
-          authentication: {
-            type: "object",
-            required: ["mode"],
-            additionalProperties: false,
-            properties: {
-              mode: { enum: ["inCluster", "kubeconfig"] },
-              kubeconfigPath: { type: "string" },
-              context: { type: "string" },
-            },
-          },
+          authentication: kubernetesAuthenticationSchema(),
           harnessRouting: {
             type: "object",
             required: ["hostname", "gatewayName", "gatewayNamespace", "envoyNamespace"],
@@ -3707,13 +3731,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
             ],
             properties: {
               dns: WORKLOAD_PEER_SCHEMA,
-              harnessEndpointCidrs: { type: "array", minItems: 1, items: { type: "string" } },
-              gatewayEndpointCidrs: { type: "array", minItems: 1, items: { type: "string" } },
-              pluginStatusProxySourceCidrs: {
-                type: "array",
-                minItems: 1,
-                items: { type: "string" },
-              },
+              harnessEndpointCidrs: executionCidrListSchema(),
+              gatewayEndpointCidrs: executionCidrListSchema(),
+              pluginStatusProxySourceCidrs: executionCidrListSchema(),
             },
           },
         },
@@ -3837,16 +3857,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
             maximum: MAX_GATEWAY_STORAGE_SIZE_GIB,
           },
           nativeOpenClawSessionCapacity: { type: "integer", minimum: 1, maximum: 1024 },
-          nodeSelector: {
-            type: "object",
-            additionalProperties: { type: "string" },
-            writeOnly: true,
-          },
-          gatewayNodeSelector: {
-            type: "object",
-            additionalProperties: { type: "string" },
-            writeOnly: true,
-          },
+          nodeSelector: nodeSelectorSchema(),
+          gatewayNodeSelector: nodeSelectorSchema(),
           codexSeccompProfile: { type: "string", minLength: 1 },
           modelProvider: {
             type: "object",
@@ -7359,7 +7371,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (revision.credentialDeployment && context?.existingHarnessOnly) {
       // The published Box must already be serving. Do not run ordinary
       // reconciliation, which can recreate inputs, pin a Pod or issue a release.
-      const { StrandsBoxSandboxDriver } = await import("../../sandbox/strands-box.ts");
+      const { StrandsBoxSandboxDriver } = await import("../../sandbox/strands-box/driver.ts");
       if (!(sandboxDriver instanceof StrandsBoxSandboxDriver)) {
         throw new DependencyUnavailableError(
           "This staged Sandbox cannot maintain a retained execution.",
@@ -8222,6 +8234,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
               }
               sandboxId = targetRef.sandboxId;
               await this.credentialDeploymentTarget(revision, targetNamespace, sandboxId);
+            } else if (sandboxDriver.enrollStagedHarnessAudit !== undefined) {
+              // Provisioning binds a new Sandbox for audit; a retained one is bound here, after
+              // this pass registered the Gateway grant (audit on again, a replaced grant).
+              const retained = sandboxId;
+              await this.prepareRevisionStage("sandbox_provision", () =>
+                sandboxDriver.enrollStagedHarnessAudit!(harnessContext, retained),
+              );
             }
             expected = {
               targetRef: { ...deployment, sandboxId },
@@ -9392,7 +9411,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     const { name: namespace } = await this.resolveNamespace(revision.namespaceId);
     if (revision.harness.mode === "embedded") {
-      if (this.sandboxDriverForRevision(revision) !== undefined) {
+      if (
+        this.sandboxDriverForRevision(revision, { allowConfigurationDrift: true }) !== undefined
+      ) {
         throw new ConfigurationFailure("SandboxDriver support is limited to dedicated Harnesses.");
       }
       const gatewayName = `gateway-${sha256Hex(revision.agentId, 12)}`;
@@ -9454,7 +9475,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     } = {},
   ): Promise<void> {
     if (owner === "current-sandbox") {
-      const sandboxDriver = this.sandboxDriverForRevision(revision);
+      const sandboxDriver = this.sandboxDriverForRevision(revision, {
+        allowConfigurationDrift: true,
+      });
       if (sandboxDriver?.provisionHarness !== undefined) {
         return;
       }
@@ -9664,7 +9687,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       !deployment ||
       !bindingRefs?.length ||
       source.namespaceId !== revision.namespaceId ||
-      proxy?.id !== deployment.proxyDriverId
+      proxy?.id !== deployment.proxyDriverId ||
+      proxy.implementation !== deployment.driver.implementation ||
+      !this.matchesStagedDriverRegistration(deployment.driver, { allowConfigurationDrift: true })
     ) {
       throw new OwnershipFailure("The staged credential binding or Proxy is unavailable.");
     }
@@ -9728,7 +9753,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (revision.harness.mode !== "dedicated" || revision.harness.id !== "openclaw") {
       return;
     }
-    const sandboxDriver = this.sandboxDriverForRevision(revision);
+    const sandboxDriver = this.sandboxDriverForRevision(revision, {
+      allowConfigurationDrift: true,
+    });
     if (sandboxDriver?.withdrawHarnessExposure === undefined) {
       return;
     }
@@ -9825,7 +9852,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     );
     if (
       revision.harness.mode !== "dedicated" &&
-      this.sandboxDriverForRevision(revision) !== undefined
+      this.sandboxDriverForRevision(revision, { allowConfigurationDrift: true }) !== undefined
     ) {
       throw new ConfigurationFailure("SandboxDriver support is limited to dedicated Harnesses.");
     }
@@ -9921,7 +9948,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     );
     if (
       revision.harness.mode !== "dedicated" &&
-      this.sandboxDriverForRevision(revision) !== undefined
+      this.sandboxDriverForRevision(revision, { allowConfigurationDrift: true }) !== undefined
     ) {
       throw new ConfigurationFailure("SandboxDriver support is limited to dedicated Harnesses.");
     }
@@ -9982,15 +10009,20 @@ export class KubernetesComputeDriver implements ComputeDriver {
         namespace,
       );
     }
-    // Ancillary Sandbox cleanup still requires its current exact driver. If it is
-    // unavailable, report that failure after the admitted reader workload is fenced.
-    const sandboxDriver = this.sandboxDriverForRevision(revision);
+    // Ancillary Sandbox cleanup still requires its selected driver identity,
+    // while tolerating Sandbox Driver configuration updates so older revisions
+    // can be stopped and replaced after driver reconfiguration. If the driver
+    // identity is unavailable, report that failure after the admitted reader
+    // workload is fenced.
+    const sandboxDriver = this.sandboxDriverForRevision(revision, {
+      allowConfigurationDrift: true,
+    });
     if (admittedReader && sandboxDriver?.provisionHarness !== undefined) {
       throw new ConfigurationFailure(
         "Cannot clean up an admitted reader with a Sandbox-owned Harness driver.",
       );
     }
-    const harness = this.harnessForRevision(revision);
+    const harness = this.harnessForRevision(revision, { allowConfigurationDrift: true });
     if (admittedReader) {
       if (harness.kind === "kubernetes") {
         await harness.cleanupSandbox({ revision, namespace });
@@ -10018,7 +10050,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
       return;
     }
     const proxy = this.credentialDeploymentProxyDriver;
-    if (proxy?.id !== revision.credentialDeployment.proxyDriverId) {
+    if (
+      proxy?.id !== revision.credentialDeployment.proxyDriverId ||
+      proxy.implementation !== revision.credentialDeployment.driver.implementation ||
+      !this.matchesStagedDriverRegistration(revision.credentialDeployment.driver, {
+        allowConfigurationDrift: true,
+      })
+    ) {
       throw new ConfigurationFailure("The staged Credential Proxy is unavailable for cleanup.");
     }
     const deployment = {
@@ -12121,7 +12159,27 @@ export class KubernetesComputeDriver implements ComputeDriver {
       : ORDINARY_NETWORK_PROFILE;
   }
 
-  private sandboxDriverForRevision(revision: AgentRevision): SandboxDriver | undefined {
+  private matchesStagedDriverRegistration(
+    revisionDriver: DriverRegistrationRef | undefined,
+    { allowConfigurationDrift = false }: { readonly allowConfigurationDrift?: boolean } = {},
+  ): boolean {
+    const current = this.credentialDeliveryRegistration?.ref;
+    if (revisionDriver === undefined || current === undefined) {
+      return false;
+    }
+    if (!allowConfigurationDrift) {
+      return isDeepStrictEqual(revisionDriver, current);
+    }
+    return (
+      sameStagedDriverAcrossConfiguration(revisionDriver, current) &&
+      this.sandboxDriver?.implementation === revisionDriver.implementation
+    );
+  }
+
+  private sandboxDriverForRevision(
+    revision: AgentRevision,
+    options: { readonly allowConfigurationDrift?: boolean } = {},
+  ): SandboxDriver | undefined {
     if (revision.sandboxDriverId === undefined) {
       return undefined;
     }
@@ -12135,11 +12193,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     if (
       revision.executionAdmission.mode === "standalone" &&
-      (!this.credentialDeliveryRegistration ||
-        !isDeepStrictEqual(
-          revision.credentialDeployment?.driver,
-          this.credentialDeliveryRegistration.ref,
-        ))
+      !this.matchesStagedDriverRegistration(revision.credentialDeployment?.driver, options)
     ) {
       throw new ConfigurationFailure(
         "AgentRevision is pinned to another staged Driver registration.",
@@ -12148,8 +12202,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return driver;
   }
 
-  private harnessForRevision(revision: AgentRevision): HarnessRuntime<ManagedKubernetesObject> {
-    return this.sandboxDriverForRevision(revision) === undefined
+  private harnessForRevision(
+    revision: AgentRevision,
+    options: { readonly allowConfigurationDrift?: boolean } = {},
+  ): HarnessRuntime<ManagedKubernetesObject> {
+    return this.sandboxDriverForRevision(revision, options) === undefined
       ? this.nativeHarness
       : this.selectedHarness;
   }
@@ -16386,6 +16443,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ) {
       openShellProgram = "pat";
     }
+    const hasDirectBindings =
+      sandbox?.implementation === "openshell" &&
+      revision.credentialDeployment?.bindings.some(
+        ({ consumer }) => consumer.kind === "credential_source",
+      ) === true;
     return {
       providerOwned,
       protected: this.hasProtectedCodexAdmission(revision),
@@ -16395,6 +16457,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       ...(revision.egressPlan?.repositoryGitAuthorization === "network-policy" && {
         nativeGit: true,
       }),
+      ...(hasDirectBindings && { directCredentialShellEnv: true }),
     };
   }
 
@@ -16567,6 +16630,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     policyAdmission: string | undefined,
   ) {
     const { images, ...settings } = this.options;
+    // Existing repository-scoped records freeze these original comparison inputs.
+    const harnessEntrypoints =
+      revision.sandboxPolicy?.repositoryNetworkPolicy === undefined
+        ? {
+            harnessEntrypoint: COMPUTE_AGENT_RUNTIME_ENTRYPOINT,
+            harnessWithNodeEntrypoint: COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
+          }
+        : LEGACY_COMPUTE_CODEX_ENTRYPOINTS;
     return replacementCompatibility(
       revision,
       {
@@ -16581,8 +16652,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             : undefined,
           revision.harness.id === "openclaw",
         ),
-        harnessEntrypoint: COMPUTE_AGENT_RUNTIME_ENTRYPOINT,
-        harnessWithNodeEntrypoint: COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
+        ...harnessEntrypoints,
         runtimeWrapper: RUNTIME_WRAPPER_COMMAND,
         setupWrapper: SETUP_WRAPPER_COMMAND,
         workspaceSetup: WORKSPACE_SETUP_RUNTIME,
@@ -19371,11 +19441,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
                     workspaceSetup,
                     required(configuration.workspace, "Initial workspace directory"),
                   )) +
-              gatewayLaunch(
-                configuration.gatewayManagedMode,
-                configuration.inspectedWorkspace ? configuration.revisionId : undefined,
-                configuration.nativeWorkerProfile !== undefined,
-              ),
+              (embedded
+                ? gatewayRuntimeEntrypoint(configuration.gatewayManagedMode, "embedded")
+                : gatewayLaunch(
+                    configuration.gatewayManagedMode,
+                    configuration.inspectedWorkspace ? configuration.revisionId : undefined,
+                    configuration.nativeWorkerProfile !== undefined,
+                  )),
           ),
         ];
       }

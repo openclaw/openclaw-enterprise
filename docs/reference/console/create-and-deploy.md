@@ -33,10 +33,9 @@ as the reason Dedicated OpenClaw is disabled.
 
 1. Sign in, select the intended Namespace, open **Agents**, and select
    **Create Agent**.
-2. The form opens on **Basics** with **No Preset**. **Start with default Preset**
-   fills the form from `default-codex`. To use another [Preset](../presets.md),
-   choose it in **Preset**, fill its variables, and select **Use Preset**.
-   **Create Agent** refuses while a chosen Preset is unused.
+2. On **Basics**, **Start with default Preset** fills the form from `default-codex`.
+   For another [Preset](../presets.md), choose it in **Preset**, fill its variables,
+   and select **Use Preset**; **Create Agent** waits until then.
    Review defaults and choose the model credential.
 3. Give the Agent a unique Namespace name. Choose **Provider** and **Harness**. OpenAI offers Dedicated **Codex** by default and **OpenClaw**; Anthropic requires Embedded **OpenClaw**. OpenClaw normally starts Embedded, which uses a Secret. For Source reuse, choose Dedicated under **Runtime details** when supported.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
@@ -53,7 +52,7 @@ as the reason Dedicated OpenClaw is disabled.
 5. On **Repositories**, optionally select up to 16 approved repositories
    and set their [access levels](repository-access.md). Kubernetes supports Codex (Dedicated) and Embedded
    OpenClaw without a Sandbox Driver, not Dedicated OpenClaw. Use Codex for repositories
-   with Slack. If the choices block **Create Agent**, the action row says so beside
+   with Slack. If they block **Create Agent**, the action row says so beside
    **Open Repositories**.
 
 6. For Slack, select **Dedicated** execution and open the **Channels** Slack card.
@@ -67,7 +66,7 @@ as the reason Dedicated OpenClaw is disabled.
    The browser submits LF newlines. See [initial contents](../agents.md#initial-contents-at-creation) for limits.
 8. Select **Create Agent** to submit Configuration, Secret references,
    Agent inputs, repositories, and workspace files for supported Dedicated provisioning.
-   A field to correct selects its tab and takes focus.
+   A field to correct selects its tab.
    Create opens the first revision's **Deployment** tab for progress and recovery as soon as
    it can read the deployment. If Create sees job success first, it opens **Configuration**.
    If a newer deployment takes over while Create is open, Create offers no retry or link.
@@ -104,7 +103,7 @@ and the [policy contract](../agent-plugins.md); browsing proves no runtime permi
 The Console submits a new static [Credential Source](../credential-sources.md) directly
 to the selected TokenService through OCC. Creating it requires CredentialSource `create`;
 binding it requires `operate`. Source reads return metadata, not the credential value.
-Guided provisioning does not yet accept managed Sources, so this choice saves a draft.
+Guided provisioning does not accept managed Sources or direct Template-associated `agent.credentialSources` (including from a Preset), so those choices save an ordinary draft (`POST /agents`) for later deployment; see [Direct API credentials](../../guides/console/channels-and-credentials.md#direct-api-credentials).
 For Secret-backed authentication, each Secret menu disables a readable Secret if the caller
 lacks Secret `operate`. A new Secret has no `operate` grant, so a Preset's **Create new Secret**
 is disabled when that access is denied. Credential values stay out of Configuration JSON,

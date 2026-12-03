@@ -76,6 +76,9 @@ const RENEWAL_BUDGET_MS = 5 * 60_000;
 
 type StoredConnection = OAuthMaterial | FailedRefresh;
 
+type OAuthProjectionCheck =
+  { version: "current"; expiresAt: string } | { version: "changed" } | { conflict: string };
+
 function material(value: string): StoredConnection {
   let data: Record<string, unknown> | undefined;
   try {
@@ -125,8 +128,9 @@ function ready(
   if (!Number.isFinite(expires) || expires <= now) {
     throw new BrowserAuthorizationError("access_token_expired", "retry");
   }
-  // Begin renewal a minute before expiry, or halfway through a shorter token's lifetime.
-  const renewAt = expires - Math.min(60_000, Math.ceil((expires - now) / 2));
+  // Begin renewal ten minutes before expiry, or halfway through a shorter token's lifetime.
+  // A projected file (Strands Box) reaches the Pod only after the kubelet's volume sync.
+  const renewAt = expires - Math.min(600_000, Math.ceil((expires - now) / 2));
   return {
     grantedScopes: grant.grantedScopes,
     accessToken: grant.accessToken,
@@ -399,6 +403,32 @@ export class OAuthGrantStore {
     signal.throwIfAborted();
     await this.secrets.delete(custody.secret);
   }
+
+  verifyProjection(
+    custody: OAuthConnectionCustody,
+    projected: { version: string; credential: string },
+    matchesCredential: (actual: string, candidate: string) => boolean,
+    signal: AbortSignal,
+  ): Promise<OAuthProjectionCheck> {
+    signal.throwIfAborted();
+    return this.secrets.withValue(custody.secret, async (value) => {
+      signal.throwIfAborted();
+      const stored = material(value);
+      if (stored.phase === "failed") {
+        return { conflict: "The OAuth credential is unavailable." };
+      }
+      if (projected.version !== stored.version) {
+        return { version: "changed" as const };
+      }
+      if (stored.phase !== "ready" && stored.phase !== "renewing") {
+        return { conflict: "The OAuth credential is unavailable." };
+      }
+      if (!matchesCredential(stored.accessToken, projected.credential)) {
+        return { conflict: "The projected OAuth credential does not match its Source." };
+      }
+      return { version: "current" as const, expiresAt: stored.expiresAt };
+    });
+  }
 }
 
 function eligibleToken(
@@ -562,6 +592,66 @@ export class OAuthAccountTokens {
     return custody ? (await this.grants.observe(custody, signal)).status : { state: "pending" };
   }
 
+  async currentVersion(ref: OAuthCustodyRef, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    const custody = await this.activeCustody(ref);
+    if (!custody || custody === "reauthorize") {
+      throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+    }
+    const observed = await this.grants.observe(custody, signal);
+    if (!observed.version || (observed.phase !== "ready" && observed.phase !== "renewing")) {
+      throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+    }
+    const active = await this.activeCustody(ref);
+    if (!active || active === "reauthorize") {
+      throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+    }
+    return observed.version;
+  }
+
+  async verifyProjection(
+    ref: OAuthCustodyRef,
+    projected: { version: string; credential: string },
+    matchesCredential: (actual: string, candidate: string) => boolean,
+    signal: AbortSignal,
+  ): Promise<OAuthProjectionCheck> {
+    signal.throwIfAborted();
+    let custody: OAuthTokenCustody | "reauthorize" | undefined;
+    try {
+      custody = await this.activeCustody(ref);
+    } catch (error) {
+      if (error instanceof ResourceStateConflictError) {
+        return { conflict: error.message };
+      }
+      throw error;
+    }
+    if (!custody || custody === "reauthorize") {
+      return { conflict: "The OAuth credential is unavailable." };
+    }
+    const result = await this.grants.verifyProjection(
+      custody,
+      projected,
+      matchesCredential,
+      signal,
+    );
+    if ("version" in result && result.version === "current") {
+      // Disconnect can commit while the Secret Driver reads an otherwise usable token.
+      let active: OAuthTokenCustody | "reauthorize" | undefined;
+      try {
+        active = await this.activeCustody(ref);
+      } catch (error) {
+        if (error instanceof ResourceStateConflictError) {
+          return { conflict: error.message };
+        }
+        throw error;
+      }
+      if (!active || active === "reauthorize") {
+        return { conflict: "The OAuth credential is unavailable." };
+      }
+    }
+    return result;
+  }
+
   async retire(ref: OAuthCustodyRef, signal: AbortSignal) {
     const custody = await this.custody(ref);
     if (custody) {
@@ -628,8 +718,9 @@ export class OAuthAccountTokens {
           outcome.schedule.version !== expectedVersion &&
           this.notifyRenewed !== undefined
         ) {
+          const notifiedVersion = outcome.schedule.version;
           try {
-            await this.notifyRenewed(ref, outcome.schedule.version, signal);
+            await this.notifyRenewed(ref, notifiedVersion, signal);
           } catch (error) {
             // Keep the old scheduled version due for redelivery of the committed grant.
             // Mark it only after a failed push, so a manual refresh does not wake a second sender.
@@ -644,12 +735,22 @@ export class OAuthAccountTokens {
                   ref.sourceId,
                 );
                 if (
-                  source?.state === "ready" &&
-                  schedule?.due === false &&
-                  schedule.scheduledVersion === expectedVersion
+                  source?.state !== "ready" ||
+                  schedule?.due !== false ||
+                  schedule.nextRefreshAt === undefined ||
+                  schedule.scheduledVersion === notifiedVersion
                 ) {
-                  await oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "due");
+                  return;
                 }
+                // A matching schedule can still be made due if notification timed out.
+                // When a read renewed ahead of SQL, verify custody before waking the old timer.
+                if (schedule.scheduledVersion !== expectedVersion) {
+                  const current = await this.grants.observe(custody, signal);
+                  if (current.phase !== "ready" || current.version !== notifiedVersion) {
+                    return;
+                  }
+                }
+                await oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "due");
               })
               .catch(() => undefined);
             throw error instanceof CredentialDeliveryFailedError
@@ -665,8 +766,32 @@ export class OAuthAccountTokens {
           if (source?.state !== "ready") {
             return;
           }
-          // Another replica may have advanced custody between the exchange and this schedule write.
-          const actual = (await this.grants.observe(custody, signal)).status;
+          const { phase, status: actual } = await this.grants.observe(custody, signal);
+          if (phase === "ready" && actual.schedule) {
+            const { version, nextRefreshAt } = actual.schedule;
+            let unacknowledged = version !== outcome.schedule?.version;
+            if (!unacknowledged && this.notifyRenewed && version === expectedVersion) {
+              // A read can rotate only the refresh token while delivery of the
+              // unchanged access version is still due. It sent no notification.
+              const schedule = await unit.oauthCredentials.findTokenCustody(
+                ref.namespaceId,
+                ref.sourceId,
+              );
+              if (!schedule?.nextRefreshAt) {
+                return;
+              }
+              unacknowledged = schedule.scheduledVersion !== version;
+            }
+            if (unacknowledged) {
+              await unit.oauthCredentials.bringForwardTokenRefresh(
+                ref.namespaceId,
+                ref.sourceId,
+                version,
+                nextRefreshAt,
+              );
+              return;
+            }
+          }
           if (actual.schedule || actual.state === "failed") {
             await unit.oauthCredentials.recordTokenSchedule(
               ref.namespaceId,

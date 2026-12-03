@@ -15,14 +15,14 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { prepareOpenShellRepositorySource } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import type { OpenShellProviderResponse } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import type { OpenShellProviderResponse } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { loadedProxyInstallation } from "../helpers/loaded-proxy-installation.ts";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
-import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
 import type { Locator, Page, Response } from "playwright";
 import type { SandboxPolicyViewWire } from "../../packages/contracts/src/api/sandbox-policy.ts";
@@ -37,7 +37,7 @@ import type {
   ComputeDriver,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import {
   createGitHubProtocol,
@@ -1385,10 +1385,18 @@ test("Create Agent keeps the Runtime details focus ring above the deployment war
   const summary = await runtime.boundingBox();
   assert.ok(bar && summary);
   await page.mouse.move(bar.x - 1, bar.y / 2);
+  // The summary can start behind the bar's last pixels, so wait for the wheel itself: a wheel
+  // that lands after Tab would move the summary again.
+  const wheeled = (await page.evaluate(() => globalThis.scrollY)) + Math.floor(summary.y - bar.y);
   await page.mouse.wheel(0, summary.y - bar.y);
   await waitForCondition(async () => {
     const box = await runtime.boundingBox();
-    return box && box.y < bar.y + bar.height && box.y + box.height > bar.y;
+    return (
+      (await page.evaluate(() => globalThis.scrollY)) >= wheeled &&
+      box &&
+      box.y < bar.y + bar.height &&
+      box.y + box.height > bar.y
+    );
   }, "the wheel moves Runtime details behind the action bar");
   assert.equal(await hasFocus(model), true);
 

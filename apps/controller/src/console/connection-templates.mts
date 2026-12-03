@@ -3,6 +3,7 @@ import type {
   ConnectionTemplate,
   McpAuthorizationMetadata,
   Namespace,
+  StandardHttpMethod,
   StaticKeyDestination,
 } from "@openclaw-enterprise/contracts";
 import { isOAuthTemplate, type OAuthTemplate } from "./credential-consent.mjs";
@@ -22,8 +23,32 @@ import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
 type TemplatePrefill = { issuer?: string; tokenUrl?: string; mcpServerUrl?: string };
+const STANDARD_HTTP_METHODS: readonly StandardHttpMethod[] = [
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+];
+const GITHUB_DESTINATION_HOSTS = new Set(["github.com", "api.github.com"]);
+const GITHUB_DESTINATION_HINT =
+  "For GitHub repository workflows, prefer GitHub App Repository Access for short-lived, repo-scoped tokens.";
+
 function option(value: string, label: string) {
   return element("option", { value }, label);
+}
+
+function oauthDestinationMethodsSummary(destinations: readonly ConnectionEndpoint[]) {
+  const withMethods = destinations.filter((destination) => (destination.methods?.length ?? 0) > 0);
+  if (withMethods.length === 0) {
+    return "Plugin-only";
+  }
+  const present = new Set(withMethods.flatMap((destination) => destination.methods ?? []));
+  const methods = STANDARD_HTTP_METHODS.filter((method) => present.has(method));
+  return withMethods.length === destinations.length
+    ? `Methods: ${methods.join(", ")}`
+    : `Methods: ${methods.join(", ")} (${withMethods.length}/${destinations.length} destinations)`;
 }
 
 export async function connectionTemplates(context: Context) {
@@ -40,7 +65,17 @@ function destinationEditor(
   const body = element("tbody");
   const panel = element("details", { className: "connection-destinations" });
   const summary = element("summary");
-  const rows = new Map<HTMLTableRowElement, ReturnType<typeof inputs>>();
+  const githubHint = element("p", {
+    className: "hint connection-destination-github-hint",
+    role: "status",
+    hidden: true,
+  });
+  const rows = new Map<
+    HTMLTableRowElement,
+    ReturnType<typeof inputs> & {
+      readonly methodBoxes?: ReadonlyMap<StandardHttpMethod, HTMLInputElement>;
+    }
+  >();
   function inputs(value?: ConnectionEndpoint | StaticKeyDestination) {
     return {
       ...(includeMethod && {
@@ -75,14 +110,55 @@ function destinationEditor(
       }),
     };
   }
+  function updateGitHubHint() {
+    const targetsGitHub = Array.from(rows.values()).some(({ host }) =>
+      GITHUB_DESTINATION_HOSTS.has(host.value.trim().toLowerCase()),
+    );
+    githubHint.textContent = targetsGitHub ? GITHUB_DESTINATION_HINT : "";
+    githubHint.hidden = !targetsGitHub;
+  }
   function updateRows() {
     summary.textContent = `API destinations (${rows.size})`;
     for (const remove of body.querySelectorAll("button")) {
       remove.disabled = rows.size === 1;
     }
+    updateGitHubHint();
   }
-  function append(value?: ConnectionEndpoint) {
+  function append(value?: ConnectionEndpoint | StaticKeyDestination) {
     const controls = inputs(value);
+    const initialMethods = new Set<StandardHttpMethod>(
+      !includeMethod && value && "methods" in value && value.methods ? value.methods : [],
+    );
+    const methodBoxes = !includeMethod
+      ? new Map<StandardHttpMethod, HTMLInputElement>()
+      : undefined;
+    const methodsGroup = methodBoxes
+      ? element(
+          "div",
+          {
+            className: "connection-destination-methods",
+            role: "group",
+            "aria-label": "HTTP methods",
+          },
+          ...STANDARD_HTTP_METHODS.map((httpMethod) => {
+            const box = element("input", {
+              type: "checkbox",
+              value: httpMethod,
+              checked: initialMethods.has(httpMethod),
+            });
+            box.addEventListener("change", onEdit);
+            methodBoxes.set(httpMethod, box);
+            return element(
+              "label",
+              { className: "connection-destination-method" },
+              box,
+              httpMethod,
+            );
+          }),
+        )
+      : undefined;
+    controls.host.addEventListener("input", updateGitHubHint);
+    controls.host.addEventListener("change", updateGitHubHint);
     const row = element("tr");
     const remove = button(
       resourceActionIcon("delete"),
@@ -100,9 +176,18 @@ function destinationEditor(
       ...Object.entries(controls).map(([name, input]) =>
         element("td", { "data-label": name }, input),
       ),
+      ...(methodsGroup
+        ? [
+            element(
+              "td",
+              { "data-label": "HTTP methods", className: "connection-destination-methods-cell" },
+              methodsGroup,
+            ),
+          ]
+        : []),
       element("td", {}, remove),
     );
-    rows.set(row, controls);
+    rows.set(row, { ...controls, ...(methodBoxes && { methodBoxes }) });
     body.append(row);
     return controls.host;
   }
@@ -127,7 +212,7 @@ function destinationEditor(
   const table = element(
     "table",
     {
-      className: `connection-destination-table${includeMethod ? " connection-destination-table--static" : ""}`,
+      className: `connection-destination-table${includeMethod ? " connection-destination-table--static" : " connection-destination-table--oauth"}`,
       "aria-label": includeMethod ? "HTTP destinations" : "HTTPS destinations",
     },
     element(
@@ -136,14 +221,33 @@ function destinationEditor(
       element(
         "tr",
         {},
-        ...[...(includeMethod ? ["Method"] : []), "Host", "Port", "Path", ""].map((label) =>
-          element("th", { scope: "col" }, label),
-        ),
+        ...[
+          ...(includeMethod ? ["Method"] : []),
+          "Host",
+          "Port",
+          "Path",
+          ...(!includeMethod ? ["HTTP methods"] : []),
+          "",
+        ].map((label) => element("th", { scope: "col" }, label)),
       ),
     ),
     body,
   );
-  panel.append(summary, element("div", { className: "connection-destination-scroll" }, table), add);
+  panel.append(
+    summary,
+    ...(!includeMethod
+      ? [
+          element(
+            "p",
+            { className: "hint" },
+            "Leave HTTP methods unchecked for Plugin-only OAuth templates. Select allowed methods (GET, POST, PUT, PATCH, DELETE, HEAD) for direct Agent API access.",
+          ),
+        ]
+      : []),
+    element("div", { className: "connection-destination-scroll" }, table),
+    githubHint,
+    add,
+  );
   return {
     element: panel,
     controls: () =>
@@ -151,12 +255,18 @@ function destinationEditor(
         method ? [method, host, port, path] : [host, port, path],
       ),
     values: () =>
-      Array.from(rows.values(), ({ method, host, port, path }) => ({
-        ...(method && { method: method.value.trim() }),
-        host: host.value.trim(),
-        port: Number(port.value),
-        path: path.value.trim(),
-      })),
+      Array.from(rows.values(), ({ method, methodBoxes, host, port, path }) => {
+        const selectedMethods = methodBoxes
+          ? STANDARD_HTTP_METHODS.filter((httpMethod) => methodBoxes.get(httpMethod)?.checked)
+          : [];
+        return {
+          ...(method && { method: method.value.trim() }),
+          host: host.value.trim(),
+          port: Number(port.value),
+          path: path.value.trim(),
+          ...(selectedMethods.length > 0 && { methods: selectedMethods }),
+        };
+      }),
   };
 }
 
@@ -234,7 +344,24 @@ export function renderConnectionTemplates(
               scope,
               oauth ? "OAuth" : "Static Template",
               oauth
-                ? `${template.current.issuer} · ${oauthSetupLabel(template.current)}`
+                ? element(
+                    "div",
+                    { className: "connection-template-details" },
+                    element(
+                      "div",
+                      {},
+                      `${template.current.issuer} · ${oauthSetupLabel(template.current)}`,
+                    ),
+                    ...(template.current.mode === "manual"
+                      ? [
+                          element(
+                            "div",
+                            { className: "muted" },
+                            oauthDestinationMethodsSummary(template.current.destinations),
+                          ),
+                        ]
+                      : []),
+                  )
                 : `${template.current.destinations.length} ${template.current.destinations.length === 1 ? "destination" : "destinations"}`,
               String(template.current.version),
             ],

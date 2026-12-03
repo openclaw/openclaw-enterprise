@@ -35,7 +35,7 @@ export async function consentFixture(
     controllerOptions: { oauthIssuer },
   });
   const { controller, state, principal, inject, pool } = context;
-  const { owner } = await installDeviceTokenService(
+  const { owner, instanceId } = await installDeviceTokenService(
     controller,
     state,
     secrets,
@@ -164,6 +164,8 @@ export async function consentFixture(
   }
   return {
     context,
+    owner,
+    instanceId,
     inject,
     secrets,
     namespaceId,

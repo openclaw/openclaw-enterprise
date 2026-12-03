@@ -6,7 +6,7 @@ For OAuth, [save the Template](#create-a-template) to get the [callback URL](#re
 Register it with the provider, then register a compatible Client in OCC. The
 account owner selects both at consent. With OCC TokenService, a Namespace can
 use an Installation Client or one registered for that Namespace.
-If you selected the [OpenShell custody preview](credential-sources/managed-static.md#preview-openshell-custody),
+If you selected the [OpenShell custody preview](credential-sources/openshell.md#oauth-accounts),
 check its Namespace registration and consent limits first.
 
 ## Register a client
@@ -79,6 +79,8 @@ Drive both use `www.googleapis.com:443`, with paths `/calendar/**` and
 `/drive/**`. Save the full settings before connecting an account. Google
 connections request offline access for refresh after consent.
 
+In the Console editor for a manual OAuth template, each **API destinations** row includes HTTP method checkboxes (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`). Select allowed methods for direct API attachment, or leave all unchecked for Plugin-only templates; the catalog summarizes configured methods or **Plugin-only**. Entering `github.com` or `api.github.com` shows a non-blocking hint recommending GitHub App Repository Access for repository workflows.
+
 A new OAuth Template starts with **No template limit** (`scopes: []`).
 To restrict requests, select **Limit to allowed scopes** and enter the
 **Allowed OAuth scopes**. A manual Template requests every listed scope.
@@ -93,12 +95,20 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
 - With `mode: static`, supply 1 to 128 allowed HTTP destinations. Each row needs
   an exact DNS host or private IPv4 address, port, absolute path and uppercase
   method, such as `{"host":"service.example.test","port":443,"path":"/reports/**","method":"GET"}`.
-  OCC rejects dot segments and wildcards other than a terminal `/**`.
+  A path cannot contain a query; each destination allows its method and path with
+  any query string, so approve a path only if every query on it is acceptable.
+  OCC rejects dot segments and wildcards other than a terminal `/**`. API callers must
+  use `static`; OCC rejects `static_bearer`.
 - With `mode: manual`, enter the **Issuer URL**, **Authorization URL**, **Token URL**
   and optional **Revocation URL** from the provider. Verify each URL before
   saving. OCC uses the URLs you supply, which can include private HTTPS endpoints.
   Supply scopes and a nonempty `destinations` array. Each entry needs a host, port and path,
   such as `{"host":"mail.example.test","port":443,"path":"/inbox/**"}`.
+  An optional `methods` list limits each destination to `GET`, `POST`, `PUT`,
+  `PATCH`, `DELETE` and `HEAD`; omitting `methods` keeps all methods allowed, and
+  an update replaces the full list. For [direct Agent attachment](credential-sources.md#bind-a-source-to-an-agent),
+  every destination needs a DNS hostname, port `443`, a canonical path and an
+  explicit method list; Templates without `methods` remain Plugin-only.
   Only manual settings accept `useSharedCallback`. It defaults to `false`.
   Check [the provider requirements](#register-the-callback) before enabling it.
 - With `mode: mcp_discovery`, preview metadata with
@@ -108,6 +118,8 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   selected issuer and allowed scopes. OCC repeats discovery, verifies the
   issuer's endpoints and records the issuer, resource and exact server URL.
   Register the Client separately even if discovery reports a registration endpoint.
+
+OpenShell treats GET as also allowing HEAD. On OpenShell, a Static Template or a manual OAuth Template with `methods` that permits GET for a Plugin must also permit HEAD for the same host, port and path, or deployment is refused.
 
 Use `GET /connection-templates` to list Templates and
 `GET /connection-templates/{connectionTemplateId}` to read one. Use
@@ -172,9 +184,10 @@ Before code exchange, OCC checks the saved MCP issuer, authorization and token
 URLs, authentication method and issuer reporting against fresh metadata.
 Renewal uses the original allowed token URL even if metadata becomes unavailable
 or the provider stops advertising it. Retire affected grants promptly if you stop trusting that URL.
-Reconnect accounts to use a new URL. OCC verifies HTTPS, pins resolved addresses
-and rejects redirects on each token request. MCP requires every address to be
-public.
+Reconnect accounts to use a new URL. For requests it sends, OCC verifies
+HTTPS, pins resolved addresses and rejects redirects. MCP requires every
+address to be public. In the [OpenShell preview](credential-sources/openshell.md#oauth-accounts),
+the Gateway sends renewal requests directly.
 
 ## Connect an account
 
@@ -184,7 +197,7 @@ Clients that match the issuer exactly, allow the Template's token URL and meet
 the availability, authentication and TokenService requirements.
 
 During the callback, TokenService creates the OAuth Source and stores the grant.
-OCC generates the Source name. If setup stops, check the [Source list](credential-sources.md#read-and-list-sources).
+OCC generates the Source name. If setup stops, check for an [interrupted OpenShell enrollment](credential-sources/openshell.md#if-enrollment-stops).
 Eligible Plugin selections can use a ready Source at Agent admission. See
 [current support limits](credential-sources.md#implementation-status) for verified delivery paths.
 
@@ -225,7 +238,11 @@ Reconnect if the provider rejects the grant or OCC reports `refresh_outcome_unkn
 An unknown outcome means the provider may have rotated the token. OCC stops
 renewal because reusing the old token can invalidate the grant.
 
-Disconnect the OAuth Source with the [Source DELETE operation](credential-sources.md#delete-a-source). OCC records the request and retires Proxy delivery copies before TokenService removes the grant.
+Disconnect the OAuth Source with the [Source DELETE operation](credential-sources.md#delete-a-source).
+With OCC custody, OCC records the request and retires Proxy delivery copies
+before TokenService removes the grant. With OpenShell custody, follow the
+[account retirement steps](credential-sources/openshell.md#retire-an-account)
+to stop local renewal and revoke the grant at the issuer.
 
 ## Reconnect an incompatible grant
 

@@ -1,14 +1,14 @@
 ---
 created: 2026-09-04
-updated: "2026-12-02 16:44"
-last_updated_session: "authoring-run/22ce5378-a852-4757-bea6-e3c388eeb021"
+updated: "2026-12-03 10:23"
+last_updated_session: "authoring-run/aa99624e-8559-4753-971b-1519d6996ccc"
 ---
 
 # GitHub Actions testing flow
 
 ## Overview
 
-[Ordinary CI lanes](../testing/ci/required-checks.md) reject missing or skipped coverage.
+[Coverage requirements](../testing/ci/required-checks.md)
 
 ## Entry Points
 
@@ -194,20 +194,19 @@ image pulls and again when creating the
 
 `scripts/ci/run-tests.ts:runFile` starts Node via `runner-process.ts:runNode`.
 `runner-reporter-output.ts:readFileEvidence` accounts for
-`reporter.ts:jsonLinesReporter`’s JSON Lines output. `runner-lifecycle.ts:runCompleteLifecycle`
-forks the same entry per phase. The selected checkout supplies manifest,
-tests, preparation, and cleanup.
+`reporter.ts:jsonLinesReporter`’s JSON Lines. `runner-lifecycle.ts:runCompleteLifecycle`
+forks that entry per phase. The checkout supplies manifest, tests, preparation and cleanup.
 
 `runner-inputs.ts:normalizeFile` validates `file.env`. `runFile` merges filtered
-inherited values, declared inputs, `lane.env`, preparation defaults, `file.env`,
-and generated values in increasing precedence. `validateLaneInputsBeforeSideEffects` reads the manifest before OpenShell
-preparation; `runFile` forwards model selectors with `file.env` precedence. Unfocused
+inherited and declared values, `lane.env`, preparation defaults, `file.env`,
+then generated values. `validateLaneInputsBeforeSideEffects` reads manifests before OpenShell
+preparation. `file.env` wins for model selectors. Unfocused
 `openshell`, `openshell-policy`, and `openshell-installers` require both
-credentials. `scripts/k3d` scopes preparation with `--selected-file`.
+credentials. `scripts/k3d` passes `--selected-file` to `scripts/ci/prepare.ts`.
 
-The reporter retains names, locations, outcomes, failure messages (600 characters) and top frames (240). Redaction removes repository paths, substitutes nonpublic job/child values (8+ characters) with `[env:NAME]`, and masks token/key shapes, URL passwords and `password=` as `[redacted]`. Generated values require a matching shape.
+Compact results retain test names, locations and outcomes, with 600/240 UTF-16 unit message/frame caps before markers. Saved message/stack inputs cap at 16,384. A second cut splitting a complete registered single-line value omits its field and context. Redaction strips checkout paths. Nonpublic job/child values (8+ units) use `[env:NAME]`. Matching token/key shapes, URL passwords and password assignments use `[redacted]`, including generated values. Saved diagnostics mask whole credential-bearing lines.
 
-HTTP diagnostics retain numeric actual/expected statuses, allowlisted OCC codes and available ChatGPT operation/status. Denials retain allowlisted categories; plugin failures retain allowlisted readiness/rollout stages. Rollouts retain allowed Pod phases, readiness/scheduling flags, restarts, exit codes and allowlisted reasons.
+HTTP diagnostics retain numeric actual/expected statuses, allowlisted OCC codes and available ChatGPT operation/status. Denials and plugin readiness/rollout stages use allowlists. Rollouts retain allowed Pod phases, readiness/scheduling flags, restarts, exit codes and allowlisted reasons.
 
 `skipper-release.ts:runSkipperOperation` projects captured errors. After failed installed proof, `skipper-failure-receipt.ts` publishes wrapper
 [checkpoints](../testing/ci/full-integration.md#results-and-limits).
@@ -216,7 +215,7 @@ HTTP diagnostics retain numeric actual/expected statuses, allowlisted OCC codes 
 `runFile` adds lane/file labels. [File receipts](../testing/ci/openshell-execution.md#interpret-timing-and-proof)
 retain installation ordinals and millisecond offsets outside live logs. Parent
 byte limits precede partial-record bounds. Failure tails omit markers and
-separators. Timing and case accounting differ.
+separators.
 
 Skips and TODOs fail required-case checks. Coverage requires actual cases and
 final reporter output, never diagnostics. Results retain failure, timeout, and cleanup outcomes.
@@ -301,6 +300,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 10:23: Clarify failure diagnostic limits. (authoring-run/aa99624e-8559-4753-971b-1519d6996ccc - 4ee454ae6eecab4954bed5375a9a8ce018ffd6f7)
 
 - 2026-12-02 16:44: Explain scheduler identity checks. (authoring-run/22ce5378-a852-4757-bea6-e3c388eeb021 - efb8b0a6b9448ab14707c3294e60e21735dbba53)
 

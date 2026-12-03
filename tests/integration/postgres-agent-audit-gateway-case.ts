@@ -26,11 +26,14 @@ import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs
 import { selfSigned } from "../helpers/certificates.ts";
 import { withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { checkManagedMcpAudit } from "./postgres-agent-audit-mcp-case.ts";
+import { checkOpenShellHeadroom, checkSandboxAudit } from "./postgres-agent-audit-sandbox-case.ts";
+import { checkToolAudit } from "./postgres-agent-audit-tools-case.ts";
 
 type App = Parameters<typeof startGatewayRuntimeAuditListener>[0];
 const route = "/internal/runtime-audit";
 
-async function startListener(t: TestContext, app: App) {
+export async function startListener(t: TestContext, app: App) {
   const material = await selfSigned(await privateBootstrapDirectory(t, "private-runtime-audit-"), {
     subjectAltName: "IP:127.0.0.1",
   });
@@ -56,14 +59,18 @@ async function startListener(t: TestContext, app: App) {
       listener.close((error) => (error ? reject(error) : resolve())),
     );
   });
-  const post = (
+  const postResponse = (
     event: unknown,
     token: string,
     source = "openclaw",
     path = route,
     extraHeaders: Record<string, string> = {},
   ) =>
-    new Promise<number | undefined>((resolve, reject) => {
+    new Promise<{
+      status: number | undefined;
+      headers: Record<string, string | string[] | undefined>;
+      body: string;
+    }>((resolve, reject) => {
       const request = httpsRequest(
         {
           host: "127.0.0.1",
@@ -72,25 +79,47 @@ async function startListener(t: TestContext, app: App) {
           agent,
           method: "POST",
           headers: {
-            "content-type": "application/json",
+            "content-type": Buffer.isBuffer(event) ? "application/x-protobuf" : "application/json",
             "x-openclaw-runtime-audit-source": source,
             authorization: `Bearer ${token}`,
             ...extraHeaders,
           },
         },
         (response) => {
-          response.resume();
-          response.once("end", () => resolve(response.statusCode));
+          const chunks: Buffer[] = [];
+          response.on("data", (chunk: Buffer) => chunks.push(chunk));
+          response.once("end", () =>
+            resolve({
+              status: response.statusCode,
+              headers: response.headers,
+              body: Buffer.concat(chunks).toString("utf8"),
+            }),
+          );
           response.once("error", reject);
         },
       );
       request.once("error", reject);
-      request.end(JSON.stringify(event));
+      request.end(Buffer.isBuffer(event) ? event : JSON.stringify(event));
     });
-  return { post, endpoint: `https://127.0.0.1:${address.port}${route}` };
+  const post = async (
+    event: unknown,
+    token: string,
+    source = "openclaw",
+    path = route,
+    extraHeaders: Record<string, string> = {},
+  ) => (await postResponse(event, token, source, path, extraHeaders)).status;
+  return {
+    post,
+    postResponse,
+    ca: tls.cert,
+    endpoint: `https://127.0.0.1:${address.port}${route}`,
+  };
 }
 
-function credential(revision: AgentRevision, runtimeSource: "openclaw" | "codex" = "openclaw") {
+export function credential(
+  revision: AgentRevision,
+  runtimeSource: "openclaw" | "codex" = "openclaw",
+) {
   const token = randomBytes(32).toString("base64url");
   const grant = {
     namespaceId: revision.namespaceId,
@@ -110,17 +139,20 @@ export async function checkGatewayAudit(
     state: PostgresPlatformState;
     migrationUrl: string;
     /** The same API and receiver over a pool whose shared audit storage limit is `maxBytes`. */
-    startCappedApp: (maxBytes: bigint) => Promise<{ app: App; state: PostgresPlatformState }>;
+    startCappedApp: (
+      maxBytes: bigint,
+    ) => Promise<{ app: App; state: PostgresPlatformState; pool: pg.Pool }>;
     revision: AgentRevision;
     other: AgentRevision;
     codex: AgentRevision;
     replacementId: string;
     actorId: string;
-    readPage: (agentId: string) => Promise<AgentAuditPage>;
+    readPage: (agentId: string, cursor?: string) => Promise<AgentAuditPage>;
+    warnings: () => readonly Readonly<Record<string, unknown>>[];
   },
 ) {
   const { app, state, pool, migrationUrl, revision, replacementId } = input;
-  const { post, endpoint } = await startListener(t, app);
+  const { post, postResponse, ca, endpoint } = await startListener(t, app);
   const { grant, token } = credential(revision);
   const replacement = credential({ ...revision, id: replacementId });
   const other = credential(input.other);
@@ -579,6 +611,38 @@ export async function checkGatewayAudit(
     persisted.rows.map((row) => row.id),
     events.map((entry) => entry.id),
   );
+
+  const send = (event: unknown) => post(event, replacement.token);
+  const policy = {
+    ...envelope(),
+    ...turn,
+    observedBy: "runtime",
+    action: "openclaw.runtime.policy.decided",
+    toolName: "read",
+    toolCallId: randomUUID(),
+    decision: "deny",
+  };
+  assert.equal(await send({ ...policy, policy: "tool_policy", rationale: "private input" }), 400);
+  assert.equal(await send({ ...policy, policy: "codex_guardian" }), 403);
+  for (const owner of [
+    { policy: "network_policy", sandboxId: randomUUID() },
+    { policy: "repository_send", receiptId: randomUUID() },
+  ]) {
+    assert.equal(
+      await send({ ...envelope(), action: policy.action, decision: "allow", ...owner }),
+      400,
+    );
+  }
+  await checkManagedMcpAudit(t, {
+    url: endpoint,
+    ca,
+    pool,
+    migrationUrl,
+    token: replacement.token,
+    agentId: revision.agentId,
+    revisionId: replacementId,
+    readPage: (cursor?: string) => input.readPage(revision.agentId, cursor),
+  });
   const linkedEvent = events.find(
     (entry) =>
       entry.action === "openclaw.runtime.turn.started" && entry.details.turnId === turn.turnId,
@@ -776,6 +840,46 @@ export async function checkGatewayAudit(
       [secondCall, 2, 200, "success"],
     ].sort(),
   );
+  const toolLinkEventId = await checkToolAudit(t, {
+    endpoint,
+    ca,
+    pool,
+    migrationUrl,
+    post,
+    readPage: input.readPage,
+    openclaw: { agentId: revision.agentId, revisionId: replacementId, token: replacement.token },
+    codex: { agentId: input.codex.agentId, revisionId: input.codex.id, token: codex.token },
+  });
+  await checkSandboxAudit(
+    app,
+    pool,
+    state,
+    { ...revision, id: replacementId },
+    replacement,
+    endpoint,
+    post,
+    postResponse,
+    (cursor?: string) => input.readPage(revision.agentId, cursor),
+    input.warnings,
+  );
+  // The Sandbox case ends by removing this grant. Restore it for the headroom cases below.
+  await state.registerGatewayRuntimeGrant(replacement.grant, registration(replacement.token));
+  await checkOpenShellHeadroom({
+    pool,
+    state,
+    revision: { ...revision, id: replacementId },
+    startCapped: async (maxBytes) => {
+      const capped = await input.startCappedApp(maxBytes);
+      const listener = await startListener(t, capped.app);
+      return { post: listener.post, postResponse: listener.postResponse, pool: capped.pool };
+    },
+    post,
+    gateway: {
+      token: replacement.token,
+      event: () => ({ ...envelope(), ...session, action: "openclaw.runtime.session.started" }),
+    },
+    warnings: input.warnings,
+  });
 
   // Gateway rows stop at 90 % of the shared audit storage limit. Size the limit so the
   // table is already past 90 % but below the limit: the Gateway row is refused with a
@@ -825,6 +929,7 @@ export async function checkGatewayAudit(
     end: historicalEnd,
     sessionEventId: replayRows.rows[0].id as string,
     turnEventId: oldTurnRows.rows[0]!.id,
+    toolLinkEventId,
     linkedTurnEventId: linkedEvent.id,
     unlinkedTurnEventId: unlinkedEvent.id,
   };
