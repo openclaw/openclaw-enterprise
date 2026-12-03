@@ -9,6 +9,8 @@ import {
   CredentialSourceId,
   NamespaceId,
   NamespaceSchema,
+  RevisionId,
+  SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   SandboxNetworkGrantsSchema,
   sandboxNetworkGrantsWithinCeiling,
 } from "../../packages/contracts/src/index.ts";
@@ -20,6 +22,7 @@ import {
 import {
   openShellProviderName,
   openShellWorkspaceName,
+  SOURCE_ID_LABEL,
 } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { isRecord, parseJson } from "./egress-observation-values.ts";
 import { protectedText } from "./qa-secrets.ts";
@@ -73,9 +76,19 @@ const sourceData = Type.Object({
   type: string,
   state: Type.Optional(string),
   ownerCapability: Type.Optional(string),
-  config: Type.Optional(Type.Unknown()),
-  secrets: Type.Optional(Type.Unknown()),
   egress: Type.Optional(Type.Unknown()),
+});
+const readyModelSource = Type.Object({
+  id: CredentialSourceId,
+  namespaceId: NamespaceId,
+  type: Type.Literal("static"),
+  state: Type.Literal("ready"),
+  config: Type.Object({
+    [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: Type.Union([
+      Type.Literal("openai"),
+      Type.Literal("codex-pat"),
+    ]),
+  }),
 });
 const podMetadata = Type.Object({
   name: string,
@@ -162,11 +175,11 @@ async function prepareInstallation(
   input: Input,
   {
     selection,
-    cloneSources = false,
+    additionalModelSourceId,
     gitReplacement = false,
   }: {
     selection: Selection;
-    cloneSources?: boolean;
+    additionalModelSourceId?: string;
     gitReplacement?: boolean;
   },
 ) {
@@ -225,9 +238,13 @@ async function prepareInstallation(
     path: string,
     body?: unknown,
     allowMissing = false,
+    query?: URLSearchParams,
   ): Promise<unknown> => {
     const destination = new URL(origin);
     destination.pathname = path;
+    if (query) {
+      destination.search = query.toString();
+    }
     assert.ok(destination.pathname.startsWith("/namespaces/"));
     const response = await fetch(destination, {
       method,
@@ -278,12 +295,10 @@ async function prepareInstallation(
   };
   const agents: ResourceId[] = [];
   const sources: ResourceId[] = [];
-  const createdSources: ResourceId[] = [];
   const bindings: ResourceId[] = [];
   const cleanup: { role?: ResourceId } = {};
   context.after(async () => {
-    // Delete only resources created by this run. Wait for Agent cleanup before
-    // deleting its credential sources; the prepared source and Namespace survive.
+    // Wait for Agent cleanup before removing this run's IAM bindings and role.
     for (const agent of agents) {
       await api("DELETE", `${base}/agents/${agent.id}`, undefined, true);
       await wait("Agent deletion", async () => {
@@ -300,42 +315,42 @@ async function prepareInstallation(
     if (cleanup.role) {
       await api("DELETE", `${base}/iam/roles/${cleanup.role.id}`, undefined, true);
     }
-    for (const source of createdSources) {
-      await api("DELETE", `${base}/credential-sources/${source.id}`, undefined, true);
-    }
   });
-  const seed = await apiData(
-    sourceData,
-    "GET",
-    `${base}/credential-sources/${input.modelSourceId}`,
-  );
-  assert.ok(["openai", "codex-pat"].includes(seed.type));
-  if (gitReplacement) {
-    // The Git-only Proxy refuses new model source registration. Reuse the
-    // prepared Gateway source without acquiring ownership of it for cleanup.
-    assert.equal(seed.state, "ready", "The prepared model source must be ready");
-    assert.equal(seed.ownerCapability, "credential_gateway");
+  if (additionalModelSourceId !== undefined) {
+    assert.notEqual(additionalModelSourceId, input.modelSourceId, "Select distinct model Sources");
+    const readModelSource = async (id: string) => {
+      const source = await apiData(readyModelSource, "GET", `${base}/credential-sources/${id}`);
+      assert.equal(source.id, id, "Source readback must match the selected ID");
+      assert.equal(source.namespaceId, input.namespaceId);
+      return source;
+    };
+    const sourceA = await readModelSource(input.modelSourceId);
+    const sourceB = await readModelSource(additionalModelSourceId);
     assert.equal(
-      seed.egress,
-      undefined,
-      "Use a model source registered before enabling the Git Proxy",
+      sourceA.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY],
+      sourceB.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY],
+      "Prepared model Sources must use the same supported preset",
     );
-  }
-  if (!cloneSources) {
-    sources.push(seed);
+    sources.push(sourceA, sourceB);
   } else {
-    // Clone references to an authorized existing Secret, never its value. Distinct
-    // source identities produce different Providers with the same credential key.
-    for (const suffix of ["a", "b"]) {
-      const source = await apiData(resourceId, "POST", `${base}/credential-sources`, {
-        name: `replacement-${suffix}-${randomUUID()}`,
-        type: seed.type,
-        config: seed.config,
-        secrets: seed.secrets,
-      });
-      createdSources.push(source);
-      sources.push(source);
+    const seed = await apiData(
+      sourceData,
+      "GET",
+      `${base}/credential-sources/${input.modelSourceId}`,
+    );
+    assert.ok(["openai", "codex-pat"].includes(seed.type));
+    if (gitReplacement) {
+      // The Git-only Proxy refuses new model source registration. Reuse the
+      // prepared Gateway source without acquiring ownership of it for cleanup.
+      assert.equal(seed.state, "ready", "The prepared model source must be ready");
+      assert.equal(seed.ownerCapability, "credential_gateway");
+      assert.equal(
+        seed.egress,
+        undefined,
+        "Use a model source registered before enabling the Git Proxy",
+      );
     }
+    sources.push(seed);
   }
   const role = await apiData(resourceId, "POST", `${base}/iam/roles`, {
     name: `Replacement sources ${randomUUID()}`,
@@ -408,7 +423,10 @@ async function prepareInstallation(
     const { assistant } = checked(Type.Object({ assistant: string }), result, "Codex turn receipt");
     assert.ok(assistant.includes(nonce), "The real model turn must return its nonce");
   };
-  const createAgent = async (repositoryBindings?: RepositoryBinding[]) => {
+  const createAgent = async (
+    repositoryBindings?: RepositoryBinding[],
+    authorizedSources = sources,
+  ) => {
     const [source] = sources;
     assert.ok(source);
     const agent = await apiData(resourceId, "POST", `${base}/agents`, {
@@ -428,7 +446,7 @@ async function prepareInstallation(
       "Agent service principal",
     );
     await api("POST", `${base}/agents/${agent.id}/runtime-credentials`, {});
-    for (const source of sources) {
+    for (const source of authorizedSources) {
       bindings.push(
         await apiData(resourceId, "POST", `${base}/iam/access-bindings`, {
           subjectKind: "identity",
@@ -685,6 +703,13 @@ export async function verifyOpenShellProviderReplacement(
     kubernetesContext: process.env.OCC_TEST_KUBERNETES_CONTEXT,
   };
   const git = gitReplacement ? readGitInput(input.git) : undefined;
+  const additionalModelSourceId = gitReplacement
+    ? undefined
+    : checked(
+        Type.Object({ additionalModelSourceId: CredentialSourceId }),
+        input,
+        "second prepared model Source selection",
+      ).additionalModelSourceId;
   const {
     api,
     apiData,
@@ -699,7 +724,7 @@ export async function verifyOpenShellProviderReplacement(
     createAgent,
   } = await prepareInstallation(context, input, {
     selection,
-    cloneSources: !gitReplacement,
+    ...(additionalModelSourceId === undefined ? {} : { additionalModelSourceId }),
     gitReplacement,
   });
   const peerRepositories: RepositoryBinding[] | undefined = git
@@ -710,7 +735,9 @@ export async function verifyOpenShellProviderReplacement(
         },
       ]
     : undefined;
-  const agents = [await createAgent(), await createAgent(peerRepositories)] as const;
+  const [sourceA, sourceB] = sources;
+  assert.ok(sourceA);
+  const agents = [await createAgent(), await createAgent(peerRepositories, [sourceA])] as const;
   const sandbox = async (agent: ResourceId) => {
     const name = `oc-${createHash("sha256").update(agent.id).digest("hex").slice(0, 16)}`;
     const current = await gateway.getSandbox({ workspace, name }, signal());
@@ -979,7 +1006,10 @@ export async function verifyOpenShellProviderReplacement(
       limitation: "A successful public repository fetch does not prove credential delivery.",
     };
   }
-  const policyPath = `${base}/agents/${agents[0].id}/sandbox-policy/networking`;
+  assert.ok(sourceB, "Model replacement requires two credential sources");
+  const [changingAgent, peerAgent] = agents;
+  const changingAgentPath = `${base}/agents/${changingAgent.id}`;
+  const policyPath = `${changingAgentPath}/sandbox-policy/networking`;
   const networkGrant = {
     id: "replacement-probe",
     binary: "/usr/bin/curl",
@@ -995,35 +1025,106 @@ export async function verifyOpenShellProviderReplacement(
     sandboxNetworkGrantsWithinCeiling([networkGrant], policySetup.ceiling),
     "The Installation sandboxNetworkPolicyCeiling must delegate /usr/bin/curl to example.org:443",
   );
-  const first = await deploy(agents[0]);
-  const peer = await deploy(agents[1]);
-  const before = await sandbox(agents[0]);
-  assert.ok(before?.id, "The installation must use a stable managed Sandbox per Agent");
-  await turn(agents[0], first);
-  await turn(agents[1], peer);
-  const [sourceA, sourceB] = sources;
-  assert.ok(sourceA && sourceB, "Model replacement requires two credential sources");
+  const first = await deploy(changingAgent);
+  const revisionSandbox = async (agent: ResourceId, revision: ResourceId) => {
+    const current = await sandbox(agent);
+    assert.ok(current.id, "The managed Sandbox must have an immutable ID");
+    assert.equal(current.workspace, workspace);
+    assert.equal(current.annotations["openclaw.dev/namespace-id"], input.namespaceId);
+    assert.equal(current.annotations["openclaw.dev/agent-id"], agent.id);
+    assert.equal(current.annotations["openclaw.dev/revision-id"], revision.id);
+    return current;
+  };
+  const before = await revisionSandbox(changingAgent, first);
   const providerA = openShellProviderName(sourceA.id);
   const providerB = openShellProviderName(sourceB.id);
-  await api("PATCH", `${base}/agents/${agents[0].id}`, {
+  const modelProviderId = async (sourceId: string, name: string) => {
+    const provider = await gateway.getProvider(workspace, name, signal());
+    assert.ok(provider?.id, "The attached model Provider must have an immutable ID");
+    assert.equal(provider.name, name);
+    assert.equal(provider.workspace, workspace);
+    assert.equal(provider.labels[SOURCE_ID_LABEL], sourceId);
+    return provider.id;
+  };
+  const providerAId = await modelProviderId(sourceA.id, providerA);
+  const peer = await deploy(peerAgent);
+  const peerBefore = await revisionSandbox(peerAgent, peer);
+  const readRuntime = (agent: ResourceId) =>
+    apiData(
+      Type.Object({
+        id: string,
+        status: Type.Literal("active"),
+        desiredRuntimeState: Type.Union([Type.Literal("running"), Type.Literal("stopped")]),
+        activeRevisionId: Type.Optional(RevisionId),
+      }),
+      "GET",
+      `${base}/agents/${agent.id}`,
+    );
+  const assertPeer = async () => {
+    const runtime = await readRuntime(peerAgent);
+    assert.equal(runtime.id, peerAgent.id);
+    assert.equal(runtime.desiredRuntimeState, "running");
+    assert.equal(runtime.activeRevisionId, peer.id);
+    const current = await revisionSandbox(peerAgent, peer);
+    assert.equal(current.id, peerBefore.id, "The peer must keep its original Sandbox");
+    assert.ok(sandboxProviders(current).includes(providerA), "The peer must stay attached to A");
+    assert.ok(!sandboxProviders(current).includes(providerB), "The peer must stay isolated from B");
+    assert.equal(
+      await modelProviderId(sourceA.id, providerA),
+      providerAId,
+      "The peer must keep the original Provider for A",
+    );
+  };
+  const stop = async (revision: ResourceId) => {
+    await api(
+      "POST",
+      `${changingAgentPath}/stop`,
+      undefined,
+      false,
+      new URLSearchParams({ expectedActiveRevisionId: revision.id }),
+    );
+    await wait("staged Agent Stop completion", async () => {
+      const runtime = await readRuntime(changingAgent);
+      assert.equal(runtime.id, changingAgent.id);
+      assert.equal(runtime.desiredRuntimeState, "stopped");
+      if (runtime.activeRevisionId === undefined) {
+        return true;
+      }
+      assert.equal(runtime.activeRevisionId, revision.id, "Stop must keep targeting its revision");
+      return false;
+    });
+    const current = await revisionSandbox(changingAgent, revision);
+    assert.equal(current.id, before.id, "Stop must retain the original Sandbox");
+    assert.equal(current.phase, "SANDBOX_PHASE_STOPPED");
+    return current;
+  };
+  assert.ok(sandboxProviders(before).includes(providerA), "The changing Agent must start on A");
+  assert.ok(!sandboxProviders(before).includes(providerB), "B must be absent before replacement");
+  await assertPeer();
+  await turn(changingAgent, first);
+  await turn(peerAgent, peer);
+  const stopped = await stop(first);
+  assert.ok(!sandboxProviders(stopped).includes(providerA), "Stop must detach A from its target");
+  await assertPeer();
+  await turn(peerAgent, peer);
+  await api("PATCH", changingAgentPath, {
     configurationId: input.configurationId,
     harnessAuth: { method: "credential_source", sourceId: sourceB.id },
     credentialSources: [{ sourceId: sourceB.id }],
   });
-  const successor = await deploy(agents[0]);
-  const after = await sandbox(agents[0]);
+  const successor = await deploy(changingAgent);
+  const after = await revisionSandbox(changingAgent, successor);
   assert.equal(after.id, before.id, "Source replacement must retain the Sandbox");
   assert.equal(sandboxProviders(after).includes(providerA), false);
   assert.equal(sandboxProviders(after).includes(providerB), true);
-  await turn(agents[0], successor);
-  // The old source belongs to the Namespace, not the replacing Agent. Its
-  // Provider and the peer's attachment must remain usable after detachment.
-  assert.ok(await gateway.getProvider(workspace, providerA, signal()));
-  assert.ok(sandboxProviders(await sandbox(agents[1])).includes(providerA));
-  await turn(agents[1], peer);
-  const unchanged = await deploy(agents[0]);
-  assert.equal((await sandbox(agents[0])).id, before.id);
-  await turn(agents[0], unchanged);
+  assert.notEqual(await modelProviderId(sourceB.id, providerB), providerAId);
+  await turn(changingAgent, successor);
+  await assertPeer();
+  await turn(peerAgent, peer);
+  await stop(successor);
+  const unchanged = await deploy(changingAgent);
+  assert.equal((await revisionSandbox(changingAgent, unchanged)).id, before.id);
+  await turn(changingAgent, unchanged);
   // Save through the Agent policy API, then deploy. Do not use live apply:
   // the worker must update the retained Sandbox's policy during replacement.
   await api("PATCH", `${policyPath}/editing`, { enabled: true });
@@ -1050,8 +1151,8 @@ export async function verifyOpenShellProviderReplacement(
       signal(),
     );
   };
-  const assertPolicy = async (present: boolean, provider = providerB) => {
-    const current = await sandbox(agents[0]);
+  const assertPolicy = async (revision: ResourceId, present: boolean, provider = providerB) => {
+    const current = await revisionSandbox(changingAgent, revision);
     assert.equal(current.id, before.id);
     assert.deepEqual(
       [...sandboxProviders(current)].sort(),
@@ -1068,32 +1169,37 @@ export async function verifyOpenShellProviderReplacement(
       present,
     );
   };
-  assert.notEqual(await probe(agents[0]), 0, "The probe route must initially be denied");
+  assert.notEqual(await probe(changingAgent), 0, "The probe route must initially be denied");
   const readPolicy = async () =>
     (await apiData(Type.Object({ policy: networkPolicy }), "GET", policyPath)).policy;
+  // A staged revision must finish Stop before the first nonempty policy save.
+  await stop(unchanged);
   const policy = await readPolicy();
   assert.deepEqual(policy.additions, []);
   const granted = await apiData(versioned, "PUT", policyPath, {
     expectedVersion: policy.version,
     additions: [networkGrant],
   });
-  const allowed = await deploy(agents[0]);
-  await assertPolicy(true);
-  assert.equal(await probe(agents[0]), 0, "The new revision must permit the granted route");
-  assert.notEqual(await probe(agents[1]), 0, "The peer must not inherit the grant");
-  await turn(agents[0], allowed);
+  const allowed = await deploy(changingAgent);
+  await assertPolicy(allowed, true);
+  assert.equal(await probe(changingAgent), 0, "The new revision must permit the granted route");
+  assert.notEqual(await probe(peerAgent), 0, "The peer must not inherit the grant");
+  await turn(changingAgent, allowed);
+  await stop(allowed);
   await api("PUT", policyPath, { expectedVersion: granted.version, additions: [] });
-  const removed = await deploy(agents[0]);
-  await assertPolicy(false);
-  assert.notEqual(await probe(agents[0]), 0, "The later revision must deny the removed route");
-  await turn(agents[0], removed);
+  const removed = await deploy(changingAgent);
+  await assertPolicy(removed, false);
+  assert.notEqual(await probe(changingAgent), 0, "The later revision must deny the removed route");
+  await turn(changingAgent, removed);
   // Change both inputs before deployment so the regular worker must reconcile
   // policy and Provider membership together on the same retained Sandbox.
+  let currentRevision = removed;
   for (const [source, present] of [
     [sourceA, true],
     [sourceB, false],
   ] as const) {
-    await api("PATCH", `${base}/agents/${agents[0].id}`, {
+    await stop(currentRevision);
+    await api("PATCH", changingAgentPath, {
       configurationId: input.configurationId,
       harnessAuth: { method: "credential_source", sourceId: source.id },
       credentialSources: [{ sourceId: source.id }],
@@ -1103,16 +1209,16 @@ export async function verifyOpenShellProviderReplacement(
       expectedVersion: current.version,
       additions: present ? [networkGrant] : [],
     });
-    const combined = await deploy(agents[0]);
-    await assertPolicy(present, openShellProviderName(source.id));
-    assert.equal((await probe(agents[0])) === 0, present);
-    await turn(agents[0], combined);
+    currentRevision = await deploy(changingAgent);
+    await assertPolicy(currentRevision, present, openShellProviderName(source.id));
+    assert.equal((await probe(changingAgent)) === 0, present);
+    await turn(changingAgent, currentRevision);
   }
-  assert.notEqual(await probe(agents[1]), 0, "Combined replacement must not alter the peer policy");
-  assert.ok(sandboxProviders(await sandbox(agents[1])).includes(providerA));
-  await turn(agents[1], peer);
+  assert.notEqual(await probe(peerAgent), 0, "Combined replacement must not alter the peer policy");
+  await assertPeer();
+  await turn(peerAgent, peer);
   return {
     outcome:
-      "separate and combined model source and network grant replacement, stable Sandbox, unchanged redeploy and shared-source isolation",
+      "stop-assisted model Source and network grant replacement, unchanged redeploy, and retained Sandbox and shared Provider identity",
   };
 }
