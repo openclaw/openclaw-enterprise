@@ -185,8 +185,10 @@ with ready API and worker Deployments and `Programmed=True` on the Gateway.
 
 Run this after the Agent deployment reports `succeeded`. The OAuth proxy
 protects a public Route to one Agent Gateway. After OpenShift OAuth checks `get`
-on the exact Gateway Service, a loopback Envoy proxy strips browser credentials
-and supplies the Gateway's trusted identity.
+on the exact Gateway Service, a loopback Envoy proxy strips browser credentials,
+sets `x-real-ip` from the rightmost non-loopback `X-Forwarded-For` hop, and
+supplies `x-occ-identity: occ-workspace-files` and
+`x-openclaw-scopes: operator.admin`.
 
 Use the Agent identifiers from the Agent procedure and discover the images,
 hostname, and Service check:
@@ -255,11 +257,16 @@ The Deployment maps `$OAUTH_HOST` to the router Service ClusterIP. The OAuth
 proxy keeps the public hostname and TLS validation for its token exchange while
 the request stays on the allowed internal ingress path.
 
-Apply the proxy and wait for the Route:
+Apply the proxy, restart it, and wait for the Route. Envoy reads
+`/etc/envoy/envoy.yaml` only at startup. Applying the ConfigMap does not
+replace the running Pod, so `rollout status` can succeed while that Pod still
+uses the previous header rules.
 
 ```bash
 oc apply --dry-run=server -f "$OCC_INPUT_DIRECTORY/control-ui-oauth-proxy.yaml"
 oc apply -f "$OCC_INPUT_DIRECTORY/control-ui-oauth-proxy.yaml"
+oc -n "$GATEWAY_NAMESPACE" rollout restart \
+  deployment/oce-agent-control-ui-oauth
 oc -n "$GATEWAY_NAMESPACE" rollout status \
   deployment/oce-agent-control-ui-oauth --timeout=3m
 oc -n "$GATEWAY_NAMESPACE" get route oce-agent-control-ui-oauth \
