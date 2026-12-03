@@ -48,9 +48,9 @@ until Source deletion.
 
 Direct template-associated `credential_source` bindings on OpenShell
 also support live per-binding withdrawal (including alongside an active `repository` binding)
-without stopping the Agent, and OAuth renewal rechecks each recipient Agent's live
-`servicePrincipalId` `credential_source:operate` grant, consent state, and withdrawal state before
-resolving the token and again just before updating the Provider. Withdrawal after that last check
+without stopping the Agent. With OCC custody, a static rotation or OAuth renewal rechecks each recipient Agent's live
+`servicePrincipalId` `credential_source:operate` grant on the pushed Source, consent state, and withdrawal state before
+resolving the token and again just before updating the Provider. A grant lost on another Source does not block it. Withdrawal after that last check
 can race with delivery.
 
 For other supported delivery paths, the Worker detaches the Source from the version's Sandbox. The
