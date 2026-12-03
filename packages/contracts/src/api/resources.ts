@@ -15,6 +15,7 @@ import {
   ConfigurationKindSchema,
   ConfigurationValues,
   ConnectionTemplateId,
+  CredentialClientDisplayName,
   CredentialClientId,
   CredentialSourceConfig,
   CredentialSourceId,
@@ -23,6 +24,7 @@ import {
   CredentialSourceType,
   DeviceAuthorizationSessionId,
   GatewayManagedModeSchema,
+  GitHubApiLimits,
   GitHubNumericId,
   AgentNetworkProxySchema,
   HarnessExecutionModeSchema,
@@ -853,12 +855,20 @@ export const OAuthSourceConsentSchema = Type.Union([
   OAuthBuiltinCodexSourceConsentSchema,
 ]);
 
+const DirectCapable = Type.Optional(
+  Type.Boolean({
+    description:
+      "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+  }),
+);
+
 export const StaticCredentialSourceSchema = Type.Object(
   {
     ...CredentialSourceCommon,
     state: Type.Union([Type.Literal("ready"), Type.Literal("deleting")]),
     type: Type.Literal("static"),
     connectionTemplateId: Type.Optional(ConnectionTemplateId),
+    directCapable: DirectCapable,
     config: CredentialSourceConfig,
   },
   { additionalProperties: false },
@@ -870,6 +880,7 @@ export const OAuthCredentialSourceSchema = Type.Union([
       ...CredentialSourceCommon,
       type: Type.Literal("oauth2-refresh-token"),
       connectionTemplateId: ConnectionTemplateId,
+      directCapable: DirectCapable,
       consent: OAuthTemplateSourceConsentSchema,
     },
     { additionalProperties: false },
@@ -1326,11 +1337,15 @@ export const RepositoryOptionSchema = Type.Object(
   {
     githubSelection: Type.Optional(
       Type.Object(
-        { ...RepositoryNetworkGrantSchema.properties, review: RepositoryReview },
+        {
+          ...RepositoryNetworkGrantSchema.properties,
+          apiLimits: Type.Optional(GitHubApiLimits),
+          review: RepositoryReview,
+        },
         {
           additionalProperties: false,
           description:
-            "For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label.",
+            "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
         },
       ),
     ),
@@ -1614,12 +1629,16 @@ export const RepositoryOptionListResponse = Type.Object(
             Type.Object(
               {
                 githubAppClientId: CredentialClientId,
-                clientName: Name,
+                clientName: CredentialClientDisplayName,
                 githubInstallationId: GitHubNumericId,
                 accountLogin: Name,
               },
               { additionalProperties: false },
             ),
+            {
+              description:
+                "For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository.",
+            },
           ),
         ),
         notConfigured: Type.Optional(

@@ -1,6 +1,13 @@
 import { Type } from "typebox";
 import { maxGitHubPolicyRepositories } from "../credential-clients.ts";
-import { CredentialClientId, GitHubNumericId, Meta, NamespaceId } from "./common.ts";
+import {
+  CredentialClientDisplayName,
+  CredentialClientId,
+  GitHubApiLimits,
+  GitHubNumericId,
+  Meta,
+  NamespaceId,
+} from "./common.ts";
 import { HttpsUrl } from "./oauth.ts";
 
 const strict = { additionalProperties: false };
@@ -16,7 +23,7 @@ export const CredentialClientParams = Type.Object(
   strict,
 );
 const clientRegistration = {
-  displayName: Type.String({ minLength: 1, maxLength: 200 }),
+  displayName: CredentialClientDisplayName,
   namespaceId: Type.Optional(NamespaceId),
 };
 const oauthRegistration = {
@@ -70,13 +77,14 @@ const repository = {
 };
 const access = Type.Union([Type.Literal("read"), Type.Literal("write")]);
 const installationLimit = Type.Union([Type.Literal("none"), ...access.anyOf]);
-const assignments = {
+const repositoryGrants = {
+  ...repository,
   namespaces: Type.Array(
     Type.Object(
       {
         namespaceId: NamespaceId,
         access,
-        apiLimits: Type.Optional(Type.Object({ pull_requests: Type.Literal("write") }, strict)),
+        apiLimits: Type.Optional(GitHubApiLimits),
       },
       strict,
     ),
@@ -102,6 +110,8 @@ export const GitHubSavedQuery = Type.Object(
   },
   strict,
 );
+const discoveryEffect =
+  "If GitHub confirms lost access, OCC withdraws access for affected queued or running revisions. An outage alone does not remove grants.";
 export const GitHubInstallationsResponse = Type.Object(
   {
     data: Type.Object(
@@ -110,7 +120,11 @@ export const GitHubInstallationsResponse = Type.Object(
         version,
         approved: installations,
         appName: Type.Optional(app.appName),
-        installations: Type.Optional(installations),
+        installations: Type.Optional(
+          Type.Array(installation, {
+            description: `GitHub installations found on refresh. An empty list means none were found. With savedOnly=true, OCC skips GitHub and omits installations and appName. ${discoveryEffect}`,
+          }),
+        ),
       },
       strict,
     ),
@@ -129,19 +143,22 @@ export const GitHubRepositoriesResponse = Type.Object(
       {
         version,
         installation,
-        repositories: Type.Optional(Type.Array(Type.Object(repository, strict))),
+        repositories: Type.Optional(
+          Type.Array(Type.Object(repository, strict), {
+            description: `Repositories found on refresh. An empty list means none were found. With savedOnly=true, OCC skips GitHub and omits repositories. ${discoveryEffect}`,
+          }),
+        ),
         limits: Type.Array(
           Type.Object(
             {
-              ...repository,
-              ...assignments,
+              ...repositoryGrants,
               installationLimit: Type.Optional(installationLimit),
             },
             strict,
           ),
           {
             description:
-              "Saved grants for this Client and GitHub installation, with any applicable OCE Installation maximum. An absent maximum adds no restriction. An explicit none blocks all grants.",
+              "Saved Namespace grants through this Client and GitHub installation. A repository can have an OCE Installation maximum even with no Namespace grants. An absent maximum adds no restriction. An explicit none blocks all grants.",
           },
         ),
       },
@@ -156,13 +173,13 @@ export const GitHubRepositoriesBody = Type.Union([
   Type.Object(
     {
       version,
-      changes: Type.Array(Type.Object({ ...repository, ...assignments }, strict), {
+      changes: Type.Array(Type.Object(repositoryGrants, strict), {
         ...changeCount,
         description:
           "Replace only these repositories’ Namespace grants through this Client and GitHub installation. An empty namespaces list removes those grants. This never edits an Installation maximum.",
       }),
     },
-    strict,
+    { ...strict, title: "Edit Namespace grants through this Client" },
   ),
   Type.Object(
     {
@@ -179,7 +196,7 @@ export const GitHubRepositoriesBody = Type.Union([
         },
       ),
     },
-    strict,
+    { ...strict, title: "Set or clear Installation limits across Clients" },
   ),
 ]);
 export const GitHubPolicyResponse = Type.Object(
@@ -199,7 +216,7 @@ const registerDiscoveredApp = Type.Object(
         "Choose at least one installation from the preview. OCC verifies each choice and derives its token URL before storing the key.",
     }),
   },
-  strict,
+  { ...strict, title: "Register a GitHub App with installations selected in the Console" },
 );
 const registerConfiguredApp = Type.Object(
   {
@@ -215,7 +232,7 @@ const registerConfiguredApp = Type.Object(
     ),
     privateKey,
   },
-  strict,
+  { ...strict, title: "Register the GitHub App configured in the registry file" },
 );
 export const CreateCredentialClientBody = Type.Union([
   createOAuthClient,

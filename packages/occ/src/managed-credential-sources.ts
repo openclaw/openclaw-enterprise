@@ -41,6 +41,7 @@ import {
   DependencyUnavailableError,
   DriverSelectionError,
   NamespaceNotReadyError,
+  PostgresCommitOutcomeUnknownError,
   ResourceStateConflictError,
   RetryLaterError,
   ScopeViolationError,
@@ -333,10 +334,12 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       () =>
         owner.createSource(registration, AbortSignal.timeout(dependencies.tokenServiceTimeoutMs)),
       "TokenService",
+      { preserveCommitOutcome: registration.type === "github-app-installation" },
     ).catch((error: unknown) => {
       if (
         registration.type === "github-app-installation" &&
-        error instanceof DependencyUnavailableError
+        error instanceof DependencyUnavailableError &&
+        !(error instanceof PostgresCommitOutcomeUnknownError)
       ) {
         throw new RetryLaterError("githubRepositoryEnrollment");
       }
@@ -436,28 +439,30 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       ? await draftState.credentialClients.lock(clientId)
       : await dependencies.transactions.read((state) => state.credentialClients.find(clientId));
     const registration = ownedTokenServiceDriver().githubAppRegistration;
-    const live = dependencies.liveRepositoryPolicy() !== undefined;
-    const approved =
-      client?.kind === "github-app"
-        ? client.installations?.find((i) => i.installationId === installationId)
-        : undefined;
-    const eligible =
-      client?.kind === "github-app" &&
-      (live
-        ? approved && !approved.suspended && client.allowedTokenUrls.includes(approved.tokenUrl)
-        : !client.installations &&
-          registration &&
-          client.appId === registration.appId &&
-          client.allowedTokenUrls.includes(registration.tokenUrl));
+    const unavailable =
+      "Select a GitHub App Client available in this Namespace for the approved installation and selected TokenService.";
     if (
       client?.kind !== "github-app" ||
-      !eligible ||
       (appId !== undefined && client.appId !== appId) ||
       (client.namespaceId !== undefined && client.namespaceId !== namespaceId) ||
       client.tokenServiceInstanceId !== currentTokenServiceInstanceId()
     ) {
+      throw new ResourceStateConflictError(unavailable);
+    }
+    if (dependencies.liveRepositoryPolicy()) {
+      const approved = client.installations?.find((i) => i.installationId === installationId);
+      if (!approved || approved.suspended || !client.allowedTokenUrls.includes(approved.tokenUrl)) {
+        throw new ResourceStateConflictError(unavailable);
+      }
+      return;
+    }
+    if (client.installations || !registration || client.appId !== registration.appId) {
+      throw new ResourceStateConflictError(unavailable);
+    }
+    // A Client saved without this token URL is never trusted with it.
+    if (!client.allowedTokenUrls.includes(registration.tokenUrl)) {
       throw new ResourceStateConflictError(
-        "Select a GitHub App Client available in this Namespace for the approved installation and selected TokenService.",
+        "The selected GitHub App Client is not approved for the configured installation token URL. Register the GitHub App Client again and select the new Client on the Agent.",
       );
     }
   }

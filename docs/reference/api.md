@@ -2433,7 +2433,7 @@ Register an OAuth or GitHub App credential client
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `tokenEndpointAuthMethod` | `"none" or "client_secret_basic" or "client_secret_post"` | Yes | — |
 
-**`kind: "github-app"`**
+**Register the GitHub App configured in the registry file (required fields: `kind`, `displayName`, `appId`, `privateKey`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -2444,7 +2444,7 @@ Register an OAuth or GitHub App credential client
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `privateKey` | `string` | Yes | min length: 1; max length: 20000 |
 
-**`kind: "github-app"`**
+**Register a GitHub App with installations selected in the Console (required fields: `kind`, `displayName`, `appId`, `privateKey`, `registrationId`, `installations`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -2670,7 +2670,7 @@ Review GitHub installations for a registered App
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
 | `savedOnly` | query | `"true"` | No | — | "true" |
-| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
 
 ##### Responses
 
@@ -2700,7 +2700,7 @@ Review GitHub installations for a registered App
 | `data.approved[].permissions` | `object<string, string>` | Yes | — |
 | `data.approved[].suspended` | `boolean` | Yes | — |
 | `data.approved[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.installations` | `array<object>` | No | — |
+| `data.installations` | `array<object>` | No | GitHub installations found on refresh. An empty list means none were found. With savedOnly=true, OCC skips GitHub and omits installations and appName. If GitHub confirms lost access, OCC withdraws access for affected queued or running revisions. An outage alone does not remove grants. |
 | `data.installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
 | `data.installations[].accountType` | `"User" or "Organization"` | Yes | — |
@@ -2772,7 +2772,7 @@ Replace approved installations for a GitHub App Client
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
-| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
 
 ##### Request body
 
@@ -2846,7 +2846,7 @@ Example response
     "appId": "789",
     "createdAt": "2026-10-01T12:00:00.000Z",
     "displayName": "Example App",
-    "id": "ccr_123e4567-e89b-42d3-a456-426614174000",
+    "id": "ccr_423e4567-e89b-42d3-a456-426614174000",
     "installations": [
       {
         "accountId": "456",
@@ -2862,7 +2862,7 @@ Example response
       }
     ],
     "kind": "github-app",
-    "registrationId": "123e4567-e89b-42d3-a456-426614174000"
+    "registrationId": "523e4567-e89b-42d3-a456-426614174000"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -2889,7 +2889,7 @@ Review available repositories and saved access for a GitHub installation
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
 | `savedOnly` | query | `"true"` | No | — | "true" |
-| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
 | `installationId` | path | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` | "123" |
 
 ##### Responses
@@ -2918,7 +2918,7 @@ Review available repositories and saved access for a GitHub installation
 | `data.installation.permissions` | `object<string, string>` | Yes | — |
 | `data.installation.suspended` | `boolean` | Yes | — |
 | `data.installation.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.limits` | `array<object>` | Yes | Saved grants for this Client and GitHub installation, with any applicable OCE Installation maximum. An absent maximum adds no restriction. An explicit none blocks all grants. |
+| `data.limits` | `array<object>` | Yes | Saved Namespace grants through this Client and GitHub installation. A repository can have an OCE Installation maximum even with no Namespace grants. An absent maximum adds no restriction. An explicit none blocks all grants. |
 | `data.limits[].installationLimit` | `"none" or "read" or "write"` | No | — |
 | `data.limits[].namespaces` | `array<object>` | Yes | max items: 128 |
 | `data.limits[].namespaces[].access` | `"read" or "write"` | Yes | — |
@@ -2927,7 +2927,7 @@ Review available repositories and saved access for a GitHub installation
 | `data.limits[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.limits[].repository` | `string` | Yes | min length: 3; max length: 140 |
 | `data.limits[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
-| `data.repositories` | `array<object>` | No | — |
+| `data.repositories` | `array<object>` | No | Repositories found on refresh. An empty list means none were found. With savedOnly=true, OCC skips GitHub and omits repositories. If GitHub confirms lost access, OCC withdraws access for affected queued or running revisions. An outage alone does not remove grants. |
 | `data.repositories[].repository` | `string` | Yes | min length: 3; max length: 140 |
 | `data.repositories[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
@@ -2994,7 +2994,7 @@ Edit Namespace grants for a Client or separately restrict repositories across Cl
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
-| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
 | `installationId` | path | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` | "123" |
 
 ##### Request body
@@ -3003,7 +3003,29 @@ Edit Namespace grants for a Client or separately restrict repositories across Cl
 
 **Content type:** `application/json`
 
-Schema: `object or object`.
+**Edit Namespace grants through this Client (required fields: `version`, `changes`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `changes` | `array<object>` | Yes | min items: 1; max items: 1000; Replace only these repositories’ Namespace grants through this Client and GitHub installation. An empty namespaces list removes those grants. This never edits an Installation maximum. |
+| `changes[].namespaces` | `array<object>` | Yes | max items: 128 |
+| `changes[].namespaces[].access` | `"read" or "write"` | Yes | — |
+| `changes[].namespaces[].apiLimits` | `object` | No | — |
+| `changes[].namespaces[].apiLimits.pull_requests` | `"write"` | Yes | — |
+| `changes[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `changes[].repository` | `string` | Yes | min length: 3; max length: 140 |
+| `changes[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
+
+**Set or clear Installation limits across Clients (required fields: `version`, `installationLimits`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `installationLimits` | `array<object>` | Yes | min items: 1; max items: 1000; Separately restrict these repository IDs across all Clients. Use none to deny access or null to clear the maximum. A reduction can withdraw deployed access. Raising or clearing the maximum never grants or restores access. |
+| `installationLimits[].access` | `"none" or "read" or "write" or null` | Yes | — |
+| `installationLimits[].repository` | `string` | Yes | min length: 3; max length: 140 |
+| `installationLimits[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
 
 Example request
 ```json
@@ -5522,7 +5544,7 @@ Create a Namespace-owned Agent
 | `pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
@@ -5592,7 +5614,7 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
@@ -6229,7 +6251,7 @@ Create a new Agent and queue first-time provisioning
 | `pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
@@ -6579,7 +6601,7 @@ List approved repository choices for Agent creation in one Namespace
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
-| `githubAppClientId` | query | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+| `githubAppClientId` | query | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
 | `githubInstallationId` | query | `string` | No | pattern: `^[1-9][0-9]{0,15}$` | "123" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 
@@ -6594,7 +6616,7 @@ List approved repository choices for Agent creation in one Namespace
 | `404` | The requested platform resource was not found. |
 | `409` | The requested operation conflicts with the current resource state. |
 | `500` | The platform request could not be completed. |
-| `503` | Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding. Successful discovery returns a data array, including an empty array when no repositories are approved. |
+| `503` | Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding. |
 
 **`200` response body:** `application/json`
 
@@ -6607,43 +6629,66 @@ List approved repository choices for Agent creation in one Namespace
 | `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
-| `data[].githubSelection` | `object` | No | For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label. |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
 | `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
+| `data[].githubSelection.apiLimits` | `object` | No | — |
+| `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
 | `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `meta` | `object` | Yes | — |
-| `meta.githubInstallations` | `array<object>` | No | — |
+| `meta.githubInstallations` | `array<object>` | No | For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository. |
 | `meta.githubInstallations[].accountLogin` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `meta.githubInstallations[].clientName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `meta.githubInstallations[].clientName` | `string` | Yes | min length: 1; max length: 200 |
 | `meta.githubInstallations[].githubAppClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `meta.githubInstallations[].githubInstallationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `meta.notConfigured` | `true` | No | Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT. |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
-No readable resources
-```json
-{
-  "data": [],
-  "meta": {
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
-Example response
+Send both IDs from one pair to see its repositories
 ```json
 {
   "data": [
     {
       "allowedProfiles": [
-        "read"
+        "github-repository"
       ],
-      "displayName": "Documentation",
-      "repositoryRef": "documentation"
+      "displayName": "example/site",
+      "githubSelection": {
+        "access": "read",
+        "repository": "example/site",
+        "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "repositoryRef": "234"
     }
   ],
   "meta": {
+    "githubInstallations": [
+      {
+        "accountLogin": "example",
+        "clientName": "Example App",
+        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+        "githubInstallationId": "123"
+      }
+    ],
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+Omit both IDs to see the available GitHub accounts
+```json
+{
+  "data": [],
+  "meta": {
+    "githubInstallations": [
+      {
+        "accountLogin": "example",
+        "clientName": "Example App",
+        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+        "githubInstallationId": "123"
+      }
+    ],
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
   }
 }
@@ -6868,7 +6913,7 @@ Begin or retry deletion of the requested Agent and its Agent revisions
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
@@ -7033,7 +7078,7 @@ Replace an exact Namespace-owned Agent's editable draft
 | `networkProxy` | `object or null` | No | — |
 | `pluginApprovers` | `PluginApprovers or null` | No | — |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
@@ -7106,7 +7151,7 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
@@ -9610,7 +9655,7 @@ List approved repository choices for updating one Agent
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
-| `githubAppClientId` | query | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_123e4567-e89b-42d3-a456-426614174000" |
+| `githubAppClientId` | query | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
 | `githubInstallationId` | query | `string` | No | pattern: `^[1-9][0-9]{0,15}$` | "123" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 | `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
@@ -9639,43 +9684,66 @@ List approved repository choices for updating one Agent
 | `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
-| `data[].githubSelection` | `object` | No | For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label. |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
 | `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
+| `data[].githubSelection.apiLimits` | `object` | No | — |
+| `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
 | `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `meta` | `object` | Yes | — |
-| `meta.githubInstallations` | `array<object>` | No | — |
+| `meta.githubInstallations` | `array<object>` | No | For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository. |
 | `meta.githubInstallations[].accountLogin` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `meta.githubInstallations[].clientName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `meta.githubInstallations[].clientName` | `string` | Yes | min length: 1; max length: 200 |
 | `meta.githubInstallations[].githubAppClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `meta.githubInstallations[].githubInstallationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `meta.notConfigured` | `true` | No | Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT. |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
-No readable resources
-```json
-{
-  "data": [],
-  "meta": {
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
-Example response
+Send both IDs from one pair to see its repositories
 ```json
 {
   "data": [
     {
       "allowedProfiles": [
-        "read"
+        "github-repository"
       ],
-      "displayName": "Documentation",
-      "repositoryRef": "documentation"
+      "displayName": "example/site",
+      "githubSelection": {
+        "access": "read",
+        "repository": "example/site",
+        "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "repositoryRef": "234"
     }
   ],
   "meta": {
+    "githubInstallations": [
+      {
+        "accountLogin": "example",
+        "clientName": "Example App",
+        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+        "githubInstallationId": "123"
+      }
+    ],
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+Omit both IDs to see the available GitHub accounts
+```json
+{
+  "data": [],
+  "meta": {
+    "githubInstallations": [
+      {
+        "accountLogin": "example",
+        "clientName": "Example App",
+        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+        "githubInstallationId": "123"
+      }
+    ],
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
   }
 }
@@ -10431,7 +10499,7 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
@@ -10620,7 +10688,7 @@ Stop one Agent and keep its saved Agent revision and persistent state
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
@@ -12402,7 +12470,7 @@ Register a GitHub App installation Source. Select a registered App client. OCC v
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `clientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; OCC registration ID of the GitHub App client. |
+| `clientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Use the GitHub App Credential Client’s id (ccr_…) returned by OCC. The separate registrationId UUID identifies a registration attempt. |
 | `installationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$`; For Console-managed Git, supply an approved GitHub installation ID. OCC checks the current policy before publishing the Source. |
 | `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `repositoryRefs` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true; For Console-managed Git, supply the approved numeric repository IDs. For configured Git, supply registry references. |

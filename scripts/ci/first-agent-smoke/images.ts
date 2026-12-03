@@ -28,8 +28,7 @@ import {
   type Step,
 } from "./process.ts";
 
-// `run` reads the selections from its environment (GitHub Actions) or from the
-// work directory (local runs).
+// The smoke reads the saved selection by default. Prepared-Git CI reads the environment.
 async function exportEnvironment(values: Record<string, unknown>) {
   await writeFile(join(workDirectory, "images.json"), `${JSON.stringify(values)}\n`);
   if (process.env.GITHUB_ENV) {

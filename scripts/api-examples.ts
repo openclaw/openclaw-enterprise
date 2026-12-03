@@ -16,6 +16,16 @@ const installation = {
   tokenUrl: "https://api.github.com/app/installations/123/access_tokens",
 };
 const discoveredApp = { appId: "789", appName: "Example App", installations: [installation] };
+const githubClient = {
+  kind: "github-app",
+  id: "ccr_423e4567-e89b-42d3-a456-426614174000",
+  registrationId: "523e4567-e89b-42d3-a456-426614174000",
+  displayName: discoveredApp.appName,
+  appId: discoveredApp.appId,
+  installations: discoveredApp.installations,
+  allowedTokenUrls: [installation.tokenUrl],
+  createdAt: time,
+};
 const discoveredRepo = { repositoryId: "234", repository: "example/site" };
 const repoGrant = {
   ...discoveredRepo,
@@ -198,11 +208,6 @@ const publishedPluginRelease = {
   unsupported: [],
 };
 const catalog = { plugins: [plugin], nextCursor: null };
-const repository = {
-  repositoryRef: "documentation",
-  displayName: "Documentation",
-  allowedProfiles: ["read"],
-};
 const policy = { id: id("sbp"), namespaceId, agentId, version: 1, additions: [] };
 const withdrawal = {
   namespaceId,
@@ -374,9 +379,9 @@ export const parameterExamples = {
   origin: "https://console.example.com",
   oauthClientId,
   credentialClientId: oauthClientId,
-  githubAppClientId: oauthClientId,
-  githubInstallationId: "123",
-  installationId: "123",
+  githubAppClientId: githubClient.id,
+  githubInstallationId: installation.installationId,
+  installationId: installation.installationId,
   savedOnly: "true",
   connectionTemplateId,
   key: "review-1",
@@ -456,7 +461,7 @@ export const requestExamples = {
     ...oauthClientInput,
     clientSecret: "example-client-secret",
   },
-  previewGitHubApp: { appId: "789", privateKey: "example-app-private-key" },
+  previewGitHubApp: { appId: discoveredApp.appId, privateKey: "example-app-private-key" },
   updateGitHubAppInstallations: { version: uuid, installations: [installation] },
   updateGitHubAppRepositories: { version: uuid, changes: [repoGrant] },
   rotateCredentialClient: { kind: "oauth2", clientSecret: "replacement-example-client-secret" },
@@ -634,16 +639,7 @@ export const responseExamples = {
   createCredentialClient: oauthClient,
   previewGitHubApp: discoveredApp,
   listGitHubAppInstallations: { ...discoveredApp, approved: [installation], version: uuid },
-  updateGitHubAppInstallations: {
-    kind: "github-app",
-    id: id("ccr"),
-    registrationId: uuid,
-    displayName: "Example App",
-    appId: "789",
-    installations: [installation],
-    allowedTokenUrls: [installation.tokenUrl],
-    createdAt: time,
-  },
+  updateGitHubAppInstallations: githubClient,
   listGitHubAppRepositories: {
     version: uuid,
     installation,
@@ -877,8 +873,6 @@ export const responseExamples = {
     tools: { enabled: true, approval: ["all_actions"], reviewer: ["human"] },
     toolDefaults: { enabled: true, approval: ["all_actions"], reviewer: ["human"] },
   },
-  listRepositoryOptions: [repository],
-  listAgentRepositoryOptions: [repository],
   listAgentStandingApprovalScopes: [],
   listAgentStandingApprovals: [],
   getAgentSandboxPolicy: {
@@ -1031,3 +1025,39 @@ export const errorExamples = {
   504: ["GATEWAY_TIMEOUT", "The runtime request timed out."],
 } satisfies Record<number, readonly [string, string]>;
 export const meta = { requestId: id("req") };
+
+const pickerMeta = {
+  ...meta,
+  githubInstallations: [
+    {
+      githubAppClientId: githubClient.id,
+      clientName: githubClient.displayName,
+      githubInstallationId: installation.installationId,
+      accountLogin: installation.accountLogin,
+    },
+  ],
+};
+export const repositoryOptionsExamples = {
+  installations: {
+    summary: "Omit both IDs to see the available GitHub accounts",
+    value: { data: [], meta: pickerMeta },
+  },
+  example: {
+    summary: "Send both IDs from one pair to see its repositories",
+    value: {
+      data: [
+        {
+          repositoryRef: discoveredRepo.repositoryId,
+          displayName: discoveredRepo.repository,
+          allowedProfiles: ["github-repository"],
+          githubSelection: {
+            repository: discoveredRepo.repository,
+            access: "read",
+            review: "a".repeat(64),
+          },
+        },
+      ],
+      meta: pickerMeta,
+    },
+  },
+};

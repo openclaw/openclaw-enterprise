@@ -52,6 +52,7 @@ import {
   createGitHubAppSourceIssuer,
   type GitHubAppIssuerOptions,
   type GitHubAppSourceIssuer,
+  invalidGitHubGrantExpiry,
 } from "../github-app-issuer.ts";
 import {
   type GitHubAppEnrollment,
@@ -62,6 +63,8 @@ import {
   requireInstallationTokenUrl,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
+  maximumGitHubAppRenewalLeadMs,
+  minimumGitHubAppRenewalLeadMs,
   qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
 } from "../github-app-source.ts";
@@ -70,6 +73,8 @@ import { buildGitHubAppSource, buildOAuthSource, buildStaticSource } from "../so
 
 const maxSecretValueBytes: number = Reflect.get(SecretValue, "maxLength");
 const removedCredential = JSON.stringify({ removed: true });
+// An expired, newly versioned projection retires the old token without copying its bytes.
+const expiredGitHubProjection = "expired-github-app-credential";
 
 function checkLifecycle(config: SourceLifecycleConfig): void {
   if (Object.keys(config.settings).length !== 0) {
@@ -115,11 +120,22 @@ function encodeGitHubAppCredential(
     expiresAt,
     providerExpiresAt,
   }: Awaited<ReturnType<GitHubAppSourceIssuer["mintInstallationToken"]>>,
-  deliveryPending = false,
+  {
+    projectedDelivery,
+    deliveryPending = false,
+  }: { projectedDelivery: boolean; deliveryPending?: boolean },
 ) {
   const version = randomUUID();
+  // Fix the lead once per token so API restarts and redelivery keep the same deadline.
+  // Allow time for a projected Secret to reach the workload without churning short tokens.
+  const lifetimeMs = Date.parse(expiresAt) - Date.now();
+  const renewalLeadMs = Math.min(
+    maximumGitHubAppRenewalLeadMs,
+    Math.max(minimumGitHubAppRenewalLeadMs, Math.floor(lifetimeMs / 2)),
+  );
   const stored = JSON.stringify({
     credential,
+    ...(projectedDelivery && { renewalLeadMs }),
     expiresAt,
     providerExpiresAt,
     version,
@@ -132,9 +148,6 @@ function encodeGitHubAppCredential(
   }
   return { stored, version };
 }
-
-// Renew before the next ordinary maintenance sweep.
-const githubAppRenewalLeadMs = 45_000;
 
 function sourceMaintenanceResult(
   sources: ReadonlyArray<{ readonly id: string }>,
@@ -198,6 +211,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   readonly listGitHubInstallations;
   readonly listGitHubRepositories;
   private readonly githubApp: GitHubAppEnrollment | GitHubAppPolicy | undefined;
+  private readonly projectedDelivery: boolean;
   private readonly githubAppIssuer: GitHubAppSourceIssuer;
   private readonly renewingGitSources = new Map<string, Promise<boolean>>();
   private staticUpdateGuard?: StaticUpdateGuard;
@@ -215,6 +229,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     githubAppIssuerOptions?: GitHubAppIssuerOptions,
     githubApp?: GitHubAppEnrollment,
     githubAppPolicy?: GitHubAppPolicy,
+    projectedDelivery = false,
   ) {
     if (!isNonEmptyString(tokenServiceInstanceId)) {
       throw new ResourceStateConflictError("The TokenService instance identity is unavailable.");
@@ -227,6 +242,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     this.credentialProxy = credentialProxy;
     this.oauth = oauth;
     this.githubApp = githubAppPolicy ?? githubApp;
+    this.projectedDelivery = projectedDelivery;
     this.githubAppIssuer = createGitHubAppSourceIssuer(githubAppIssuerOptions);
     const discovery = createGitHubDiscovery(this.githubAppIssuer, (client, signal) => {
       return withComputeAbortSignal(signal, () =>
@@ -526,6 +542,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         this.githubAppIssuer.mintInstallationToken(scope, privateKey, signal),
       ),
     );
+    if (installationToken.disposition !== "mint") {
+      throw new Error("GitHub did not issue a usable installation token.");
+    }
     const source = buildGitHubAppSource(
       input,
       ref,
@@ -537,6 +556,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       "ready",
     );
     try {
+      const { stored } = encodeGitHubAppCredential(installationToken, {
+        projectedDelivery: this.projectedDelivery,
+      });
       return await this.state.transact(async (state) => {
         const namespace = await state.namespaces.lockNamespace(ref.namespaceId);
         if (namespace?.status !== "ready") {
@@ -553,7 +575,6 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           source,
           input.deploymentPermissions !== undefined,
         );
-        const { stored } = encodeGitHubAppCredential(installationToken);
         await withComputeAbortSignal(signal, () => this.store.create(this.storageRef(ref), stored));
         signal.throwIfAborted();
         return source;
@@ -678,7 +699,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     try {
       await proxy.notifyCredentialUpdated(
         { sourceRef: this.ownedRef(source), version },
-        () => this.resolveCredential(source, signal),
+        () => this.readCredential(source, signal, this.projectedDelivery),
         signal,
       );
     } catch {
@@ -771,6 +792,13 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
               gitDelivery: { version, pending: deliveryPending === true },
             };
           }
+          if (
+            this.projectedDelivery &&
+            Date.parse(expiresAt) <= Date.now() &&
+            projected.credential === expiredGitHubProjection
+          ) {
+            return { version: "current" as const, expiresAt };
+          }
           const actual = Buffer.from(credential);
           const candidate = Buffer.from(projected.credential);
           if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
@@ -819,6 +847,14 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     source: TokenServiceSourceInstance,
     signal: AbortSignal,
   ): Promise<ResolvedCredential> {
+    return this.readCredential(source, signal, false);
+  }
+
+  private async readCredential(
+    source: TokenServiceSourceInstance,
+    signal: AbortSignal,
+    projectExpiry: boolean,
+  ): Promise<ResolvedCredential> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const found = this.ownedSource(
@@ -846,7 +882,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     }
     const resolved =
       found.type === "github-app-installation"
-        ? await this.resolveGitHubAppCredential(found, ref, signal)
+        ? await this.resolveGitHubAppCredential(found, ref, signal, projectExpiry)
         : await withComputeAbortSignal(signal, () =>
             this.store.withValue(this.storageRef(ref), async (value) => decodeCredential(value)),
           );
@@ -990,55 +1026,130 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         return undefined;
       }
       await this.assertCurrentGitHubAppRegistryScope(view, current);
-      if (mode === "due") {
-        const receipt = await withComputeAbortSignal(signal, () =>
-          this.store.withValue(stored, async (value) => decodeGitHubAppSourceCredential(value)),
-        );
-        if (Date.parse(receipt.expiresAt) - Date.now() > githubAppRenewalLeadMs) {
-          return receipt.deliveryPending ? { version: receipt.version, minted: false } : undefined;
+      const projectedDelivery = this.projectedDelivery;
+      const previous = await withComputeAbortSignal(signal, () =>
+        this.store.withValue(stored, async (value) => decodeGitHubAppSourceCredential(value)),
+      );
+      const receipt = mode === "due" ? previous : undefined;
+      const pending = receipt?.deliveryPending
+        ? { version: receipt.version, minted: false, rejected: false }
+        : undefined;
+      if (receipt) {
+        // A receipt may outlive the delivery implementation that wrote it.
+        // Retry an already committed delivery until the ordinary mint window.
+        const lead =
+          projectedDelivery && !pending
+            ? (receipt.renewalLeadMs ?? minimumGitHubAppRenewalLeadMs)
+            : minimumGitHubAppRenewalLeadMs;
+        const remaining = Date.parse(receipt.expiresAt) - Date.now();
+        if (remaining > lead) {
+          return pending;
+        }
+        if (projectedDelivery && pending) {
+          // Alternate independent scans, starting with delivery. Persist the next
+          // turn before I/O so a timeout on either side cannot starve the other.
+          const next = JSON.stringify({
+            ...receipt,
+            mintBeforeRedelivery: receipt.mintBeforeRedelivery ? undefined : true,
+          });
+          await withComputeAbortSignal(signal, () => this.store.update(stored, next));
+          if (!receipt.mintBeforeRedelivery) {
+            return pending;
+          }
         }
       }
       const client = await credentialClients.find(current.clientId);
       const signingKeyRef = this.approvedKey(client, current.namespaceId, current.scope);
+      // Never replace the only record of a rejected grant before retirement.
+      // Pending delivery above can still tell the Pod that the grant is unusable.
+      if (previous.expiresAt === invalidGitHubGrantExpiry) {
+        await this.retireStoredGitHubGrant(stored, previous, signal);
+      }
       const installationToken = await withComputeAbortSignal(signal, () =>
         this.store.withValue(signingKeyRef, (privateKey) =>
-          this.githubAppIssuer.mintInstallationToken(current.scope, privateKey, signal),
+          this.githubAppIssuer.mintInstallationToken(
+            current.scope,
+            privateKey,
+            signal,
+            projectedDelivery || previous.expiresAt === invalidGitHubGrantExpiry
+              ? previous
+              : undefined,
+            mode,
+          ),
         ),
       );
-      const replacement = encodeGitHubAppCredential(
-        installationToken,
-        this.credentialProxy !== undefined,
-      );
-      await withComputeAbortSignal(signal, () => this.store.update(stored, replacement.stored));
-      return { version: replacement.version, minted: true };
-    });
-    if (committed === undefined) {
-      return false;
-    }
-    const { version, minted } = committed;
-    if (this.credentialProxy === undefined) {
-      return minted;
-    }
-    // Keep the pending version in custody so another API pass can retry a failed push.
-    await this.notifyCredentialUpdated(source, version, signal);
-    await this.state.transact(async ({ namespaces, credentialSources }) => {
-      const namespace = await namespaces.findNamespace(ref.namespaceId);
-      const current = this.ownedSource(
-        await credentialSources.lockCredentialSource(ref.namespaceId, ref.id),
-      );
-      if (namespace?.status !== "ready" || current?.state !== "ready") {
-        return;
-      }
-      await withComputeAbortSignal(signal, async () => {
-        const { deliveryPending, ...receipt } = await this.store.withValue(stored, async (value) =>
-          decodeGitHubAppSourceCredential(value),
-        );
-        if (deliveryPending && receipt.version === version) {
-          await this.store.update(stored, JSON.stringify(receipt));
+      if (installationToken.disposition === "defer") {
+        if (receipt && receipt.renewalLeadMs !== minimumGitHubAppRenewalLeadMs) {
+          const deferred = JSON.stringify({
+            ...receipt,
+            mintBeforeRedelivery: undefined,
+            renewalLeadMs: minimumGitHubAppRenewalLeadMs,
+          });
+          await withComputeAbortSignal(signal, () => this.store.update(stored, deferred));
         }
+        return pending;
+      }
+      const replacement = encodeGitHubAppCredential(installationToken, {
+        projectedDelivery,
+        deliveryPending: this.credentialProxy !== undefined,
       });
+      const rejected = installationToken.disposition === "invalidate";
+      const expired = rejected || installationToken.disposition === "expire";
+      // The Source is still locked. A verified reduction or rejection must survive the
+      // maintenance caller's cancellation, but a new grant must honor that cancellation.
+      const writeSignal = installationToken.reducesLifetime ? AbortSignal.timeout(3_000) : signal;
+      await withComputeAbortSignal(writeSignal, () =>
+        this.store.update(stored, replacement.stored),
+      );
+      if (expired) {
+        // Box may already have cached this token with its old deadline.
+        const revoked = await this.githubAppIssuer
+          .revoke(installationToken.credential, AbortSignal.timeout(3_000))
+          .catch(() => false);
+        if (revoked) {
+          // Preserve the provider's confirmation on this exact version under the Source lock.
+          await this.confirmGitHubRevocation(
+            stored,
+            decodeGitHubAppSourceCredential(replacement.stored),
+          );
+        }
+      }
+      return {
+        version: replacement.version,
+        minted: installationToken.disposition === "mint",
+        rejected,
+      };
     });
-    return minted;
+    if (committed && this.credentialProxy !== undefined) {
+      const { version } = committed;
+      // Keep the pending version in custody so another API pass can retry a failed push.
+      await this.notifyCredentialUpdated(source, version, signal);
+      await this.state.transact(async ({ namespaces, credentialSources }) => {
+        const namespace = await namespaces.findNamespace(ref.namespaceId);
+        const current = this.ownedSource(
+          await credentialSources.lockCredentialSource(ref.namespaceId, ref.id),
+        );
+        if (namespace?.status !== "ready" || current?.state !== "ready") {
+          return;
+        }
+        await withComputeAbortSignal(signal, async () => {
+          const {
+            deliveryPending,
+            mintBeforeRedelivery: _mintBeforeRedelivery,
+            ...receipt
+          } = await this.store.withValue(stored, async (value) =>
+            decodeGitHubAppSourceCredential(value),
+          );
+          if (deliveryPending && receipt.version === version) {
+            await this.store.update(stored, JSON.stringify(receipt));
+          }
+        });
+      });
+    }
+    if (committed?.rejected || (mode === "forced" && !committed?.minted)) {
+      throw new Error("GitHub did not issue a usable installation token.");
+    }
+    return committed?.minted ?? false;
   }
 
   async getRefreshStatus(
@@ -1075,12 +1186,20 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     source: GitHubAppInstallationCredentialSource,
     ref: CredentialSourceReference,
     signal: AbortSignal,
+    projectExpiry = false,
   ) {
     await this.assertCurrentGitHubAppSourceScope(source);
     return withComputeAbortSignal(signal, () =>
-      this.store.withValue(this.storageRef(ref), async (value) =>
-        resolveGitHubAppSourceCredential(value, Date.now()),
-      ),
+      this.store.withValue(this.storageRef(ref), async (value) => {
+        const now = Date.now();
+        if (projectExpiry) {
+          const { version, expiresAt } = decodeGitHubAppSourceCredential(value);
+          if (Date.parse(expiresAt) <= now) {
+            return { version, expiresAt, credential: expiredGitHubProjection };
+          }
+        }
+        return resolveGitHubAppSourceCredential(value, now);
+      }),
     );
   }
 
@@ -1093,8 +1212,18 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         value === removedCredential ? undefined : decodeGitHubAppSourceCredential(value),
       ),
     );
+    if (current) {
+      await this.retireStoredGitHubGrant(stored, current, signal);
+    }
+  }
+
+  private async retireStoredGitHubGrant(
+    stored: PrivateSecretRef,
+    current: ReturnType<typeof decodeGitHubAppSourceCredential>,
+    signal: AbortSignal,
+  ): Promise<void> {
     if (
-      current === undefined ||
+      current.providerRevoked ||
       Date.parse(current.providerExpiresAt) + providerClockSkewMs <= Date.now()
     ) {
       return;
@@ -1104,6 +1233,21 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         "GitHub App Source credential retirement is unconfirmed.",
       );
     }
+    await this.confirmGitHubRevocation(stored, current);
+  }
+
+  private async confirmGitHubRevocation(
+    stored: PrivateSecretRef,
+    current: ReturnType<typeof decodeGitHubAppSourceCredential>,
+  ): Promise<void> {
+    const confirmed = JSON.stringify({
+      ...current,
+      mintBeforeRedelivery: undefined,
+      providerRevoked: true,
+    });
+    await withComputeAbortSignal(AbortSignal.timeout(3_000), () =>
+      this.store.update(stored, confirmed),
+    );
   }
 
   async removeSource(

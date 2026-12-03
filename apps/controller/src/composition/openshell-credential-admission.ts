@@ -124,7 +124,7 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
         return false;
       }
     }
-    // TODO(1.0 strict policy): require HTTPS and exact executable matching when native support is available.
+    // TODO(1.0 strict policy): require HTTPS when native support is available.
     return true;
   } catch {
     return false;

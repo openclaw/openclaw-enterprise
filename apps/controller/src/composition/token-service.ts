@@ -224,6 +224,7 @@ export async function installTokenServiceDriver(
     options.githubAppIssuerOptions,
     githubApp,
     live,
+    delivery instanceof StrandsBoxCredentialProxyDriver,
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);

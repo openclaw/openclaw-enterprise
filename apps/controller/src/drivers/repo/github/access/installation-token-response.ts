@@ -67,6 +67,11 @@ export function validateInstallationTokenResponse<Credential>(
   | Readonly<{
       kind: "rejected";
       code: "scope-mismatch" | "invalid-response" | "insufficient-validity";
+      expired?: {
+        providerExpiresAt: number;
+        usableUntil: number;
+        repositories?: GitHubAppInstallationScope["repositories"];
+      };
     }> {
   if ([401, 403, 404, 422].includes(status)) {
     return { kind: "reauthorization-required", code: "authority-unavailable" };
@@ -88,10 +93,21 @@ export function validateInstallationTokenResponse<Credential>(
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(packet.expires_at) ||
     !Number.isFinite(observedWallMs) ||
     !Number.isFinite(expiry) ||
-    expiry <= observedWallMs + providerClockSkewMs ||
     expiry > observedWallMs + tokenLifetimeMs + providerClockSkewMs
   ) {
     return { kind: "rejected", code: "invalid-response" };
+  }
+  if (expiry <= observedWallMs + providerClockSkewMs) {
+    // A verified deadline can invalidate existing custody, but never authorizes a mint.
+    return {
+      kind: "rejected",
+      code: "invalid-response",
+      expired: {
+        providerExpiresAt: expiry,
+        usableUntil: expiry - providerClockSkewMs,
+        ...verifiedScope,
+      },
+    };
   }
   if (expiry - observedWallMs - providerClockSkewMs < minimumValidityMs) {
     return { kind: "rejected", code: "insufficient-validity" };

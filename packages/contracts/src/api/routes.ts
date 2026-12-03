@@ -740,8 +740,6 @@ export const occApiRoutes = [
     resourceKind: "installation",
     authorizationTarget: "installation",
     summary: "Review GitHub installations for a registered App",
-    description:
-      "OCC checks GitHub and withdraws affected queued or running revisions if it confirms lost access. An outage alone cannot remove a grant. With savedOnly=true, OCC skips GitHub and omits appName and installations. An empty list means GitHub returned no matches.",
     tags: ["Connections"],
     schema: {
       querystring: GitHubSavedQuery,
@@ -775,8 +773,6 @@ export const occApiRoutes = [
     resourceKind: "installation",
     authorizationTarget: "installation",
     summary: "Review available repositories and saved access for a GitHub installation",
-    description:
-      "OCC checks GitHub and withdraws affected queued or running revisions if it confirms lost access. An outage alone cannot remove a grant. With savedOnly=true, OCC skips GitHub and omits repositories. An empty list means GitHub returned no matches.",
     tags: ["Connections"],
     schema: {
       querystring: GitHubSavedQuery,
@@ -1877,7 +1873,7 @@ export const occApiRoutes = [
         409: ErrorResponseRef,
         503: Type.Ref("ErrorResponse", {
           description:
-            "Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding. Successful discovery returns a data array, including an empty array when no repositories are approved.",
+            "Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding.",
         }),
       },
     },

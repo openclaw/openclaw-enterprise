@@ -66,7 +66,9 @@ verifies the key and saves the approved URL on the Client.
 Use **Rotate GitHub App key** to replace the key for the same App and installation.
 Rotation preserves the allowed URLs. If the App or installation changes, or if
 the Client lacks the configured token URL, register a new Client. Select it on
-each affected Agent and redeploy before the current tokens expire.
+each affected Agent and redeploy before the current tokens expire. OCC never
+adds a token URL to an existing Client. Saving or deploying an Agent with such a
+Client returns `409 RESOURCE_CONFLICT` saying to register the Client again.
 
 For API registration, read `meta.githubAppRegistration` from
 `GET /credential-clients`. Send its `appId` and, optionally, its `tokenUrl`

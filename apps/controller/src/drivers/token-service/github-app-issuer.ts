@@ -9,6 +9,7 @@ import {
   parseInstallationTokenResponse,
   validateInstallationTokenResponse,
 } from "../repo/github/access/installation-token-response.ts";
+import { tokenLifetimeMs } from "../repo/github/access/driver/lifetime.ts";
 import type { GitHubRepositoryRegistry } from "../repo/github/access/registry.ts";
 import { githubProviderOrigin } from "../repo/github/access/origin.ts";
 import {
@@ -100,6 +101,9 @@ function selectedScope(selection: GitHubAppRepositorySelection) {
   };
 }
 
+// Required receipt fields survive a delivery acknowledgment by an older reader.
+export const invalidGitHubGrantExpiry = new Date(0).toISOString();
+
 /** TokenService alone selects the trusted GitHub origin and uses App signing material. */
 export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}) {
   const origin = githubProviderOrigin(options.apiOrigin ?? "https://api.github.com");
@@ -160,6 +164,22 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
 
   function tokenPath(installationId: string) {
     return `/app/installations/${installationId}/access_tokens`;
+  }
+
+  function invalidate(projection: { credential: string; providerExpiresAt: string }) {
+    // Revoke only after custody stops serving the rejected bearer. Its new lifetime
+    // was not verified, so retain it for at least a full issuance lifetime for retirement.
+    const observedAt = now();
+    return {
+      disposition: "invalidate" as const,
+      reducesLifetime: true,
+      credential: projection.credential,
+      // An untrusted grant must stay unusable even if clocks differ between API replicas.
+      expiresAt: invalidGitHubGrantExpiry,
+      providerExpiresAt: new Date(
+        Math.max(Date.parse(projection.providerExpiresAt), observedAt + tokenLifetimeMs),
+      ).toISOString(),
+    };
   }
 
   function installationTokenUrl(installationId: string) {
@@ -249,6 +269,8 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
       scope: GitHubAppRepositorySelection,
       privateKey: string,
       signal: AbortSignal,
+      projection?: { credential: string; expiresAt: string; providerExpiresAt: string },
+      mode: "due" | "forced" = "due",
     ) {
       let candidate: string | undefined;
       try {
@@ -291,17 +313,63 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         const { expected, body } = selectedScope(selection);
         const reply = await mint(scope.installationId, jwt, body, signal);
         candidate = reply.token;
+        if (
+          projection?.expiresAt === invalidGitHubGrantExpiry &&
+          candidate === projection.credential
+        ) {
+          // A new response naming the rejected token supersedes any earlier
+          // revocation confirmation. Keep it closed and retire it afresh.
+          return invalidate(projection);
+        }
+        const observedAt = now();
         const result = validateInstallationTokenResponse(
           reply.status,
           reply.packet,
           candidate,
-          now(),
+          observedAt,
           expected,
-          minimumValidityMs,
+          projection ? 0 : minimumValidityMs,
         );
-        if (result.kind === "validated" && result.repositories) {
-          signal.throwIfAborted();
+        if (
+          result.kind === "rejected" &&
+          result.expired?.repositories &&
+          projection &&
+          candidate === projection.credential
+        ) {
           return {
+            disposition: "expire" as const,
+            reducesLifetime: true,
+            credential: projection.credential,
+            // A terminal decision must survive readers whose clocks lag the issuer.
+            expiresAt: invalidGitHubGrantExpiry,
+            providerExpiresAt: new Date(result.expired.providerExpiresAt).toISOString(),
+            repositories: result.expired.repositories,
+          };
+        }
+        if (result.kind === "validated" && result.repositories) {
+          let disposition: "mint" | "defer" | "shorten" = "mint";
+          let reducesLifetime = false;
+          if (projection) {
+            // A Pod may still use these exact bytes, even after a newer Secret is saved.
+            // Once scope and usability are established, never revoke them as mint cleanup.
+            candidate = undefined;
+            const same = result.credential === projection.credential;
+            const previousExpiry = Date.parse(projection.expiresAt);
+            const short = result.usableUntil - observedAt < minimumValidityMs;
+            const earlier = result.usableUntil < previousExpiry;
+            reducesLifetime = same && earlier;
+            if (reducesLifetime) {
+              disposition = "shorten";
+            } else if (short || (mode === "due" && !same && earlier)) {
+              disposition = "defer";
+            }
+          }
+          if (!reducesLifetime) {
+            signal.throwIfAborted();
+          }
+          return {
+            disposition,
+            reducesLifetime,
             credential: result.credential,
             expiresAt: new Date(result.usableUntil).toISOString(),
             providerExpiresAt: new Date(result.providerExpiresAt).toISOString(),
@@ -309,10 +377,16 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
           };
         }
       } catch (error) {
+        if (projection && candidate === undefined) {
+          signal.throwIfAborted();
+        }
         if (error instanceof ResourceStateConflictError) {
           throw error;
         }
         /* Never expose issuer response details or credential material. */
+      }
+      if (projection && candidate === projection.credential) {
+        return invalidate(projection);
       }
       if (isGitHubWireCredential(candidate)) {
         await revoke(candidate, AbortSignal.timeout(3_000)).catch(() => false);

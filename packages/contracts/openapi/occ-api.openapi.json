@@ -284,7 +284,7 @@
         "description": "Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.",
         "properties": {
           "clientId": {
-            "description": "OCC registration ID of the GitHub App client.",
+            "description": "Use the GitHub App Credential Client’s id (ccr_…) returned by OCC. The separate registrationId UUID identifies a registration attempt.",
             "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "type": "string"
           },
@@ -874,6 +874,10 @@
                         "type": "string"
                       },
                       "createdAt": { "format": "date-time", "type": "string" },
+                      "directCapable": {
+                        "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                        "type": "boolean"
+                      },
                       "id": {
                         "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
@@ -1057,6 +1061,10 @@
                             "type": "object"
                           },
                           "createdAt": { "format": "date-time", "type": "string" },
+                          "directCapable": {
+                            "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                            "type": "boolean"
+                          },
                           "id": {
                             "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                             "type": "string"
@@ -14215,6 +14223,7 @@
                       }
                     },
                     "required": ["kind", "displayName", "appId", "privateKey"],
+                    "title": "Register the GitHub App configured in the registry file",
                     "type": "object"
                   },
                   {
@@ -14286,6 +14295,7 @@
                       "registrationId",
                       "installations"
                     ],
+                    "title": "Register a GitHub App with installations selected in the Console",
                     "type": "object"
                   }
                 ]
@@ -14924,7 +14934,7 @@
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+                "value": "ccr_423e4567-e89b-42d3-a456-426614174000"
               }
             },
             "in": "path",
@@ -15028,6 +15038,7 @@
                           "type": "array"
                         },
                         "installations": {
+                          "description": "GitHub installations found on refresh. An empty list means none were found. With savedOnly=true, OCC skips GitHub and omits installations and appName. If GitHub confirms lost access, OCC withdraws access for affected queued or running revisions. An outage alone does not remove grants.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
@@ -15179,7 +15190,7 @@
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+                "value": "ccr_423e4567-e89b-42d3-a456-426614174000"
               }
             },
             "in": "path",
@@ -15281,7 +15292,7 @@
                         "appId": "789",
                         "createdAt": "2026-10-01T12:00:00.000Z",
                         "displayName": "Example App",
-                        "id": "ccr_123e4567-e89b-42d3-a456-426614174000",
+                        "id": "ccr_423e4567-e89b-42d3-a456-426614174000",
                         "installations": [
                           {
                             "accountId": "456",
@@ -15294,7 +15305,7 @@
                           }
                         ],
                         "kind": "github-app",
-                        "registrationId": "123e4567-e89b-42d3-a456-426614174000"
+                        "registrationId": "523e4567-e89b-42d3-a456-426614174000"
                       },
                       "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
                     }
@@ -15581,7 +15592,7 @@
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+                "value": "ccr_423e4567-e89b-42d3-a456-426614174000"
               }
             },
             "in": "path",
@@ -15683,7 +15694,7 @@
                           "type": "object"
                         },
                         "limits": {
-                          "description": "Saved grants for this Client and GitHub installation, with any applicable OCE Installation maximum. An absent maximum adds no restriction. An explicit none blocks all grants.",
+                          "description": "Saved Namespace grants through this Client and GitHub installation. A repository can have an OCE Installation maximum even with no Namespace grants. An absent maximum adds no restriction. An explicit none blocks all grants.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
@@ -15732,6 +15743,7 @@
                           "type": "array"
                         },
                         "repositories": {
+                          "description": "Repositories found on refresh. An empty list means none were found. With savedOnly=true, OCC skips GitHub and omits repositories. If GitHub confirms lost access, OCC withdraws access for affected queued or running revisions. An outage alone does not remove grants.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
@@ -15851,7 +15863,7 @@
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+                "value": "ccr_423e4567-e89b-42d3-a456-426614174000"
               }
             },
             "in": "path",
@@ -15954,6 +15966,7 @@
                       }
                     },
                     "required": ["version", "changes"],
+                    "title": "Edit Namespace grants through this Client",
                     "type": "object"
                   },
                   {
@@ -15989,6 +16002,7 @@
                       }
                     },
                     "required": ["version", "installationLimits"],
+                    "title": "Set or clear Installation limits across Clients",
                     "type": "object"
                   }
                 ]
@@ -19869,7 +19883,7 @@
                               "plugins": { "$ref": "#/components/schemas/def-6" },
                               "repositoryAccess": {
                                 "additionalProperties": false,
-                                "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+                                "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
                                 "properties": {
                                   "defaultProfile": {
                                     "maxLength": 128,
@@ -20409,7 +20423,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -20745,7 +20759,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -22915,7 +22929,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -23830,7 +23844,7 @@
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+                "value": "ccr_423e4567-e89b-42d3-a456-426614174000"
               }
             },
             "in": "query",
@@ -23874,24 +23888,49 @@
             "content": {
               "application/json": {
                 "examples": {
-                  "empty": {
-                    "summary": "No readable resources",
-                    "value": {
-                      "data": [],
-                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
-                    }
-                  },
                   "example": {
-                    "summary": "Example response",
+                    "summary": "Send both IDs from one pair to see its repositories",
                     "value": {
                       "data": [
                         {
-                          "allowedProfiles": ["read"],
-                          "displayName": "Documentation",
-                          "repositoryRef": "documentation"
+                          "allowedProfiles": ["github-repository"],
+                          "displayName": "example/site",
+                          "githubSelection": {
+                            "access": "read",
+                            "repository": "example/site",
+                            "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                          },
+                          "repositoryRef": "234"
                         }
                       ],
-                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                      "meta": {
+                        "githubInstallations": [
+                          {
+                            "accountLogin": "example",
+                            "clientName": "Example App",
+                            "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+                            "githubInstallationId": "123"
+                          }
+                        ],
+                        "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+                      }
+                    }
+                  },
+                  "installations": {
+                    "summary": "Omit both IDs to see the available GitHub accounts",
+                    "value": {
+                      "data": [],
+                      "meta": {
+                        "githubInstallations": [
+                          {
+                            "accountLogin": "example",
+                            "clientName": "Example App",
+                            "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+                            "githubInstallationId": "123"
+                          }
+                        ],
+                        "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+                      }
                     }
                   }
                 },
@@ -23941,13 +23980,21 @@
                           },
                           "githubSelection": {
                             "additionalProperties": false,
-                            "description": "For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label.",
+                            "description": "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
                             "properties": {
                               "access": {
                                 "anyOf": [
                                   { "const": "read", "type": "string" },
                                   { "const": "write", "type": "string" }
                                 ]
+                              },
+                              "apiLimits": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "pull_requests": { "const": "write", "type": "string" }
+                                },
+                                "required": ["pull_requests"],
+                                "type": "object"
                               },
                               "repository": {
                                 "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
@@ -23981,6 +24028,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "githubInstallations": {
+                          "description": "For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
@@ -23990,12 +24038,7 @@
                                 "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
                                 "type": "string"
                               },
-                              "clientName": {
-                                "maxLength": 200,
-                                "minLength": 1,
-                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
-                                "type": "string"
-                              },
+                              "clientName": { "maxLength": 200, "minLength": 1, "type": "string" },
                               "githubAppClientId": {
                                 "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -24099,7 +24142,7 @@
                 "schema": { "$ref": "#/components/schemas/def-7" }
               }
             },
-            "description": "Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding. Successful discovery returns a data array, including an empty array when no repositories are approved."
+            "description": "Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding."
           }
         },
         "summary": "List approved repository choices for Agent creation in one Namespace",
@@ -24852,7 +24895,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -25317,7 +25360,7 @@
                             "plugins": { "$ref": "#/components/schemas/def-6" },
                             "repositoryAccess": {
                               "additionalProperties": false,
-                              "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+                              "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
                               "properties": {
                                 "defaultProfile": {
                                   "maxLength": 128,
@@ -25852,7 +25895,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -26218,7 +26261,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -37608,7 +37651,7 @@
             "examples": {
               "example": {
                 "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "ccr_123e4567-e89b-42d3-a456-426614174000"
+                "value": "ccr_423e4567-e89b-42d3-a456-426614174000"
               }
             },
             "in": "query",
@@ -37667,24 +37710,49 @@
             "content": {
               "application/json": {
                 "examples": {
-                  "empty": {
-                    "summary": "No readable resources",
-                    "value": {
-                      "data": [],
-                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
-                    }
-                  },
                   "example": {
-                    "summary": "Example response",
+                    "summary": "Send both IDs from one pair to see its repositories",
                     "value": {
                       "data": [
                         {
-                          "allowedProfiles": ["read"],
-                          "displayName": "Documentation",
-                          "repositoryRef": "documentation"
+                          "allowedProfiles": ["github-repository"],
+                          "displayName": "example/site",
+                          "githubSelection": {
+                            "access": "read",
+                            "repository": "example/site",
+                            "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                          },
+                          "repositoryRef": "234"
                         }
                       ],
-                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                      "meta": {
+                        "githubInstallations": [
+                          {
+                            "accountLogin": "example",
+                            "clientName": "Example App",
+                            "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+                            "githubInstallationId": "123"
+                          }
+                        ],
+                        "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+                      }
+                    }
+                  },
+                  "installations": {
+                    "summary": "Omit both IDs to see the available GitHub accounts",
+                    "value": {
+                      "data": [],
+                      "meta": {
+                        "githubInstallations": [
+                          {
+                            "accountLogin": "example",
+                            "clientName": "Example App",
+                            "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+                            "githubInstallationId": "123"
+                          }
+                        ],
+                        "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+                      }
                     }
                   }
                 },
@@ -37734,13 +37802,21 @@
                           },
                           "githubSelection": {
                             "additionalProperties": false,
-                            "description": "For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label.",
+                            "description": "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
                             "properties": {
                               "access": {
                                 "anyOf": [
                                   { "const": "read", "type": "string" },
                                   { "const": "write", "type": "string" }
                                 ]
+                              },
+                              "apiLimits": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "pull_requests": { "const": "write", "type": "string" }
+                                },
+                                "required": ["pull_requests"],
+                                "type": "object"
                               },
                               "repository": {
                                 "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
@@ -37774,6 +37850,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "githubInstallations": {
+                          "description": "For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
@@ -37783,12 +37860,7 @@
                                 "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
                                 "type": "string"
                               },
-                              "clientName": {
-                                "maxLength": 200,
-                                "minLength": 1,
-                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
-                                "type": "string"
-                              },
+                              "clientName": { "maxLength": 200, "minLength": 1, "type": "string" },
                               "githubAppClientId": {
                                 "pattern": "^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -41635,7 +41707,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -42397,7 +42469,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -45476,6 +45548,10 @@
                                     "type": "string"
                                   },
                                   "createdAt": { "format": "date-time", "type": "string" },
+                                  "directCapable": {
+                                    "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                                    "type": "boolean"
+                                  },
                                   "id": {
                                     "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -45668,6 +45744,10 @@
                                         "type": "object"
                                       },
                                       "createdAt": { "format": "date-time", "type": "string" },
+                                      "directCapable": {
+                                        "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                                        "type": "boolean"
+                                      },
                                       "id": {
                                         "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                         "type": "string"

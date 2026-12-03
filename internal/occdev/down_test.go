@@ -325,12 +325,48 @@ func TestDownKubernetesComposeModePrefersDockerCompose(t *testing.T) {
 	}
 }
 
-// Without a Compute Driver selection, down follows the recorded state
+// moveFixtureToDefaultStateDirectory relocates a fixture's state directory to
+// TMPDIR/openclaw-development and clears OCC_DEVELOPMENT_STATE_DIRECTORY so
+// tests exercise unselected default-state routing.
+func moveFixtureToDefaultStateDirectory(t *testing.T, directory, engine string) string {
+	t.Helper()
+	root := filepath.Dir(directory)
+	target := filepath.Join(root, "openclaw-development")
+	state, err := readState(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(directory, target); err != nil {
+		t.Fatal(err)
+	}
+	state.directory = target
+	state.KeyPath = filepath.Join(target, "initial-admin-service-key.json")
+	if err := rewriteState(state); err != nil {
+		t.Fatal(err)
+	}
+	if state.DeploymentMode == "" {
+		enginePath := filepath.Join(os.Getenv("PATH"), engine)
+		script, err := os.ReadFile(enginePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated := strings.ReplaceAll(string(script), directory, target)
+		if err := os.WriteFile(enginePath, []byte(updated), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TMPDIR", root)
+	t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", "")
+	return target
+}
+
+// Without a Compute Driver selection, down follows the recorded default state
 // directory: a fresh shell must stop the Kubernetes stack it recorded.
 func TestDownFollowsRecordedStateWithoutComputeSelection(t *testing.T) {
 	for _, mode := range []string{"k3d", ""} {
 		t.Run("mode="+mode, func(t *testing.T) {
 			directory, log, sentinel := downVolumeFixture(t, "docker", mode, "success", false)
+			directory = moveFixtureToDefaultStateDirectory(t, directory, "docker")
 			t.Setenv("DOWN_VOLUME", "")
 			for _, key := range []string{"OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE", "OCC_DEVELOPMENT_SANDBOX_DRIVER"} {
 				t.Setenv(key, "")
@@ -359,10 +395,21 @@ func TestDownFollowsRecordedStateWithoutComputeSelection(t *testing.T) {
 	}
 }
 
-// Every checkout shares the default state directory, so an unselected down
-// in another checkout must not stop the stack this state records.
 func TestDownRefusesRecordedStateOfAnotherCheckout(t *testing.T) {
-	directory, log, sentinel := downVolumeFixture(t, "docker", "k3d", "success", false)
+	t.Run("default state directory", func(t *testing.T) {
+		checkOtherCheckoutRefused(t, "k3d", true)
+	})
+	t.Run("explicit state directory", func(t *testing.T) {
+		checkOtherCheckoutRefused(t, "", false)
+	})
+}
+
+func checkOtherCheckoutRefused(t *testing.T, mode string, useDefault bool) {
+	t.Helper()
+	directory, log, sentinel := downVolumeFixture(t, "docker", mode, "success", false)
+	if useDefault {
+		directory = moveFixtureToDefaultStateDirectory(t, directory, "docker")
+	}
 	for _, key := range []string{"OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE", "OCC_DEVELOPMENT_SANDBOX_DRIVER"} {
 		t.Setenv(key, "")
 	}
@@ -455,6 +502,7 @@ func TestDownRefusesUnusableRecordedState(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			directory, log, _ := downVolumeFixture(t, "docker", "k3d", "success", false)
+			directory = moveFixtureToDefaultStateDirectory(t, directory, "docker")
 			for _, key := range []string{"OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE", "OCC_DEVELOPMENT_SANDBOX_DRIVER"} {
 				t.Setenv(key, "")
 			}
@@ -472,6 +520,67 @@ func TestDownRefusesUnusableRecordedState(t *testing.T) {
 			}
 			if calls, err := os.ReadFile(log); err == nil && len(calls) != 0 {
 				t.Errorf("down ran commands: %s", calls)
+			}
+		})
+	}
+}
+
+// Re-running occ dev down --volumes with OCC_DEVELOPMENT_STATE_DIRECTORY after
+// the state directory is gone must never fall back to tearing down a Docker
+// Compose stack.
+func TestDownExplicitStateDirectoryNeverFallsBackToDocker(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	absent := filepath.Join(root, "gone-k8s-state")
+	commands := fakeProfileCommands(t, map[string]string{
+		"docker": `*) exit 99 ;;`,
+		"podman": `*) exit 99 ;;`,
+		"k3d":    `*) exit 99 ;;`,
+	})
+	for _, key := range []string{"OCC_DEVELOPMENT_COMPUTE_DRIVER", "OCC_DEVELOPMENT_CONTROL_PLANE", "OCC_DEVELOPMENT_SANDBOX_DRIVER"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", absent)
+	var output bytes.Buffer
+	err = Down(context.Background(), Options{Repository: root, Volumes: true, Out: &output})
+	if err == nil || !strings.Contains(err.Error(), "no recorded Kubernetes development state in "+absent) {
+		t.Fatalf("Down error = %v, want missing Kubernetes state in %s", err, absent)
+	}
+	if output.Len() != 0 {
+		t.Errorf("unexpected output: %q", output.String())
+	}
+	if got := commands(); len(got) != 0 {
+		t.Errorf("Down ran commands despite absent explicit state directory: %v", got)
+	}
+}
+
+// An invalid OCC_DEVELOPMENT_CONTROL_PLANE must be rejected before stopping
+// any stack.
+func TestDownRejectsUnsupportedControlPlane(t *testing.T) {
+	for _, compute := range []string{"", "docker", "kubernetes"} {
+		t.Run("compute="+compute, func(t *testing.T) {
+			directory, log, sentinel := downVolumeFixture(t, "docker", "k3d", "success", false)
+			t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", compute)
+			t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "bogus")
+			t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "")
+			var output bytes.Buffer
+			err := Down(context.Background(), Options{Repository: filepath.Dir(directory), Out: &output})
+			if err == nil || !strings.Contains(err.Error(), "OCC_DEVELOPMENT_CONTROL_PLANE must be compose or kubernetes") {
+				t.Fatalf("Down error = %v, want control-plane refusal", err)
+			}
+			if output.Len() != 0 {
+				t.Errorf("unexpected output: %q", output.String())
+			}
+			if _, err := readState(directory); err != nil {
+				t.Errorf("recorded state changed: %v", err)
+			}
+			if calls, err := os.ReadFile(log); err == nil && len(calls) != 0 {
+				t.Errorf("Down ran commands: %s", calls)
+			}
+			if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+				t.Fatalf("unrelated fixture changed: %q, %v", data, err)
 			}
 		})
 	}
