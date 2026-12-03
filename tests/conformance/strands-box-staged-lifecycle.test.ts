@@ -855,6 +855,12 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         sandboxId,
       );
       const writes = fixture.writes.length;
+      // The status read behind a pending withdrawal reuses the maintenance verdict and writes nothing.
+      assert.deepEqual(
+        await compute.observeCredentialDeployment(revision, new AbortController().signal),
+        { state: "ready" },
+      );
+      assert.equal(fixture.writes.length, writes);
       assert.equal((await fixture.prepare(revision, maintenance)).ready, true);
       await fixture.activate(revision, maintenance);
       const diagnosticKey = "Service/" + name + "-status";

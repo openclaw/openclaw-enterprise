@@ -4026,15 +4026,11 @@ test(
               revisionId: revision.id,
               actorId: principal.id,
             });
-            let last: unknown;
             const work = await waitFor(`maintenance with a ${label} delivery`, async () => {
               const found = await maintenanceQueue.findWork(maintenanceKey);
-              last = found;
               return found?.reasonCode !== undefined && found.state !== "claimed"
                 ? found
                 : undefined;
-            }).catch((error: unknown) => {
-              throw new Error(`${String(error)} ${JSON.stringify(last)} ${prepare.mock.callCount()}`);
             });
             assert.equal(prepare.mock.callCount(), 0);
             return work;
@@ -4045,15 +4041,16 @@ test(
         await withWorker(
           box.drivers,
           async () => {
-            const observe = t.mock.method(compute, "observeCredentialDeployment");
+            const current = t.mock.method(compute, "observeCredentialDeployment", async () => ({
+              state: "ready" as const,
+            }));
             try {
-              const current = await maintainWhilePending("current");
-              assert.equal(current.reasonCode, "DEPENDENCY_UNAVAILABLE");
-              assert.notEqual(current.state, "failed");
-              assert.equal(observe.mock.callCount(), 1);
-              assert.deepEqual(await observe.mock.calls[0]!.result, { state: "ready" });
+              const work = await maintainWhilePending("current");
+              assert.equal(work.reasonCode, "DEPENDENCY_UNAVAILABLE");
+              assert.notEqual(work.state, "failed");
+              assert.equal(current.mock.callCount(), 1);
             } finally {
-              observe.mock.restore();
+              current.mock.restore();
             }
             const unexpired = t.mock.method(compute, "observeCredentialDeployment", async () => ({
               state: "pending" as const,
