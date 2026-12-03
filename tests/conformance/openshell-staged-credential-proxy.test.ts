@@ -2178,6 +2178,10 @@ test("OpenShell custody requires exact GET methods for selected hosted Codex plu
   await verifyNativePatPolicy(t, true);
 });
 
+test("OpenShell custody requires exact GET methods for retained hosted Codex plugin reads", async (t) => {
+  await verifyNativePatPolicy(t, true, OPEN_SHELL_CODEX_BINARIES[0]);
+});
+
 test("OpenShell Source notification leaves an absent delivery Provider absent", async (t) => {
   const f = await fixture(t);
   await f.notify("source-v2");
@@ -5125,14 +5129,35 @@ test("OpenShell credentialed routes accept the any-executable path on direct, mo
     refused(policyWith([route(binary)]), binary);
   }
   // The compile decides by the shape of the rule, not by the consumer kind: a model or
-  // repository route naming every executable compiles too. Before the model and repository
-  // routes render it themselves, admission produces such a model route only from an
-  // Installation ceiling entry and a saved Agent rule that both name it for the model host.
+  // repository route naming every executable compiles too. Admission renders model routes
+  // this way on OpenShell.
   const modelAny = { ...request, binary: ANY_EXECUTABLE } satisfies DeploymentRequestMatch;
   const modelPolicy = policyWith([modelAny], undefined, binding);
   assert.deepEqual(
     compileOpenShellCredentialPolicy(modelPolicy).credentialRoutes.map(({ binary }) => binary),
     [ANY_EXECUTABLE],
+  );
+  // A plain grant for another executable on the model host and port compiles next to the
+  // model route for every process; the Sandbox render removes that host and port from saved
+  // rules. Admission strips such a grant first. A second plain grant there stays refused.
+  const otherOnModelHost = (binary: string): DeploymentRequestMatch => ({
+    binary,
+    host: request.host,
+    ports: [{ from: 443, to: 443 }],
+  });
+  assert.deepEqual(
+    compileOpenShellCredentialPolicy(
+      policyWith([modelAny], [modelAny, otherOnModelHost("/usr/bin/curl")], binding),
+    ).credentialRoutes.map(({ binary, host }) => [binary, host]),
+    [[ANY_EXECUTABLE, request.host]],
+  );
+  refused(
+    policyWith(
+      [modelAny],
+      [modelAny, otherOnModelHost("/usr/bin/curl"), otherOnModelHost("/usr/bin/wget")],
+      binding,
+    ),
+    "two plain grants on the model host",
   );
   const modelRules = Object.values(record(render(modelPolicy).network_policies)).map(record);
   assert.equal(modelRules.length, 1);
