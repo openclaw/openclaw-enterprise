@@ -1390,3 +1390,82 @@ test("direct API credential and Harness Authentication saves serialize and never
     { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
   ]);
 });
+
+test("a direct API credential save from a page whose direct list changed elsewhere is refused", async (t) => {
+  const {
+    fixture,
+    namespace,
+    createStaticTemplate,
+    enrollTemplateSource,
+    enrollOpenAiModelSource,
+  } = await createDirectSourceFixture(t, "Stale direct save");
+  const reportsTemplateId = await createStaticTemplate("Reports API", "reports.example.test");
+  const reportsSource = await enrollTemplateSource("Reports API key", reportsTemplateId);
+  const modelSource = await enrollOpenAiModelSource("OpenAI model key");
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Stale Direct Agent",
+    nativeValues("stale-direct", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [
+        { sourceId: modelSource.id },
+        { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+      ],
+    },
+  );
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").toString(),
+  );
+  const requests = apiRequests(page, fixture.origin);
+  const directCard = page.locator("section.direct-credentials-card");
+  const variable = directCard.getByLabel("Environment variable", { exact: true });
+  await variable.waitFor({ state: "visible" });
+
+  // Another tab removes the direct binding after this page loaded.
+  const current = fixture.fixtureResponse(
+    await fixture.request("GET", agentPath),
+    200,
+    AgentResponse,
+    "read Agent before the other tab's save",
+  ).data;
+  const removed = await fixture.request("PATCH", agentPath, {
+    body: {
+      configurationId: current.configurationId,
+      credentialSources: [{ sourceId: modelSource.id }],
+    },
+  });
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+
+  await variable.fill("REPORTS_KEY");
+  await directCard
+    .getByRole("button", { name: "Save direct API credentials", exact: true })
+    .click();
+  await directCard
+    .getByText(
+      "Direct API credentials changed since this page loaded. Reload direct API credentials before saving.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(pathRequests(requests, "PATCH", agentPath).length, 0);
+  const after = fixture.fixtureResponse(
+    await fixture.request("GET", agentPath),
+    200,
+    AgentResponse,
+    "read Agent after the refused stale save",
+  ).data;
+  assert.deepEqual(after.credentialSources, [{ sourceId: modelSource.id }]);
+
+  // Reload shows the other tab's list.
+  await directCard
+    .getByRole("button", { name: "Reload direct API credentials", exact: true })
+    .click();
+  await page
+    .locator("section.direct-credentials-card .direct-credential-row")
+    .waitFor({ state: "detached" });
+});

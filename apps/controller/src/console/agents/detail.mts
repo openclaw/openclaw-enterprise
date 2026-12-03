@@ -7358,6 +7358,18 @@ export async function renderAgentDetail(
             return;
           }
           assertReadableConfiguration(current);
+          if (
+            serializeDirectRows(directCredentialSourceBindings(current.credentialSources)) !==
+            serializeDirectRows(originalDirectRows)
+          ) {
+            // The Agent PATCH has no precondition: saving now would replace a direct list this
+            // page never showed.
+            sayDirect(
+              "Direct API credentials changed since this page loaded. Reload direct API credentials before saving.",
+              "danger",
+            );
+            return;
+          }
           const credentialSources = mergeCredentialSourceBindings(
             current.credentialSources,
             directEntries,
