@@ -324,10 +324,7 @@ override has no reviewed candidate equivalent.
 
 After a controller failure, inspect migration and bootstrap results before
 considering rollback. Do not run an older controller against state it cannot
-read. On OpenShell, a controller that predates credential routes for every
-process in the Sandbox cannot configure or withdraw a revision that names `/**`.
-Before rolling back to it, stop the Agents deployed after the upgrade. After a
-partial runtime failure, keep the healthy control plane and recover
+read. After a partial runtime failure, keep the healthy control plane and recover
 the affected Agents individually. Never delete persistent resources to make the
 upgrade appear clean.
 
