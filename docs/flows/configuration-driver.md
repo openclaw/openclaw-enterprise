@@ -1,7 +1,7 @@
 ---
 created: 2026-08-19
-updated: "2026-11-26"
-last_updated_session: "authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce"
+updated: "2026-12-03"
+last_updated_session: "authoring-run/5691efe0-8ef0-4d59-85b0-e8001e4eb970"
 ---
 
 # Configuration Driver and Agent Revision Flow
@@ -117,8 +117,11 @@ POST and PATCH accept up to 6 × (1 MiB + 32 KiB) for the Kubernetes Driver's
 before body errors. OCC rechecks in the transaction.
 For every JSON route, `createFastifyApp` registers
 `apps/controller/src/http/json-depth.ts:tooDeepJsonPath` to scan raw text once.
-A value more than 24 levels below the root gets `400 INVALID_REQUEST` with
-`TOO_DEEP` before parsing or validation. Otherwise Fastify parses the JSON.
+The depth limit is 24 levels below the request root. Within its 448 KiB body
+limit, Agent create preflight skips the `configuration` wrapper when counting
+depth under `/configuration/values`, so those values can reach the same depth
+as in a Configuration write. A value beyond its depth limit gets
+`400 INVALID_REQUEST` with `TOO_DEEP` before Fastify parses the JSON.
 The text validator visits one entry at a time and checks each key before its
 value. It stops at the first NUL (`INVALID_FORMAT`) or unpaired UTF-16 surrogate
 (`INVALID_VALUE`) and returns `400 INVALID_REQUEST` with a capped JSON Pointer.
@@ -226,6 +229,8 @@ its optional integration is skipped.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 07:44: Clarify the depth limit for inline Configuration values on Agent create preflight. (authoring-run/5691efe0-8ef0-4d59-85b0-e8001e4eb970 - b7c3c3ef)
 
 - 2026-11-26 00:44: Include Gateway Source references and selected owner in Configuration admission. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)
 

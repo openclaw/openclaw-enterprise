@@ -42,9 +42,12 @@ A NUL character or an unpaired UTF-16 surrogate in any request body string,
 object key or path parameter is refused with `400 INVALID_REQUEST`.
 Agent HTTP chat bodies bypass this persisted-text validation because OCC
 does not store their content; path parameters still use it.
-A JSON body with a value more than 24 levels below its root is refused
-with `400 INVALID_REQUEST` and a `TOO_DEEP` detail before it is parsed,
-so that answer comes before any other body error.
+The depth limit is 24 levels below the JSON body root.
+Within its 448 KiB body limit, Agent create preflight skips the `configuration`
+wrapper when counting depth under `/configuration/values`, so those values
+can reach the same depth as in a Configuration write.
+A value beyond its depth limit is refused with `400 INVALID_REQUEST` and a
+`TOO_DEEP` detail before JSON parsing.
 Operations that take a request body list `413` and `415`. Any request whose
 declared body size exceeds the route's limit is refused with
 `413 PAYLOAD_TOO_LARGE`, and any POST, PUT, PATCH or DELETE request with a
