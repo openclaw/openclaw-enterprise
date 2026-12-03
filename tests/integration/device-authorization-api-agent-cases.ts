@@ -7,6 +7,7 @@ import {
   CredentialSourceListResponse,
   CredentialSourceResponse,
 } from "../../packages/contracts/src/api/resources.ts";
+import { ANY_EXECUTABLE } from "../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { bindRole, grantRole } from "../helpers/iam-grants.ts";
 import {
@@ -163,17 +164,17 @@ export function registerDeviceAuthorizationAgentCases(): void {
       requests.map(({ binary, host, requestPolicy }) => [binary, host, requestPolicy]),
       [
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           { type: "http", method: "POST", path: "/backend-api/codex/responses" },
         ],
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           { type: "http", method: "GET", path: "/backend-api/wham/accounts/check" },
         ],
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           { type: "http", method: "GET", path: "/backend-api/wham/config/bundle" },
         ],
