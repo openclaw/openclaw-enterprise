@@ -718,7 +718,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
     createdAt: timestamp(row, "created_at"),
   };
   if (ownerCapability === "token_service") {
-    if ((state !== "ready" && state !== "deleting") || Object.keys(secretIds).length !== 0) {
+    if (Object.keys(secretIds).length !== 0) {
       throw new PersistedStateInvalidError("Persisted TokenService Source is invalid.");
     }
     const owned = {
@@ -728,21 +728,25 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
       ...(row.backend_ref == null
         ? {}
         : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
-      state,
     } as const;
-    if (type === "static") {
+    if (type === "static" || type === "github-app-installation") {
+      if (state === "registering") {
+        throw new PersistedStateInvalidError("Only OAuth TokenService Sources may be registering.");
+      }
+      if (type === "static") {
+        return immutableCopy({
+          ...owned,
+          state,
+          type,
+          config: config as Record<string, string>,
+          ...(row.connection_template_id == null
+            ? {}
+            : { connectionTemplateId: text(row, "connection_template_id") }),
+        });
+      }
       return immutableCopy({
         ...owned,
-        type,
-        config: config as Record<string, string>,
-        ...(row.connection_template_id == null
-          ? {}
-          : { connectionTemplateId: text(row, "connection_template_id") }),
-      });
-    }
-    if (type === "github-app-installation") {
-      return immutableCopy({
-        ...owned,
+        state,
         type,
         clientId: text(row, "github_app_client_id"),
         scope: jsonObject(row.github_app_scope) as unknown as GitHubAppInstallationScope,
@@ -770,6 +774,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
     ) {
       return immutableCopy({
         ...owned,
+        state,
         type,
         connectionTemplateId: text(row, "connection_template_id"),
         consent: {
@@ -794,6 +799,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
       }
       return immutableCopy({
         ...owned,
+        state,
         type,
         consent: {
           ...consent,
@@ -1191,6 +1197,7 @@ function referencedBindingIds(
  * name is taken, so naming the kind discloses nothing new.
  */
 const NAME_CONFLICTS: Readonly<Record<string, string>> = Object.freeze({
+  oauth_template_callback_collision: "This callback belongs to different OAuth endpoints.",
   agents_namespace_id_name_unique: AGENT_NAME_CONFLICT,
   secrets_namespace_id_name_unique: SECRET_NAME_CONFLICT,
   presets_namespace_id_name_unique: PRESET_NAME_CONFLICT,
@@ -4605,7 +4612,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             })),
         );
         if (modelTemplate) {
-          // Hold the approved version through COMMIT. Never wait here: a Template editor
+          // Hold the selected version through COMMIT. Never wait here: a Template editor
           // can hold this row while waiting for our session, or DELETE for our Source.
           const pinned = await client.query(
             `SELECT id FROM occ.connection_templates

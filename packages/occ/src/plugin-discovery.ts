@@ -1000,7 +1000,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     const mcpMethods = ["POST", "GET", "DELETE"] as const;
     const template = target.template;
     const allowedMethods =
-      template.mode === "static_bearer"
+      template.mode === "static"
         ? mcpMethods.filter((method) =>
             template.destinations.some(
               (destination) =>

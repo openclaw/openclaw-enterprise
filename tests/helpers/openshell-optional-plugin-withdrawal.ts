@@ -298,7 +298,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     {
       namespaceId: namespace.id,
       displayName: "Imported fixture server",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "POST", host: peerUrl.hostname, port: 443, path: peerUrl.pathname }],
     },
     201,
@@ -320,7 +320,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     {
       namespaceId: namespace.id,
       displayName: "Slack MCP",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [
         {
           method: "POST",
@@ -374,6 +374,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       issuer: googleSlot.issuer,
       displayName: "Google fixture client",
       clientId: randomUUID(),
+      allowedTokenUrls: [googleSlot.tokenEndpoint],
       tokenEndpointAuthMethod: "none",
     },
     201,
