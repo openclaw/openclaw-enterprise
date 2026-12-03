@@ -15031,13 +15031,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ) {
       nativeConfiguration = includeRepositoryRestSkill(nativeConfiguration);
     }
-    // Dedicated OpenClaw tools reach direct credentials only through the packaged reader.
+    // Dedicated OpenClaw tools on OpenShell reach direct credentials only through the packaged reader.
+    const deployment = revision.credentialDeployment;
     if (
       revision.harness.id === "openclaw" &&
       revision.harness.mode === "dedicated" &&
-      revision.credentialDeployment?.bindings.some(
-        ({ consumer }) => consumer.kind === "credential_source",
-      ) === true
+      deployment?.driver.implementation === "openshell" &&
+      deployment.bindings.some(({ consumer }) => consumer.kind === "credential_source")
     ) {
       nativeConfiguration = includeDirectCredentialSkill(nativeConfiguration);
     }
