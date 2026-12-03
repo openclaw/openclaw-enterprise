@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import {
   OpenShellGateway,
   openShellProviderName,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 import {
   admitOpenShellRepositoryCredentials,
@@ -24,9 +24,9 @@ import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
-import { OpenShellCredentialDeliveryRefusedError } from "../../apps/controller/src/drivers/credential-proxy/openshell-pushed-provider.ts";
-import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
+import { OpenShellCredentialDeliveryRefusedError } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
+import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
 import { isNativeStagedRepositoryRevision } from "../../packages/contracts/src/credential-deployment.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
@@ -35,15 +35,15 @@ import {
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
-import { openShellProjectedCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
+import { openShellProjectedCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
   GrpcOpenShellGatewayClient,
   OpenShellAdmissionLimitError,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellGatewayFailure } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts";
-import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell-staged-credential-policy.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellGatewayFailure } from "../../apps/controller/src/backends/openshell/gateway-errors.ts";
+import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
-import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell.ts";
+import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import type {
   Backend,
   DeploymentRequestMatch,
@@ -63,6 +63,7 @@ import { openShellWorkspaceHarnessConfiguration } from "../integration/sandbox-d
 import { completeSandboxRevision } from "../integration/sandbox-driver-revision-fixture.ts";
 import {
   ActivationPendingError,
+  CredentialDeploymentFailedError,
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
   SandboxGatewayUnauthorizedError,
@@ -762,7 +763,7 @@ async function fixture(
       loader.loadSync(
         join(
           import.meta.dirname,
-          "../../apps/controller/src/drivers/sandbox/proto/openshell-gateway.proto",
+          "../../apps/controller/src/backends/openshell/proto/gateway.proto",
         ),
         options,
       ),
@@ -837,7 +838,7 @@ async function fixture(
     },
   } as unknown as SandboxDriver &
     Pick<
-      import("../../apps/controller/src/drivers/sandbox/openshell.ts").OpenShellSandboxDriver,
+      import("../../apps/controller/src/drivers/sandbox/openshell/driver.ts").OpenShellSandboxDriver,
       "gitRuntimeProviderName" | "withdrawStagedCredentialRoute"
     >;
   const backend: Backend<OpenShellGateway> = {
@@ -1821,6 +1822,35 @@ test("staged OpenShell Proxy rejects an unsupported TokenService before resolvin
   const f = await fixture(t);
   assert.throws(() => f.createProxy("unsupported/token-service"), {
     message: "OpenShell credential delivery requires a supported TokenService implementation.",
+  });
+});
+
+test("staged OpenShell Proxy preserves a reconnect requirement during attachment and readiness checks", async (t) => {
+  const f = await fixture(t);
+  const proxy = f.createProxy("openshell/token-service");
+  const rejected = new CredentialDeploymentFailedError("OAUTH_RECONNECT_REQUIRED");
+  let failure: Error = rejected;
+  proxy.bindNativeSourceResolver(async () => {
+    throw failure;
+  });
+
+  await assert.rejects(
+    proxy.configureDeployment(f.context, {
+      ...configuration,
+      bindings: [f.suppliedBinding],
+      injectionPolicies: [injection],
+    }),
+    rejected,
+  );
+
+  // A grant can also fail after the Sandbox has attached its Provider.
+  f.sandbox.spec.providers = [openShellProviderName(binding.sourceRef.id)];
+  failure = new ActivationPendingError("CREDENTIAL_ACTIVATION_PENDING", "Waiting for renewal.");
+  assert.deepEqual(await proxy.getDeploymentStatus(f.context, configuration), { state: "pending" });
+  failure = rejected;
+  assert.deepEqual(await proxy.getDeploymentStatus(f.context, configuration), {
+    state: "failed",
+    code: rejected.code,
   });
 });
 

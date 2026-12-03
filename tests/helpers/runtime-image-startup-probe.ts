@@ -209,7 +209,7 @@ function startupProbeWrapper(kind: WrapperKind, gatewayManagedMode: boolean) {
     },
   };
   return {
-    entrypoint: gatewayRuntimeEntrypoint(gatewayManagedMode),
+    entrypoint: gatewayRuntimeEntrypoint(gatewayManagedMode, "embedded"),
     cpus: gatewayStartupProbeCpuLimit,
     nativePort: 8080,
     configuration,

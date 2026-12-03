@@ -284,7 +284,7 @@ See the [service exchange flow](repository-credentials.md#4-reserve-acquire-and-
 
 ### 6. Maintain, recover and retire ownership
 
-For Strands Box, [Credential Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box.ts)
+For Strands Box, [Credential Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
 checks authority and reads the revision's refresh Secret before resolving the
 Source token. On a write conflict it repeats all three steps. An authorized
 write can finish after withdrawal starts.
@@ -304,7 +304,7 @@ reserves one instance before installing worker dependencies. Failed setup permit
 Close is terminal. Serial `reconcile` uses a 25-second timeout and one-second interval.
 Close aborts and joins. Readback cannot restore authority.
 
-[The gRPC client](../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts) verifies profile identity before treating omitted endpoint/credential lists as empty.
+[The gRPC client](../../apps/controller/src/backends/openshell/gateway-client.ts) verifies profile identity before treating omitted endpoint/credential lists as empty.
 [Withdrawal](../../apps/controller/src/drivers/egress-proxy/openshell-git-installation.ts) accepts files-only profiles, refusing missing, mismatched or Git-overlapping profiles.
 
 Maintenance uses 30 seconds, the sender interval or shorter Compute interval. Restart invalidates missing sessions without reminting.

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { isPromise } from "node:util/types";
 import type { OpenShellGitRouteStore } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-route-store.ts";
 import type { OpenShellGitRuntime } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts";
-import type { OpenShellSandboxResponse } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import type { OpenShellSandboxResponse } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type { Agent, AgentRevision } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 

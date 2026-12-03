@@ -1877,13 +1877,13 @@
           "tests": [
             {
               "path": "tests/conformance/kubernetes-compute.test.mjs",
-              "start": 782,
-              "end": 837
+              "start": 2671,
+              "end": 2713
             },
             {
               "path": "tests/conformance/kubernetes-compute.test.mjs",
               "start": 948,
-              "end": 977
+              "end": 1032
             }
           ],
           "testExecution": "not run in this audit",
@@ -2115,9 +2115,9 @@
           ],
           "tests": [
             {
-              "path": "tests/conformance/kubernetes-compute.test.mjs",
-              "start": 782,
-              "end": 837
+              "path": "tests/conformance/kubernetes-runtime-credentials.test.mjs",
+              "start": 213,
+              "end": 240
             }
           ],
           "testExecution": "not run in this audit",
@@ -2189,9 +2189,9 @@
           ],
           "tests": [
             {
-              "path": "tests/conformance/kubernetes-runtime-credentials.test.mjs",
-              "start": 318,
-              "end": 344
+              "path": "tests/conformance/kubernetes-compute.test.mjs",
+              "start": 531,
+              "end": 642
             }
           ],
           "testExecution": "not run in this audit",

@@ -76,7 +76,7 @@ Once the workload receives data, withdrawal cannot take it back. See
 [OpenShell administrative access](../drivers/openshell-sandbox.md#qualification-contract).
 
 OpenShell Workspace members can attach Providers to Sandboxes. In the
-[OpenShell custody preview](../credential-sources/managed-static.md#preview-openshell-custody),
+[OpenShell custody preview](../credential-sources/openshell.md),
 leave the member list empty. Do not add OCC itself as a member.
 Restrict Platform Admin and operator access separately. Both can manage a
 Workspace without appearing in its member list. Keep management credentials

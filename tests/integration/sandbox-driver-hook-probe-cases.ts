@@ -12,8 +12,8 @@ import {
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClient,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   AgentRevision,
   EgressInstallation,
@@ -66,10 +66,7 @@ export function registerSandboxDriverHookProbeCases(): void {
       options,
     );
     const product = await loader.load(
-      join(
-        import.meta.dirname,
-        "../../apps/controller/src/drivers/sandbox/proto/openshell-gateway.proto",
-      ),
+      join(import.meta.dirname, "../../apps/controller/src/backends/openshell/proto/gateway.proto"),
       options,
     );
     verifyStockReadinessEvidence(product, stock);
