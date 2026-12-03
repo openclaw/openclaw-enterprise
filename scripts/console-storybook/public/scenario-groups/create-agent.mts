@@ -574,6 +574,21 @@ export const createAgentFormScenarios = {
       "If the form shows a model list, select Enter model ID manually. Change Model ID and leave the field. Check that the range error focuses Configuration JSON and the rejected draft is not rewritten. Restore the original Model ID, change only 1e400 to 2, and select Create Agent. Inspect the created Agent's Configuration for [1,2,3]. All saves and deployment state in this story are simulated.",
     ],
   },
+  createInvalidPluginSelections: {
+    group: "Pages/Create Agent",
+    name: "Invalid Plugin selections JSON",
+    path: create,
+    pluginCapabilities,
+    actions: [
+      ...provisionableForm,
+      { selector: ".plugin-json > summary", click: true },
+      { selector: "#agent-plugins", value: '{\n  "sample": {“enabled": false}\n}' },
+      { selector: ".plugin-json > summary", click: true },
+      click("Create Agent"),
+    ],
+    description:
+      'Press Shift+Right to select the curly quote, then type a straight double quote (").',
+  },
   createPluginsUnavailable: {
     group: "Pages/Create Agent",
     name: "Plugin discovery needs a service account credential",
@@ -2711,6 +2726,7 @@ export const createAgentProvisioningScenarios = {
       "The request log shows GET /installation refused and GET /namespaces/…/agent-capabilities answered.",
       "Enable browser chat is disabled. Its hint says browser chat is not enabled on this installation and asks an Installation administrator to enable it, without offering a capability retry.",
       'The form starts with the badge "From Preset · default-codex", and no mid-form note asks for Installation access.',
+      "Choose an existing API key Secret and enter a model ID. In Agent name, press Enter to confirm text with an input method. The name keeps focus and the request log shows no validation or save. After composition ends, press Enter again to create the Agent.",
     ],
     gap: "The member creation browser test uses a member account and the real Installation permission check.",
   },

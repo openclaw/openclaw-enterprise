@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { AuditEvent, CredentialSourceReference } from "../../packages/contracts/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import type {
@@ -577,6 +577,7 @@ test("a permitted Namespace member can still create a Secret and delete an empty
       secrets: { create: canCreateSecret },
       installation: { administer: false },
       delete: canDeleteNamespace,
+      publishPlugins: false,
     });
   }
   const secret = { name: "Shared model", value: "synthetic-value" };

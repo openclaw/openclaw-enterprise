@@ -9,8 +9,8 @@ import {
   RUNTIME_WRAPPER_COMMAND,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
-import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { stagedHarnessSupervisor } from "../../apps/controller/src/drivers/sandbox/openshell-staged-harness.ts";
+import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { stagedHarnessSupervisor } from "../../apps/controller/src/drivers/sandbox/openshell/staged-harness.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { inspectOpenShellCodexCommand } from "../fixtures/openshell-codex-command.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";

@@ -8,6 +8,7 @@ import {
 import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   MAX_AGENT_CREDENTIAL_SOURCES,
+  isAllowedDirectCredentialEnvironment,
   isSecretHarnessAuth,
   type AccessBinding,
   type Agent,
@@ -19,6 +20,7 @@ import {
   type CredentialSourceReference,
   type CredentialSourceSnapshot,
   type HarnessAuthBinding,
+  type InspectedPluginPackage,
   type PluginDriver,
   type PluginDeploymentDescription,
   type RevisionHarnessDescriptor,
@@ -65,22 +67,37 @@ export function parseAgentCredentialSources(
     return undefined;
   }
   const seen = new Set<string>();
+  const seenEnvironments = new Set<string>();
   if (!Array.isArray(value) || value.length > MAX_AGENT_CREDENTIAL_SOURCES) {
     throw new ScopeViolationError("The Agent credential sources are invalid.");
   }
   return Object.freeze(
     value.map((entry: unknown) => {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        throw new ScopeViolationError("The Agent credential sources are invalid.");
+      }
+      const record = entry as Record<string, unknown>;
+      const keys = Object.keys(record);
       if (
-        typeof entry !== "object" ||
-        entry === null ||
-        Object.keys(entry).length !== 1 ||
-        !isNonEmptyString((entry as { sourceId?: unknown }).sourceId) ||
-        seen.has((entry as { sourceId: string }).sourceId)
+        keys.some((key) => key !== "sourceId" && key !== "environment") ||
+        !isNonEmptyString(record.sourceId) ||
+        seen.has(record.sourceId)
       ) {
         throw new ScopeViolationError("The Agent credential sources are invalid.");
       }
-      const sourceId = (entry as { sourceId: string }).sourceId;
+      const sourceId = record.sourceId;
       seen.add(sourceId);
+      if (record.environment !== undefined) {
+        if (
+          typeof record.environment !== "string" ||
+          !isAllowedDirectCredentialEnvironment(record.environment) ||
+          seenEnvironments.has(record.environment)
+        ) {
+          throw new ScopeViolationError("The Agent credential sources are invalid.");
+        }
+        seenEnvironments.add(record.environment);
+        return Object.freeze({ sourceId, environment: record.environment });
+      }
       return Object.freeze({ sourceId });
     }),
   );
@@ -126,6 +143,26 @@ function agentOperateSources(
     add("credential_source", id);
   }
   return referenced.values();
+}
+
+export type StaticTemplateVersion = Extract<ConnectionTemplateVersion, { mode: "static" }>;
+
+export async function qualifyStaticModelTemplate(
+  state: PlatformReadView,
+  namespaceId: string,
+  templateId: string,
+): Promise<StaticTemplateVersion> {
+  const template = await state.connectionTemplates.findConnectionTemplate(templateId);
+  if (
+    !template ||
+    (template.namespaceId !== undefined && template.namespaceId !== namespaceId) ||
+    template.current.mode !== "static"
+  ) {
+    throw new ResourceStateConflictError(
+      "The Harness credential source requires an approved Static Template in this Namespace.",
+    );
+  }
+  return template.current;
 }
 
 export function createAgentCredentialAccess({
@@ -195,9 +232,10 @@ export function createAgentCredentialAccess({
           continue;
         }
         if (
-          source.connectionTemplateId !== undefined ||
-          (source.type !== "static" &&
-            (source.type !== "oauth2-refresh-token" || source.consent.kind !== "builtin_codex"))
+          source.type !== "static" &&
+          (source.type !== "oauth2-refresh-token" ||
+            source.consent.kind !== "builtin_codex" ||
+            source.connectionTemplateId !== undefined)
         ) {
           throw new ResourceStateConflictError(
             "Template-associated Source admission is not implemented.",
@@ -208,6 +246,9 @@ export function createAgentCredentialAccess({
             "This TokenService source must authenticate the selected Agent Harness.",
           );
         }
+        if (source.type === "static" && source.connectionTemplateId !== undefined) {
+          await qualifyStaticModelTemplate(state, namespaceId, source.connectionTemplateId);
+        }
       } else {
         if (source.ownerCapability !== "credential_proxy" || source.egress === undefined) {
           throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
@@ -217,6 +258,12 @@ export function createAgentCredentialAccess({
       sources.push(source);
     }
     assertHarnessSourceListed(bindings, harnessAuth);
+    // TODO: Validate environments per Source when direct template admission is available.
+    if (bindings.some(({ environment }) => environment !== undefined)) {
+      throw new ResourceStateConflictError(
+        "Custom environment variables require direct template-associated credential sources.",
+      );
+    }
     return sources;
   }
 
@@ -292,15 +339,15 @@ export function createAgentCredentialAccess({
     }
     const current = template.current;
     if (source.type === "static") {
-      if (current.mode !== "static_bearer") {
+      if (current.mode !== "static") {
         throw new ResourceStateConflictError(
-          "The static Plugin Source requires a static bearer Connection Template.",
+          "The static Plugin Source requires a Static Template.",
         );
       }
       return current;
     }
     if (
-      current.mode === "static_bearer" ||
+      current.mode === "static" ||
       source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template" ||
       source.consent.revocationRequestedBy !== undefined ||
@@ -320,6 +367,11 @@ export function createAgentCredentialAccess({
     if (!consent) {
       throw new ResourceStateConflictError(
         "The Plugin Source's original OAuth consent version is unavailable.",
+      );
+    }
+    if (!consent.configured) {
+      throw new ResourceStateConflictError(
+        "Reconnect the Plugin Source using a configured OAuth Connection Template.",
       );
     }
     if (
@@ -386,6 +438,11 @@ export function createAgentCredentialAccess({
     harness: RevisionHarnessDescriptor,
     compute: ComputeDriver,
     selected: readonly SelectedPluginBinding[],
+    releases?: Readonly<Record<string, InspectedPluginPackage>>,
+    modelTemplate?: {
+      readonly sourceId: string;
+      readonly version: StaticTemplateVersion;
+    },
   ) {
     const explicit = agent.credentialSources ?? [];
     if (sandbox === undefined && (explicit.length > 0 || selected.length > 0)) {
@@ -421,11 +478,12 @@ export function createAgentCredentialAccess({
       sources,
       agent.harnessAuth,
       plugin.templates,
+      releases,
     );
     const staged = selected.filter(({ sourceId }) => plugin.templates.has(sourceId));
     const descriptions =
       staged.length > 0
-        ? await describePluginBindings(driver, agent.plugins, staged, sources)
+        ? await describePluginBindings(driver, agent.plugins, staged, sources, releases)
         : new Map<string, PluginDeploymentDescription>();
     const snapshots: CredentialSourceSnapshot[] = [];
     for (const source of sources) {
@@ -437,7 +495,9 @@ export function createAgentCredentialAccess({
       });
       compute.validateHarnessCredentialSources?.(harness, [source]);
       if (isManagedTokenServiceSource(source)) {
-        const current = plugin.templates.get(sourceId);
+        const current =
+          plugin.templates.get(sourceId) ??
+          (modelTemplate?.sourceId === sourceId ? modelTemplate.version : undefined);
         snapshots.push({
           sourceId,
           tokenServiceInstanceId: source.tokenServiceInstanceId,
@@ -449,7 +509,7 @@ export function createAgentCredentialAccess({
       } else {
         const proxy = sourceDrivers.credentialSourceOwner(source);
         if (!offersProtectedType(source.type)) {
-          throw new CredentialSourceTypeNotOfferedError("proxy");
+          throw new CredentialSourceTypeNotOfferedError();
         }
         snapshots.push({ sourceId, credentialProxyId: proxy.id, sourceType: source.type });
       }

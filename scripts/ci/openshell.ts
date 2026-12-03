@@ -36,22 +36,22 @@ interface KubectlAsset {
   sha256: string;
 }
 
-const openShellVersion = "0.1.9";
-const openShellRevision = "ce58cf8e9b953281352d98a637e41616295b1318";
+const openShellVersion = "0.1.11";
+const openShellRevision = "2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2";
 const agentSandboxVersion = "v0.5.2";
 const kubectlVersion = "v1.36.4";
 const k3sImage =
   "docker.io/rancher/k3s:v1.36.4-k3s1@sha256:edad48e12bf81c3a09ac1c05c0c0ffaaa22145980b989d6fae84543a76b83657";
-const openShellChartArchive = `helm-chart-${openShellVersion}.tgz`;
+const openShellChartArchive = `openshell-${openShellVersion}.tgz`;
 const openShellWorkspaceChartArchive = `openshell-workspace-${openShellVersion}.tgz`;
 const openShellSourceArchive = `openshell-v${openShellVersion}.tar.gz`;
 const openShellSourceRoot = `openshell-${openShellVersion}`;
-const openShellSourceSha256 = "e92705150f012d8d0b080db9af3c2c38df3425782cc68355b9179342e59531ba";
+const openShellSourceSha256 = "350edee6f3dcef4da264b3e71d95191264d9dc980d448a4e45d3fb4522983617";
 const agentSandboxManifestSha256 =
   "230ee446d6035f631577e1c6b857f6973a8f09a0a853675d3cc34ebfe47abd6b";
-const openShellGatewayImage = `ghcr.io/nvidia/openshell/gateway:${openShellVersion}@sha256:1fd9e1e807990e66c9486a28d3ce9d649fd7528df48d0e830d2de2148b52dfe5`;
-const openShellSandboxImage = `ghcr.io/nvidia/openshell/sandbox:${openShellVersion}@sha256:e57d07cd6cc1fc314b80368d6b51ec6fbf825fb62cd8f081312941180846866f`;
-const openShellSupervisorImage = `ghcr.io/nvidia/openshell/supervisor:${openShellVersion}@sha256:f1ec231b5dbe5b6a40c33acb2ac847995aabb959a56134ef6d7d7aa4f43199d3`;
+const openShellGatewayImage = `quay.io/ai-openshell/gateway:${openShellVersion}@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e`;
+const openShellSandboxImage = `quay.io/ai-openshell/sandbox:${openShellVersion}@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae`;
+const openShellSupervisorImage = `quay.io/ai-openshell/supervisor:${openShellVersion}@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820`;
 
 const kubectlAssets: Readonly<Record<string, KubectlAsset>> = Object.freeze({
   "darwin:arm64": {

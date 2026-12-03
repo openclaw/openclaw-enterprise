@@ -1,5 +1,6 @@
 import type { Driver } from "../index.ts";
 import type { PluginDeploymentContract } from "./deployment.ts";
+import type { InspectedPluginPackage, PluginConnectionRelease } from "./import-package.ts";
 import type {
   Agent,
   AgentPluginCredentialSlot,
@@ -36,6 +37,7 @@ export interface PluginDriver extends Driver {
   readonly harnessId: "openclaw" | "codex";
   readonly policyCapabilities: PluginPolicyCapabilities;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
+  inspectPackage?(archive: Uint8Array, marketplaceEntry?: string): Promise<InspectedPluginPackage>;
   /** Exact native requests that need the dedicated Harness account for an enabled selection.
    * OCC binds them to the admitted account origin and executable under the Installation ceiling. */
   hostedAccountRequests?(
@@ -51,6 +53,7 @@ export interface PluginDriver extends Driver {
     choices(
       sources: readonly StoredCredentialSource[],
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
+      releases?: readonly PluginConnectionRelease[],
     ): readonly AgentPluginCredentialSlot[];
     /** Reports selected Source IDs before source or release validation. */
     selectedBindings(input: {
@@ -63,16 +66,24 @@ export interface PluginDriver extends Driver {
       slotId: string,
       source: StoredCredentialSource,
       template?: ConnectionTemplateVersion,
+      release?: PluginConnectionRelease,
     ): { readonly endpoint: string } | undefined;
     validate(
       selections: PluginDesiredState,
       sources: readonly StoredCredentialSource[],
       modelSourceId?: string,
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
+      releases?: Readonly<Record<string, PluginConnectionRelease>>,
+      /** Saved discovery may authorize one imported server. Admission always checks all slots. */
+      savedSlot?: string,
     ): void | Promise<void>;
   };
   /** Checks policy support without installing plugins or performing authenticated discovery. */
-  validatePolicies(selections: PluginDesiredState, defaultApprovers?: PluginApprovers): void;
+  validatePolicies(
+    selections: PluginDesiredState,
+    defaultApprovers?: PluginApprovers,
+    releases?: Readonly<Record<string, InspectedPluginPackage>>,
+  ): void;
   /**
    * Side-effect-free check of admitted selections against the Agent's Configuration values,
    * at Agent save, provisioning and deployment. Throws ConfigurationHarnessError, naming the setting but
@@ -106,6 +117,9 @@ export interface PluginDriver extends Driver {
       readonly pluginId: string;
       /** Raw names from OCC's qualified, authenticated MCP transport. */
       readonly discoveredMcpToolNames?: readonly string[];
+      /** Namespace-owned release and declared server resolved by OCC for this request. */
+      readonly release?: PluginConnectionRelease;
+      readonly slotId?: string;
     },
     signal?: AbortSignal,
   ): Promise<PluginCatalogEntry>;

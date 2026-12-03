@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import pg from "pg";
 
 // Real PostgreSQL tests run only when OCC_TEST_DATABASE_URL selects a migrated disposable
@@ -49,4 +50,40 @@ export function testPool(context, config) {
   const pool = new pg.Pool(config);
   context.after(closer(pool));
   return pool;
+}
+
+/**
+ * Verifies that `databaseUrl` and `migrationUrl` point at the same loopback disposable CI
+ * database matching `databasePattern`, with `occ_app` and `occ_migrator` roles respectively.
+ * @param {string | undefined} migrationUrl
+ * @param {RegExp} databasePattern
+ * @param {string} [message]
+ * @returns {string}
+ */
+export function disposableMigrationUrl(
+  migrationUrl,
+  databasePattern,
+  message = "Both roles must use the same disposable PostgreSQL database.",
+) {
+  assert.ok(databaseUrl && migrationUrl, "The test needs app and migrator URLs.");
+  assert.ok(URL.canParse(databaseUrl) && URL.canParse(migrationUrl), "Invalid fixture URLs.");
+  const appTarget = new URL(databaseUrl);
+  const migratorTarget = new URL(migrationUrl);
+  assert.ok(
+    [appTarget, migratorTarget].every(
+      (url) =>
+        url.protocol === "postgresql:" &&
+        url.hostname === "127.0.0.1" &&
+        url.port !== "" &&
+        databasePattern.test(url.pathname) &&
+        url.search === "" &&
+        url.hash === "",
+    ) &&
+      appTarget.port === migratorTarget.port &&
+      appTarget.pathname === migratorTarget.pathname &&
+      appTarget.username === "occ_app" &&
+      migratorTarget.username === "occ_migrator",
+    message,
+  );
+  return migrationUrl;
 }
