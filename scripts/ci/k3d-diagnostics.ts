@@ -481,7 +481,12 @@ export async function startAgentNamespaceCapture({
       } catch {
         console.error(`[run:${lane}] Agent namespace activity unavailable for ${file}`);
       } finally {
-        await Promise.allSettled(streams.map(({ path }) => rm(path, { force: true })));
+        const removals = await Promise.allSettled(
+          streams.map(({ path }) => rm(path, { force: true })),
+        );
+        if (removals.some(({ status }) => status === "rejected")) {
+          console.error(`[run:${lane}] Could not remove all private Agent watch files for ${file}`);
+        }
       }
     },
   };

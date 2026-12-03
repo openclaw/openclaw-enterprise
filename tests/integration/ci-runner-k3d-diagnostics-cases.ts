@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -447,6 +447,72 @@ export async function checkBoundedAgentNamespaceActivity(t: TestContext) {
     false,
   );
   assert.deepEqual(await readdir(clusterDirectory), []);
+
+  await t.test(
+    "reports failed raw watch cleanup without losing either cluster's evidence",
+    {
+      skip:
+        process.platform === "win32" || process.getuid?.() === 0
+          ? "requires unprivileged POSIX directory permissions"
+          : false,
+    },
+    async (t) => {
+      const root = await createRunnerFixture(t);
+      const protectedDirectory = join(root, "private-watch-path");
+      await mkdir(protectedDirectory);
+      const file = "tests/integration/unlink.test.ts";
+      const run = await prepareK3dDiagnosticsRun(
+        root,
+        [{ path: file, expectedTests: ["close directory"] }],
+        { CI_RUNNER_PROTECTED_DIR: protectedDirectory },
+      );
+      const state = await readRecord(run.statePath);
+      await writeJson(run.statePath, {
+        ...state,
+        resources: [
+          ...array(state.resources, "prepared clusters"),
+          {
+            kind: "k3d-cluster",
+            status: "ready",
+            name: "protected-cluster",
+            directory: protectedDirectory,
+            kubeconfig: join(protectedDirectory, "kubeconfig"),
+            context: "k3d-protected",
+          },
+        ],
+      });
+      // Both streams are open and readable. Only their removal from the second directory fails.
+      await writeFile(
+        join(root, file),
+        [
+          'import { chmod } from "node:fs/promises";',
+          'import test from "node:test";',
+          'test("close directory",()=>chmod(process.env.CI_RUNNER_PROTECTED_DIR,0o500));',
+          "",
+        ].join("\n"),
+      );
+      const peer = await writeK3dKubectl(root, { kind: "watch", pods, events });
+      try {
+        const result = runRunnerSync(run.args, { OCC_KUBECTL_BIN: peer });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stderr, /Could not remove all private Agent watch files/);
+        assert.doesNotMatch(result.stderr, /private-watch-path|agent-activity-|do-not-publish/);
+        const report = await readRecord(`${run.statePath}.diagnostics.json`);
+        assert.deepEqual(records(report.agentNamespaces, "retained clusters").map(captureFields), [
+          singleCapture,
+          { ...singleCapture, cluster: "protected-cluster" },
+        ]);
+        assert.deepEqual(await readdir(run.clusterDirectory), []);
+        const retained = await readdir(protectedDirectory);
+        assert.equal(retained.length, 2);
+        for (const kind of ["pods", "events"]) {
+          assert.ok(retained.some((name) => name.endsWith(`-${kind}.ndjson`)));
+        }
+      } finally {
+        await chmod(protectedDirectory, 0o700);
+      }
+    },
+  );
 }
 
 export async function checkMixedPrecisionEventOrder() {
