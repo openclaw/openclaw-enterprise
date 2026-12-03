@@ -19426,7 +19426,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         if (dedicated) {
           // Point dedicated Gateways at the runtime image's baked read-only compile cache:
           // its non-writable root leaves getCompileCacheDir() undefined at boot (preventing
-          // stock-launcher respawns), while CLIs and worker threads hit the pre-warmed
+          // stock-launcher respawns), while OpenClaw CLI invocations hit the pre-warmed
           // cache without writing to the Gateway's 64 MiB temporary volume.
           variables.push(
             { name: "NODE_COMPILE_CACHE", value: RUNTIME_IMAGE_COMPILE_CACHE },

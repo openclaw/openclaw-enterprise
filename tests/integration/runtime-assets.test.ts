@@ -514,12 +514,20 @@ test("Dockerfiles bake portable read-only V8 compile caches that Node reads with
   );
 
   // The runtime image warms only the OpenClaw namespace under /opt/openclaw-compile-cache
-  // so getCompileCacheDir() stays undefined at boot while CLIs and workers hit the cache.
+  // so getCompileCacheDir() stays undefined at boot while OpenClaw CLIs hit the cache.
+  // ENV NODE_COMPILE_CACHE must be set after all root RUN node steps so uid 0 never creates
+  // a root-owned leaf directory before USER node.
   assert.match(runtimeDockerfile, /resolveOpenClawCompileCacheDirectory/);
   assert.match(runtimeDockerfile, /chmod -R a=rX \/opt\/openclaw-compile-cache/);
   assert.match(
     runtimeDockerfile,
-    /ENV NODE_COMPILE_CACHE=\/opt\/openclaw-compile-cache \\\n\s+NODE_COMPILE_CACHE_PORTABLE=1/,
+    /ENV NODE_COMPILE_CACHE=\/opt\/openclaw-compile-cache \\\n\s+NODE_COMPILE_CACHE_PORTABLE=1\n\nUSER node/,
+  );
+  const envIndex = runtimeDockerfile.indexOf("ENV NODE_COMPILE_CACHE=/opt/openclaw-compile-cache");
+  const buildJsonIndex = runtimeDockerfile.indexOf("/opt/oce/runtime/build.json");
+  assert.ok(
+    buildJsonIndex !== -1 && envIndex > buildJsonIndex,
+    "Expected ENV NODE_COMPILE_CACHE after root RUN node steps to avoid creating a uid-0 leaf",
   );
 
   // Verify the real Node.js runtime contract: a read-only portable nested cache leaves
@@ -618,6 +626,34 @@ test("Dockerfiles bake portable read-only V8 compile caches that Node reads with
       expectedStatus: 1,
       loaded: [42, 99],
     });
+
+    // Verify a genuine V8 compile cache hit on the pre-warmed module via native debug output.
+    const hitProbe = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { enableCompileCache } from "node:module";
+         enableCompileCache(${JSON.stringify(nestedCache)});
+         const a = await import(${JSON.stringify(pathToFileURL(cachedModule).href)});
+         if (a.value !== 42) process.exit(1);`,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          NODE_COMPILE_CACHE: cacheRoot,
+          NODE_COMPILE_CACHE_PORTABLE: "1",
+          NODE_DEBUG_NATIVE: "COMPILE_CACHE",
+        },
+      },
+    );
+    assert.equal(hitProbe.status, 0, hitProbe.stdout + hitProbe.stderr);
+    assert.match(
+      hitProbe.stderr,
+      /was accepted/i,
+      `Expected V8 compile cache hit in native debug output; got:\n${hitProbe.stderr}`,
+    );
   } finally {
     await restoreWritable(cacheRoot);
   }

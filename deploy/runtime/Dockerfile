@@ -564,8 +564,8 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
 # runtime under the exact namespace resolveOpenClawCompileCacheDirectory selects.
 # Keeping /opt/openclaw-compile-cache itself read-only without a root-level cache
 # leaf keeps module.getCompileCacheDir() undefined at Node boot (so the workspace
-# launcher never respawns through the stock launcher) while non-gateway CLIs and
-# Gateway worker threads hit the baked cache with zero bytes written to /tmp.
+# launcher never respawns through the stock launcher) while OpenClaw CLI
+# invocations hit the baked cache with zero bytes written to /tmp.
 RUN set -eu; \
     cache_dir="$(node --input-type=module -e ' \
       import { resolveOpenClawCompileCacheDirectory } from "/app/node_modules/openclaw/node-compile-cache.mjs"; \
@@ -599,8 +599,6 @@ RUN set -eu; \
     find /opt/openclaw-compile-cache -exec touch -h -d @0 {} +; \
     test "$(find "$cache_dir" -type f | wc -l)" -gt 0; \
     test "$(find /opt/openclaw-compile-cache -mindepth 1 -maxdepth 1 ! -name openclaw | wc -l)" -eq 0
-ENV NODE_COMPILE_CACHE=/opt/openclaw-compile-cache \
-    NODE_COMPILE_CACHE_PORTABLE=1
 
 RUN --mount=type=bind,source=deploy/runtime/repository-credentials/github-repository-rest/SKILL.md,target=/tmp/github-repository-rest.md \
     /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
@@ -615,6 +613,11 @@ RUN node -e 'const fs = require("node:fs"); const provenance = JSON.parse(fs.rea
 LABEL org.opencontainers.image.revision=${OCC_BUILD_REVISION}
 RUN node -e 'const fs = require("node:fs"); const revision = process.argv[1]; if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Invalid OCE build revision"); fs.writeFileSync("/opt/oce/runtime/build.json", JSON.stringify({commit: revision || null}));' "$OCC_BUILD_REVISION"
 
+# Export after all root RUN node steps so uid 0 never creates a root-owned
+# version/arch leaf under /opt/openclaw-compile-cache.
+ENV NODE_COMPILE_CACHE=/opt/openclaw-compile-cache \
+    NODE_COMPILE_CACHE_PORTABLE=1
+
 USER node
 RUN cd /usr/local/lib/oce && test ! -w . \
     && test -r openshell-worker.gitconfig && test ! -w openshell-worker.gitconfig \
@@ -624,6 +627,7 @@ RUN cd /usr/local/lib/oce && test ! -w . \
     && cd /app/oce-plugins/oce-runtime-audit && test ! -w . \
     && for file in openclaw.plugin.json package.json index.mjs sink.mjs tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done \
     && test -r /opt/openclaw-compile-cache && test ! -w /opt/openclaw-compile-cache \
+    && test "$(find /opt/openclaw-compile-cache -mindepth 1 -maxdepth 1 ! -name openclaw | wc -l)" -eq 0 \
     && node --input-type=module -e ' \
       import { constants, enableCompileCache, getCompileCacheDir } from "node:module"; \
       import { resolveOpenClawCompileCacheDirectory } from "/app/node_modules/openclaw/node-compile-cache.mjs"; \
