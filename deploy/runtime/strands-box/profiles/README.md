@@ -69,3 +69,19 @@ each configured root, including whether a mask still exposes the underlying
 filesystem device. It does not enumerate descendants, test every access
 method, prove supervisor credential isolation or exercise OCE admission.
 An installed Agent and its application traffic need separate validation.
+
+## Check native Git before the first push
+
+If the Agent will write to a repository, make a local test commit from the
+Agent's shell on the target node and image. Use a disposable repository and
+test identity. Leave Git's dates unset.
+
+Check the raw author and committer headers with `git cat-file commit HEAD`.
+Both timestamps should fall within the commit's time window and have valid
+numeric time zone offsets. Run `git fsck --strict` before pushing. Stop if
+either check fails.
+
+Git can exit successfully with malformed dates if its clock read fails.
+Box 0.3.3 blocks the Linux `gettimeofday` syscall. The same call can succeed
+entirely in userspace on another node, and Git versions differ in how they
+read the clock. A successful commit on the host doesn't test the Agent's path.

@@ -653,6 +653,24 @@ matches_yaml() {
   [[ "$actual_text" == "$yaml_object_text" ]]
 }
 
+# Match the bundled driver selection, including both dedicated and managed stock launchers.
+check_stock_box_images() {
+  [[ -n "$runtime_image" ]] || return 0
+  local selection
+  if ! yaml_json "$1" 2>/dev/null || ! selection=$(jq -ser '
+    if any(.[] | objects;
+      .drivers.sandbox as $sandbox | .drivers.compute.configuration.images as $images |
+      $sandbox.id == "strands-box-sandbox" and ($sandbox | has("package") | not) and
+      ($sandbox.configuration.kubernetes.stockLauncher | type) == "object" and
+      $images.gateway != $images.agent)
+    then "split" else "ok" end
+  ' <<<"$yaml_text" 2>/dev/null); then
+    die "cannot inspect the Installation runtime image settings."
+  fi
+  [[ "$selection" == ok ]] ||
+    die "The stock Strands Box baseline has separate Gateway and Agent images. A runtime upgrade would replace both with one image. Omit the runtime for a controller-only upgrade, or follow docs/guides/deploy/production-installation-changes.md to update the image pair and keep the admission policy in sync."
+}
+
 require_mutable_installation_secret() {
   local next_step=$2
   jq -e '.immutable != true' "$1" >/dev/null ||
@@ -1232,6 +1250,7 @@ check_kubectl_preferences
 
 umask 077
 if ((resume == 0)); then
+  check_stock_box_images "$installation"
   mkdir -m 700 "$evidence_dir"
 fi
 upgrade_evidence_dir=$evidence_dir
@@ -1485,6 +1504,17 @@ read_preflight_child() {
     "$evidence_dir/preflight-$component-pods.json" "$previous_uid"
 }
 
+# Best effort: a Pod that cannot start (for example FailedMount) never reports
+# through its status, and its events are gone once the Job deadline removes it.
+read_preflight_warning() {
+  local component=$1 pod_uid=$2
+  "${kube[@]}" --request-timeout=10s --namespace "$namespace" get events \
+    --field-selector "involvedObject.uid=$pod_uid" --output json \
+    >"$evidence_dir/preflight-$component-events.json" 2>/dev/null &&
+    node scripts/upgrade-startup-preflight.ts pod-warning \
+      "$evidence_dir/preflight-$component-events.json" "$pod_uid" 2>/dev/null
+}
+
 read_preflight_logs() {
   local container=$1 pod=$2 errors=$3
   # Bash drops NUL bytes; reject them before they can change a result marker.
@@ -1502,7 +1532,7 @@ sys.stdout.buffer.write(data)'
 # use the candidate configuration and their own startup identities.
 run_preflight_jobs() {
   local components=("$@") job_uids=() builder=()
-  local component preflight_input job_prefix job job_uid pod pod_uid child phase waiting deadline remaining_seconds message failures refusal name_refusal delete_options identity_valid log_container logs logs_status draft_refusals
+  local component preflight_input job_prefix job job_uid pod pod_uid child phase waiting warning deadline remaining_seconds message failures refusal name_refusal delete_options identity_valid log_container logs logs_status draft_refusals last_report
   local index=0 writer_qualifier=''
   ((resume == 0)) || writer_qualifier='additional '
   # Leave room for the suffix; a trailing dot would create an invalid DNS label.
@@ -1568,6 +1598,10 @@ run_preflight_jobs() {
         fi
         phase=$(node scripts/upgrade-startup-preflight.ts phase "$evidence_dir/preflight-$component-status.json" \
           "$evidence_dir/preflight-$component-job-status.json")
+        if [[ "$phase" == Running && "$(jq -r '.status.phase' <<<"$child")" == Pending ]]; then
+          warning=$(read_preflight_warning "$component" "$pod_uid") || warning=
+          [[ -z "$warning" ]] || waiting=$warning
+        fi
       fi
       case "$phase" in
         Running | Pending:*)
@@ -1614,13 +1648,14 @@ run_preflight_jobs() {
         fi
       fi
     fi
-    if (( ! identity_valid )) && [[ "$phase" == Pending:* ]]; then
-      message+=" Last scheduler report for the original Pod: ${phase#Pending:}"
+    last_report=${waiting:+" Last report for the original Pod: $waiting"}
+    if (( ! identity_valid )); then
+      message+=$last_report
     fi
     if [[ -z "$message" ]]; then
       case "$phase" in
         JobFailed)
-          message="the $component startup preflight Job failed; see preflight-$component-job-status.json. No ${writer_qualifier}OCC writer was stopped."
+          message="the $component startup preflight Job failed; see preflight-$component-job-status.json. No ${writer_qualifier}OCC writer was stopped.$last_report"
           ;;
         Succeeded)
           if [[ "$component" == migration && -n "${guarded_migration_id:-}" ]]; then
@@ -2546,6 +2581,10 @@ matches_yaml "$evidence_dir/before-values.yaml" "$evidence_dir/before-live-value
   die "the protected Helm values differ from the live release. Verify the selected target and privately compare before-values.yaml to before-live-values.yaml in the evidence directory before refreshing --values."
 matches_yaml "$evidence_dir/before-installation.yaml" "$evidence_dir/before-live-installation.yaml" ||
   die "the protected Installation YAML differs from the live Secret. Verify the selected target and privately compare before-installation.yaml to before-live-installation.yaml in the evidence directory before refreshing --installation."
+
+# Direct callers can replace the local input between the initial check and the copy.
+# Check the exact baseline that matched the live Secret before building the candidate.
+check_stock_box_images "$evidence_dir/before-installation.yaml"
 
 # The bundled Collector reads an operator-created Secret that Helm never
 # updates. Stop before mutation when it still holds another revision's shared
@@ -4308,6 +4347,9 @@ jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_di
   : >"$evidence_dir/completed"
 ) ||
   die "could not record upgrade completion; preserve the evidence and investigate before recovery."
+if [[ -n "$runtime_image" ]] && ((target_count > 0)); then
+  progress "Keep workspace writes paused until each edited file you read through the replacement Gateway matches your saved copy."
+fi
 if [[ "$channel_egress_enabled" == true ]]; then
   printf 'Upgrade and channel transition complete. See channel-agent-operations.json in the evidence directory for Agent deployment results.\n'
 elif [[ -n "$runtime_image" && -n "$controller_image" && "$controller_image" != "$current_controller" ]]; then
