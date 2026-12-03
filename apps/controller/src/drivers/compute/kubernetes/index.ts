@@ -358,6 +358,7 @@ import {
   codexLaunchEntrypoint,
   COMPUTE_AGENT_RUNTIME_ENTRYPOINT,
   COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
+  LEGACY_COMPUTE_CODEX_ENTRYPOINTS,
   type CodexLaunch,
   GATEWAY_STOP_TIMEOUT_MS,
   MANAGED_PLUGIN_ENVIRONMENT,
@@ -16567,6 +16568,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     policyAdmission: string | undefined,
   ) {
     const { images, ...settings } = this.options;
+    // Existing repository-scoped records freeze these original comparison inputs.
+    const harnessEntrypoints =
+      revision.sandboxPolicy?.repositoryNetworkPolicy === undefined
+        ? {
+            harnessEntrypoint: COMPUTE_AGENT_RUNTIME_ENTRYPOINT,
+            harnessWithNodeEntrypoint: COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
+          }
+        : LEGACY_COMPUTE_CODEX_ENTRYPOINTS;
     return replacementCompatibility(
       revision,
       {
@@ -16581,8 +16590,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             : undefined,
           revision.harness.id === "openclaw",
         ),
-        harnessEntrypoint: COMPUTE_AGENT_RUNTIME_ENTRYPOINT,
-        harnessWithNodeEntrypoint: COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
+        ...harnessEntrypoints,
         runtimeWrapper: RUNTIME_WRAPPER_COMMAND,
         setupWrapper: SETUP_WRAPPER_COMMAND,
         workspaceSetup: WORKSPACE_SETUP_RUNTIME,
