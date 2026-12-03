@@ -537,6 +537,18 @@ export async function verifyNativeGitAgent(
       revision.repositoryCredentials.bindings[0]?.repositoryRef === allowedRef,
     "Only the selected Repository may enter the active revision.",
   );
+  // The upgrade helper reads this inventory before it stops the controller writers.
+  const inventory = await data<{
+    namespaces: { id: string; agents: Record<string, unknown>[] }[];
+  }>("GET", "/installation/deployment-inventory", 200);
+  const listed = inventory.namespaces
+    .find(({ id }) => id === namespaceId)
+    ?.agents.find(({ id }) => id === reader.agentId);
+  assert.deepEqual(
+    [listed?.activeRevisionId, listed?.repositoryWorkerRestart],
+    [revision.id, "not-applicable"],
+    "A Source-backed OpenShell Git revision must survive a controller-only upgrade.",
+  );
 
   const gitProvider = renewal
     ? openShellProviderName(gitSourceId)
