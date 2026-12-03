@@ -94,12 +94,12 @@ export function admitStrandsBoxRepositoryCredentials(
       return undefined;
     }
     const gitRequests = strandsBoxRepositoryCredentialRequests(input.grants);
-    const publication = eligibility.pullRequestRepositories.map((repository) =>
-      strandsBoxPullRequestCreationRequest(repository),
-    );
     const apiEndpointConfigured = sandbox.configuredNetworkEndpoints.some(
       ({ host, ports }) => host === "api.github.com" && ports.includes(443),
     );
+    const publication = apiEndpointConfigured
+      ? eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest)
+      : [];
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
