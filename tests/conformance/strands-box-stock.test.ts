@@ -1377,7 +1377,10 @@ test("stock-credsd leases a rotating token for 30 seconds so Box asks again and 
   });
 
   // Ten minutes of real lifetime, but Box is told to ask again in 30 seconds.
-  assert.deepEqual((await get("api_oauth")).result, answer("oauth-first", "2026-12-01T00:00:30.000Z"));
+  assert.deepEqual(
+    (await get("api_oauth")).result,
+    answer("oauth-first", "2026-12-01T00:00:30.000Z"),
+  );
   assert.deepEqual(
     (await get("github_git")).result,
     answer("x-access-token:oauth-first", "2026-12-01T00:00:30.000Z"),
@@ -1387,7 +1390,10 @@ test("stock-credsd leases a rotating token for 30 seconds so Box asks again and 
   // Custody renews and the refresh file changes: the next lookup serves the new token.
   await writeFile(refreshPath, JSON.stringify({ tokens: { "src-oauth": renewed } }));
   nowMs += 24_000;
-  assert.deepEqual((await get("api_oauth")).result, answer("oauth-second", "2026-12-01T00:00:54.000Z"));
+  assert.deepEqual(
+    (await get("api_oauth")).result,
+    answer("oauth-second", "2026-12-01T00:00:54.000Z"),
+  );
 
   // Within the last 30 seconds the lease is the real expiry, never later.
   nowMs = Date.parse(renewed.expiresAt) - 10_000;
