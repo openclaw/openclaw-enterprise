@@ -1473,11 +1473,22 @@ test("the direct credential reader refuses malformed tool data without echoing i
     "",
     "null",
     `{"gitPlaceholder":"${gitPlaceholder}"`,
-    JSON.stringify({ gitPlaceholder, directCredentialPlaceholders: { CRM_API_TOKEN: crmPlaceholder } }),
-    JSON.stringify({ gitPlaceholder, directCredentialPlaceholders: `{"CRM_API_TOKEN":"${gitPlaceholder}` }),
-    JSON.stringify({ gitPlaceholder, directCredentialPlaceholders: JSON.stringify([crmPlaceholder]) }),
+    JSON.stringify({
+      gitPlaceholder,
+      directCredentialPlaceholders: { CRM_API_TOKEN: crmPlaceholder },
+    }),
+    JSON.stringify({
+      gitPlaceholder,
+      directCredentialPlaceholders: `{"CRM_API_TOKEN":"${gitPlaceholder}`,
+    }),
+    JSON.stringify({
+      gitPlaceholder,
+      directCredentialPlaceholders: JSON.stringify([crmPlaceholder]),
+    }),
     JSON.stringify({ directCredentialPlaceholders: JSON.stringify({ crm: crmPlaceholder }) }),
-    JSON.stringify({ directCredentialPlaceholders: JSON.stringify({ CRM_API_TOKEN: "raw-secret" }) }),
+    JSON.stringify({
+      directCredentialPlaceholders: JSON.stringify({ CRM_API_TOKEN: "raw-secret" }),
+    }),
   ]) {
     const result = runDirectCredentialReader(toolData);
     // The command never starts, and no part of the tool data reaches the output.
@@ -1486,7 +1497,9 @@ test("the direct credential reader refuses malformed tool data without echoing i
     assert.equal(result.stderr, "Direct credential placeholders are malformed.\n");
   }
   const failed = runDirectCredentialReader(
-    JSON.stringify({ directCredentialPlaceholders: JSON.stringify({ CRM_API_TOKEN: crmPlaceholder }) }),
+    JSON.stringify({
+      directCredentialPlaceholders: JSON.stringify({ CRM_API_TOKEN: crmPlaceholder }),
+    }),
     "process.exit(7)",
   );
   assert.equal(failed.status, 7);
