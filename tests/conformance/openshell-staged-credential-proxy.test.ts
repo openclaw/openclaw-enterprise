@@ -15,7 +15,7 @@ import {
   prepareOpenShellRepositorySource,
   resolveOpenShellRepositoryBinding,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
-import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
+import { restrictRepositoryCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
   resolveGitHubRepositoryBinding,
   type GitHubRepositoryRegistry,
@@ -4326,7 +4326,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     false,
   );
   assert.deepEqual(
-    restrictRepositoryPullRequestCreation(
+    restrictRepositoryCreation(
       [{ repository: "fixture/second", readIssues: true, createPullRequests: true }],
       [{ repository: "Fixture/Second" }],
       [{ repository: "fixture/second", access: "write" }],

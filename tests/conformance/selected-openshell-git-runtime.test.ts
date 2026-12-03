@@ -104,6 +104,7 @@ type ScopedRest = {
   agentLimits?: Record<string, ApiLimits>;
   permissions: Record<string, string>;
   outside?: "read" | "unbound";
+  applicationAccess?: "read" | "write";
 };
 
 async function selectedV5(
@@ -236,7 +237,7 @@ async function selectedV5(
     ...(deadlineWallMs !== undefined && { deadlineWallMs }),
   };
   const ceiling = [
-    { repository: repositories[0]!.repository, access: "read" },
+    { repository: repositories[0]!.repository, access: rest?.applicationAccess ?? "read" },
     { repository: repositories[1]!.repository, access: "write" },
     ...(rest?.outside === "read" ? [{ repository: "example/outside", access: "read" }] : []),
   ] as const;
@@ -3701,15 +3702,14 @@ test("native scoped REST intersects the selected permissions, API limits and fro
     ],
   );
   const permissions = { issues: "write", pull_requests: "write" };
-  const createIssue = { method: "POST", path: "/repos/example/delivery/issues" };
-  // Outside is bound but ungranted, so #7135 withholds PR creation. Only B has Write.
+  // An ungranted token repository withholds both kinds of creation, even with both saved grants writable.
   const bound = await apiRules(
-    { permissions, limits: { "example/outside": { default: "none" } } },
+    { permissions, applicationAccess: "write", limits: { "example/outside": { default: "none" } } },
     true,
   );
   assert.deepEqual(
     bound.filter(({ method }) => method !== "GET"),
-    [createIssue],
+    [],
   );
   assert.deepEqual(
     bound.filter(({ method }) => method === "GET"),
@@ -3727,11 +3727,26 @@ test("native scoped REST intersects the selected permissions, API limits and fro
     ),
     mixed,
   );
+  // A readable fork head is enough for a PR. A cross-repository parent requires Issues write.
   const both = await apiRules({ permissions, outside: "unbound" }, true);
-  assert.deepEqual(
-    both.filter(({ method }) => method !== "GET"),
-    [...create, createIssue],
-  );
+  assert.deepEqual(both, mixed);
+  const writable = { permissions, outside: "unbound", applicationAccess: "write" } as const;
+  const posts = (rules: typeof mixed) => rules.filter(({ method }) => method === "POST");
+  const allWrite = await apiRules(writable, true);
+  assert.deepEqual(posts(allWrite), [
+    { method: "POST", path: "/repos/example/application/pulls" },
+    { method: "POST", path: "/repos/example/application/issues" },
+    { method: "POST", path: "/repos/example/delivery/pulls" },
+    { method: "POST", path: "/repos/example/delivery/issues" },
+  ]);
+  const readLimit = { "example/application": { issues: "read" } } as const;
+  for (const restriction of [{ limits: readLimit }, { agentLimits: readLimit }]) {
+    const restricted = await apiRules({ ...writable, ...restriction }, true);
+    assert.deepEqual(
+      restricted,
+      allWrite.filter(({ method, path }) => method !== "POST" || !path?.endsWith("/issues")),
+    );
+  }
   // Denying all API routes on A keeps B's eligible PR routes. B cannot exceed
   // its Namespace's Issues Read or bypass the ungranted-head safeguard.
   const limited: ScopedRest = {
@@ -4217,26 +4232,41 @@ test("a Worker refuses prior REST grants and a loaded policy missing newly autho
   assert.equal(held.activity.updates, 1);
 });
 
-test("a Sandbox loaded with a creation route that an ungranted binding withholds receives no material", async (t) => {
-  // An earlier Worker compiled creation on delivery although example/outside is bound without a
-  // saved grant. This Worker withholds it, so the loaded policy differs until a redeploy.
-  const held = await heldGit(t, true, undefined, { permissions: { pull_requests: "write" } });
-  const writable = held.loadedGitRule.endpoints.find(
-    ({ path }) => path === "/repos/example/delivery/**",
-  );
-  assert.ok(writable && "rules" in writable);
-  assert.ok(writable.rules.every(({ allow }) => allow.method === "GET"));
-  const current = structuredClone(writable.rules);
-  Object.assign(writable, {
-    rules: [{ allow: { method: "POST", path: "/repos/example/delivery/pulls" } }, ...current],
+for (const [resource, permissions] of [
+  ["pulls", { pull_requests: "write" }],
+  ["issues", { issues: "write" }],
+] as const) {
+  test(`a stale ${resource} creation route for a partially granted token blocks issuance and renewal`, async (t) => {
+    const held = await heldGit(t, true, undefined, { permissions });
+    const writable = held.loadedGitRule.endpoints.find(
+      ({ path }) => path === "/repos/example/delivery/**",
+    );
+    assert.ok(writable && "rules" in writable);
+    assert.ok(writable.rules.every(({ allow }) => allow.method === "GET"));
+    const current = structuredClone(writable.rules);
+    for (const updates of [0, 1]) {
+      held.f.owner.material = {
+        ...held.f.owner.material,
+        materialVersion: randomUUID(),
+        preparationAttemptId: randomUUID(),
+        value: `controlled-version-${updates}`,
+      };
+      const reads = held.f.calls.material;
+      Object.assign(writable, {
+        rules: [
+          { allow: { method: "POST", path: `/repos/example/delivery/${resource}` } },
+          ...current,
+        ],
+      });
+      await held.reconcile();
+      assert.equal(held.f.calls.material, reads);
+      assert.equal(held.activity.updates, updates);
+      Object.assign(writable, { rules: current });
+      await held.reconcile();
+      assert.equal(held.activity.updates, updates + 1);
+    }
   });
-  await held.reconcile();
-  assert.equal(held.f.calls.material, 0);
-  assert.equal(held.activity.updates, 0);
-  Object.assign(writable, { rules: current });
-  await held.reconcile();
-  assert.equal(held.activity.updates, 1);
-});
+}
 
 test("native issue reads refuse a loaded API write before material selection", async (t) => {
   const held = await heldGit(t, true, undefined, {

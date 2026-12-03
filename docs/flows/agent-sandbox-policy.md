@@ -106,6 +106,16 @@ of pending applications. The Worker records the expected provider version
 and settles the application as `applied` or `failed`. Deleting the Agent
 removes its policy and exact IAM access.
 
+For selected repositories using native Git and a prepared installation token,
+the Worker allows issue creation only when every repository on that token has
+both Git Write and Issues write after Namespace and Agent limits. GitHub can
+link an issue to a parent in another repository on the token. A missing or
+read-only grant removes issue creation across that token. Git, issue reads and
+eligible pull requests keep their own checks. If the running Sandbox still
+allows the old issue route, the Worker withholds the replacement token.
+Redeploy the Agent to load the narrower policy. Shared Token Service Sources
+still omit issue creation.
+
 For the separate Sandbox policy list, omission preserves saved grants and an
 explicit `[]` denies all. OCC checks SandboxPolicy `read` before looking up the
 list for an empty PUT. PUT uses Read Committed to observe revocations during

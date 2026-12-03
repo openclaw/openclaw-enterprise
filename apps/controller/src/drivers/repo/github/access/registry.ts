@@ -7,7 +7,7 @@ import {
 import {
   limitRepositoryApi,
   repositoryGitRestOperations,
-  restrictRepositoryPullRequestCreation,
+  restrictRepositoryCreation,
   type RepositoryGitDeliveryResolver,
   type RepositoryGitRestAuthority,
 } from "../../access/delivery.ts";
@@ -790,11 +790,7 @@ export function createGitHubRepositoryDeliveryResolver(
       }
       const scopedRest =
         nativeGit && scope.scopedRest.length > 0
-          ? restrictRepositoryPullRequestCreation(
-              scope.scopedRest,
-              repositories,
-              savedPolicy.grants,
-            )
+          ? restrictRepositoryCreation(scope.scopedRest, repositories, savedPolicy.grants)
           : undefined;
       const permissions = nativeGit
         ? narrowNativeGitPermissions(scope.permissions, savedPolicy.grants, scopedRest)
@@ -938,11 +934,7 @@ export function resolveSelectedRepositoryGrant(
   }
   const scopedRest =
     nativeGit && scope.scopedRest.length > 0
-      ? restrictRepositoryPullRequestCreation(
-          scope.scopedRest,
-          repositories,
-          repositoryNetworkGrants,
-        )
+      ? restrictRepositoryCreation(scope.scopedRest, repositories, repositoryNetworkGrants)
       : undefined;
   const permissions = nativeGit
     ? narrowNativeGitPermissions(scope.permissions, repositoryNetworkGrants, scopedRest)

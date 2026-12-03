@@ -16,7 +16,7 @@ import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/open
 import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
 import {
   repositoryGitRestOperations,
-  restrictRepositoryPullRequestCreation,
+  restrictRepositoryCreation,
 } from "../drivers/repo/access/delivery.ts";
 import {
   githubCredentialRule,
@@ -286,11 +286,7 @@ export function resolveStagedRepositoryEligibility(
     return verified ? [{ ...authority, repository: verified.repository }] : [];
   });
   // A PR body can name a private fork head covered by the shared installation token.
-  const authority = restrictRepositoryPullRequestCreation(
-    scopedRest,
-    source.scope.repositories,
-    grants,
-  );
+  const authority = restrictRepositoryCreation(scopedRest, source.scope.repositories, grants);
   const pullRequestRepositories = repositoryGitRestOperations(grants, authority).flatMap(
     ({ repository, pull_requests }) => (pull_requests === "write" ? [repository] : []),
   );
