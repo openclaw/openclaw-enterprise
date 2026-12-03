@@ -38,7 +38,7 @@ import {
 import {
   bindHarnessKey,
   bootstrapInstallation as bootstrap,
-  createAgent,
+  checkedInjectedError,
   createConfiguration,
   createInjectedControllerFixture,
   createNamespace,
@@ -47,12 +47,12 @@ import {
   identifier,
   injectedRequest,
   readyNamespaceFixture as bootstrapReadyNamespace,
+  requestForFixture,
   slackValidationConfiguration,
 } from "./occ-api-injected-fixture.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
 import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
-import { assertApiError } from "../helpers/api-error.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { validateModelCredentialReferences } from "../../apps/controller/src/drivers/configuration/model-auth.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -99,7 +99,10 @@ import { servedAs } from "../helpers/agent-identity.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { admittedConfiguration } from "../helpers/admitted-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { prepareFixture, slackFirstDeploymentFixture } from "./occ-api-first-deployment-fixture.ts";
+import {
+  firstDeploymentFixture,
+  slackFirstDeploymentFixture,
+} from "./occ-api-first-deployment-fixture.ts";
 
 const repository = fileURLToPath(new URL("../..", import.meta.url));
 const entrypoint = fileURLToPath(new URL("../../apps/controller/src/server.mjs", import.meta.url));
@@ -272,17 +275,6 @@ async function request(url, method, path, options = {}) {
   };
 }
 
-async function defaultNamespace(controller) {
-  const result = await controller.request("GET", "/namespaces");
-  assert.equal(result.status, 200);
-  const found = result.data.find(
-    (namespace) => namespace.name === BOOTSTRAP_DEFAULT_NAMESPACE_NAME,
-  );
-  assert.ok(found, "fresh bootstrap must create the default Namespace");
-  assert.equal(found.status, "provisioning");
-  return found;
-}
-
 function assertOnlyDefaultNamespace(response) {
   assert.equal(response.status, 200);
   assert.deepEqual(
@@ -304,9 +296,6 @@ function pluginPolicy(overrides = {}) {
 
 function createInjectedFixture(options = {}) {
   return createInjectedControllerFixture(options, {
-    wrapPlatformState(baseState) {
-      return baseState;
-    },
     invokeApplication(factory, appOptions) {
       return factory(appOptions);
     },
@@ -315,53 +304,12 @@ function createInjectedFixture(options = {}) {
 
 async function configuredController(options = {}) {
   const fixture = await createInjectedFixture(options);
-  return {
-    fixture,
-    /** @type {import("./occ-api-injected-fixture.ts").FixtureRequest} */
-    request: (method, pathname, options) => injectedRequest(fixture.app, method, pathname, options),
-  };
+  return { fixture, request: requestForFixture(fixture) };
 }
 
 async function readyNamespaceFixture(namespaceName, controllerOptions, bootstrapName) {
   const controller = await configuredController(controllerOptions);
   return bootstrapReadyNamespace(controller, namespaceName, bootstrapName);
-}
-
-async function firstDeploymentFixture({ ready = true, slackFetch } = {}) {
-  const { controller, namespace, agent, path, intent, secretDriver, channelDriver, providerCalls } =
-    await prepareFixture({ ready, slackFetch });
-  const recover = (body = intent, options = {}) =>
-    controller.request(
-      "GET",
-      `${path}/deploy-first/${body.key}/${body.expectedConfigurationId}/${body.expectedGeneration}`,
-      options,
-    );
-  const listRevisions = () =>
-    controller.fixture.platformState.read((state) =>
-      state.revisions.listRevisions(namespace.id, agent.id),
-    );
-  const listRevisionMetadata = () =>
-    controller.fixture.platformState.read((state) =>
-      state.revisions.listRevisionMetadata(namespace.id, agent.id),
-    );
-  const work = () =>
-    controller.fixture.platformState
-      .pendingOperations()
-      .filter((entry) => entry.kind === "agent_revision");
-  return {
-    controller,
-    namespace,
-    agent,
-    path,
-    intent,
-    recover,
-    listRevisions,
-    listRevisionMetadata,
-    work,
-    secretDriver,
-    channelDrivers: [{ provider: "slack", driver: channelDriver }],
-    providerCalls,
-  };
 }
 
 test("guarded first deployment returns 409 and audits an unready Namespace without credential or work effects", async () => {
@@ -593,10 +541,6 @@ test("ordinary deploy rejects request bodies and admits the current saved genera
 test("OCC Fastify serves singleton, Namespace, Configuration, and Agent resource routes", () =>
   runResourceRoutes({
     configuredController,
-    bootstrap,
-    defaultNamespace,
-    createNamespace,
-    createAgent,
     missingRevisionId,
     missingAgentId,
   }));
@@ -639,25 +583,21 @@ test("Names follow the Backend ID text rule, so C1 controls are refused", async 
     "😀".repeat(201),
   ]) {
     const refusedNamespace = await controller.request("POST", "/namespaces", { body: { name } });
-    assertApiError(refusedNamespace, 400, "INVALID_REQUEST");
+    checkedInjectedError(refusedNamespace, 400, "INVALID_REQUEST");
     const refusedAgent = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
       body: { name, configurationId: configuration.id },
     });
-    assertApiError(refusedAgent, 400, "INVALID_REQUEST");
+    checkedInjectedError(refusedAgent, 400, "INVALID_REQUEST");
   }
 });
 
 test("Installation API exposes Agent provisioning capabilities without configured Backends", async () => {
-  let ensureNamespaceCalls;
-  let deleteNamespaceCalls;
   const computeDriver = createReadyComputeDriver("compute-provisioning-capable", {
     agentProvisioning: { executionModes: ["dedicated"] },
     async ensureNamespace(namespace) {
-      ensureNamespaceCalls.push(namespace.id);
       return { namespaceId: namespace.id, namespaceReady: true };
     },
     async deleteNamespace(namespace) {
-      deleteNamespaceCalls.push(namespace.id);
       return { namespaceId: namespace.id, namespaceDeleted: true };
     },
     validateHarnessAuth() {},
@@ -669,10 +609,9 @@ test("Installation API exposes Agent provisioning capabilities without configure
     backendSummaries: [],
     computeDriver,
   });
-  const { computeCalls } = controller.fixture;
-  ensureNamespaceCalls = computeCalls.ensureNamespace;
-  deleteNamespaceCalls = computeCalls.deleteNamespace;
   const bootstrapped = await bootstrap(controller);
+  assert.ok(controller.fixture.controller);
+  assert.equal(controller.fixture.controller.selectedDriver("compute").id, computeDriver.id);
   assert.deepEqual(bootstrapped.capabilities, {
     agentProvisioning: { executionModes: ["dedicated"] },
   });
@@ -682,7 +621,7 @@ test("Installation API exposes Agent provisioning capabilities without configure
   // Without a provisioning Sandbox Driver, dedicated OpenClaw cannot be admitted (finding 1608);
   // without any Sandbox Driver, Embedded OpenClaw can (#2670). Bootstrap reports neither.
   assert.deepEqual(installation.data.capabilities, {
-    ...bootstrapped.capabilities,
+    agentProvisioning: { executionModes: ["dedicated"] },
     openclaw: { executionModes: ["embedded"] },
   });
 
@@ -747,7 +686,7 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
         plugins: { [packageId]: { enabled: true, ...unsupportedPolicy } },
       },
     });
-    assertApiError(policy, 400, "INVALID_REQUEST");
+    checkedInjectedError(policy, 400, "INVALID_REQUEST");
     assert.match(policy.body.error.message, /Google Workspace.*supports .*enablement/);
   }
   const mode = await controller.request("PATCH", path, {
@@ -850,7 +789,7 @@ test("plugin preview and publication share an upload budget per authenticated pr
   assert.ok(previews.some((response) => response.status === 429));
   // An exhausted caller receives the shared limit before Fastify parses the publication body.
   const publish = await controller.request("POST", path, { rawBody: "{" });
-  assertApiError(publish, 429, "RATE_LIMITED");
+  checkedInjectedError(publish, 429, "RATE_LIMITED");
   assert.ok(Number(publish.headers.get("retry-after")) >= 1);
 
   // The second caller has its own budget, and reaches its own Namespace permission check.
@@ -860,7 +799,7 @@ test("plugin preview and publication share an upload budget per authenticated pr
     ...upload,
     session: reader.session,
   });
-  assertApiError(other, 403, "FORBIDDEN");
+  checkedInjectedError(other, 403, "FORBIDDEN");
   // Denied callers also have a bounded budget before the Namespace grant check.
   const denied = await Promise.all(
     Array.from({ length: 20 }, () =>
@@ -902,7 +841,7 @@ test("plugin preview checks PAX skill directory and file names against the Linux
   assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
   for (const invalid of ["x".repeat(256), "é".repeat(128) + "/file.txt"]) {
     const rejected = await preview(invalid);
-    assertApiError(rejected, 422, "INVALID_REQUEST");
+    checkedInjectedError(rejected, 422, "INVALID_REQUEST");
     assert.match(rejected.body.error.message, /path the dedicated worker cannot materialize/u);
   }
 });
@@ -1104,7 +1043,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       plugins: { ...plugins, [googleId]: { enabled: true } },
     },
   });
-  assertApiError(conflict, 400, "INVALID_REQUEST");
+  checkedInjectedError(conflict, 400, "INVALID_REQUEST");
   assert.match(conflict.body.error.message, /Two enabled plugins provide the skill "oce-google"/);
   await bindHarnessKey(controller.fixture, ns.id, agent.data);
   // Deployment records only the selected release identity. The worker loads the reviewed files
@@ -1328,7 +1267,7 @@ test("Agent provisioning API validates inline configuration with existing Secret
   const assertPlanRefusalsDenied = async (grant) => {
     for (const { description, body } of planRefusals) {
       const denied = await provision(body);
-      assertApiError(denied, 403, "FORBIDDEN", `${grant}, ${description}`);
+      checkedInjectedError(denied, 403, "FORBIDDEN", `${grant}, ${description}`);
     }
   };
   await assertPlanRefusalsDenied("without Agent create");
@@ -1365,9 +1304,6 @@ test("OCC development subprocess requires PostgreSQL-backed startup", async (t) 
 test("bodyless OCC routes reject request payloads before IAM or domain side effects", () =>
   runBodylessRoutes({
     configuredController,
-    bootstrap,
-    createNamespace,
-    createAgent,
     missingRevisionId,
   }));
 
@@ -1418,9 +1354,6 @@ test("API serializer compiler is the copy Fastify itself loads", () => {
 test("OCC isolates Namespace ownership and filters collections by exact IAM grants", () =>
   runNamespaceIsolation({
     configuredController,
-    bootstrap,
-    createNamespace,
-    createAgent,
     missingRevisionId,
   }));
 
@@ -1559,14 +1492,19 @@ test("Agent provisioning and deploy name a refused channel token reference form 
   await runChannelReferenceRefusals(controller, configurationDriver, assertNoAgentsInNamespace);
 });
 
-test("Slack validation rejects swapped credentials and preserves authorization", async () => {
+async function slackValidationFixture(namespaceName) {
   const controller = await configuredController({
     computeDriver: createProvisioningCapableComputeDriver(),
     configurationDriver: createProvisioningCapableConfigurationDriver(),
     gatewayStartupSourceDelivery: qualifiedSlackDelivery,
   });
-  const { fixture, namespace, base, app, bot, saveConfiguration, createAgent, provision } =
-    await createSlackValidationFixture(controller, "slack-admission");
+  const slack = await createSlackValidationFixture(controller, namespaceName);
+  return { controller, slack };
+}
+
+test("Slack validation rejects swapped credentials and preserves authorization", async () => {
+  const { controller, slack } = await slackValidationFixture("slack-admission");
+  const { fixture, namespace, base, app, bot, saveConfiguration, createAgent, provision } = slack;
   let calls = 0;
   let response = { ok: true, bot_id: "B123", team_id: "T123" };
   const channel = new SlackChannelDriver(async (url, options) => {
@@ -1593,11 +1531,11 @@ test("Slack validation rejects swapped credentials and preserves authorization",
       SLACK_BOT_TOKEN: { source: foreignBot, delivery: { type: "env" } },
     },
   });
-  assertApiError(foreign, 400, "INVALID_REQUEST");
+  checkedInjectedError(foreign, 400, "INVALID_REQUEST");
   assert.equal(foreign.body.error.message, "Secret references cannot cross Namespaces.");
   assert.equal(calls, 0);
   const swapped = await provision(configuration);
-  assertApiError(swapped, 400, "CHANNEL_CREDENTIAL_ROLE_MISMATCH");
+  checkedInjectedError(swapped, 400, "CHANNEL_CREDENTIAL_ROLE_MISMATCH");
   assert.equal(swapped.body.error.details[0].path, "/channels/slack/appToken");
   assert.equal(calls, 0);
   await assertNoAgentsInNamespace(fixture, namespace.id);
@@ -1672,7 +1610,7 @@ test("Slack validation rejects swapped credentials and preserves authorization",
     SLACK_WORK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
   };
   const plaintextDefault = await provision(namedAccounts);
-  assertApiError(plaintextDefault, 400, "CHANNEL_CREDENTIAL_BINDING_REQUIRED");
+  checkedInjectedError(plaintextDefault, 400, "CHANNEL_CREDENTIAL_BINDING_REQUIRED");
   assert.equal(plaintextDefault.body.error.details[0].path, "/channels/slack/appToken");
   // An account named "default" replaces the implicit one and inherits the top level.
   namedAccounts.values.channels.slack.accounts.default = {};
@@ -1695,13 +1633,8 @@ test("Slack validation rejects swapped credentials and preserves authorization",
 });
 
 test("Slack validation reads a whole ${NAME} token as the env SecretRef it binds", async () => {
-  const controller = await configuredController({
-    computeDriver: createProvisioningCapableComputeDriver(),
-    configurationDriver: createProvisioningCapableConfigurationDriver(),
-    gatewayStartupSourceDelivery: qualifiedSlackDelivery,
-  });
-  const { fixture, namespace, base, app, bot, saveConfiguration, createAgent, provision } =
-    await createSlackValidationFixture(controller, "slack-whole-reference");
+  const { controller, slack } = await slackValidationFixture("slack-whole-reference");
+  const { fixture, namespace, base, app, bot, saveConfiguration, createAgent, provision } = slack;
   const tokens = [];
   const channel = new SlackChannelDriver(async (url, options) => {
     assert.equal(new URL(url).pathname, "/api/auth.test");
@@ -1726,7 +1659,7 @@ test("Slack validation reads a whole ${NAME} token as the env SecretRef it binds
   const unbound = structuredClone(configuration);
   delete unbound.secretBindings.SLACK_BOT_TOKEN;
   const refused = await provision(unbound);
-  assertApiError(refused, 400, "CHANNEL_CREDENTIAL_BINDING_REQUIRED");
+  checkedInjectedError(refused, 400, "CHANNEL_CREDENTIAL_BINDING_REQUIRED");
   assert.equal(refused.body.error.details[0].path, "/channels/slack/botToken");
   assert.equal(tokens.length, 1);
 
@@ -1741,13 +1674,8 @@ test("Slack validation reads a whole ${NAME} token as the env SecretRef it binds
 });
 
 test("Slack activation without managed egress fails before provider transport", async () => {
-  const controller = await configuredController({
-    computeDriver: createProvisioningCapableComputeDriver(),
-    configurationDriver: createProvisioningCapableConfigurationDriver(),
-    gatewayStartupSourceDelivery: qualifiedSlackDelivery,
-  });
-  const { fixture, namespace, base, app, bot, saveConfiguration, createAgent, provision } =
-    await createSlackValidationFixture(controller, "slack-no-route");
+  const { controller, slack } = await slackValidationFixture("slack-no-route");
+  const { fixture, namespace, base, app, bot, saveConfiguration, createAgent, provision } = slack;
   // Managed routing is a precondition even if another API egress grant could
   // reach Slack. Admission must not probe a direct-internet fallback.
   let calls = 0;
@@ -1769,7 +1697,7 @@ test("Slack activation without managed egress fails before provider transport", 
   const noRoute = SLACK_ROUTE_NOT_CONFIGURED;
   configuration.secretBindings.SLACK_BOT_TOKEN.source = bot.ref;
   const refused = await provision(configuration);
-  assertApiError(refused, 409, "RESOURCE_CONFLICT");
+  checkedInjectedError(refused, 409, "RESOURCE_CONFLICT");
   assert.equal(refused.body.error.message, noRoute);
   assert.doesNotMatch(JSON.stringify(refused.body), /xoxb-synthetic|xapp-synthetic/);
   assert.equal(calls, 0);
@@ -1780,7 +1708,7 @@ test("Slack activation without managed egress fails before provider transport", 
   const agent = await createAgent("slack-no-route", config.id);
   await bindSlackDeploymentCredentials(fixture, namespace.id, agent, { app, bot });
   const deploy = await controller.request("POST", `${base}/agents/${agent.id}/deploy`);
-  assertApiError(deploy, 409, "RESOURCE_CONFLICT");
+  checkedInjectedError(deploy, 409, "RESOURCE_CONFLICT");
   assert.equal(deploy.body.error.message, noRoute);
   assert.equal(calls, 0);
 });
@@ -1856,7 +1784,7 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
     const unknown = await controller.request("POST", `${path}/plugins/details`, {
       body: { pluginId },
     });
-    assertApiError(unknown, 400, "INVALID_REQUEST");
+    checkedInjectedError(unknown, 400, "INVALID_REQUEST");
     assert.equal(
       unknown.body.error.message,
       `A plugin selection names a plugin that the selected Plugin Driver (occ-plugin) does not offer: ${pluginId}. ${advice}`,
@@ -1867,7 +1795,7 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   const unshaped = await controller.request("POST", `${path}/plugins/details`, {
     body: { pluginId: "occ-plugin:google\u202e@1.0.0" },
   });
-  assertApiError(unshaped, 400, "INVALID_REQUEST");
+  checkedInjectedError(unshaped, 400, "INVALID_REQUEST");
   assert.match(unshaped.body.error.message, /\(occ-plugin\) does not offer\. Check each plugin ID/);
   const cleared = await controller.request("PATCH", path, {
     body: { configurationId: configuration.id, plugins: {} },
@@ -1882,9 +1810,9 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   );
   assert.equal(codex.status, 200, JSON.stringify(codex.body));
   const codexOffer = await discoverAndSave();
-  assertApiError(codexOffer.catalog, 501, "NOT_IMPLEMENTED");
-  assertApiError(codexOffer.details, 501, "NOT_IMPLEMENTED");
-  assertApiError(codexOffer.save, 400, "INVALID_REQUEST");
+  checkedInjectedError(codexOffer.catalog, 501, "NOT_IMPLEMENTED");
+  checkedInjectedError(codexOffer.details, 501, "NOT_IMPLEMENTED");
+  checkedInjectedError(codexOffer.save, 400, "INVALID_REQUEST");
   assert.match(
     codexOffer.save.body.error.message,
     /No Plugin Driver is enabled for the codex Harness/,
@@ -1908,9 +1836,9 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
   const computeOffer = await discoverAndSave();
   assert.equal(computeOffer.catalog.status, 200);
   assert.deepEqual(computeOffer.catalog.data.plugins, []);
-  assertApiError(computeOffer.save, 400, "INVALID_REQUEST");
+  checkedInjectedError(computeOffer.save, 400, "INVALID_REQUEST");
   assert.equal(computeOffer.save.body.error.message, "Slack requires Kubernetes Compute.");
-  assertApiError(computeOffer.details, 400, "INVALID_REQUEST");
+  checkedInjectedError(computeOffer.details, 400, "INVALID_REQUEST");
   assert.equal(computeOffer.details.body.error.message, computeOffer.save.body.error.message);
 });
 

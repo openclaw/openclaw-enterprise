@@ -312,6 +312,18 @@ const RESOURCE_ID = Object.fromEntries(
   ]),
 ) as Readonly<Record<keyof typeof RESOURCE_ID_PREFIX, RegExp>>;
 
+const contractSuffix = {
+  invalid: ".",
+  pathLength: ": a path parameter is too long.",
+  query: ": this operation accepts no query parameters.",
+  body: ": this operation accepts no request body.",
+} as const;
+
+function contractFailure(reason: keyof typeof contractSuffix = "invalid"): RequestFailure {
+  const message = `The request does not match the operation contract${contractSuffix[reason]}`;
+  return failure(400, "INVALID_REQUEST", message);
+}
+
 // Runs only after the JSON parser refused a body, to tell text that is not JSON from JSON its
 // poisoning guard refused.
 function isJson(text: string): boolean {
@@ -555,9 +567,9 @@ function operationTarget(
 
 function clientInstallation(
   installation: Readonly<Installation>,
-  computeDriver: Readonly<ComputeDriver> | undefined,
-  nativeAdminEnabled: boolean,
+  { computeDriver, nativeAdmin }: Pick<ControllerAppOptions, "computeDriver" | "nativeAdmin">,
 ): Record<string, unknown> {
+  const nativeAdminEnabled = nativeAdmin?.enabled === true;
   const agentProvisioning = computeDriver?.agentProvisioning;
   const capabilities = {
     ...installation.capabilities,
@@ -800,11 +812,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         error.code === "FST_ERR_BAD_URL"
           ? failure(400, "INVALID_REQUEST", "The request path has a malformed percent-encoding.")
           : error.code === "FST_ERR_MAX_PARAM_LENGTH"
-            ? failure(
-                400,
-                "INVALID_REQUEST",
-                "The request does not match the operation contract: a path parameter is too long.",
-              )
+            ? contractFailure("pathLength")
             : // FST_ERR_ASYNC_CONSTRAINT; this app registers no async route constraints.
               failure(500, "INTERNAL_ERROR", "The platform request could not be completed.");
       // No hook runs for these, so record them as the onResponse hook records other requests,
@@ -1628,11 +1636,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       operation.operationId !== "completeNamespaceConnection" &&
       operation.operationId !== "completeNamespaceConnectionAtCallback"
     ) {
-      throw failure(
-        400,
-        "INVALID_REQUEST",
-        "The request does not match the operation contract: this operation accepts no query parameters.",
-      );
+      throw contractFailure("query");
     }
     for (const [parameter, pattern] of Object.entries(RESOURCE_ID)) {
       if (
@@ -1881,15 +1885,24 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     );
   }
 
+  function requireRequestContext(request: FastifyRequest): RequestContext {
+    const context = contexts.get(request);
+    if (!context) {
+      throw dependencyUnavailable();
+    }
+    return context;
+  }
+
   async function perform(
     request: FastifyRequest,
     reply: FastifyReply,
     operation: OccApiRoute,
   ): Promise<void> {
-    const context = contexts.get(request);
-    if (!context) {
-      throw dependencyUnavailable();
+    function sendData(data: unknown): void {
+      reply.send({ data, meta: { requestId: request.id } });
     }
+
+    const context = requireRequestContext(request);
     if (operation.operationId === "chatWithAgent") {
       const admission = admissions.get(request);
       if (controller === undefined || admission === undefined) {
@@ -1998,15 +2011,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         });
         await created.applyIAMConfiguration();
         controller = created;
-        reply.status(201).send({
-          data: clientInstallation(
-            created.installation,
-            options.computeDriver,
-            options.nativeAdmin?.enabled === true,
-          ),
-          meta: { requestId: request.id },
-        });
-        return;
+        reply.status(201);
+        return sendData(clientInstallation(created.installation, options));
       } finally {
         bootstrapping = false;
       }
@@ -2020,8 +2026,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       const configurations = await controller.discoverConfigurations(context.actorId, {
         scope: "installation",
       });
-      reply.send({ data: { configurations }, meta: { requestId: request.id } });
-      return;
+      return sendData({ configurations });
     }
 
     const templateHandler = connectionTemplateHandlers[operation.operationId];
@@ -2071,23 +2076,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     }
 
     if (operation.operationId === "getInstallation") {
-      reply.send({
-        data: clientInstallation(
-          await controller.getInstallation(context.actorId),
-          options.computeDriver,
-          options.nativeAdmin?.enabled === true,
-        ),
-        meta: { requestId: request.id },
-      });
-      return;
+      const installation = await controller.getInstallation(context.actorId);
+      return sendData(clientInstallation(installation, options));
     }
 
     if (operation.operationId === "getInstallationDeploymentInventory") {
-      reply.send({
-        data: await controller.getInstallationDeploymentInventory(context.actorId),
-        meta: { requestId: request.id },
-      });
-      return;
+      return sendData(await controller.getInstallationDeploymentInventory(context.actorId));
     }
 
     if (operation.operationId === "listBackends") {
@@ -2096,20 +2090,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       if (backends === undefined) {
         throw dependencyUnavailable();
       }
-      reply.send({
-        data: backends.map((backend) => ({ id: backend.id, type: backend.type })),
-        meta: { requestId: request.id },
-      });
-      return;
+      return sendData(backends.map((backend) => ({ id: backend.id, type: backend.type })));
     }
 
     if (operation.operationId === "getObservability") {
       await requireInstallationAdmin(request, operation, context);
-      reply.send({
-        data: { url: options.observabilityUrl ?? null },
-        meta: { requestId: request.id },
-      });
-      return;
+      return sendData({ url: options.observabilityUrl ?? null });
     }
 
     if (operation.operationId === "createNamespace") {
@@ -2128,21 +2114,17 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         await unit.audit.append(event(operation, request, target, "mutation", context));
         return created;
       });
-      reply.status(201).send({ data: namespace, meta: { requestId: request.id } });
-      return;
+      reply.status(201);
+      return sendData(namespace);
     }
 
     if (operation.operationId === "listNamespaces") {
-      reply.send({
-        data: await controller.listNamespaces(context.actorId),
-        meta: { requestId: request.id },
-      });
-      return;
+      return sendData(await controller.listNamespaces(context.actorId));
     }
 
     const namespaceId = params.namespaceId;
     if (!namespaceId) {
-      throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
+      throw contractFailure();
     }
     if (operation.operationId === "getNamespace") {
       const namespace = await controller.getNamespace(context.actorId, namespaceId);
@@ -2151,24 +2133,16 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         id: namespace.id,
         namespaceId: namespace.id,
       });
-      reply.send({
-        data: namespace,
-        meta: { requestId: request.id },
-      });
-      return;
+      return sendData(namespace);
     }
 
     if (operation.operationId === "getNamespaceAgentCapabilities") {
-      reply.send({
-        data: {
-          capabilities: {
-            ...(await controller.getNamespaceAgentCapabilities(context.actorId, namespaceId)),
-            ...(options.nativeAdmin?.enabled ? { nativeAdmin: true } : {}),
-          },
+      return sendData({
+        capabilities: {
+          ...(await controller.getNamespaceAgentCapabilities(context.actorId, namespaceId)),
+          ...(options.nativeAdmin?.enabled ? { nativeAdmin: true } : {}),
         },
-        meta: { requestId: request.id },
       });
-      return;
     }
 
     if (
@@ -2182,8 +2156,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         installationId,
         callerMay,
       });
-      reply.send({ data, meta: { requestId: request.id } });
-      return;
+      return sendData(data);
     }
 
     if (operation.operationId === "deleteNamespace") {
@@ -2204,8 +2177,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         );
         return deleting;
       });
-      reply.status(202).send({ data: namespace, meta: { requestId: request.id } });
-      return;
+      reply.status(202);
+      return sendData(namespace);
     }
 
     if (operation.operationId === "discoverAgentModels") {
@@ -2215,8 +2188,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         apiKey: body?.apiKey as string,
       });
       reply.header("cache-control", "no-store");
-      reply.send({ data: models, meta: { requestId: request.id } });
-      return;
+      return sendData(models);
     }
 
     if (isPluginReleaseUpload(operation)) {
@@ -2292,8 +2264,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               readManagedMcpToolNames,
             );
       reply.header("cache-control", "no-store");
-      reply.send({ data: result, meta: { requestId: request.id } });
-      return;
+      return sendData(result);
     }
 
     if (operation.operationId === "getSavedAgentPluginPolicyCapabilities") {
@@ -2303,8 +2274,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         params.agentId as string,
       );
       reply.header("cache-control", "no-store");
-      reply.send({ data: capabilities, meta: { requestId: request.id } });
-      return;
+      return sendData(capabilities);
     }
 
     if (operation.operationId === "discoverSavedAgentPlugins") {
@@ -2322,8 +2292,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         pluginDiscoveryRequestSignal(reply),
       );
       reply.header("cache-control", "no-store");
-      reply.send({ data: catalog, meta: { requestId: request.id } });
-      return;
+      return sendData(catalog);
     }
 
     if (operation.operationId === "discoverSavedAgentPluginDetails") {
@@ -2336,8 +2305,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         readManagedMcpToolNames,
       );
       reply.header("cache-control", "no-store");
-      reply.send({ data: plugin, meta: { requestId: request.id } });
-      return;
+      return sendData(plugin);
     }
 
     if (operation.operationId === "lookupChannelDirectory") {
@@ -2356,8 +2324,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           : { configurationId: body.configurationId as string }),
       });
       reply.header("cache-control", "no-store");
-      reply.send({ data: directory, meta: { requestId: request.id } });
-      return;
+      return sendData(directory);
     }
 
     const resourceHandler = handlers[operation.operationId];
@@ -2415,7 +2382,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
     const agentId = params.agentId;
     if (!agentId) {
-      throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
+      throw contractFailure();
     }
 
     if (isAgentAutomationOperation(operation.operationId)) {
@@ -2494,8 +2461,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         callerDecision,
         callerMay,
       });
-      reply.send({ data, meta: { requestId: request.id } });
-      return;
+      return sendData(data);
     }
 
     if (
@@ -2536,8 +2502,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             disconnected.signal,
             admitRead,
           );
-          reply.send({ data: description, meta: { requestId: request.id } });
-          return;
+          return sendData(description);
         }
         const target: ResourceRef = { kind: "agent", id: agentId, namespaceId };
         const query = request.query as AgentRuntimeLogsQuery;
@@ -2592,8 +2557,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             .send(runtimeLogDownloadBody(page, agentId, logQuery.previous));
           return;
         }
-        reply.send({ data: runtimeLogPageBody(page), meta: { requestId: request.id } });
-        return;
+        return sendData(runtimeLogPageBody(page));
       } finally {
         reply.raw.off("close", onClose);
       }
@@ -2624,20 +2588,13 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         preValidation: async (request) => refuseUnstorableText(request),
         preHandler: async (request) => resolveAuditedIdentity(request, operation),
         handler: async (request, reply) => {
-          const context = contexts.get(request);
-          if (!context) {
-            throw dependencyUnavailable();
-          }
+          const context = requireRequestContext(request);
           if (!controller) {
             throw failure(409, "RESOURCE_CONFLICT", "Bootstrap the Installation first.");
           }
           if (!creating && request.body !== undefined) {
             // The same wording as OCC's operations that take no body.
-            throw failure(
-              400,
-              "INVALID_REQUEST",
-              "The request does not match the operation contract: this operation accepts no request body.",
-            );
+            throw contractFailure("body");
           }
           const { selected, target, decision } = await requireInstallationAdmin(
             request,
@@ -3147,10 +3104,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         ...accountAdmission(accountReadOperation),
       },
       async (request, reply) => {
-        const context = contexts.get(request);
-        if (!context) {
-          throw dependencyUnavailable();
-        }
+        const context = requireRequestContext(request);
         const actor = await humanAccountActor(request, accountReadOperation, context);
         if (!options.auth.readAccount) {
           throw accountControlsUnsupported();
@@ -3217,10 +3171,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           ...accountAdmission(operation),
         },
         async (request, reply) => {
-          const context = contexts.get(request);
-          if (!context) {
-            throw dependencyUnavailable();
-          }
+          const context = requireRequestContext(request);
           const { userId } = request.params as { userId: string };
           const actor = await humanAccountActor(request, operation, context, userId);
           if (!options.auth.readAccount || !options.auth.changeAccount) {
@@ -3270,10 +3221,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         preHandler: async (request) => requireRequestAuditAdmission(request, recoveryReadOperation),
       },
       async (request, reply) => {
-        const context = contexts.get(request);
-        if (!context) {
-          throw dependencyUnavailable();
-        }
+        const context = requireRequestContext(request);
         const actor = await humanAccountActor(request, recoveryReadOperation, context);
         if (!options.auth.readRecovery) {
           throw accountControlsUnsupported();
@@ -3300,10 +3248,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         ...accountAdmission(recoveryReplaceOperation),
       },
       async (request, reply) => {
-        const context = contexts.get(request);
-        if (!context) {
-          throw dependencyUnavailable();
-        }
+        const context = requireRequestContext(request);
         const { userId, expectedCurrentUserId, expectedVersion } = request.body as {
           userId: string;
           expectedCurrentUserId: string;
@@ -3379,10 +3324,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         ...accountAdmission(enrolOperation),
       },
       async (request, reply) => {
-        const context = contexts.get(request);
-        if (!context) {
-          throw dependencyUnavailable();
-        }
+        const context = requireRequestContext(request);
         const actor = await humanAccountActor(request, enrolOperation, context);
         if (!options.auth.enrolAccount) {
           throw accountControlsUnsupported();
@@ -3514,10 +3456,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           requireRequestAuditAdmission(request, createAuthAccountOperation),
       },
       async (request, reply) => {
-        const context = contexts.get(request);
-        if (!context) {
-          throw dependencyUnavailable();
-        }
+        const context = requireRequestContext(request);
         if (options.provisionAuthAccount === undefined) {
           throw dependencyUnavailable();
         }
@@ -3533,11 +3472,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           (roleId !== undefined && !isNonEmptyString(roleId)) ||
           (name !== undefined && !isNonEmptyString(name))
         ) {
-          throw failure(
-            400,
-            "INVALID_REQUEST",
-            "The request does not match the operation contract.",
-          );
+          throw contractFailure();
         }
 
         const { selected, target, decision } = await requireInstallationAdmin(
@@ -3639,11 +3574,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               ? failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.")
               : error instanceof AuthAccountRoleNotFoundError ||
                   error instanceof AuthAccountRoleInvalidError
-                ? failure(
-                    400,
-                    "INVALID_REQUEST",
-                    "The request does not match the operation contract.",
-                  )
+                ? contractFailure()
                 : Object.assign(
                     new DependencyUnavailableError("Auth account provisioning failed."),
                     // The API log names the cause's class and code, never its message.
@@ -3840,11 +3771,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             request.body = {};
           }
           if (!Object.hasOwn(operation.schema, "body") && hasRequestBody) {
-            throw failure(
-              400,
-              "INVALID_REQUEST",
-              "The request does not match the operation contract: this operation accepts no request body.",
-            );
+            throw contractFailure("body");
           }
           const unstorable =
             unstorableTextFailure("params", request.params) ??
