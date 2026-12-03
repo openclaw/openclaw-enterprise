@@ -3643,6 +3643,54 @@ test("native Agent recovery reports lost access on Refresh and survives signing 
   await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
 });
 
+test("native Agent recovery survives signing in again through a provider", async (t) => {
+  const { fixture, page, key, allow, answer, signIn } = await nativeOnlyAgent(t);
+  const attemptId = "c".repeat(43);
+  const envelope = (data: unknown) => ({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ data, meta: { requestId: "browser-native-provider" } }),
+  });
+  let sessionKey: string | undefined;
+  await page.route("**/api/auth/providers", (route) =>
+    route.fulfill(envelope({ google: true, sessionBinding: true })),
+  );
+  await page.route("**/api/auth/providers/google/start", (route) =>
+    route.fulfill(
+      envelope({
+        url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture",
+        attemptId,
+      }),
+    ),
+  );
+  // The real controller issues the session; only the provider hop is modeled.
+  await page.route("https://accounts.google.com/**", async (route) => {
+    await page.context().request.post(`${fixture.origin}/api/auth/sign-in/email`, {
+      headers: { origin: fixture.origin },
+      data: { email: fixture.credentials.email, password: fixture.credentials.password },
+    });
+    const session = await page.context().request.get(`${fixture.origin}/api/auth/session`);
+    const body: unknown = await session.json();
+    sessionKey = String(jsonObject(jsonObject(body).data).sessionKey);
+    await route.fulfill({ status: 302, headers: { location: `${fixture.origin}/console/` } });
+  });
+  await page.route("**/api/auth/providers/google/result", (route) =>
+    route.fulfill(envelope({ sessionKey })),
+  );
+  await answer(allow);
+  await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
+  await signIn();
+  await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
+
+  // The page reloads after the provider hop, so the recovery must come from the stored attempt.
+  expireSessions(fixture);
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByText("Your session has expired").waitFor();
+  await page.getByRole("button", { name: "Continue with Google" }).click();
+  await page.getByRole("heading", { name: "Open this Agent" }).waitFor();
+  await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
+});
+
 test("a refused provider exchange discards its pending login destination", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();

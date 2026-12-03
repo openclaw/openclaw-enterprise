@@ -788,7 +788,7 @@ function rememberLoginIntent(intent: Intent | null, attemptId: string) {
   try {
     sessionStorage.setItem(
       loginIntentStorageKey,
-      JSON.stringify({ intent, attemptId, time: Date.now() }),
+      JSON.stringify({ intent, nativeReturn, attemptId, time: Date.now() }),
     );
   } catch {
     // Sign-in still works without tab storage.
@@ -804,14 +804,24 @@ function takeLoginIntent(attemptId: string | undefined) {
   }
   forgetLoginIntent();
   const age = Date.now() - Number(stored.time);
-  return attemptId &&
+  const fresh =
+    attemptId &&
     stored?.attemptId === attemptId &&
     Number.isFinite(age) &&
     age >= 0 &&
-    age <= loginIntentLifetimeMs &&
-    validIntent(stored.intent)
-    ? stored.intent
-    : null;
+    age <= loginIntentLifetimeMs;
+  const returned = responseFields(stored.nativeReturn);
+  return {
+    intent: fresh && validIntent(stored.intent) ? stored.intent : null,
+    // The session check still binds it to the same account.
+    nativeReturn:
+      fresh &&
+      typeof returned.userId === "string" &&
+      typeof returned.agentId === "string" &&
+      typeof returned.namespaceId === "string"
+        ? { userId: returned.userId, agentId: returned.agentId, namespaceId: returned.namespaceId }
+        : null,
+  };
 }
 
 // The recovery fragment contains an opaque key, not an address or authority. Remove it
@@ -2430,7 +2440,7 @@ async function loadPage({
   const providerError = hasKey(externalProviders, authError) ? externalProviders[authError] : null;
   const authReason = current.url.searchParams.get("authReason");
   const externalAttempt = takeExternalAttempt();
-  const externalIntent = takeLoginIntent(externalAttempt?.attemptId);
+  const external = takeLoginIntent(externalAttempt?.attemptId);
   if (externalAttempt !== null && providerError === null) {
     // Adopt only the session this tab's own provider attempt created.
     try {
@@ -2447,7 +2457,8 @@ async function loadPage({
         throw new Error("Missing session binding");
       }
       pinSessionKey(confirmed.sessionKey);
-      pendingIntent = externalIntent;
+      pendingIntent = external.intent;
+      nativeReturn = external.nativeReturn;
     } catch (error) {
       if (lifetime.isCurrent(active)) {
         showLogin(
