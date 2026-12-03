@@ -1060,7 +1060,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     driver.applyNetworkPolicy(
       {
         ...repositoryContext,
-        revision: { ...repositoryRevision, sandboxPolicy: revision.sandboxPolicy },
+        revision: { ...repositoryRevision, sandboxPolicy: revision.sandboxPolicy! },
       },
       {
         snapshot: revision.sandboxPolicy!,
