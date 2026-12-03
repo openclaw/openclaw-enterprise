@@ -1,19 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { accessSync, constants } from "node:fs";
 import { open, readFile, realpath, rename, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { privateOwned } from "./lib/private-owned-path.mjs";
-import { findFirstAgentSecret, grantFirstAgentSecret } from "./first-agent-database.mjs";
+
 import { defaultAgentModel } from "../apps/controller/src/console/agents/starter-model.mts";
-import { deriveNativeAdminHost } from "../apps/controller/src/gateway/native-admin-host.mjs";
+import { deriveNativeAdminHost } from "../apps/controller/src/gateway/native-admin-host.ts";
 import { isName, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
+import { createFirstAgentApi, type FirstAgentApi } from "./first-agent-api.ts";
+import { findFirstAgentSecret } from "./first-agent-database.ts";
+import { collectFirstAgentDiagnostics } from "./first-agent-diagnostics.ts";
 import {
   FirstAgentModelError,
   firstAgentPriorPatPolicy,
@@ -22,10 +23,9 @@ import {
   reuseFirstAgentRecord,
   selectFirstAgentModel,
   verifyFirstAgentModel,
-} from "./first-agent-model.mjs";
-
-import { createFirstAgentApi, type FirstAgentApi } from "./first-agent-api.ts";
-import { collectFirstAgentDiagnostics } from "./first-agent-diagnostics.ts";
+} from "./first-agent-model.ts";
+import { configurePodmanComposeProvider } from "./lib/podman-compose-provider.ts";
+import { privateOwned } from "./lib/private-owned-path.ts";
 
 type Fields = Record<string, unknown>;
 type Harness = "openclaw" | "codex";
@@ -49,6 +49,15 @@ function fields(value: unknown, firstProperty: string): Fields {
 function text(value: unknown): string {
   if (typeof value !== "string") {
     throw new TypeError("Expected a string.");
+  }
+  return value;
+}
+
+const invalidDatabaseInput = "Invalid local database input.";
+
+function databaseInput(value: unknown): string {
+  if (typeof value !== "string") {
+    throw new Error(invalidDatabaseInput);
   }
   return value;
 }
@@ -112,7 +121,7 @@ const failureState: { diagnostics?: () => Promise<string> } = {};
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
 function usage() {
-  return `Usage: node scripts/first-agent.mjs <name> [--harness openclaw|codex] [--control-ui] [--prompt <text>] [--replace-key]
+  return `Usage: node scripts/first-agent.ts <name> [--harness openclaw|codex] [--control-ui] [--prompt <text>] [--replace-key]
 
 Create and deploy an Agent in the local Kubernetes installation started by
 ./bin/occ dev up, then ask the actual model to return a random value.
@@ -207,23 +216,6 @@ async function exists(path: string) {
     }
     throw error;
   }
-}
-
-function availableInPath(name: string) {
-  // Match Go's exec.LookPath: a provider exists only when a PATH entry holds
-  // an executable file with that name, not when a non-executable one does.
-  const directories = (process.env.PATH ?? "").split(delimiter);
-  return directories.some((directory) => {
-    if (!directory) {
-      return false;
-    }
-    try {
-      accessSync(join(directory, name), constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
 }
 
 function parseJson(value: string, description: string): unknown {
@@ -348,15 +340,11 @@ async function loadLocalInstallation(harness: Harness, controlUi: boolean) {
     "data",
   );
   const keyData = key.data == null ? {} : fields(key.data, "key");
-  const keyMeta = key.meta == null ? {} : fields(key.meta, "installationId");
-  if (
-    typeof keyData.key !== "string" ||
-    typeof keyData.servicePrincipalId !== "string" ||
-    typeof keyMeta.installationId !== "string"
-  ) {
-    throw new Error(
-      "The recorded Local Setup administrator key is missing its Installation or identity.",
-    );
+  if (typeof keyData.key !== "string" || keyData.key.length === 0) {
+    throw new Error("The recorded Local Setup administrator key is missing its credential.");
+  }
+  if (typeof state.installationId !== "string" || state.installationId.length === 0) {
+    throw new Error("Local Setup has no confirmed Installation ID. Complete Local Setup first.");
   }
 
   const containerEngine = state.containerEngine;
@@ -369,13 +357,7 @@ async function loadLocalInstallation(harness: Harness, controlUi: boolean) {
   delete environment.OPENAI_API_KEY_FILE;
   delete environment.CODEX_ACCESS_TOKEN;
   delete environment.CODEX_ACCESS_TOKEN_FILE;
-  if (state.containerEngine === "podman" && !environment.PODMAN_COMPOSE_PROVIDER) {
-    // The Compose command uses --project-directory, which podman-compose does not
-    // support; docker-compose reaches Podman through the recorded DOCKER_HOST.
-    environment.PODMAN_COMPOSE_PROVIDER = availableInPath("docker-compose")
-      ? "docker-compose"
-      : "podman-compose";
-  }
+  configurePodmanComposeProvider(containerEngine, environment);
   const composeBase = [
     "compose",
     "--project-directory",
@@ -387,7 +369,7 @@ async function loadLocalInstallation(harness: Harness, controlUi: boolean) {
   ];
   const compose = (...args: string[]) =>
     run(containerEngine, [...composeBase, ...args], { env: environment });
-  const kubectl = (...args: (string | RunOptions)[]) => {
+  const kubectl = (...args: unknown[]) => {
     const last = args.at(-1);
     const options = typeof last === "object" ? last : {};
     const commandArgs = typeof last === "object" ? args.slice(0, -1) : args;
@@ -434,10 +416,10 @@ async function loadLocalInstallation(harness: Harness, controlUi: boolean) {
   }
   loopbackOrigin(String(server), "https:");
 
-  const database = (sql: string, variables: Record<string, unknown>) => {
+  const database = (sql: string, variables: Record<string, string>) => {
     const args = Object.entries(variables).flatMap(([name, value]) => {
-      if (!/^[a-z_]+$/.test(name) || typeof value !== "string") {
-        throw new Error("Invalid local database input.");
+      if (!/^[a-z_]+$/.test(name)) {
+        throw new Error(invalidDatabaseInput);
       }
       return ["--set", `${name}=${value}`];
     });
@@ -478,12 +460,14 @@ async function loadLocalInstallation(harness: Harness, controlUi: boolean) {
   };
   return {
     directory,
-    key: {
-      data: { key: keyData.key, servicePrincipalId: keyData.servicePrincipalId },
-      meta: { installationId: keyMeta.installationId },
-    },
+    key: { data: { key: keyData.key } },
+    installationId: state.installationId,
     origin,
     kubectl,
+    checkProvisioning: () =>
+      run(join(root, "bin", "occ"), ["dev", "check"], {
+        env: { ...environment, OCC_DEVELOPMENT_STATE_DIRECTORY: directory },
+      }),
     database,
     sandboxDriver: state.sandboxDriver,
     nativeAdmin,
@@ -679,8 +663,8 @@ function nativeConfiguration(
                 mode: "trusted-proxy",
                 trustedProxy: {
                   userHeader: "x-occ-identity",
+                  requiredHeaders: ["x-openclaw-scopes"],
                   allowUsers: ["occ-workspace-files"],
-                  deviceAutoApprove: { enabled: true, scopes: ["operator.admin"] },
                 },
                 identityScopes: { "occ-workspace-files": ["operator.admin"] },
               }),
@@ -771,7 +755,7 @@ function assertManagedConfiguration(
     Object.keys(configuration.secretBindings ?? {}).length
   ) {
     throw new Error(
-      "This Agent's Configuration was changed outside this helper. Use a new Agent name or manage this Agent through OCC.",
+      "This Agent's Configuration does not match this version of the helper. Use a new Agent name or manage this Agent through OCC.",
     );
   }
 }
@@ -807,39 +791,40 @@ function assertManagedRevision(
     revision.plugins !== undefined
   ) {
     throw new Error(
-      "This Agent revision was changed outside this helper. Use a new Agent name or manage this Agent through OCC.",
+      "This Agent revision does not match this version of the helper. Use a new Agent name or manage this Agent through OCC.",
     );
   }
   return firstAgentPriorPatPolicy(values, record, revision.id, priorRevisionId);
 }
 
-function assertManagedCredentialSource(source: Fields, record: Fields, secret: Fields) {
+function assertManagedCredentialSource(source: Fields, record: Fields) {
   if (
     source.name !== record.credentialSourceName ||
-    source.type !== (record.authMethod === "codex_pat" ? "codex-pat" : "openai") ||
-    !isDeepStrictEqual(source.secrets, {
-      [record.authMethod === "codex_pat" ? "access_token" : "api_key"]: secret.ref,
-    }) ||
+    source.type !== "static" ||
+    fields(source.config ?? {}, "provider_preset").provider_preset !==
+      (record.authMethod === "codex_pat" ? "codex-pat" : "openai") ||
     source.state !== "ready"
   ) {
     throw new Error("The recorded CredentialSource does not belong to this local first-agent run.");
   }
 }
 
-async function ensureCredentialSourceGrant(
+async function ensureModelCredentialGrant(
   api: FirstAgentApi,
   base: string,
   agent: Fields,
   source: Fields,
+  resourceKind: "secret" | "credential_source",
 ) {
-  const permissions = [{ action: "operate", resourceKind: "credential_source" }];
+  const permissions = [{ action: "operate", resourceKind }];
   const suffix = createHash("sha256")
     .update(text(agent.id))
     .update("\0")
     .update(text(source.id))
     .digest("hex")
     .slice(0, 16);
-  const roleName = `Local first Agent source ${suffix}`;
+  const label = resourceKind === "secret" ? "Secret" : "source";
+  const roleName = `Local first Agent ${label} ${suffix}`;
   const roles = await api("GET", `${base}/iam/roles`);
   let role = findFields(roles, "roles", "name", (candidate) => candidate.name === roleName);
   if (role === undefined) {
@@ -849,13 +834,13 @@ async function ensureCredentialSourceGrant(
     });
   }
   if (!isDeepStrictEqual(role.permissions, permissions)) {
-    throw new Error("The first-Agent CredentialSource IAM Role changed outside this helper.");
+    throw new Error("The first-Agent model credential IAM Role changed outside this helper.");
   }
   const expected = {
     subjectKind: "identity",
     subjectId: agent.servicePrincipalId,
     roleId: role.id,
-    resourceKind: "credential_source",
+    resourceKind,
     resourceId: source.id,
   };
   const bindings = await api("GET", `${base}/iam/access-bindings`);
@@ -865,6 +850,84 @@ async function ensureCredentialSourceGrant(
   if (exact === undefined) {
     await api("POST", `${base}/iam/access-bindings`, expected);
   }
+}
+
+async function saveOpenShellModelNetwork(
+  api: ReturnType<typeof createFirstAgentApi>,
+  kubectl: Awaited<ReturnType<typeof loadLocalInstallation>>["kubectl"],
+  agentPath: string,
+  authMethod: AuthMethod,
+) {
+  const path = `${agentPath}/sandbox-policy/networking`;
+  const view = await objectResponse(api, "policy", "GET", path);
+  const policy = fields(view.policy, "version");
+  const nodes = fields(
+    parseJson(await kubectl("get", "nodes", "-o", "json"), "Local nodes"),
+    "items",
+  );
+  const architectures = new Set(
+    (Array.isArray(nodes.items) ? nodes.items : []).map((node) => {
+      const info = fields(
+        fields(fields(node, "status").status, "nodeInfo").nodeInfo,
+        "architecture",
+      );
+      return info.operatingSystem === "linux" ? info.architecture : undefined;
+    }),
+  );
+  const architecture = architectures.values().next().value;
+  if (architectures.size !== 1 || (architecture !== "amd64" && architecture !== "arm64")) {
+    throw new Error(
+      "The OpenShell First Agent requires a single supported Linux node architecture.",
+    );
+  }
+  const codexPackage = architecture === "amd64" ? "-linux-x64/" : "-linux-arm64/";
+  const hosts =
+    authMethod === "codex_pat" ? ["auth.openai.com", "chatgpt.com"] : ["api.openai.com"];
+  const applies = (grant: Fields, host: string) =>
+    grant.host === host &&
+    typeof grant.binary === "string" &&
+    grant.binary.includes(codexPackage) &&
+    grant.binary.endsWith("/bin/codex") &&
+    Array.isArray(grant.ports) &&
+    grant.ports.some((port) => {
+      const range = fields(port, "from");
+      return (
+        typeof range.from === "number" &&
+        range.from <= 443 &&
+        typeof range.to === "number" &&
+        range.to >= 443
+      );
+    });
+  if (!Array.isArray(policy.additions) || !Array.isArray(view.ceiling)) {
+    throw new Error("Could not read the Agent's approved OpenShell network policy.");
+  }
+  const additions = [...policy.additions];
+  for (const host of hosts) {
+    if (additions.some((grant) => applies(fields(grant, "binary"), host))) {
+      continue;
+    }
+    const approved = view.ceiling
+      .map((grant) => fields(grant, "binary"))
+      .filter((grant) => applies(grant, host) && grant.requestPolicy === undefined);
+    if (approved.length !== 1) {
+      throw new Error(
+        `The Local Setup ceiling must approve one Codex executable for ${host}:443. Check the OpenShell network settings.`,
+      );
+    }
+    additions.push({
+      id: text(approved[0]!.id),
+      binary: text(approved[0]!.binary),
+      host,
+      ports: [{ from: 443, to: 443 }],
+    });
+  }
+  if (additions.length === policy.additions.length) {
+    return;
+  }
+  if (view.editingEnabled !== true) {
+    await api("PATCH", `${path}/editing`, { enabled: true });
+  }
+  await api("PUT", path, { expectedVersion: policy.version, additions });
 }
 
 async function withRecord<T>(
@@ -939,6 +1002,28 @@ function progress(message: string) {
   process.stderr.write(`${message}\n`);
 }
 
+function pendingDeploymentReason(progress: unknown): string | undefined {
+  if (typeof progress !== "object" || progress === null || !("lastAttempt" in progress)) {
+    return;
+  }
+  switch (errorCode(progress.lastAttempt)) {
+    case "REVISION_INCOMPLETE":
+      return "was waiting for the Agent runtime to become ready";
+    case "WORKSPACE_NODE_PENDING":
+      return "was waiting for the workspace node to connect to the gateway";
+    case "WORKSPACE_NODE_BINDING_PENDING":
+      return "was waiting for the gateway to apply the workspace node binding";
+    case "REVISION_IMAGE_PULL_FAILED":
+      return "could not pull a container image for this Agent. Ask an Installation administrator to check the image reference and the cluster's registry access";
+    case "REVISION_UNSCHEDULABLE":
+      return "found that the cluster could not schedule this Agent's Pods";
+    case "NAMESPACE_POD_QUOTA_EXCEEDED":
+      return "found that the Namespace's Pod quota was full. Stop an unused Agent you own in this Namespace or ask an Installation administrator to raise the quota";
+    case "PREDECESSOR_STOP_YIELDED":
+      return "was waiting for the previous gateway to stop";
+  }
+}
+
 async function main(options: Options) {
   let local: Awaited<ReturnType<typeof loadLocalInstallation>>;
   try {
@@ -952,9 +1037,18 @@ async function main(options: Options) {
     }
     throw error;
   }
+  let provisioningChecked = false;
+  async function checkProvisioning() {
+    if (local.sandboxDriver !== "openshell" || provisioningChecked) {
+      return;
+    }
+    progress("Checking the managed Agent Sandbox controller before deploying...");
+    await local.checkProvisioning();
+    provisioningChecked = true;
+  }
   const api = createFirstAgentApi(local);
   const installation = await objectResponse(api, "id", "GET", "/installation");
-  if (installation.id !== local.key.meta.installationId) {
+  if (installation.id !== local.installationId) {
     throw new Error("The controller Installation does not match Local Setup's administrator key.");
   }
   const namespaces = await api("GET", "/namespaces");
@@ -1023,6 +1117,10 @@ async function main(options: Options) {
       (process.env.OPENAI_API_KEY || process.env.OPENAI_API_KEY_FILE)
     ) {
       throw new Error("Select only one model authentication method.");
+    }
+    // A repeat turn on an existing revision does not need the provisioning controller.
+    if (!record.agentId || options.replaceKey) {
+      await checkProvisioning();
     }
     if (!existing) {
       await save(record);
@@ -1120,29 +1218,13 @@ async function main(options: Options) {
       }
     }
 
-    let suppliedKey: string | undefined;
-    if (!record.secretId) {
-      record.secretId = await findFirstAgentSecret(local.database, namespace.id, record.secretName);
-      if (!record.secretId) {
-        suppliedKey = await modelKey(authMethod);
-        progress("Saving the model credential in the local platform Secret...");
-        const secret = await objectResponse(api, "id", "POST", `${base}/secrets`, {
-          name: record.secretName,
-          value: suppliedKey,
-        });
-        record.secretId = secret.id;
-      }
-      await save(record);
-    }
-    const secret = await objectResponse(api, "name", "GET", `${base}/secrets/${record.secretId}`);
-    if (secret.name !== record.secretName) {
-      throw new Error("The recorded Secret does not belong to this local first-agent run.");
-    }
-
-    let credentialSource: Fields | undefined;
-    if (record.sandboxDriver === "openshell") {
+    const resourceKind = record.sandboxDriver === "openshell" ? "credential_source" : "secret";
+    let enrolled = false;
+    let modelCredential: Fields;
+    let directModelKey: string | undefined;
+    if (resourceKind === "credential_source") {
       const sources = await api("GET", `${base}/credential-sources`);
-      credentialSource = record.credentialSourceId
+      const source = record.credentialSourceId
         ? findFields(sources, "sources", "id", ({ id }) => id === record.credentialSourceId)
         : findFields(
             sources,
@@ -1150,40 +1232,71 @@ async function main(options: Options) {
             "name",
             ({ name }) => name === record.credentialSourceName,
           );
-      if (record.credentialSourceId && credentialSource === undefined) {
+      if (source === undefined && record.credentialSourceId) {
         throw new Error(
-          "This Agent's CredentialSource was removed after the helper created it. Choose a new name.",
+          "The model Source was removed. Run first-Agent with a new Agent name and enroll the credential through TokenService.",
         );
       }
-      if (credentialSource === undefined) {
-        progress("Registering the model credential with the OpenShell gateway...");
-        credentialSource = await objectResponse(api, "name", "POST", `${base}/credential-sources`, {
+      if (source === undefined) {
+        progress("Enrolling the model credential in TokenService...");
+        modelCredential = await objectResponse(api, "name", "POST", `${base}/credential-sources`, {
           name: record.credentialSourceName,
-          type: record.authMethod === "codex_pat" ? "codex-pat" : "openai",
-          secrets: { [record.authMethod === "codex_pat" ? "access_token" : "api_key"]: secret.ref },
+          type: "static",
+          config: { provider_preset: authMethod === "codex_pat" ? "codex-pat" : "openai" },
+          secret: await modelKey(authMethod),
         });
+        enrolled = true;
+      } else {
+        modelCredential = source;
       }
-      assertManagedCredentialSource(credentialSource, record, secret);
-      if (!record.credentialSourceId) {
-        record.credentialSourceId = credentialSource.id;
+      assertManagedCredentialSource(modelCredential, record);
+      record.credentialSourceId = modelCredential.id;
+      await save(record);
+    } else {
+      if (!record.secretId) {
+        record.secretId = await findFirstAgentSecret(
+          local.database,
+          databaseInput(namespace.id),
+          databaseInput(record.secretName),
+        );
+        if (!record.secretId) {
+          progress("Saving the model credential in the local platform Secret...");
+          directModelKey = await modelKey(authMethod);
+          const secret = await objectResponse(api, "id", "POST", `${base}/secrets`, {
+            name: record.secretName,
+            value: directModelKey,
+          });
+          record.secretId = secret.id;
+          enrolled = true;
+        }
         await save(record);
+      }
+      modelCredential = await objectResponse(
+        api,
+        "name",
+        "GET",
+        `${base}/secrets/${record.secretId}`,
+      );
+      if (modelCredential.name !== record.secretName) {
+        throw new Error("The recorded Secret does not belong to this local first-agent run.");
       }
     }
 
-    if (options.replaceKey && suppliedKey === undefined) {
-      suppliedKey = await modelKey(authMethod);
+    if (options.replaceKey && !enrolled) {
+      const value = await modelKey(authMethod);
       progress("Replacing the saved model credential...");
-      await api("PATCH", `${base}/secrets/${record.secretId}`, { value: suppliedKey });
-      if (credentialSource !== undefined) {
-        progress("Updating the OpenShell gateway's model credential...");
-        credentialSource = await objectResponse(
+      if (resourceKind === "credential_source") {
+        modelCredential = await objectResponse(
           api,
           "name",
           "PATCH",
-          `${base}/credential-sources/${credentialSource.id}`,
-          {},
+          `${base}/credential-sources/${modelCredential.id}`,
+          { secret: value },
         );
-        assertManagedCredentialSource(credentialSource, record, secret);
+        assertManagedCredentialSource(modelCredential, record);
+      } else {
+        directModelKey = value;
+        await api("PATCH", `${base}/secrets/${modelCredential.id}`, { value });
       }
       record.previousRevisionId = record.revisionId ?? agent?.activeRevisionId;
       delete record.revisionId;
@@ -1222,19 +1335,8 @@ async function main(options: Options) {
       expectedConfiguration = await ensureManagedConfiguration(agent);
     }
     const agentPath = `${base}/agents/${agent.id}`;
-    if (credentialSource === undefined) {
-      progress("Authorizing the Agent to use its exact model Secret...");
-      await grantFirstAgentSecret(local.database, {
-        installationId: installation.id,
-        namespaceId: namespace.id,
-        agentId: agent.id,
-        secretId: secret.id,
-        actorId: local.key.data.servicePrincipalId,
-      });
-    } else {
-      progress("Authorizing the Agent to use its exact model CredentialSource...");
-      await ensureCredentialSourceGrant(api, base, agent, credentialSource);
-    }
+    progress("Authorizing the Agent to use its exact model credential...");
+    await ensureModelCredentialGrant(api, base, agent, modelCredential, resourceKind);
     const credentials = await objectResponse(
       api,
       "transportConfigured",
@@ -1242,6 +1344,7 @@ async function main(options: Options) {
       `${agentPath}/runtime-credentials`,
     );
     if (!credentials.transportConfigured) {
+      await checkProvisioning();
       await api("POST", `${agentPath}/runtime-credentials`, {});
     }
 
@@ -1266,6 +1369,10 @@ async function main(options: Options) {
           `${base}/configurations/${record.configurationId}`,
         );
         assertManagedConfiguration(beforeDeploy, record, expectedConfiguration);
+        await checkProvisioning();
+        if (local.sandboxDriver === "openshell") {
+          await saveOpenShellModelNetwork(api, local.kubectl, agentPath, authMethod);
+        }
         progress("Deploying the Agent to local Kubernetes...");
         const revision = await objectResponse(api, "configuration", "POST", `${agentPath}/deploy`);
         assertManagedRevision(revision, record, expectedConfiguration);
@@ -1301,6 +1408,7 @@ async function main(options: Options) {
     }
     await followNewestRevision();
     progress("Waiting for the selected revision and Kubernetes gateway...");
+    let lastWaitReason: string | undefined;
     await waitFor("the Agent revision to become active", async () => {
       const [observedValue, deploymentValue] = await Promise.all([
         api("GET", agentPath),
@@ -1319,6 +1427,7 @@ async function main(options: Options) {
           "REVISION_SUPERSEDED" &&
         (await followNewestRevision())
       ) {
+        lastWaitReason = undefined;
         return false;
       }
       if (deployment.status === "failed") {
@@ -1333,6 +1442,13 @@ async function main(options: Options) {
             "The Codex runtime's managed permission policy is incompatible with this deployment. Review the configured sandbox, permission profile, and approval reviewer with your policy administrator before deploying again.";
         }
         throw new Error(`The Agent deployment failed${code}. ${advice}`);
+      }
+      if (deployment.status === "queued" || deployment.status === "running") {
+        const reason = pendingDeploymentReason(deployment.progress);
+        if (reason !== undefined && reason !== lastWaitReason) {
+          progress(`The last deployment attempt ${reason}.`);
+          lastWaitReason = reason;
+        }
       }
       return observed.activeRevisionId === record.revisionId && deployment.status === "succeeded";
     });
@@ -1356,7 +1472,7 @@ async function main(options: Options) {
           });
       },
       prompt: options.prompt,
-      apiKey: suppliedKey,
+      apiKey: directModelKey,
       // Only embedded OpenClaw calls the model from the Gateway. Dedicated Codex keeps the
       // model credential in its Codex Pod or OpenShell Sandbox, never in the Gateway.
       expectProviderKey: record.harness === "openclaw",

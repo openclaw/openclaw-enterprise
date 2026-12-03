@@ -8,39 +8,56 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { redactFailure } from "../../scripts/ci/failure-redaction.mjs";
-import { selectFirstAgentModel, verifyFirstAgentModel } from "../../scripts/first-agent-model.mjs";
+import { selectFirstAgentModel, verifyFirstAgentModel } from "../../scripts/first-agent-model.ts";
 import {
+  allowAgentAuditRead,
+  assertAgentAuditMessage,
+  assertAgentTurnAudit,
+  checkHttpTurnAudit,
+} from "../../scripts/ci/first-agent-smoke/agents.ts";
+import {
+  apiProcess,
+  createApi,
+  expectPersistedRuntimeAudit,
+  setLocalSetupAudit,
+} from "../../scripts/ci/first-agent-smoke/setup.ts";
+import { waitFor } from "../../scripts/ci/first-agent-smoke/process.ts";
+import {
+  RUNTIME_AUDIT_ACTIONS,
   WORKSPACE_DEFAULTS,
   WORKSPACE_DEFAULTS_ID,
-} from "../../packages/contracts/src/workspace-defaults.mjs";
+} from "../../packages/contracts/src/index.ts";
 import { sanitizeRuntimeLogChunk } from "../../packages/occ/src/runtime-logs/sanitize.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { sha256Hex } from "../../packages/utils/src/index.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
-  assertNativeWorkNotFailed,
-  assertNativeWorkerProofInController,
   failNativeProvisioningDeadline,
-  nativeFirstAgentProofTimeout,
-  nativeProvisioningPath,
   runtimeLogSources,
+  waitForNativeProvisioning,
   waitForNativeRedeploy,
+} from "../helpers/local-first-agent-native-diagnostics.ts";
+import {
+  assertNativeWorkerProofInController,
+  nativeFirstAgentProofTimeout,
 } from "../helpers/local-first-agent-native.mjs";
-import { localOpenShellGatewayOptions } from "../helpers/local-openshell-gateway.mjs";
+import { localOpenShellGatewayIdentity } from "../helpers/local-openshell-gateway.mjs";
 import {
   localFirstAgentStack,
   ownFirstAgentWork,
   measureFirstAgentStage,
+  withoutModelCredentials,
 } from "../helpers/local-first-agent-stack.mjs";
 import {
   recordFirstAgentPodTiming,
   sampleFirstAgentCapacity,
-} from "../helpers/local-first-agent-profile.mjs";
+} from "../helpers/local-first-agent-profile.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { availablePort } from "../helpers/available-port.mjs";
-import { stopProcess } from "../helpers/stop-process.mjs";
+import { verifyFirstAgentSandboxPolicy } from "../helpers/first-agent-sandbox-policy.ts";
+import { registerNativeTerminalFailureCases } from "./local-first-agent-native-failure-cases.ts";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-const firstAgentScript = fileURLToPath(new URL("../../scripts/first-agent.mjs", import.meta.url));
+const firstAgentScript = fileURLToPath(new URL("../../scripts/first-agent.ts", import.meta.url));
 const selected = process.env.OCC_TEST_LOCAL_FIRST_AGENT_REAL === "1";
 const selectedHarness = process.env.OCC_TEST_LOCAL_FIRST_AGENT_HARNESS ?? "openclaw";
 assert.match(selectedHarness, /^(?:openclaw|codex)$/);
@@ -60,8 +77,13 @@ const commandTimeout = 30 * 60_000;
 const refusalTimeout = 2 * 60_000;
 const stackLifecycleTimeout = 25 * 60_000;
 const nativeSetupExpiryTimeout = 11 * 60_000;
-const credentialVariable =
-  selectedSandboxDriver === "openshell" ? "CODEX_ACCESS_TOKEN" : "OPENAI_API_KEY";
+const credentialVariable = "OPENAI_API_KEY";
+const nativeModelGrant = {
+  id: "native-model",
+  binary: "/usr/local/bin/node",
+  host: "api.openai.com",
+  ports: [{ from: 443, to: 443 }],
+};
 const sensitiveValues = new Set(
   [process.env.OPENAI_API_KEY, process.env.CODEX_ACCESS_TOKEN].filter(Boolean),
 );
@@ -272,18 +294,6 @@ function nativeAgentPodSelector(agentId, revisionId) {
   return `openclaw.dev/agent=${agentId},openclaw.dev/revision=${revisionId},openclaw.dev/workload-role=agent`;
 }
 
-// Project only the fields needed to join the agent imageID to the model probe's log stream.
-function readNativeProbePod(kube, { namespaceId, agentId, revisionId }, signal) {
-  const selector = `${nativeAgentPodSelector(agentId, revisionId)},openclaw.dev/namespace=${namespaceId}`;
-  return readKubernetes(
-    kube,
-    ["get", "pods", "--all-namespaces", "--selector", selector],
-    "the native model probe's Harness Pod",
-    'jsonpath={range .items[*]}{.metadata.name} {.metadata.uid} {range .status.containerStatuses[?(@.name=="agent")]}{.restartCount} {.imageID}{end}{"\\n"}{end}',
-    signal,
-  );
-}
-
 async function readSecretResourceVersion({ stateDirectory, cluster, env, namespaceId, secretId }) {
   const environment = { ...env };
   delete environment.OPENAI_API_KEY;
@@ -333,6 +343,50 @@ async function readSecretResourceVersion({ stateDirectory, cluster, env, namespa
     "resourceVersion",
     /^[A-Za-z0-9._:-]+$/,
   );
+}
+
+async function readTokenServiceCustodyVersion(
+  kube,
+  { installationId, namespaceId, sourceId, secretNamespace },
+) {
+  // Read only owner and object metadata for this disposable Installation. The Source
+  // API deliberately exposes no private storage version or Secret reference.
+  const template = String.raw`{{range .items}}{{index .metadata.annotations "openclaw.dev/installation-id"}}{{"\t"}}{{index .metadata.annotations "openclaw.dev/private-secret-id"}}{{"\t"}}{{.metadata.uid}}{{"\t"}}{{.metadata.resourceVersion}}{{"\n"}}{{end}}`;
+  const metadata = await readKubernetes(
+    kube,
+    [
+      "get",
+      "secrets",
+      "--namespace",
+      secretNamespace,
+      "--selector",
+      "app.kubernetes.io/managed-by=openclaw-enterprise",
+    ],
+    "the TokenService Source custody metadata",
+    `go-template=${template}`,
+  );
+  const versions = metadata.split("\n").flatMap((line) => {
+    const [owner, privateIdentity, uid, resourceVersion] = line.split("\t");
+    if (owner !== installationId || !privateIdentity?.startsWith("[")) {
+      return [];
+    }
+    const ref = JSON.parse(privateIdentity);
+    return Array.isArray(ref) &&
+      ref.length === 5 &&
+      ref[0] === "token_service" &&
+      ref[2] === "credential_source" &&
+      ref[3] === namespaceId &&
+      ref[4] === sourceId
+      ? [{ uid, resourceVersion }]
+      : [];
+  });
+  assert.equal(
+    versions.length,
+    1,
+    "The selected TokenService must have one private Source receipt",
+  );
+  assert.ok(versions[0].uid && versions[0].resourceVersion);
+  return versions[0];
 }
 
 async function requestLocalApi(
@@ -443,527 +497,7 @@ test("the first-Agent model check discovers the gateway in the tenant namespace"
   assert.equal(execCall?.[execCall.indexOf("--namespace") + 1], "tenant-runtime");
 });
 
-test("native terminal failures report only fixed failure codes", async (t) => {
-  const namespaceId = `ns_${randomUUID()}`;
-  const agentId = `agt_${randomUUID()}`;
-  const revisionId = `rev_${randomUUID()}`;
-  const provisioningPath = `/namespaces/${namespaceId}/agents/provision/work`;
-  const deploymentPath = `/namespaces/${namespaceId}/agents/${agentId}/deployments/${revisionId}`;
-  const logPath = `${deploymentPath}/runtime/logs?source=agent&tailLines=1000`;
-  const expectation = "Guided native provisioning must succeed";
-  const failure = (code) => ({ code, message: "private-sentinel" });
-  const handoff = {
-    workId: "work",
-    url: provisioningPath,
-    phase: "handoff",
-    status: "failed",
-    attemptCount: 1,
-    agentId,
-    configurationId: "private-sentinel",
-    revisionId,
-    error: failure("RUNTIME_AUTHENTICATION_FAILED"),
-  };
-  const deployment = {
-    namespaceId,
-    agentId,
-    deploymentId: revisionId,
-    status: "failed",
-    progress: null,
-    error: failure("RUNTIME_AUTHENTICATION_FAILED"),
-  };
-  const probeStream = {
-    source: "agent",
-    container: "agent",
-    pod: "native-agent",
-    podUid: randomUUID(),
-    restartCount: 0,
-  };
-  const probeLog = (fields) =>
-    sanitizeRuntimeLogChunk({
-      stream: probeStream,
-      lines: [
-        { raw: JSON.stringify({ event: "openclaw.model_probe", elapsedMs: 5, ...fields }) },
-        { raw: "private-sentinel" },
-      ],
-      truncated: false,
-    }).records;
-  const page = (records) => ({ revisionId, source: "agent", stream: probeStream, records });
-
-  function reportedFailure(message) {
-    assert.doesNotMatch(message, /sentinel|ns_|agt_|rev_/i);
-    const [, category, json] = message.match(/: (\S+) (\{.*\})$/) ?? [];
-    assert.ok(json, message);
-    const observation = JSON.parse(json);
-    // The CI result can clip the assertion even after the runtime log was sanitized.
-    if (typeof observation.modelProbe === "object") {
-      const { message: retained } = redactFailure({ message }, [], repoRoot);
-      assert.ok(retained.includes(category), retained);
-      for (const [key, value] of Object.entries(observation.modelProbe)) {
-        assert.ok(retained.includes(`"${key}":${JSON.stringify(value)}`), retained);
-      }
-      if (typeof observation.probePodImage === "object") {
-        assert.ok(retained.includes(JSON.stringify(observation.probePodImage)), retained);
-      }
-      if (observation.modelProbe.providerStatus === 401) {
-        assert.match(retained, /"credentialAttachment":"not observed"/);
-      }
-    }
-    return { category, ...observation };
-  }
-
-  async function observe(response, provisioned, responses, expectedPaths, readProbePod) {
-    const calls = [];
-    const request = async (method, path, body, signal) => {
-      calls.push({ method, path, body, signal });
-      return responses[calls.length - 1];
-    };
-    let message;
-    const signal = AbortSignal.timeout(30_000);
-    await assert.rejects(
-      assertNativeWorkNotFailed(response, expectation, {
-        request,
-        namespaceId,
-        provisioningPath,
-        provisioned,
-        readProbePod,
-        signal,
-      }),
-      (error) => {
-        assert.equal(error.name, "AssertionError");
-        message = error.message;
-        return true;
-      },
-    );
-    assert.deepEqual(
-      calls.map(({ path }) => path),
-      expectedPaths,
-    );
-    for (const call of calls) {
-      assert.ok(call.signal instanceof AbortSignal && call.signal !== signal);
-      assert.equal(call.signal, calls[0].signal, "all reads must share one diagnostic budget");
-      assert.equal(call.method, "GET");
-      assert.equal(call.body, undefined);
-    }
-    return reportedFailure(message);
-  }
-
-  await t.test("name the held failure and its provider response", async () => {
-    const provider = {
-      providerStatus: 401,
-      providerCode: "invalid_api_key",
-      responseHeaderMarker: "provider-like",
-      bodyShape: "json-error-code",
-      providerErrorCode: "invalid_api_key",
-      providerErrorType: "invalid_request_error",
-    };
-    const records = probeLog({ code: "AUTHENTICATION_FAILED", ...provider });
-    // The provider fields reach the assertion's input through the production sanitizer.
-    for (const [name, value] of Object.entries(provider)) {
-      assert.equal(records[0]?.fields?.[name], value, name);
-    }
-    const observed = await observe(
-      handoff,
-      handoff,
-      [deployment, page(records)],
-      [deploymentPath, logPath],
-    );
-    assert.deepEqual(observed, {
-      category: "RUNTIME_AUTHENTICATION_FAILED",
-      provisioning: {
-        status: "failed",
-        phase: "handoff",
-        attemptCount: 1,
-        agentIdPresent: true,
-        configurationIdPresent: true,
-        revisionIdPresent: true,
-        errorCode: "RUNTIME_AUTHENTICATION_FAILED",
-      },
-      deployment: {
-        status: "failed",
-        errorCode: "RUNTIME_AUTHENTICATION_FAILED",
-        lastAttemptCode: "none",
-      },
-      modelProbe: { probes: 1, code: "AUTHENTICATION_FAILED", ...provider },
-      credentialAttachment: "not observed",
-    });
-
-    const { pod, podUid } = records[0].stream;
-    const digest = `sha256:${"a".repeat(64)}`;
-    const row = `${pod} ${podUid} 0 private-sentinel@${digest}`;
-    const imageFor = async (result, lines = records) => {
-      const failure = await observe(
-        handoff,
-        handoff,
-        [deployment, page(lines)],
-        [deploymentPath, logPath],
-        async () => {
-          if (result === undefined) {
-            throw new Error("private-sentinel");
-          }
-          return result;
-        },
-      );
-      assert.equal(failure.modelProbe.providerStatus, 401);
-      return failure.probePodImage;
-    };
-    assert.deepEqual(await imageFor(row), { digest, podUid });
-    for (const other of [
-      row.replace(podUid, randomUUID()),
-      row.replace(" 0 ", " 1 "),
-      `${row}\n${row}`,
-      row.slice(0, -1),
-      undefined,
-    ]) {
-      assert.equal(await imageFor(other), "unavailable");
-    }
-    const gap = { type: "gap", reason: "stream_replaced", stream: probeStream };
-    assert.equal(await imageFor(row, [gap, ...records]), "unavailable");
-
-    // A later READY keeps the observed 401, and the image can belong only to that 401.
-    const ready = probeLog({ code: "READY" });
-    const recovered = await observe(
-      handoff,
-      handoff,
-      [deployment, page([...records, ...ready])],
-      [deploymentPath, logPath],
-      async () => row,
-    );
-    assert.deepEqual(recovered.modelProbe, {
-      probes: 2,
-      code: "AUTHENTICATION_FAILED",
-      ...provider,
-    });
-    assert.deepEqual(recovered.probePodImage, { digest, podUid });
-
-    // A success-only, ambiguous, mismatched or mixed-stream page reads no Pod.
-    // The diagnostic catch would swallow a throw here, so count reads instead.
-    let podReads = 0;
-    const noPodRead = async () => {
-      podReads += 1;
-      return row;
-    };
-    const otherStream = { ...probeStream, podUid: randomUUID() };
-    const mixed = [...records, ...ready.map((record) => ({ ...record, stream: otherStream }))];
-    const unattributed = [
-      [deployment, ready],
-      [deployment, [...records, ...records]],
-      [deployment, mixed],
-      [
-        { ...deployment, error: failure("RUNTIME_MODEL_PROBE_FAILED") },
-        probeLog({ code: "AUTHENTICATION_FAILED", ...provider }),
-      ],
-    ];
-    for (const [current, lines] of unattributed) {
-      const { probePodImage } = await observe(
-        handoff,
-        handoff,
-        [current, page(lines)],
-        [deploymentPath, logPath],
-        noPodRead,
-      );
-      assert.equal(probePodImage, "unavailable");
-    }
-    assert.equal(podReads, 0);
-  });
-
-  await t.test("print other for values outside the fixed vocabularies", async () => {
-    const records = probeLog({
-      code: "PRIVATE_SENTINEL",
-      providerStatus: 200,
-      providerCode: "private-sentinel",
-      responseHeaderMarker: "private-sentinel-source",
-      bodyShape: "private-sentinel-shape",
-      providerErrorCode: "private-sentinel-code",
-      providerErrorType: "private-sentinel-type",
-    });
-    assert.equal(records[0]?.fields?.providerCode, "private-sentinel");
-    assert.equal(records[0]?.fields?.responseHeaderMarker, "private-sentinel-source");
-    assert.equal(records[0]?.fields?.bodyShape, "private-sentinel-shape");
-    assert.equal(records[0]?.fields?.providerErrorCode, "private-sentinel-code");
-    assert.equal(records[0]?.fields?.providerErrorType, "private-sentinel-type");
-    const failed = { ...deployment, error: failure("RUNTIME_MODEL_PROBE_FAILED") };
-    const observed = await observe(
-      failed,
-      { ...handoff, status: "succeeded", error: undefined },
-      [failed, page([...records, ...probeLog({ providerStatus: "401 private-sentinel" })])],
-      [deploymentPath, logPath],
-    );
-    assert.equal(observed.category, "RUNTIME_MODEL_PROBE_FAILED");
-    assert.equal(observed.provisioning.errorCode, "none");
-    assert.deepEqual(observed.modelProbe, {
-      probes: 2,
-      code: "none",
-      providerStatus: "other",
-      providerCode: "none",
-      responseHeaderMarker: "absent",
-      bodyShape: "absent",
-      providerErrorCode: "absent",
-      providerErrorType: "absent",
-    });
-    const single = await observe(
-      failed,
-      handoff,
-      [failed, page(records)],
-      [deploymentPath, logPath],
-    );
-    assert.deepEqual(single.modelProbe, {
-      probes: 1,
-      code: "other",
-      providerStatus: "other",
-      providerCode: "other",
-      responseHeaderMarker: "other",
-      bodyShape: "other",
-      providerErrorCode: "other",
-      providerErrorType: "other",
-    });
-    for (const providerStatus of [399, 401.5, 600]) {
-      const statusPage = page(probeLog({ providerStatus }));
-      const { modelProbe } = await observe(
-        failed,
-        handoff,
-        [failed, statusPage],
-        [deploymentPath, logPath],
-      );
-      assert.equal(modelProbe.providerStatus, "other");
-    }
-  });
-
-  await t.test("read no provider response without a held model-check failure", async () => {
-    const unknown = { ...handoff, error: failure("RUNTIME_PRIVATE_SENTINEL") };
-    const pending = {
-      ...deployment,
-      status: "running",
-      error: null,
-      progress: { lastAttempt: { code: "PRIVATE_SENTINEL", message: "private-sentinel" } },
-    };
-    const observed = await observe(unknown, unknown, [pending], [deploymentPath]);
-    assert.equal(observed.category, "unrecognized");
-    assert.equal(observed.provisioning.errorCode, "unrecognized");
-    assert.deepEqual(observed.deployment, {
-      status: "running",
-      errorCode: "none",
-      lastAttemptCode: "unknown",
-    });
-    assert.equal(observed.modelProbe, undefined);
-    const starved = { ...deployment, error: failure("RUNTIME_CPU_STARVED") };
-    const running = { ...deployment, status: "running" };
-    for (const current of [starved, running]) {
-      assert.equal(
-        (await observe(handoff, handoff, [current], [deploymentPath])).modelProbe,
-        undefined,
-      );
-    }
-  });
-
-  await t.test("bind every read to the exact revision", async () => {
-    const wrongPage = { ...page(probeLog({ providerStatus: 401 })), revisionId: "another" };
-    assert.equal(
-      (await observe(handoff, handoff, [deployment, wrongPage], [deploymentPath, logPath]))
-        .modelProbe,
-      "unavailable",
-    );
-    const gatewayPage = { ...page(probeLog({ providerStatus: 401 })), source: "gateway" };
-    assert.equal(
-      (await observe(handoff, handoff, [deployment, gatewayPage], [deploymentPath, logPath]))
-        .modelProbe,
-      "unavailable",
-    );
-    // Runtime output that merely names the event is not the wrapper's model check.
-    const echoed = { type: "line", kind: "openclaw", message: "openclaw.model_probe" };
-    const unechoed = await observe(
-      handoff,
-      handoff,
-      [deployment, page([{ ...echoed, fields: { providerStatus: 401 } }])],
-      [deploymentPath, logPath],
-    );
-    assert.deepEqual(unechoed.modelProbe, {
-      probes: 0,
-      code: "none",
-      providerStatus: "none",
-      providerCode: "none",
-      responseHeaderMarker: "absent",
-      bodyShape: "absent",
-      providerErrorCode: "absent",
-      providerErrorType: "absent",
-    });
-    for (const other of [
-      { ...deployment, deploymentId: "another-revision" },
-      { ...deployment, agentId: `agt_${randomUUID()}` },
-      { ...deployment, namespaceId: `ns_${randomUUID()}` },
-    ]) {
-      assert.equal(
-        (await observe(handoff, handoff, [other], [deploymentPath])).deployment,
-        "unavailable",
-      );
-    }
-    const early = { ...handoff, phase: "configuration", agentId: undefined, revisionId: undefined };
-    const observed = await observe(early, early, [], []);
-    assert.equal(observed.deployment, undefined);
-    assert.equal(observed.provisioning.phase, "configuration");
-    const unbound = { ...handoff, revisionId: "private-sentinel" };
-    assert.equal((await observe(unbound, unbound, [], [])).deployment, "unavailable");
-  });
-
-  await t.test("pass work that has not failed", async () => {
-    for (const status of ["queued", "running", "succeeded"]) {
-      await assertNativeWorkNotFailed({ status }, expectation);
-    }
-    await assert.rejects(assertNativeWorkNotFailed({ status: "failed" }, expectation), {
-      name: "AssertionError",
-      message: /^Guided native provisioning must succeed: unrecognized \{"provisioning":/,
-    });
-  });
-
-  await t.test("name a failed redeploy's code and model check without peer text", async () => {
-    const replacementId = `rev_${randomUUID()}`;
-    const agentPath = `/namespaces/${namespaceId}/agents/${agentId}`;
-    const replacementPath = `${agentPath}/deployments/${replacementId}`;
-    const replacementLogPath = `${replacementPath}/runtime/logs?source=agent&tailLines=1000`;
-    const failed = { ...deployment, deploymentId: replacementId };
-    const replacementPage = (records) => ({ ...page(records), revisionId: replacementId });
-    async function redeploy(responses, expectedPaths) {
-      const calls = [];
-      const request = async (method, path, body, signal) => {
-        calls.push({ method, path, body, signal });
-        return responses[calls.length - 1];
-      };
-      const signal = AbortSignal.timeout(30_000);
-      const wait = waitForNativeRedeploy({
-        request,
-        namespaceId,
-        agentId,
-        revisionId: replacementId,
-        signal,
-      });
-      let message;
-      await assert.rejects(wait, (error) => {
-        assert.equal(error.name, "AssertionError");
-        message = error.message;
-        return true;
-      });
-      assert.deepEqual(
-        calls.map(({ path }) => path),
-        expectedPaths,
-      );
-      for (const call of calls.slice(1)) {
-        assert.ok(call.signal instanceof AbortSignal && call.signal !== signal);
-      }
-      return reportedFailure(message);
-    }
-
-    const provider = { providerStatus: 429, providerCode: "rate_limit_exceeded" };
-    const records = probeLog({ code: "MODEL_PROBE_FAILED", ...provider });
-    const probeFailed = { ...failed, error: failure("RUNTIME_MODEL_PROBE_FAILED") };
-    assert.deepEqual(
-      await redeploy(
-        [probeFailed, replacementPage(records)],
-        [replacementPath, replacementLogPath],
-      ),
-      {
-        category: "RUNTIME_MODEL_PROBE_FAILED",
-        deployment: {
-          status: "failed",
-          errorCode: "RUNTIME_MODEL_PROBE_FAILED",
-          lastAttemptCode: "none",
-        },
-        // The full probe's provider summary names no responder.
-        modelProbe: {
-          probes: 1,
-          code: "MODEL_PROBE_FAILED",
-          ...provider,
-          responseHeaderMarker: "absent",
-          bodyShape: "absent",
-          providerErrorCode: "absent",
-          providerErrorType: "absent",
-        },
-      },
-    );
-    // Codes outside the closed vocabulary print as unrecognized, with no log read.
-    const unknown = {
-      ...failed,
-      error: failure("RUNTIME_PRIVATE_SENTINEL"),
-      progress: { lastAttempt: { code: "PRIVATE_SENTINEL", message: "private-sentinel" } },
-    };
-    assert.deepEqual(await redeploy([unknown], [replacementPath]), {
-      category: "unrecognized",
-      deployment: { status: "failed", errorCode: "unrecognized", lastAttemptCode: "unknown" },
-    });
-    // A different binding is rejected before status, diagnostics or an agent read.
-    const otherBinding = {
-      namespaceId: `ns_${randomUUID()}`,
-      agentId: `agt_${randomUUID()}`,
-      deploymentId: revisionId,
-    };
-    for (const [field, otherId] of Object.entries(otherBinding)) {
-      for (const status of ["failed", "succeeded", "queued", "running"]) {
-        const mismatched = {
-          ...failed,
-          [field]: otherId,
-          status,
-          error: status === "failed" ? failed.error : null,
-        };
-        const calls = [];
-        await assert.rejects(
-          waitForNativeRedeploy({
-            request: async (method, path) => {
-              calls.push(path);
-              // Even an active replacement cannot legitimize the mismatched record.
-              return calls.length === 1 ? mismatched : { activeRevisionId: replacementId };
-            },
-            namespaceId,
-            agentId,
-            revisionId: replacementId,
-            signal: AbortSignal.timeout(30_000),
-            timeoutMs: 100,
-            pollMs: 1,
-          }),
-          {
-            name: "AssertionError",
-            message: "The native redeploy returned a mismatched deployment binding",
-          },
-          `${field} mismatch in a ${status} deployment must stop the poll`,
-        );
-        assert.deepEqual(calls, [replacementPath]);
-      }
-    }
-    // Only the replacement revision's own log page is reported.
-    const firstPage = page(probeLog({ providerStatus: 401 }));
-    const stale = await redeploy([failed, firstPage], [replacementPath, replacementLogPath]);
-    assert.equal(stale.modelProbe, "unavailable");
-
-    // A redeploy returns once it succeeded and is active, without diagnostic reads.
-    const ready = { ...failed, status: "succeeded", error: null };
-    const calls = [];
-    const responses = [
-      { ...ready, status: "running" },
-      { activeRevisionId: revisionId },
-      ready,
-      { activeRevisionId: revisionId },
-      ready,
-      { activeRevisionId: replacementId },
-    ];
-    const active = await waitForNativeRedeploy({
-      request: async (method, path) => {
-        calls.push(path);
-        return responses[calls.length - 1];
-      },
-      namespaceId,
-      agentId,
-      revisionId: replacementId,
-      signal: AbortSignal.timeout(30_000),
-      pollMs: 1,
-    });
-    assert.deepEqual(active, { deployment: ready, agent: { activeRevisionId: replacementId } });
-    assert.deepEqual(calls, [
-      replacementPath,
-      agentPath,
-      replacementPath,
-      agentPath,
-      replacementPath,
-      agentPath,
-    ]);
-  });
-});
+registerNativeTerminalFailureCases();
 
 test("the missed native handoff deadline reports only Pod readiness and fixed runtime output for its exact revision", async (t) => {
   const namespaceId = `ns_${randomUUID()}`;
@@ -1083,6 +617,7 @@ test("the missed native handoff deadline reports only Pod readiness and fixed ru
       [readyPods[0], { ...agent, role: "private-sentinel" }],
       [{ ...gateway, phase: "private-sentinel" }, agent],
       [readyPods[0], { ...agent, ready: false }],
+      [readyPods[0], { ...agent, ready: { value: "private-sentinel" } }],
       [readyPods[0], readyPods[0], agent],
       [...readyPods, agent],
     ]) {
@@ -1133,6 +668,57 @@ test("the missed native handoff deadline reports only Pod readiness and fixed ru
     [deploymentPath, provisioningPath],
   );
   assert.equal(observation.provisioningAfterDeployment.status, "succeeded");
+  // A late response for another revision of the same work cannot explain this deadline.
+  const stale = await observe(
+    [
+      { ...deployment, status: "succeeded" },
+      { ...late, revisionId: `rev_${randomUUID()}` },
+    ],
+    [deploymentPath, provisioningPath],
+  );
+  assert.equal(stale.provisioningAfterDeployment, "unavailable");
+
+  const agentPath = `/namespaces/${namespaceId}/agents/${agentId}`;
+  const activeAgent = { namespaceId, id: agentId, activeRevisionId: revisionId };
+  const ready = { ...deployment, status: "succeeded" };
+  const calls = [];
+  const poll = (work, readAgent) =>
+    waitForNativeProvisioning({
+      namespaceId,
+      provisioningPath,
+      signal: AbortSignal.timeout(30_000),
+      request: async (_method, path) => {
+        calls.push(path);
+        if (path === provisioningPath) {
+          return work;
+        }
+        if (path === deploymentPath) {
+          return ready;
+        }
+        if (path === agentPath) {
+          return readAgent();
+        }
+        throw new Error("Unexpected First Agent request");
+      },
+    });
+  assert.deepEqual(await poll(late, () => activeAgent), { revisionId, nativeAgent: activeAgent });
+  assert.deepEqual(calls.splice(0), [provisioningPath, deploymentPath, agentPath]);
+  // A completed work item cannot select an arbitrary controller route.
+  await assert.rejects(
+    poll({ ...late, agentId: "../private-sentinel" }, () => activeAgent),
+    /invalid revision binding/,
+  );
+  assert.deepEqual(calls.splice(0), [provisioningPath]);
+  // A late Agent response triggers diagnostic readback, even when all three records agree.
+  t.mock.timers.enable({ apis: ["Date"] });
+  await assert.rejects(
+    poll(late, () => {
+      t.mock.timers.tick(8 * 60_000);
+      return activeAgent;
+    }),
+    /did not become ready before the deadline/,
+  );
+  assert.deepEqual(calls, [provisioningPath, deploymentPath, agentPath, deploymentPath]);
 });
 
 test(
@@ -1150,17 +736,38 @@ test(
       17 * 60_000,
   },
   async (context) => {
+    if (selectedSandboxDriver === "openshell") {
+      const endpoint = process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL?.trim();
+      assert.ok(
+        !endpoint || URL.parse(endpoint)?.href.replace(/\/$/u, "") === "https://api.openai.com/v1",
+        "The first-Agent installer requires the public OpenAI endpoint",
+      );
+    }
     assert.ok(
       process.env[credentialVariable],
       `${credentialVariable} is required for the first invocation`,
     );
     if (selectedSandboxDriver === "openshell") {
-      assert.ok(process.env.OPENAI_API_KEY, "OPENAI_API_KEY is required for native OpenClaw");
+      assert.ok(
+        !process.env.OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE,
+        "The native First Agent proof requires the approved TokenService OpenAI preset.",
+      );
     }
     const own = ownFirstAgentWork(context);
     let finishCapacity = () => {};
     context.after(() => finishCapacity());
-    const stack = await localFirstAgentStack(context);
+    // The Kubernetes-only profile can change the chart on the stack this test creates.
+    const auditAdministratorPassword =
+      selectedSandboxDriver === "openshell" &&
+      process.env.OCC_TEST_LOCAL_FIRST_AGENT_CONTROL_PLANE === "kubernetes" &&
+      process.env.OCC_DEVELOPMENT_STATE_DIRECTORY === undefined
+        ? randomUUID()
+        : undefined;
+    const stack = await localFirstAgentStack(context, {
+      modelCredential: "openai",
+      administratorPassword: auditAdministratorPassword,
+      ...(selectedSandboxDriver === "openshell" ? { nativeModelGrant } : {}),
+    });
     const stateDirectory = stack.directory;
     assert.ok(
       stateDirectory && isAbsolute(stateDirectory),
@@ -1180,6 +787,23 @@ test(
       /^occ-dev-[a-z0-9][a-z0-9-]*$/.test(recorded.cluster ?? ""),
       "The Local Setup state must identify a disposable Kubernetes context",
     );
+    const chartStack = {
+      directory: stateDirectory,
+      state: recorded,
+      kubeconfig: join(stateDirectory, "kubeconfig"),
+      context: `k3d-${recorded.cluster}`,
+    };
+    const chartOptions = {
+      env: withoutModelCredentials(process.env),
+      signal: context.signal,
+    };
+    let servingApi;
+    if (auditAdministratorPassword !== undefined) {
+      assert.equal(recorded.deploymentMode, "k3d");
+      sensitiveValues.add(auditAdministratorPassword);
+      await setLocalSetupAudit(chartStack, true, chartOptions);
+      servingApi = await apiProcess(chartStack, chartOptions);
+    }
     const keyFile = await stat(recorded.keyPath);
     assert.ok(
       keyFile.isFile() && (keyFile.mode & 0o077) === 0,
@@ -1202,11 +826,7 @@ test(
     const env = { ...stack.environment, OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes" };
     delete env.OPENAI_API_KEY_FILE;
     delete env.CODEX_ACCESS_TOKEN_FILE;
-    if (credentialVariable === "CODEX_ACCESS_TOKEN") {
-      delete env.OPENAI_API_KEY;
-    } else {
-      delete env.CODEX_ACCESS_TOKEN;
-    }
+    delete env.CODEX_ACCESS_TOKEN;
     const promptFor = (reply) => `Reply with exactly ${reply} and no other text.`;
     const resultOrigins = {
       apiOrigin: env.OCC_URL,
@@ -1217,8 +837,16 @@ test(
     let nativeNamespace;
     let nativeWork;
     if (selectedSandboxDriver === "openshell") {
+      assert.ok(
+        typeof recorded.installationId === "string" && recorded.installationId.length > 0,
+        "Local Setup must record the authenticated Installation ID",
+      );
       const installation = await requestLocalApi(env.OCC_URL, serviceKey, "GET", "/installation");
-      assert.equal(installation.id, administratorKey.meta.installationId);
+      assert.equal(
+        installation.id,
+        recorded.installationId,
+        "The administrator key must authenticate the recorded Installation",
+      );
       const namespaces = await requestLocalApi(env.OCC_URL, serviceKey, "GET", "/namespaces");
       const defaults = namespaces.filter(({ name }) => name === "default");
       assert.equal(defaults.length, 1, "Local Setup must own exactly one default Namespace");
@@ -1242,132 +870,51 @@ test(
           AbortSignal.any([nativeContext.signal, signal ?? AbortSignal.timeout(20_000)]),
         );
       const configuration = createHarnessConfiguration("openclaw", expectedModel);
-      const providerFile = process.env.OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE;
-      if (providerFile) {
-        const provider = await readPrivateJson(providerFile, "the native model provider catalog");
-        const model = provider.models?.[0]?.id;
-        assert.ok(typeof model === "string" && model.length > 0);
-        configuration.models.providers.openai = {
-          baseUrl: provider.baseUrl,
-          api: provider.api,
-          models: provider.models,
-          apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
-        };
-        configuration.agents.defaults.model = `openai/${model}`;
-        configuration.agents.defaults.models = {
-          [`openai/${model}`]: { agentRuntime: { id: "openclaw" } },
-        };
-      }
       const installation = await request("GET", "/installation");
       assert.equal(installation.capabilities?.nativeWorkers?.support, "pinned-runtime");
-      assert.ok(
-        installation.capabilities?.credentialSources?.types.some(({ type }) => type === "openai"),
-      );
-      // Native OpenClaw uses an OpenAI API key; the first Codex Agent's PAT
-      // Source is valid only for its Codex runtime. Keep both exact bindings.
-      const nativeSecret = await request("POST", `${base}/secrets`, {
-        name: `first-agent-native-${suffix}`,
-        value: process.env.OPENAI_API_KEY,
-      });
-      assert.equal(nativeSecret.ref.kind, "secret");
-      assert.equal(nativeSecret.ref.namespaceId, nativeNamespace.id);
+      assert.ok(installation.capabilities?.modelCredentialSourcePresets?.includes("openai"));
+      // Enroll the native Agent's own separate Source through the selected TokenService.
       const nativeSource = await request("POST", `${base}/credential-sources`, {
         name: `first-agent-native-${suffix}`,
-        type: "openai",
-        config: { authorized_base_url: configuration.models.providers.openai.baseUrl },
-        secrets: { api_key: nativeSecret.ref },
+        type: "static",
+        config: { provider_preset: "openai" },
+        secret: process.env.OPENAI_API_KEY,
       });
-      assert.equal(nativeSource.type, "openai");
+      assert.equal(nativeSource.type, "static");
       assert.equal(nativeSource.state, "ready");
-      assert.equal(
-        nativeSource.config.authorized_base_url,
-        new URL(configuration.models.providers.openai.baseUrl).href.replace(/\/$/u, ""),
-      );
-      assert.deepEqual(nativeSource.secrets.api_key, nativeSecret.ref);
-      // The regular Console API creates the Configuration, Agent, source
-      // grant, transport and revision; the Agent receives no Secret grant.
+      assert.equal(nativeSource.config.provider_preset, "openai");
+      // Regular staged deployment freezes the authorized Source and policy in one revision.
       const kube = { stateDirectory, cluster: recorded.cluster, env };
       const nativeRequestedAt = Date.now();
-      const { provisioned, nativeAgent } = await measureFirstAgentStage(
+      const { revisionId: initialRevisionId, nativeAgent } = await measureFirstAgentStage(
         nativeContext,
         "native-deploy",
         async () => {
-          const submitted = await request("POST", `${base}/agents/provision`, {
-            requestId: `req_${randomUUID()}`,
+          const nativeConfiguration = await request("POST", `${base}/configurations`, {
+            kind: "agent",
+            values: { ...configuration, tools: { allow: ["exec"] } },
+          });
+          const agent = await request("POST", `${base}/agents`, {
             name: `first-agent-native-${suffix}`,
             executionMode: "dedicated",
+            configurationId: nativeConfiguration.id,
             harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
-            configuration: {
-              kind: "agent",
-              values: {
-                ...configuration,
-                tools: { allow: ["exec"] },
-              },
-            },
+            credentialSources: [{ sourceId: nativeSource.id }],
             initialWorkspaceFiles: { ...WORKSPACE_DEFAULTS },
             workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
           });
-          const deadline = Date.now() + 8 * 60_000;
-          const provisioningPath = nativeProvisioningPath(
-            nativeNamespace.id,
-            submitted.provisioning,
-          );
-          let provisioned;
-          let deployment;
-          let nativeAgent;
-          while (Date.now() < deadline) {
-            nativeContext.signal.throwIfAborted();
-            provisioned = await request("GET", provisioningPath);
-            const failureDiagnostics = {
-              request,
-              namespaceId: nativeNamespace.id,
-              provisioningPath,
-              provisioned,
-              signal: nativeContext.signal,
-              readProbePod: (revision, signal) => readNativeProbePod(kube, revision, signal),
-            };
-            await assertNativeWorkNotFailed(
-              provisioned,
-              "Guided native provisioning must succeed",
-              failureDiagnostics,
-            );
-            if (provisioned.status === "succeeded") {
-              assert.ok(provisioned.agentId && provisioned.revisionId);
-              const nativePath = `${base}/agents/${provisioned.agentId}`;
-              deployment = await request(
-                "GET",
-                `${nativePath}/deployments/${provisioned.revisionId}`,
-              );
-              await assertNativeWorkNotFailed(
-                deployment,
-                "The admitted native revision must become ready",
-                failureDiagnostics,
-              );
-              nativeAgent = await request("GET", nativePath);
-              if (
-                deployment.status === "succeeded" &&
-                nativeAgent.activeRevisionId === provisioned.revisionId
-              ) {
-                break;
-              }
-            }
-            await new Promise((resolve) =>
-              setTimeout(resolve, Math.min(2_000, Math.max(1, deadline - Date.now()))),
-            );
-          }
-          if (Date.now() >= deadline && provisioned?.status !== "succeeded") {
-            await failNativeProvisioningDeadline({
-              request,
-              provisioningPath,
-              provisioned,
-              namespaceId: nativeNamespace.id,
-              signal: nativeContext.signal,
-            });
-          }
-          assert.equal(provisioned?.status, "succeeded");
-          assert.equal(deployment?.status, "succeeded");
-          assert.equal(nativeAgent?.activeRevisionId, provisioned.revisionId);
-          return { provisioned, nativeAgent };
+          const agentPath = `${base}/agents/${agent.id}`;
+          const revision = await request("POST", `${agentPath}/deploy`);
+          const ready = await waitForNativeRedeploy({
+            request,
+            namespaceId: nativeNamespace.id,
+            agentId: agent.id,
+            revisionId: revision.id,
+            signal: nativeContext.signal,
+          });
+          assert.equal(ready.deployment?.status, "succeeded");
+          assert.equal(ready.agent?.activeRevisionId, revision.id);
+          return { revisionId: revision.id, nativeAgent: ready.agent };
         },
       );
       assert.equal(nativeAgent.executionMode, "dedicated");
@@ -1377,9 +924,17 @@ test(
       });
       assert.deepEqual(nativeAgent.credentialSources, [{ sourceId: nativeSource.id }]);
       const nativePath = `${base}/agents/${nativeAgent.id}`;
-      const revision = await request("GET", `${nativePath}/revisions/${provisioned.revisionId}`);
+      const revision = await request("GET", `${nativePath}/revisions/${initialRevisionId}`);
       assert.equal(revision.harness.id, "openclaw");
       assert.equal(revision.harness.mode, "dedicated");
+      const createReader = () =>
+        allowAgentAuditRead(
+          { ...chartStack, namespaceId: nativeNamespace.id },
+          nativeAgent,
+          auditAdministratorPassword,
+        );
+      const reader = auditAdministratorPassword === undefined ? undefined : await createReader();
+      const readAudit = reader?.readAudit;
       const access = await request("GET", `${base}/iam/access-bindings`);
       assert.ok(
         access.some(
@@ -1398,13 +953,6 @@ test(
         false,
         "The native Agent must not gain underlying Secret access",
       );
-      // Reading through the real Console workspace route proves private setup
-      // bytes are usable by the enrolled worker, not merely accepted at admission.
-      for (const [filename, content] of Object.entries(WORKSPACE_DEFAULTS)) {
-        const file = await request("GET", `${nativePath}/workspace/files/${filename}`);
-        assert.equal(file.name, filename);
-        assert.equal(file.content, content);
-      }
       // Change owner-maintained bytes after setup: a replacement must reuse
       // the workspace rather than silently restoring the initial templates.
       const retainedMarker = `NATIVE_RETAINED_WORKSPACE_${randomUUID()}`;
@@ -1412,23 +960,139 @@ test(
         ...WORKSPACE_DEFAULTS,
         "USER.md": `${WORKSPACE_DEFAULTS["USER.md"]}\n<!-- ${retainedMarker} -->\n`,
       };
-      await request("PUT", `${nativePath}/workspace/files/USER.md`, {
-        content: retainedFiles["USER.md"],
-      });
       const workspaceRoot = revision.configuration.agents.defaults.workspace;
       assert.ok(workspaceRoot?.startsWith("/"));
       const workspaceFile = {
         path: join(workspaceRoot, "USER.md"),
         content: retainedFiles["USER.md"],
       };
-      const proofOptions = {
+      const proofOptions = (revisionId) => ({
         stateDirectory,
         state: recorded,
         environment: env,
         namespaceId: nativeNamespace.id,
         agentId: nativeAgent.id,
         workspaceFile,
-      };
+        credentialProxyScope: stack.ownsInstallation
+          ? { actorId: nativeAgent.servicePrincipalId, sourceId: nativeSource.id, revisionId }
+          : undefined,
+      });
+      async function proveNativeTurn(revisionId, options) {
+        try {
+          return await assertNativeWorkerProofInController(nativeContext, {
+            ...proofOptions(revisionId),
+            ...options,
+          });
+        } catch (error) {
+          if (readAudit && error instanceof Error) {
+            // Keep the original failure and its CI fields. Expose only event counts
+            // so a failed real turn can be traced without disclosing messages.
+            const page = await readAudit().catch(() => undefined);
+            if (page) {
+              const events = page.events.filter(
+                (event) =>
+                  event.event === "runtime_activity" &&
+                  event.details.agentRevisionId === revisionId,
+              );
+              const counts = new Map();
+              for (const { action, details } of events) {
+                if (RUNTIME_AUDIT_ACTIONS.includes(action)) {
+                  const knownOutcome = [
+                    "succeeded",
+                    "failed",
+                    "cancelled",
+                    "blocked",
+                    "unknown",
+                  ].includes(details.outcome);
+                  const key = knownOutcome ? `${action} (${details.outcome})` : action;
+                  counts.set(key, (counts.get(key) ?? 0) + 1);
+                }
+              }
+              error.message += ` (audit event counts: ${JSON.stringify(Object.fromEntries(counts))})`;
+            }
+          }
+          throw error;
+        }
+      }
+      async function checkAudit(revisionId, proof, requireSuccess = true) {
+        if (readAudit === undefined) {
+          return;
+        }
+        const turn = await assertAgentTurnAudit(readAudit, {
+          label: "Dedicated OpenClaw",
+          revisionId,
+          runtimeSource: "openclaw",
+          sessionId: proof.session.sessionId,
+          turnId: proof.runId,
+          requireSuccess,
+        });
+        await expectPersistedRuntimeAudit(chartStack, revisionId, await readAudit(), chartOptions);
+        return turn;
+      }
+      let linkedEventId;
+      async function checkNormalChat(stage, revisionId, expectedNodeId, previous) {
+        if (readAudit === undefined) {
+          return;
+        }
+        // A failed model must still leave a link to the saved input. Check the
+        // original reply and tool requirements in their own subtests.
+        let proof;
+        let turn;
+        await nativeContext.test(
+          `dedicated OpenClaw links the saved message to the turn on the ${stage} revision`,
+          async () => {
+            proof = await proveNativeTurn(revisionId, {
+              plainChat: true,
+              expectedNodeId,
+              session: previous?.session,
+              sessionFile: previous?.sessionFile,
+            });
+            turn = await checkAudit(revisionId, proof, false);
+            await assertAgentAuditMessage(reader, turn, proof.source, {
+              checkGrant: stage === "first",
+            });
+            if (linkedEventId) {
+              // The transcript survived. Only the active revision may return its messages.
+              await assert.rejects(reader.readMessage(linkedEventId), /HTTP 404$/);
+            }
+            linkedEventId = turn.id;
+          },
+        );
+        if (proof) {
+          await nativeContext.test(
+            `dedicated OpenClaw answers chat and records its model response on the ${stage} revision`,
+            async () => {
+              assert.equal(
+                proof.replied,
+                true,
+                "the dedicated worker did not return the requested reply",
+              );
+              assert.equal(turn?.details.outcome, "succeeded");
+              // The worker's committed assistant message must produce an observation for
+              // this exact turn, including after a revision replaces the first worker.
+              const response = await waitFor(
+                `dedicated OpenClaw model response on ${revisionId}`,
+                async () => {
+                  const page = await readAudit();
+                  const event = page.events.find(
+                    ({ action, details }) =>
+                      action === "openclaw.runtime.model_response.observed" &&
+                      details.agentRevisionId === revisionId &&
+                      details.sessionId === proof.session.sessionId &&
+                      details.turnId === proof.runId,
+                  );
+                  return { done: event !== undefined, value: event };
+                },
+                60_000,
+              );
+              assert.equal(response.details.provider, "openai");
+              assert.equal(response.details.model, expectedModel);
+              assert.match(response.details.responseIdHash, /^sha256:[0-9a-f]{16}$/u);
+            },
+          );
+        }
+        return proof?.session;
+      }
       const readProviderRevision = async (revisionId, stage, requestedAt) => {
         const pods = await readKubernetesJson(
           kube,
@@ -1503,7 +1167,7 @@ test(
         };
       };
       const initialProvider = await readProviderRevision(
-        provisioned.revisionId,
+        initialRevisionId,
         "native-initial",
         nativeRequestedAt,
       );
@@ -1575,7 +1239,7 @@ test(
       const initialSetup = await readSetup();
       assert.ok(initialSetup.uid && initialSetup.setupId);
       assert.equal(initialSetup.deviceId, initialProvider.expectedNodeId);
-      assert.equal(initialSetup.enrolledRevisionId, provisioned.revisionId);
+      assert.equal(initialSetup.enrolledRevisionId, initialRevisionId);
       assert.ok(Number.isSafeInteger(initialSetup.expiresAtMs) && initialSetup.expiresAtMs > 0);
       const completion = await readCompletion(initialProvider, initialSetup.setupId);
       assert.equal(completion.completion?.deviceId, initialProvider.expectedNodeId);
@@ -1584,17 +1248,68 @@ test(
       // Native setup status retains its delivery receipt for 20 minutes. The
       // durable Agent-owned Secret and device remain authoritative afterward.
       const completionRetainedUntil = completion.completion.ts + 20 * 60_000;
-      const firstNativeProof = await measureFirstAgentStage(nativeContext, "native-model", () =>
-        assertNativeWorkerProofInController(nativeContext, {
-          ...proofOptions,
-          expectedNodeId: initialProvider.expectedNodeId,
-        }),
+      const firstSession = await checkNormalChat(
+        "first",
+        initialRevisionId,
+        initialProvider.expectedNodeId,
       );
-      assert.equal(
-        firstNativeProof.hostname,
-        initialProvider.pod.spec.hostname ?? initialProvider.pod.metadata.name,
-        "The initial native model turn and exec must run in the first revision's Harness Pod",
-      );
+      let firstNativeProof;
+      async function checkInitialFilesAndExec() {
+        // Reading through the real Console workspace route proves private setup
+        // bytes are usable by the enrolled worker, not merely accepted at admission.
+        for (const [filename, content] of Object.entries(WORKSPACE_DEFAULTS)) {
+          const file = await request("GET", `${nativePath}/workspace/files/${filename}`);
+          assert.equal(file.name, filename);
+          assert.equal(file.content, content);
+        }
+        await request("PUT", `${nativePath}/workspace/files/USER.md`, {
+          content: retainedFiles["USER.md"],
+        });
+        firstNativeProof = await measureFirstAgentStage(nativeContext, "native-model", () =>
+          proveNativeTurn(initialRevisionId, {
+            expectedNodeId: initialProvider.expectedNodeId,
+            session: firstSession,
+          }),
+        );
+        assert.equal(
+          firstNativeProof.hostname,
+          initialProvider.pod.spec.hostname ?? initialProvider.pod.metadata.name,
+          "The initial native model turn and exec must run in the first revision's Harness Pod",
+        );
+        // The tool request and the reply after its result need separate model calls.
+        await checkAudit(initialRevisionId, firstNativeProof);
+      }
+      if (reader === undefined) {
+        await checkInitialFilesAndExec();
+      } else {
+        // A failed subtest keeps the suite red while the replacement can still run normal chat.
+        await nativeContext.test(
+          "the first native worker reads its workspace and runs exec",
+          checkInitialFilesAndExec,
+        );
+        await nativeContext.test(
+          "dedicated OpenClaw links HTTP turns in the same session to their saved messages",
+          async (httpContext) => {
+            // A failed browser test may have stopped before granting access to its reader.
+            const httpReader = await createReader();
+            await httpReader.grantContent();
+            const commandOptions = { ...chartOptions, signal: httpContext.signal };
+            await checkHttpTurnAudit(
+              { ...chartStack, commandOptions, api: createApi(env.OCC_URL, serviceKey) },
+              { id: nativeAgent.id, label: "Dedicated OpenClaw" },
+              initialRevisionId,
+              httpReader,
+              "dedicated-openclaw",
+            );
+            await expectPersistedRuntimeAudit(
+              chartStack,
+              initialRevisionId,
+              await httpReader.readAudit(),
+              commandOptions,
+            );
+          },
+        );
+      }
 
       // Keep the genuine Gateway expiry. The successor must reuse the saved device
       // credential even though the original one-shot setup can no longer enroll it.
@@ -1608,8 +1323,23 @@ test(
         nativeContext,
         "native-redeploy",
         async () => {
+          const stopped = await request(
+            "POST",
+            `${nativePath}/stop?expectedActiveRevisionId=${initialRevisionId}`,
+          );
+          assert.equal(stopped.desiredRuntimeState, "stopped");
+          await waitUntil(
+            "the initial staged OpenClaw revision to stop",
+            async () => {
+              const agent = await request("GET", nativePath);
+              return (
+                agent.desiredRuntimeState === "stopped" && agent.activeRevisionId === undefined
+              );
+            },
+            { timeoutMs: 4 * 60_000, intervalMs: 2000 },
+          );
           const replacement = await request("POST", `${nativePath}/deploy`);
-          assert.notEqual(replacement.id, provisioned.revisionId);
+          assert.notEqual(replacement.id, initialRevisionId);
           assert.equal(replacement.harness.id, "openclaw");
           assert.equal(replacement.harness.mode, "dedicated");
           const { deployment: replacementDeployment, agent: replacementAgent } =
@@ -1630,6 +1360,13 @@ test(
         "native-replacement",
         replacementRequestedAt,
       );
+      if (readAudit !== undefined) {
+        assert.deepEqual(
+          await apiProcess(chartStack, chartOptions),
+          servingApi,
+          "The API must serve both native revisions without restarting for enrollment",
+        );
+      }
       assert.equal(replacementProvider.expectedNodeId, initialProvider.expectedNodeId);
       const { enrolledRevisionId, ...retainedSetup } = await readSetup();
       assert.equal(enrolledRevisionId, replacement.id);
@@ -1652,6 +1389,16 @@ test(
         initialProvider.sandbox.metadata.uid,
       );
       assert.deepEqual(replacementProvider.workspaceStorage, initialProvider.workspaceStorage);
+      await checkNormalChat(
+        "replacement",
+        replacement.id,
+        replacementProvider.expectedNodeId,
+        firstNativeProof,
+      );
+      if (!firstNativeProof) {
+        // The failed initial subtest produced no verified session or file to resume.
+        return;
+      }
       for (const [filename, content] of Object.entries(retainedFiles)) {
         const file = await request("GET", `${nativePath}/workspace/files/${filename}`);
         assert.equal(file.name, filename);
@@ -1661,8 +1408,7 @@ test(
         nativeContext,
         "native-resumed-model",
         () =>
-          assertNativeWorkerProofInController(nativeContext, {
-            ...proofOptions,
+          proveNativeTurn(replacement.id, {
             expectedNodeId: replacementProvider.expectedNodeId,
             session: firstNativeProof.session,
             sessionFile: firstNativeProof.sessionFile,
@@ -1685,6 +1431,7 @@ test(
         firstNativeProof.sessionFile,
         "The resumed exec must read the relative file written before redeployment",
       );
+      await checkAudit(replacement.id, replacementNativeProof);
     };
     // Distinct Agents and sources share only the already-ready Namespace. Keep
     // mutation/denial checks below the join and retain each real identity proof.
@@ -1692,7 +1439,7 @@ test(
     const nativeTest =
       selectedSandboxDriver === "openshell"
         ? context.test(
-            "guided native OpenClaw redeployment resumes the same session with retained files and required-worker execution",
+            "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution",
             {
               timeout:
                 16 * 60_000 + 2 * nativeFirstAgentProofTimeout + nativeSetupExpiryTimeout + 30_000,
@@ -1725,6 +1472,8 @@ test(
       first.model,
       `${selectedHarness === "codex" ? "codex" : "openai"}/${expectedModel}`,
     );
+    const base = `/namespaces/${first.namespaceId}`;
+    const agentPath = `${base}/agents/${first.identity.agentId}`;
     if (selectedSandboxDriver === "openshell") {
       const kube = { stateDirectory, cluster: recorded.cluster, env };
       const deployments = await readKubernetesJson(
@@ -1780,78 +1529,83 @@ test(
       if (recorded.sandboxNetworkPolicies?.some(({ name: rule }) => rule === "python-web")) {
         // Read the actual provider-created Sandbox after normal Agent deployment:
         // a rendered Installation alone would not prove delivery to OpenShell.
-        const port = await availablePort();
         const safeEnvironment = { ...env };
         delete safeEnvironment.OPENAI_API_KEY;
         delete safeEnvironment.OPENAI_API_KEY_FILE;
-        const forward = spawn(
-          "kubectl",
-          [
-            "--kubeconfig",
-            join(stateDirectory, "kubeconfig"),
-            "--context",
-            `k3d-${recorded.cluster}`,
-            "port-forward",
-            "--namespace",
-            openShellNamespace,
-            "service/openshell-gateway",
-            `${port}:8080`,
-          ],
-          { env: safeEnvironment, stdio: "ignore" },
-        );
-        context.after(() => stopProcess(forward));
-        const options =
-          recorded.deploymentMode === "k3d"
-            ? await localOpenShellGatewayOptions(
-                context,
-                [
-                  "--kubeconfig",
-                  join(stateDirectory, "kubeconfig"),
-                  "--context",
-                  `k3d-${recorded.cluster}`,
-                ],
-                safeEnvironment,
+        const sandboxName = new URL(appServerUrl).hostname.split("--")[1].split(".")[0];
+        const kubectl = [
+          "--kubeconfig",
+          join(stateDirectory, "kubeconfig"),
+          "--context",
+          `k3d-${recorded.cluster}`,
+        ];
+        await verifyFirstAgentSandboxPolicy({
+          startForward: () =>
+            spawn(
+              "kubectl",
+              [
+                ...kubectl,
+                "port-forward",
+                "--namespace",
                 openShellNamespace,
-                port,
-              )
-            : { endpoint: `http://127.0.0.1:${port}`, auth: { mode: "unauthenticated" } };
-        const client = new GrpcOpenShellGatewayClient(options);
-        try {
-          const sandboxName = new URL(appServerUrl).hostname.split("--")[1].split(".")[0];
-          const deadline = Date.now() + 30_000;
-          let sandbox;
-          while (Date.now() < deadline && sandbox === undefined) {
-            try {
-              sandbox = await client.getSandbox(
-                { name: sandboxName, workspace: namespaces.items[0].metadata.name },
-                AbortSignal.timeout(2_000),
-              );
-            } catch {
-              // The owned port-forward may still be opening its listener.
-              await new Promise((resolve) => setTimeout(resolve, 100));
-            }
-          }
-          const rule = sandbox?.spec?.policy?.network_policies?.["python-web"];
-          assert.ok(rule, "the startup rule must reach the deployed Agent's actual Sandbox");
-          assert.deepEqual(
-            rule.binaries.map(({ path }) => path),
-            ["/usr/bin/python3.11"],
-          );
-          assert.deepEqual(
-            rule.endpoints.map(({ host, ports }) => ({ host, ports })),
-            [{ host: "example.com", ports: [443] }],
-          );
-          assert.ok(sandbox.spec.policy.network_policies["source-control"]);
-          assert.ok(sandbox.spec.policy.network_policies["workspace-node-enrollment"]);
-        } finally {
-          client.close();
-          await stopProcess(forward);
-        }
+                "--address",
+                "127.0.0.1",
+                "service/openshell-gateway",
+                "0:8080",
+              ],
+              { env: safeEnvironment, stdio: ["ignore", "pipe", "ignore"] },
+            ),
+          parentSignal: context.signal,
+          sandbox: { name: sandboxName, workspace: namespaces.items[0].metadata.name },
+          readTlsIdentity:
+            recorded.deploymentMode === "k3d"
+              ? (signal) =>
+                  localOpenShellGatewayIdentity(
+                    context,
+                    kubectl,
+                    safeEnvironment,
+                    openShellNamespace,
+                    signal,
+                  )
+              : undefined,
+          createClient: (options) => new GrpcOpenShellGatewayClient(options),
+          checkPolicy(sandbox) {
+            const rule = sandbox.spec?.policy?.network_policies?.["python-web"];
+            assert.ok(rule, "the startup rule must reach the deployed Agent's actual Sandbox");
+            assert.deepEqual(
+              rule.binaries.map(({ path }) => path),
+              ["/usr/bin/python3.11"],
+            );
+            assert.deepEqual(
+              rule.endpoints.map(({ host, ports }) => ({ host, ports })),
+              [{ host: "example.com", ports: [443] }],
+            );
+            assert.ok(sandbox.spec.policy.network_policies["source-control"]);
+            assert.ok(sandbox.spec.policy.network_policies["workspace-node-enrollment"]);
+          },
+        });
       } else {
         context.diagnostic(
           "Existing stack has no python-web startup rule; override delivery was not exercised.",
         );
       }
+      // Both OpenShell fixtures use single-cluster runtime Compute with private
+      // Gateway routing. The newly admitted first-Agent revision enables HTTP chat.
+      const { agentId, revisionId } = first.identity;
+      const admitted = await requestLocalApi(
+        first.origin,
+        serviceKey,
+        "GET",
+        `${agentPath}/revisions/${revisionId}`,
+      );
+      assert.equal(admitted.id, revisionId);
+      // Admission pins the Harness workspace to Local Setup's selected Sandbox data mount.
+      assert.equal(admitted.configuration.agents.defaults.workspace, "/sandbox/enterprise");
+      assert.equal(
+        admitted.configuration.gateway?.http?.endpoints?.chatCompletions?.enabled,
+        true,
+        "The admitted first-Agent revision must enable HTTP chat",
+      );
       const services = await readKubernetesJson(
         kube,
         [
@@ -1860,35 +1614,93 @@ test(
           "--namespace",
           namespaces.items[0].metadata.name,
           "--selector",
-          `openclaw.dev/agent=${first.identity.agentId}`,
+          `openclaw.dev/agent=${agentId}`,
         ],
-        "the Agent Service",
+        "the Agent Services",
       );
-      // Both Services share the canonical tenant namespace. The Gateway serves
-      // traffic, while OpenShell's advertised endpoint keeps the direct Harness
-      // Service parked so it cannot bypass the provider's authenticated route.
-      assert.equal(services.items.length, 2);
+      const agentSuffix = sha256Hex(agentId, 12);
+      const gatewayName = gateway.metadata.name;
+      const harnessName = `agent-${agentSuffix}`;
+      const chatName = `chat-${agentSuffix}-rev-${sha256Hex(revisionId, 12)}`;
+      assert.deepEqual(
+        services.items.map((service) => service.metadata.name).sort(),
+        [gatewayName, harnessName, chatName].sort(),
+        "The Agent must have exactly its Gateway, parked Harness and revision-scoped chat Services",
+      );
       const gatewayService = services.items.find(
-        (service) => service.spec.selector["openclaw.dev/workload-role"] === "gateway",
+        (service) => service.metadata.name === gatewayName,
       );
       const harnessService = services.items.find(
-        (service) => service.spec.selector["openclaw.dev/workload-role"] === "agent",
+        (service) => service.metadata.name === harnessName,
       );
-      assert.ok(gatewayService, "the Agent must retain its serving Gateway Service");
-      assert.ok(harnessService, "the direct Harness Service must remain parked");
-      assert.deepEqual(gatewayService.spec.selector, {
+      const chatService = services.items.find((service) => service.metadata.name === chatName);
+      const gatewaySelector = {
         "openclaw.dev/namespace": first.namespaceId,
-        "openclaw.dev/agent": first.identity.agentId,
+        "openclaw.dev/agent": agentId,
         "openclaw.dev/workload-role": "gateway",
         "app.kubernetes.io/name": gateway.spec.template.metadata.labels["app.kubernetes.io/name"],
-      });
+      };
+      assert.deepEqual(gatewayService.spec.selector, gatewaySelector);
+      // The direct Harness Service stays parked so it cannot bypass the
+      // provider's authenticated route.
       assert.equal(harnessService.spec.selector["openclaw.dev/namespace"], first.namespaceId);
-      assert.equal(harnessService.spec.selector["openclaw.dev/agent"], first.identity.agentId);
+      assert.equal(harnessService.spec.selector["openclaw.dev/agent"], agentId);
+      assert.equal(harnessService.spec.selector["openclaw.dev/revision"], revisionId);
+      assert.equal(harnessService.spec.selector["openclaw.dev/workload-role"], "agent");
       assert.equal(
-        harnessService.spec.selector["openclaw.dev/revision"],
-        first.identity.revisionId,
+        harnessService.spec.selector["app.kubernetes.io/name"],
+        `${harnessName}-inactive`,
       );
-      assert.match(harnessService.spec.selector["app.kubernetes.io/name"], /-inactive$/);
+      assert.equal(
+        chatService.metadata.labels["app.kubernetes.io/managed-by"],
+        "openclaw-enterprise",
+      );
+      assert.equal(chatService.metadata.labels["openclaw.dev/revision"], revisionId);
+      assert.equal(chatService.metadata.annotations?.["openclaw.dev/revision-id"], revisionId);
+      assert.equal(chatService.spec.type, "ClusterIP");
+      assert.deepEqual(chatService.spec.ports, gatewayService.spec.ports);
+      assert.deepEqual(chatService.spec.selector, {
+        ...gatewaySelector,
+        "openclaw.dev/revision": revisionId,
+      });
+      // The Service inventory cannot prove where the revision's HTTP chat route
+      // sends traffic. Bind that exact POST path to the observed Service and port.
+      const routes = await readKubernetesJson(
+        kube,
+        [
+          "get",
+          "httproutes",
+          "--namespace",
+          namespaces.items[0].metadata.name,
+          "--selector",
+          `openclaw.dev/agent=${agentId}`,
+        ],
+        "the Agent revision's HTTP chat route",
+      );
+      const chatPath = `/http-chat/namespaces/${first.namespaceId}/agents/${agentId}/revisions/${revisionId}/v1/chat/completions`;
+      const chatRoutes = routes.items.filter((route) =>
+        route.spec.rules.some((rule) =>
+          rule.matches.some((match) => match.path?.value === chatPath),
+        ),
+      );
+      assert.equal(chatRoutes.length, 1);
+      const chatRoute = chatRoutes[0];
+      assert.equal(chatRoute.metadata.annotations["openclaw.dev/agent-revision-id"], revisionId);
+      assert.equal(chatRoute.spec.rules.length, 1);
+      const chatRule = chatRoute.spec.rules[0];
+      assert.deepEqual(chatRule.matches, [
+        { method: "POST", path: { type: "Exact", value: chatPath } },
+      ]);
+      assert.equal(chatRule.backendRefs.length, 1);
+      const chatBackend = chatRule.backendRefs[0];
+      assert.equal(chatBackend.kind, "Service");
+      assert.equal(chatBackend.group, "");
+      assert.equal(chatBackend.name, chatService.metadata.name);
+      assert.equal(
+        chatBackend.namespace ?? chatRoute.metadata.namespace,
+        chatService.metadata.namespace,
+      );
+      assert.equal(chatBackend.port, chatService.spec.ports[0].port);
     }
     const reuseEnv = { ...env };
     delete reuseEnv.OPENCLAW_FIRST_AGENT_MODEL;
@@ -1922,7 +1734,10 @@ test(
     );
     if (nativeTest) {
       await nativeTest;
-      await nativeWork;
+      // A timed-out subtest can finish reporting before its body stops. Drain the
+      // body before mutating the dedicated Agent, even when the native proof failed.
+      await Promise.allSettled([nativeWork]);
+      context.signal.throwIfAborted();
       assert.equal(
         first.namespaceId,
         nativeNamespace.id,
@@ -1954,14 +1769,13 @@ test(
       "Both invocations must use the same local controller and Namespace",
     );
 
-    const base = `/namespaces/${first.namespaceId}`;
-    const agentPath = `${base}/agents/${first.identity.agentId}`;
     const agent = await requestLocalApi(first.origin, serviceKey, "GET", agentPath);
     assert.ok(
       /^cfg_[A-Za-z0-9_-]+$/.test(agent.configurationId ?? ""),
       "The public Agent must expose its Configuration",
     );
-    let secretId;
+    const custodyKube = { stateDirectory, cluster: recorded.cluster, env: stack.environment };
+    let readCustodyVersion;
     if (selectedSandboxDriver === "openshell") {
       assert.match(agent.harnessAuth?.sourceId ?? "", /^cs_[A-Za-z0-9_-]+$/);
       assert.equal(agent.harnessAuth?.method, "credential_source");
@@ -1971,11 +1785,36 @@ test(
         "GET",
         `${base}/credential-sources/${agent.harnessAuth.sourceId}`,
       );
-      assert.equal(source.type, "codex-pat");
+      assert.equal(source.type, "static");
       assert.equal(source.state, "ready");
-      assert.equal(source.secrets.access_token?.kind, "secret");
-      assert.equal(source.secrets.access_token?.namespaceId, first.namespaceId);
-      secretId = source.secrets.access_token?.id;
+      assert.equal(source.config.provider_preset, "openai");
+      assert.equal(source.secrets, undefined);
+      // Helm gives each release a private custody Namespace. Read the Namespace
+      // selected by the running API before comparing the Source receipt.
+      const secretNamespace =
+        recorded.deploymentMode === "k3d"
+          ? (
+              await readKubernetes(
+                custodyKube,
+                [
+                  "get",
+                  "deployment/openclaw-enterprise-api",
+                  "--namespace",
+                  recorded.platformNamespace,
+                ],
+                "the API's installation Secret Namespace",
+                'jsonpath={.spec.template.spec.containers[?(@.name=="api")].env[?(@.name=="OCC_INSTALLATION_SECRET_NAMESPACE")].value}',
+              )
+            ).trim()
+          : "oce-installation-secrets";
+      assert.ok(secretNamespace, "The local API must select an installation Secret Namespace");
+      readCustodyVersion = () =>
+        readTokenServiceCustodyVersion(custodyKube, {
+          installationId: recorded.installationId,
+          namespaceId: first.namespaceId,
+          sourceId: source.id,
+          secretNamespace,
+        });
 
       const bindings = await requestLocalApi(
         first.origin,
@@ -2001,23 +1840,22 @@ test(
         "The OpenShell Agent must not receive Secret access.",
       );
     } else {
-      secretId = agent.harnessAuth?.source?.id;
+      const secretId = agent.harnessAuth?.source?.id;
       assert.ok(
         agent.harnessAuth?.method === "api_key" &&
           agent.harnessAuth.source?.kind === "secret" &&
           agent.harnessAuth.source?.namespaceId === first.namespaceId,
         "The public Agent must reference an exact Secret in its Namespace",
       );
+      assert.match(secretId ?? "", /^sec_[A-Za-z0-9_-]+$/);
+      readCustodyVersion = () =>
+        readSecretResourceVersion({
+          ...custodyKube,
+          namespaceId: first.namespaceId,
+          secretId,
+        });
     }
-    assert.match(secretId ?? "", /^sec_[A-Za-z0-9_-]+$/);
-    const secretLookup = {
-      stateDirectory,
-      cluster: recorded.cluster,
-      env: stack.environment,
-      namespaceId: first.namespaceId,
-      secretId,
-    };
-    const originalSecretVersion = await readSecretResourceVersion(secretLookup);
+    const originalSecretVersion = await readCustodyVersion();
     const configurationPath = `${base}/configurations/${agent.configurationId}`;
     const original = await requestLocalApi(first.origin, serviceKey, "GET", configurationPath);
     assert.equal(original.values.agents.defaults.model, first.model);
@@ -2033,16 +1871,6 @@ test(
       original.values?.tools?.deny?.includes("*"),
       "The native Configuration must deny tools before the regression check",
     );
-    if (selectedSandboxDriver === "openshell") {
-      // Admission pins the Harness workspace to Local Setup's selected Sandbox data mount.
-      const admitted = await requestLocalApi(
-        first.origin,
-        serviceKey,
-        "GET",
-        `${agentPath}/revisions/${first.identity.revisionId}`,
-      );
-      assert.equal(admitted.configuration.agents.defaults.workspace, "/sandbox/enterprise");
-    }
     if (selectedControlUi) {
       assert.equal(original.generation, 2);
       assert.equal(original.values.gateway.publicOrigin, first.controlUiOrigin);
@@ -2063,6 +1891,11 @@ test(
         },
       });
       assert.equal(changed.id, original.id, "The edit must preserve the Configuration ID");
+      assert.deepEqual(
+        changed.values.tools,
+        { allow: ["*"] },
+        "The public edit must replace the tool policy",
+      );
       assert.equal(
         changed.generation,
         original.generation + 1,
@@ -2082,8 +1915,8 @@ test(
           timeout: refusalTimeout,
         }),
       );
-      const refusedSecretVersion = await readSecretResourceVersion(secretLookup);
-      assert.equal(
+      const refusedSecretVersion = await readCustodyVersion();
+      assert.deepEqual(
         refusedSecretVersion,
         originalSecretVersion,
         "A refused key replacement must not mutate the exact Kubernetes Secret",
@@ -2093,12 +1926,13 @@ test(
         0,
         "An externally changed Configuration must block key replacement",
       );
-      // Control UI pins generation 2 and refuses drift before the content comparison.
+      // Control UI checks its pinned generation first. Other profiles use the full
+      // Configuration comparison, which also catches changes to the helper's defaults.
       assert.match(
         `${refused.stdout}\n${refused.stderr}`,
         selectedControlUi
           ? /Configuration generation changed outside this helper/
-          : /Configuration was changed outside this helper/,
+          : /Configuration does not match this version of the helper/,
       );
       assert.equal(
         refused.containedForbiddenOutput,
@@ -2116,5 +1950,7 @@ test(
         values: original.values,
       });
     }
+    // Preserve the underlying error if the native body rejected after its deadline.
+    await nativeWork;
   },
 );

@@ -4,10 +4,14 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { publishWorkflow, repository } from "../../scripts/ci/container-release.mjs";
+import {
+  publishPrepared,
+  publishWorkflow,
+  repository,
+} from "../../scripts/ci/container-release.ts";
 import { setEnvironment } from "../helpers/environment.ts";
 import { prependPath, writeCommand } from "../helpers/fake-commands.ts";
-import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 function field<K extends PropertyKey>(value: unknown, key: K): unknown {
   return (value as Record<K, unknown>)[key];
@@ -246,10 +250,6 @@ if (args[0] === "inspect") {
     status: "completed",
     conclusion: "success",
   }));
-  const legacyJobs = ["Prepare controller OCI image", "Prepare runtime OCI image"].map((name) => ({
-    ...item(jobs, 0),
-    name,
-  }));
   const artifacts = images.map((image, index) => ({
     id: index + 10,
     name: `container-${image}-123-1`,
@@ -284,7 +284,10 @@ if (args[0] === "inspect") {
     if (path.endsWith("/workflows/ci.yml")) {
       return Response.json({ id: 1, path: ".github/workflows/ci.yml", state: "active" });
     }
-    if (path.endsWith("/workflows/container-publish.yml")) {
+    if (
+      path.endsWith("/workflows/container-publish.yml") ||
+      path.endsWith("/workflows/publish-oce-images.yml")
+    ) {
       return Response.json(publishWorkflowRecord);
     }
     if (path.endsWith("/runs/123")) {
@@ -454,8 +457,9 @@ globalThis.setTimeout = (resolve) => queueMicrotask(resolve);
       mismatch("workflow-other\\.yml"),
     ],
     [() => (publishWorkflowRecord.state = "disabled_manually"), mismatch("'disabled_manually'")],
+    [() => (run.path = other("release-oce")), /^Use Release OCE recovery/],
     [() => (run.workflow_id = 9), mismatch("\\b9\\b")],
-    [() => (run.path = other("run-other")), mismatch("run-other\\.yml")],
+    [() => (run.path = other("run-other")), /^Select a standalone image publication workflow/],
     [() => (run.id = 124), mismatch("'124'")],
     [() => (run.run_attempt = 2), /^Select the unchanged producer attempt\./],
     [() => (run.repository = { full_name: "other/enterprise" }), mismatch("'other/enterprise'")],
@@ -474,16 +478,12 @@ globalThis.setTimeout = (resolve) => queueMicrotask(resolve);
     ],
     [() => jobs.splice(6, 1), /^Exactly one successful Assemble runtime OCI image job/],
     [
+      () => jobs.push({ ...item(jobs, 6), name: "prepare / Assemble runtime OCI image" }),
+      /^Exactly one successful Assemble runtime OCI image job/,
+    ],
+    [
       () => jobs.splice(1, 1),
       /^Exactly one successful prepare \/ Prepare controller \(amd64\) job/,
-    ],
-    [
-      () => jobs.splice(2, Infinity, ...legacyJobs),
-      /^Preparation attempt mixes legacy and native jobs/,
-    ],
-    [
-      () => jobs.splice(1, Infinity, item(legacyJobs, 0)),
-      /^Exactly one successful Prepare runtime OCI image job/,
     ],
     [() => (item(jobs, 0).head_sha = "f".repeat(40)), mismatch("'f{40}'")],
     [() => (item(jobs, 1).status = "queued"), mismatch("'queued'")],
@@ -631,8 +631,30 @@ globalThis.setTimeout = (resolve) => queueMicrotask(resolve);
   assert.equal(field(field(state, "remote"), item(prepared, 1).remote), item(prepared, 1).bytes);
   assert.deepEqual(parse(await readFile(join(directory, "publication.json"), "utf8")), receipt);
   // Retrying recovery verifies both existing digests without another copy.
+  for (const entry of jobs) {
+    if (entry.name.startsWith("Assemble ")) {
+      entry.name = `prepare / ${entry.name}`;
+    }
+  }
   await runRecovery();
   assert.deepEqual(parse(await readFile(statePath, "utf8")), state);
+  // The dedicated publisher can recover retained preparations under the same source and CI checks.
+  run.path = ".github/workflows/publish-oce-images.yml";
+  publishWorkflowRecord.path = run.path;
+  // Actions jobs and artifacts belong to the newer workflow. Only the sealed
+  // source and its push CI identify the commit that was built.
+  run.head_sha = workflowSha;
+  for (const job of jobs) {
+    job.head_sha = workflowSha;
+  }
+  for (const artifact of artifacts) {
+    artifact.workflow_run.head_sha = workflowSha;
+  }
+  await assert.rejects(runRecovery(), /workflowSha/);
+  for (const image of prepared) {
+    image.metadata.workflowSha = workflowSha;
+    await writeFile(join(image.path, "metadata.json"), JSON.stringify(image.metadata));
+  }
   // A cancelled producer recovers too, as does a successful preparation-only run (publish: false).
   for (const conclusion of ["cancelled", "success"]) {
     run.conclusion = conclusion;
@@ -640,10 +662,6 @@ globalThis.setTimeout = (resolve) => queueMicrotask(resolve);
     assert.deepEqual(parse(await readFile(statePath, "utf8")), state);
   }
   run.conclusion = "failure";
-  // Older producers sealed both architectures in one job per image.
-  jobs.splice(1, Infinity, ...legacyJobs);
-  await runRecovery();
-  assert.deepEqual(parse(await readFile(statePath, "utf8")), state);
   // The ordinary publication command updates a mutable alias only after both
   // immutable tags exist. Recovery above must not move an older build to latest.
   const latestRefs = images.map(
@@ -689,11 +707,11 @@ globalThis.setTimeout = (resolve) => queueMicrotask(resolve);
     field(parse(await readFile(statePath, "utf8")), "copies"),
     prepared.map(({ remote }) => remote),
   );
-  const runPublication = async (alias = "") => {
+  const runPublicationCommand = async (command: "validate" | "publish", alias = "") => {
     await writeFixture();
     execFileSync(
       process.execPath,
-      ["--import", preload, "scripts/ci/container-release.mjs", "publish", directory],
+      ["--import", preload, "scripts/ci/container-release.ts", command, directory],
       {
         env: {
           ...process.env,
@@ -702,12 +720,16 @@ globalThis.setTimeout = (resolve) => queueMicrotask(resolve);
           GITHUB_RUN_ID: "123",
           CI_RUN_ID: "456",
           CI_ATTEMPT: "1",
+          GITHUB_OUTPUT: join(directory, "publication-output"),
           PUBLISH: "true",
           IMAGE_TAG: alias,
         },
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
+  };
+  const runPublication = async (alias = "") => {
+    await runPublicationCommand("publish", alias);
     return parse(await readFile(join(directory, "publication.json"), "utf8"));
   };
   const priorState = { ...object(state), remote: { ...object(field(state, "remote")) } };
@@ -769,6 +791,49 @@ globalThis.setTimeout = (resolve) => queueMicrotask(resolve);
     await assert.rejects(runPublication(invalid), refusedBy(guard));
     assert.deepEqual(parse(await readFile(statePath, "utf8")), customState);
   }
+  // Cover release versions, leading-zero components, and the chart owner's
+  // permissive prerelease forms. None may replace an existing release image.
+  const releaseVersions = ["0.0.0", "1.2.3", "01.002.0003", "1.2.3-rc.1", "1.2.3-A-."];
+  const versionState = {
+    ...object(customState),
+    remote: { ...object(field(customState, "remote")) },
+  };
+  for (const version of releaseVersions) {
+    for (const image of images) {
+      versionState.remote[`docker://${env[`GHCR_${image.toUpperCase()}_IMAGE`]}:${version}`] =
+        `existing ${image} release bytes`;
+    }
+  }
+  const versionStateBytes = JSON.stringify(versionState);
+  await writeFile(statePath, versionStateBytes);
+  const releaseVersion = /^Release version tags are reserved\./;
+  let verifications = 0;
+  const stopBeforePublication = async () => {
+    verifications++;
+    throw new Error("Reached publication verification.");
+  };
+  for (const version of releaseVersions) {
+    await assert.rejects(runPublicationCommand("validate", version), refusedBy(releaseVersion));
+    await assert.rejects(runPublication(version), refusedBy(releaseVersion));
+    // Other callers must reach the same refusal before their first verification
+    // or transport operation. The sentinel makes a missing boundary guard safe.
+    await assert.rejects(
+      publishPrepared(directory, env, item(prepared, 0).metadata, stopBeforePublication, version),
+      { message: releaseVersion },
+    );
+    assert.equal(verifications, 0);
+    assert.equal(await readFile(statePath, "utf8"), versionStateBytes);
+  }
+  // Reserve only the chart owner's grammar. Recovery still omits the alias,
+  // and other valid OCI tags still pass the shared boundary.
+  for (const alias of [undefined, "", "latest", "candidate", "v1.2.3", "1.2.3-"]) {
+    await assert.rejects(
+      publishPrepared(directory, env, item(prepared, 0).metadata, stopBeforePublication, alias),
+      { message: /^Reached publication verification\.$/ },
+    );
+  }
+  assert.equal(verifications, 6);
+  assert.equal(await readFile(statePath, "utf8"), versionStateBytes);
   // The aliases are separate registry writes: a failure must not produce a receipt.
   const partial = {
     ...object(customState),

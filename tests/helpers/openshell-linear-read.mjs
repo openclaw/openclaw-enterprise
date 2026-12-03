@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
+import { fileURLToPath } from "node:url";
 import { createQaInstallation } from "./qa-installation.mjs";
-import { createNativePluginAssertions } from "./plugin-driver-real.mjs";
-import { protectedText, redactQaError } from "./qa-secrets.mjs";
-import { waitFor } from "./qa-utils.mjs";
-import { nativeProvisioningPath } from "./local-first-agent-native.mjs";
+import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
+import { protectedText, redactQaError } from "./qa-secrets.ts";
+import { waitFor } from "./qa-wait.ts";
+import { loadYaml } from "./kubernetes-yaml.ts";
 
 const nativeReadScript = String.raw`
 (async () => {
@@ -87,9 +87,13 @@ async function sendLinearRead({ namespaceId, agentId, sessionKey, prompt }) {
   try {
     const startup = loadYaml(await readFile(process.env.OCC_CONFIG_PATH, "utf8"));
     const routing = startup.drivers.compute.configuration.gatewayRouting;
-    assert.ok(routing.hostname && !routing.hostname.includes("*"));
+    const { gatewayRoutingHostname } = await import(
+      pathToFileURL(require.resolve("./src/drivers/compute/kubernetes/gateway-routing-hostname.ts"))
+    );
+    const hostname = routing.hostname || gatewayRoutingHostname(routing);
+    assert.ok(hostname && !hostname.includes("*"));
     const authority =
-      routing.hostname +
+      hostname +
       (routing.endpointPort && routing.endpointPort !== 443 ? ":" + routing.endpointPort : "");
     const key = await readFile(process.env.OCC_GATEWAY_API_KEY_PATH, "utf8");
     const connected = Promise.withResolvers();
@@ -159,43 +163,13 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
     "OCC_TEST_CODEX_LINEAR_RESULT_EXPECT must identify known Linear data",
   );
 
-  // Ordinary operator configuration at startup, never a patch to a running Sandbox.
-  // These are the pinned runtime's native executables and observed package origins.
-  const policyFile = join(artifacts, `linear-package-policy-${randomUUID()}.json`);
-  await writeFile(
-    policyFile,
-    JSON.stringify({
-      networkPolicies: [
-        {
-          name: "codex-plugin-artifacts",
-          binaries: [
-            "/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-x64/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex",
-            "/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-arm64/node_modules/@openai/codex/vendor/aarch64-unknown-linux-musl/bin/codex",
-          ].map((path) => ({ path })),
-          endpoints: [
-            "sdmntprsouthcentralus.oaiusercontent.com",
-            "sdmntprwestcentralus.oaiusercontent.com",
-            "sdmntprcentralus.oaiusercontent.com",
-            "sdmntprwestus.oaiusercontent.com",
-            "sdmntprbrazilsouth.oaiusercontent.com",
-            "sdmntprwestus2.oaiusercontent.com",
-          ].map((host) => ({
-            host,
-            ports: [443],
-            protocol: "rest",
-            enforcement: "enforce",
-            access: "read_only",
-          })),
-        },
-      ],
-    }),
-    { mode: 0o600, flag: "wx" },
+  const quickstart = fileURLToPath(
+    new URL("../../docs/snippets/openshell-quickstart/", import.meta.url),
   );
-
   const f = await createQaInstallation(context, "kubernetes", artifacts, {
     repositoryInputs: false,
     sandboxDriver: "openshell",
-    sandboxNetworkPolicyFile: policyFile,
+    sandboxNetworkPolicyFile: join(quickstart, "plugin-network-policy.yaml"),
   });
   const native = createNativePluginAssertions({
     execGateway: (target, args) => f.execRole(target, "gateway", args),
@@ -206,71 +180,80 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
   let deployedAgent;
   let sessionKey;
   try {
-    assert.ok(f.configuration.drivers.plugin.some(({ id }) => id === "codex-plugin"));
-    const base = `/namespaces/${f.namespace.id}`;
-    const preset = JSON.parse(
-      await readFile(new URL("../../deploy/presets/standard-codex.json", import.meta.url), "utf8"),
+    // Start with the shipped architecture-specific ceiling. Apply the operator's catalog
+    // and artifact configuration before the first Agent deployment.
+    await f.run("node", [join(quickstart, "configure-installation.mts")]);
+    const installation = loadYaml(
+      await readFile(join(f.stateDirectory, "installation.yaml"), "utf8"),
     );
+    await f.saveInstallation(installation);
+    const base = `/namespaces/${f.namespace.id}`;
     const name = `linear-read-${f.suffix}`;
-    const rendered = renderPresetTemplate(preset.template, {
-      name,
-      model,
-      modelSecret: "provided-through-secret-api",
-    });
-    rendered.configuration.values.agents.defaults.skipBootstrap = true;
-
-    // The real Secret, Credential Source and provisioning APIs own all Agent mutation.
-    // No imported ServiceAccount Driver, hand-written adapter or workload mutation is used.
-    const secret = await f.api("POST", `${base}/secrets`, {
-      name: `${name}-credential`,
-      value: token,
-    });
     const source = await f.api("POST", `${base}/credential-sources`, {
       name: `${name}-source`,
-      type: "codex-pat",
-      config: {},
-      secrets: { access_token: secret.ref },
+      type: "static",
+      config: { provider_preset: "codex-pat" },
+      secret: token,
     });
     assert.equal(source.state, "ready");
-    const pluginId = "codex-plugin:linear@openai-curated-remote";
-    const submitted = await f.api("POST", `${base}/agents/provision`, {
-      requestId: `req_${randomUUID()}`,
+    const configuration = await f.api(
+      "POST",
+      `${base}/configurations`,
+      JSON.parse(
+        await f.run("jq", [
+          "-n",
+          "--arg",
+          "model",
+          model,
+          "-f",
+          join(quickstart, "codex-configuration.jq"),
+        ]),
+      ),
+    );
+    const agent = await f.api("POST", `${base}/agents`, {
       name,
+      configurationId: configuration.id,
       executionMode: "dedicated",
+      gatewayManagedMode: true,
       harnessAuth: { method: "credential_source", sourceId: source.id },
-      configuration: { kind: "agent", values: rendered.configuration.values },
+      credentialSources: [{ sourceId: source.id }],
+    });
+    agent.preset = "Codex";
+    f.agents.push(agent);
+
+    // Catalog discovery uses no credential. The Agent has operate access only to
+    // its own model Source and obtains its transport through the supported API.
+    const agentPath = `${base}/agents/${agent.id}`;
+    const { plugins } = await f.api("POST", `${agentPath}/plugins`, { q: "linear" });
+    const [linear] = plugins.filter(
+      (entry) => entry.name === "Linear" && entry.available !== false,
+    );
+    assert.equal(linear?.id, "codex-plugin:linear@openai-curated-remote");
+    const pluginId = linear.id;
+    await f.api("PATCH", agentPath, {
+      configurationId: configuration.id,
       plugins: {
         [pluginId]: {
           enabled: true,
-          toolDefaults: { approval: "provider_default", reviewer: "auto" },
+          toolDefaults: { enabled: true, approval: "write_actions", reviewer: "human" },
         },
       },
     });
-    const provisioningPath = nativeProvisioningPath(f.namespace.id, submitted.provisioning);
-    const provisioned = await waitFor("OpenShell Linear provisioning", async () => {
-      const work = await f.api("GET", provisioningPath);
-      assert.notEqual(
-        work.status,
-        "failed",
-        `Agent provisioning failed: ${work.failureCode ?? "unspecified"}`,
-      );
-      return work.status === "succeeded" && work;
+    const role = await f.api("POST", `${base}/iam/roles`, {
+      name: `${name}-source-use`,
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     });
-    const agent = await f.api("GET", `${base}/agents/${provisioned.agentId}`);
-    agent.revision = await f.api(
-      "GET",
-      `${base}/agents/${agent.id}/revisions/${provisioned.revisionId}`,
-    );
-    f.agents.push(agent);
+    await f.api("POST", `${base}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: agent.servicePrincipalId,
+      roleId: role.id,
+      resourceKind: "credential_source",
+      resourceId: source.id,
+    });
+    await f.api("POST", `${agentPath}/runtime-credentials`, {});
     deployedAgent = agent;
-    const deployment = await waitFor("OpenShell Linear deployment", async () => {
-      const status = await f.api(
-        "GET",
-        `${base}/agents/${agent.id}/deployments/${agent.revision.id}`,
-      );
-      assert.notEqual(status.status, "failed", "Linear deployment must succeed without repair");
-      return status.status === "succeeded" && status;
-    });
+    const { revision, status: deployment } = await f.deployAndWait(agent);
+    assert.equal((await f.api("GET", agentPath)).activeRevisionId, revision.id);
     assert.deepEqual(
       deployment.warnings ?? [],
       [],
@@ -339,12 +322,17 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
     assert.equal(turn.ok, true, `OCE Gateway turn failed at ${turn.stage}`);
     // A model claim is insufficient: require the exact native call linked to a
     // successful result matching known Linear data in this marked Agent turn.
-    const toolEvidence = await native.assertSessionToolCallEvidence(agent, {
-      sessionKey,
-      turnMarker,
-      toolName,
-      resultPattern,
-    });
+    const toolEvidence = await native
+      .assertSessionToolCallEvidence(agent, {
+        sessionKey,
+        turnMarker,
+        toolName,
+        resultPattern,
+      })
+      .catch(() => {
+        // The assertion's diagnostics can contain the private upstream result.
+        throw new Error("The marked Linear turn has no verified call and matching result.");
+      });
     const evidence = await f.record("linear-read", {
       agentId: agent.id,
       revisionId: agent.revision.id,
@@ -364,7 +352,7 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
   } catch (error) {
     // Preserve private, bounded failure evidence before normal API cleanup. Raw
     // runtime logs are not public QA artifacts and never replace the failed assertion.
-    if (deployedAgent !== undefined) {
+    if (deployedAgent?.revision !== undefined) {
       const base = `/namespaces/${deployedAgent.namespaceId}/agents/${deployedAgent.id}/deployments/${deployedAgent.revision.id}`;
       for (const source of ["agent", "gateway"]) {
         try {

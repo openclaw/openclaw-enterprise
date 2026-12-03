@@ -1,55 +1,96 @@
-import type {
-  CredentialRevisionContext,
-  CredentialSource,
-  CredentialSourceContext,
-  Namespace,
-} from "../../packages/contracts/src/index.ts";
-import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
+import assert from "node:assert/strict";
+import {
+  OpenShellProviderAlreadyExistsError,
+  type OpenShellGatewayClient,
+  type OpenShellProviderCreateRequest,
+  type OpenShellProviderProfile,
+  type OpenShellProviderResponse,
+} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 
-/** Complete records for the Credential Gateway's recording-store scenarios. */
-export function createCredentialGatewayContexts(driverId: string) {
-  const createdAt = "2026-09-23T00:00:00.000Z";
-  const namespace: Namespace = {
-    id: "ns_00000000-0000-4000-8000-0000000000aa",
-    name: "placed-tenant",
-    status: "ready",
-    createdAt,
+type StoredProfile = OpenShellProviderProfile & { resourceVersion: string };
+type ProfileMethods = Pick<
+  OpenShellGatewayClient,
+  "importProviderProfile" | "updateProviderProfile" | "deleteProviderProfile"
+>;
+
+type ProviderClient = ProfileMethods &
+  Pick<
+    OpenShellGatewayClient,
+    "getProviderProfile" | "updateProviderCredentials" | "deleteProvider" | "getGatewayInfo"
+  > &
+  Partial<
+    Pick<
+      OpenShellGatewayClient,
+      "getWorkspace" | "getSandbox" | "detachSandboxProvider" | "getSandboxProviderStatus"
+    >
+  > & {
+    createProvider(provider: OpenShellProviderCreateRequest): Promise<OpenShellProviderResponse>;
+    getProvider(workspace: string, name: string): Promise<OpenShellProviderResponse | undefined>;
+    listProviders(): Promise<OpenShellProviderResponse[]>;
   };
-  const signal = new AbortController().signal;
-  const source = (id: string, namespaceId = namespace.id): CredentialSource => ({
-    id,
-    namespaceId,
-    name: "openai",
-    type: "openai",
-    config: {},
-    secrets: {},
-    ownerCapability: "credential_gateway",
-    driverId,
-    state: "ready",
-    createdAt,
-  });
-  const context = (id: string): CredentialSourceContext => ({
-    namespace,
-    source: source(id),
-    signal,
-  });
-  const revisionContext = (sources: readonly CredentialSource[]): CredentialRevisionContext => ({
-    namespace,
-    revision: completeSandboxRevision({
-      id: "rev_00000000-0000-4000-8000-0000000000aa",
-      namespaceId: namespace.id,
-      agentId: "agt_00000000-0000-4000-8000-0000000000aa",
-      sandboxDriverId: "openshell-sandbox",
-      harness: {
-        id: "codex",
-        version: "1.0.0",
-        mode: "dedicated",
-        overrides: {},
-        configuration: {},
-      },
-    }),
-    sources,
-    signal,
-  });
-  return { source, context, revisionContext };
+
+function providerResponse(provider: OpenShellProviderCreateRequest): OpenShellProviderResponse {
+  return {
+    workspace: provider.workspace,
+    name: provider.name,
+    type: provider.type,
+    labels: provider.labels,
+    config: provider.config ?? {},
+    resourceVersion: "1",
+  };
+}
+
+/** In-memory OpenShell provider and profile store for controlled native-driver tests. */
+export function openShellProviderStoreClient(): ProviderClient {
+  const providers = new Map<string, OpenShellProviderCreateRequest>();
+  const profiles = new Map<string, StoredProfile>();
+  let resourceVersion = 0;
+  return {
+    async getProviderProfile(_workspace: string | null, id: string) {
+      return profiles.get(id);
+    },
+    async importProviderProfile(_workspace, profile) {
+      if (profiles.has(profile.id)) {
+        throw new Error("provider profile already exists");
+      }
+      profiles.set(profile.id, {
+        ...profile,
+        resourceVersion: String(++resourceVersion),
+      });
+    },
+    async updateProviderProfile(_workspace, profile, expectedResourceVersion) {
+      if (profiles.get(profile.id)?.resourceVersion !== expectedResourceVersion) {
+        throw new Error("provider profile was modified concurrently");
+      }
+      profiles.set(profile.id, {
+        ...profile,
+        resourceVersion: String(++resourceVersion),
+      });
+    },
+    async deleteProviderProfile(_workspace, id) {
+      profiles.delete(id);
+    },
+    async createProvider(provider) {
+      if (providers.has(provider.name)) {
+        throw new OpenShellProviderAlreadyExistsError(provider.name);
+      }
+      providers.set(provider.name, { ...provider });
+      return providerResponse(provider);
+    },
+    async getProvider(_workspace, name) {
+      const provider = providers.get(name);
+      return provider === undefined ? undefined : providerResponse(provider);
+    },
+    async listProviders() {
+      return [...providers.values()].map(providerResponse);
+    },
+    async updateProviderCredentials(_workspace, name, credentials) {
+      const provider = providers.get(name);
+      assert.ok(provider, `Expected provider ${name} before credential update.`);
+      providers.set(name, { ...provider, credentials });
+    },
+    async deleteProvider(_workspace, name) {
+      providers.delete(name);
+    },
+  };
 }

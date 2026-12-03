@@ -1,39 +1,31 @@
 ---
 created: 2026-08-31
-updated: 2026-11-11
-last_updated_session: authoring-run/34b5633f-b4b7-4b67-98ff-d5b3c3ab1a6b
+updated: 2026-11-29
+last_updated_session: authoring-run/df0338fb-82b4-4046-bb41-db73b1341680
 ---
 
 # Agent Workspace Files Flow
 
 ## Overview
 
-OCC privately stages authenticated creation inputs: `AGENTS.md`, `SOUL.md`,
-`IDENTITY.md`, and `USER.md`. Compute prepares storage; the execution provider
-initializes it before activation.
-
-File operations authorize the exact active Agent through its Compute-resolved
-private Envoy endpoint.
-
-Dedicated execution initializes the Harness workspace for Codex and native
-OpenClaw; see [workspace and launcher boundaries](../reference/drivers/kubernetes-compute/storage-and-credentials.md#shared-contracts-and-the-codex-implementation).
-
-See [two-cluster transport](../testing/kubernetes.md#two-cluster-validation) for CP/DP routing.
+OCC privately stages `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md`.
+Compute prepares storage. The execution provider
+[initializes it before activation](../reference/drivers/kubernetes-compute/storage-and-credentials.md#shared-contracts-and-the-codex-implementation).
+OCC authorizes live access for the exact active Agent through its private
+Envoy endpoint. See [two-cluster routing](../testing/kubernetes.md#two-cluster-validation).
 
 ## Entry Points
 
 - `apps/controller/src/index.ts:createFastifyApp` accepts initial contents through
   `POST /namespaces/:namespaceId/agents` and handles live `GET` and
   `PUT /namespaces/:namespaceId/agents/:agentId/workspace/files/:name`.
-- `packages/occ/src/index.ts:createAgent` authorizes creation and persists private
-  setup state; `deployAgentWithAuthorization` rechecks it, completed too, before
-  each revision.
+- `packages/occ/src/agent-drafts.ts:createAgent` authorizes and saves private setup.
+  `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` rechecks even completed
+  setup before each revision.
 
-Live access requires the Agent's private HTTPRoute and native gateway. Configure
-Envoy Gateway, trust, and network restrictions through
-[deployment](../guides/deploy/workspace-routing.md#agent-workspace-files); the
-[routing contract](../reference/gateway-routing.md) covers credentials, hostnames,
-and CAs.
+Live access requires a private HTTPRoute and native Gateway.
+[Configure Envoy, trust and network restrictions](../guides/deploy/workspace-routing.md#agent-workspace-files).
+The [routing contract](../reference/gateway-routing.md) defines credentials, hostnames and CAs.
 
 ## Flow
 
@@ -78,14 +70,11 @@ rejects unknown names, invalid Unicode, NUL, and values above 16 KiB UTF-8.
 An absent or empty map follows ordinary startup without setup state; see
 the [create body limit](../reference/agents.md#initial-contents-at-creation).
 
-`packages/occ/src/index.ts:createAgent` checks Namespace-scoped Agent creation,
-exact Configuration read, and existing binding permissions. Its transaction
-creates a stopped Agent and, when keys were supplied, a private `workspaceSetups`
-record keyed by exact Namespace/Agent. No AgentRevision is created. Inputs do
+`packages/occ/src/agent-drafts.ts:createAgent` checks Namespace Agent create, exact Configuration read, and binding permissions. One transaction creates the stopped Agent and a private `workspaceSetups` record for supplied keys, keyed by Namespace and Agent. Deployment creates the first Agent revision. Inputs do
 not enter the Agent, Configuration, Agent revision snapshot, public response, or
 metadata-only create audit. API strings are preserved; Console textareas use LF newlines.
 
-`packages/occ/src/index.ts:updateAgent` keeps an omitted Configuration ID.
+`packages/occ/src/agent-drafts.ts:updateAgent` keeps an omitted Configuration ID.
 Completed setup is rechecked when the resolved Configuration ID or execution
 mode changes. Saving Gateway managed mode alone keeps both. Pending setup is
 checked on each update.
@@ -105,12 +94,12 @@ Harnesses require the Sandbox's `validateWorkspaceSetup(harness, configuration)`
 Compute delegates validation of the relocated workspace, or returns `409` before
 staging inputs. Preparation repeats this check.
 
-OpenShell separately prepares native OpenClaw's private writable PVC subpaths,
-preserving retained entries. Ownership/mode checks, UID-fenced deletion and writer
-termination precede Sandbox creation. This permission setup carries no documents;
-see [OpenShell preparation](openshell-sandbox-provisioning.md#3-validate-and-serialize-the-sandbox).
+In operator mode, OpenShell prepares native Harness PVC subpaths without documents.
+It preserves entries and checks ownership/mode; UID-fenced preparer deletion and
+writer termination precede Sandbox creation. See
+[OpenShell preparation](openshell-sandbox-provisioning.md#3-validate-and-serialize-the-sandbox).
 
-`apps/controller/src/drivers/compute/kubernetes/index.ts:harnessRequirementsFromDeployment`
+`apps/controller/src/drivers/compute/kubernetes/index.ts:harnessLaunch`
 hands Sandbox the [setup identity and exact Secret reference](../reference/drivers/sandbox.md#provisioning-inputs).
 After Sandbox readiness, `apps/controller/src/drivers/sandbox/openshell.ts:initializeWorkspace`
 verifies the Secret's Namespace, Agent and setup identity, then calls authenticated
@@ -129,16 +118,16 @@ atomically replace only absent, stock, or already-submitted content. The runner
 reruns setup for `BOOTSTRAP.md`, verifies results, and atomically writes
 `.oce-workspace-setup.json`.
 
-Matching markers skip replay; incomplete writes retry the same checks.
-Missing or mismatched markers after recorded completion block startup, preserving
-later edits. Errors omit document contents.
+Matching markers skip replay; incomplete writes revalidate. After recorded
+completion, missing/mismatched markers block startup, preserving edits.
+Kubernetes initializer logs can include allowlisted codes such as `EROFS`.
+Temporary-directory cleanup preserves an earlier setup error.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:safeRuntimeFailureObservation`
-reports refusals (exit 2) as `WORKSPACE_SETUP_REFUSED`; OpenShell raises
-`SandboxWorkspaceSetupRefusedError`. Kubernetes retries other failures
-(`WORKSPACE_SETUP_RETRYING`). OpenShell reports only RPC status or setup
-exit/timeout. Docker retries failed setup; preparation never stops a running one
-and stays unready meanwhile. `checkedAt` records termination/observation time.
+reports exit 2 as `WORKSPACE_SETUP_REFUSED`; other failures retry
+(`WORKSPACE_SETUP_RETRYING`). OpenShell raises `SandboxWorkspaceSetupRefusedError` on refusal,
+reporting RPC status or exit/timeout only. Docker retries failures without
+interrupting setup, staying unready. `checkedAt` records termination/observation time.
 
 ### 3. Activation clears staged contents and keeps completion metadata
 
@@ -149,13 +138,13 @@ completion metadata. Drivers remove or replace private delivery bytes with
 metadata.
 
 Failed or never-deployed Agents retain pending inputs. Agent deletion removes
-the setup record through `packages/occ/src/index.ts:deleteAgent`; Driver
+the setup record through `packages/occ/src/agent-termination.ts:deleteAgent`; Driver
 cleanup owns runtime storage. No public endpoint reads or updates setup, and
 live edits after activation do not update it.
 
 ### 4. Composition configures private access
 
-`apps/controller/src/api-startup.mjs:startApi` validates the optional absolute
+`apps/controller/src/api-startup.ts:startApi` validates the optional absolute
 `OCC_GATEWAY_API_KEY_PATH` before opening the database. Production and
 PostgreSQL development composition bind the selected Compute Driver to
 `createWorkspaceFilesAccess`. The worker uses that key for node enrollment.
@@ -171,30 +160,27 @@ without endpoint support cannot serve workspace files.
 ### 5. OCC admits one exact-Agent file operation
 
 `apps/controller/src/index.ts:createFastifyApp` requires a valid user
-session or scoped service API key. Native Agent credentials cannot invoke this
-administration surface. `GET` needs Agent `read`; `PUT` needs Agent `operate`
-and, for session callers, passes the browser CSRF boundary. OCC resolves the
-selected AgentRevision before Compute endpoint resolution. After that grant, an
+session or scoped service API key. Native Agent credentials are rejected.
+`GET` requires Agent `read` and `PUT` requires `operate`.
+Both session requests undergo [browser checks](../reference/agents/workspace-files.md#live-file-access).
+OCC resolves the selected AgentRevision before Compute endpoint resolution. After that grant, an
 Agent with no running version (stopped, never deployed, or still activating)
 gets `409 RESOURCE_CONFLICT` naming the Agent and the next step.
 
-Names, the `PUT` body, and content and body limits follow the
-[live file contract](../reference/agents.md#live-file-access). The deadline and
-disconnect signal cover admission and native access.
+The [live file contract](../reference/agents.md#live-file-access) defines names, `PUT` bodies and size limits.
+The deadline and disconnect signal cover admission and native access.
 
 ### 6. Compute resolves a route and OCC loads the current key
 
 `apps/controller/src/composition/workspace-files.ts:createWorkspaceFilesAccess`
 uses `ComputeDriver.getGatewayEndpoint(revision)` to resolve
 `wss://<hostname>[:<endpointPort>]/namespaces/<namespaceId>/agents/<agentId>`.
-Hostname defaults to Helm's Service DNS, port to `443`; resolution does not
-prove readiness.
+The default is Helm Service DNS on port `443`. Check readiness separately.
 
 `kubernetes/index.ts:reconcileGatewayRoute` provisions operator routing plus an
 exact `/node` HTTPRoute and SecurityPolicy for dedicated runtimes.
-Only operator routes allow admin UI subpaths; both strip authorization and cookies.
-The [node endpoint contract](../reference/gateway-routing.md#native-node-endpoint)
-owns route ownership across preparation, activation, stop and retirement.
+Only operator routes allow admin UI subpaths. Both strip authorization and cookies.
+See [route ownership throughout the lifecycle](../reference/gateway-routing.md#native-node-endpoint).
 
 `prepareWorkspaceNode` calls
 `gateway/node-enrollment-client.ts:createGatewayNodeEnrollment` after Gateway
@@ -212,38 +198,39 @@ recovering its receipt (readiness TODO).
 [Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
 owns recovery. Native provisioning requires Sandbox; expired unpaired setup awaits Gateway.
 
-- Gateway admits the seven file and workspace commands before pairing,
-  preserving explicit denies.
-- `addNodeEnrollmentState` retains Agent-scoped identity until Agent deletion in
-  the Harness PVC's `/home/node/.openclaw-node` (`0700`, nonroot initializer).
-- `AGENT_WITH_NODE_ENTRYPOINT` runs `setup --baseline` with admitted options,
-  preserving edits, then supervises Codex and node under `tini`. Setup failure
-  holds; stop waits for setup. Codex starts on managed PATH; node awaits complete
-  setup. Neither receives OCC's key.
-- Both supervisors poll setup files. Validated changes replace only the node
-  group after exit; malformed inputs preserve it. Operator stop cancels renewal.
-  [Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
-  defines timing and validation.
-- The native renewal bridge returns bounded `NODE_NOT_READY` responses for
-  invocations received before credential verification, permitting Gateway retry
-  without premature execution.
-- With the status proxy, a Codex Gateway hot-loads `file-transfer` from an
-  Agent-owned ConfigMap, replacing Codex's plugin runtime. Activation requires
-  OpenClaw's report and an active plugin. The wrapper polls `plugins.list` through
-  the Gateway SDK, cancelling timed-out connections after eight seconds.
-  Fixed auth refusal reports `GATEWAY_UNAUTHORIZED` and fails activation with
-  `AGENT_GATEWAY_UNAUTHORIZED`; rate limits and pairing still wait. Without the
-  proxy, the ID is set at Gateway start; losing it fails.
-- The Gateway's own `/home/node/workspace` stays empty. Through
-  `codexDynamicToolsExclude` (keeping owner entries) Codex loses OpenClaw tools
-  acting in the Gateway Pod (`ls`, `read`, `write`, `edit`, `apply_patch`,
-  `exec`, `process`, `gateway_exec`, `gateway_process`, `terminal`, `portal`) or
-  change the Gateway with operator authority (`openclaw`, `plugins`, `gateway`
-  self-update). Stream schedules and trigger scripts run in the Gateway, so
-  `cron.triggers.enabled` is `false`; timed automations still run Codex turns.
-  The memory flush run gets Gateway-local `read` and `write`, so
-  `agents.defaults.compaction.memoryFlush.enabled` is `false`. Codex's native
-  tools act in the Harness; file-transfer reaches it through the node.
+- Before pairing, the Gateway admits the seven workspace and file commands,
+  subject to explicit denies. `addNodeEnrollmentState` preserves
+  Agent identity in the Harness PVC's `/home/node/.openclaw-node` until Agent
+  deletion (mode `0700`, nonroot initializer).
+- `AGENT_WITH_NODE_ENTRYPOINT` runs `setup --baseline` with admitted options
+  and preserves edits. Failure holds startup. Stop waits for setup.
+  Under `tini`, Codex uses the managed PATH and node waits for complete setup.
+  Neither receives OCC's key.
+- Both supervisors watch setup files. A validated change replaces the node
+  group after exit. Malformed input leaves it running. Operator stop cancels
+  [renewal](../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage).
+  Until credential verification, the bridge returns bounded `NODE_NOT_READY`
+  and the Gateway can retry.
+- With private status, the Gateway hot-loads `file-transfer` from the Agent's
+  ConfigMap. Activation polls `plugins.list` for an active plugin with an
+  eight-second timeout. The SDK uses local backend `operator.read` with the
+  managed password and port, or the existing client if either is absent.
+  `GATEWAY_UNAUTHORIZED` fails activation with `AGENT_GATEWAY_UNAUTHORIZED`.
+  Pairing and rate limits keep activation pending. Without the proxy,
+  startup sets the node ID and fails if it loses it.
+- Even without private status, `deploy/runtime/workspace-gateway.mts` declares
+  the dedicated Codex workspace remote before startup. Reads and saves fail
+  until the Harness node connects. Before replacing an older
+  Gateway, [verify edits on the volume](../guides/deploy/upgrade-baseline.md#record-agent-data).
+  Keep the old Pod if verification fails.
+- `codexDynamicToolsExclude` preserves owner exclusions and blocks Gateway
+  Pod tools (`ls`, `read`, `write`, `edit`, `apply_patch`, `exec`, `process`,
+  `gateway_exec`, `gateway_process`, `terminal`, `portal`) and operator tools
+  (`openclaw`, `plugins`, `gateway` self-update). `cron.triggers.enabled=false`
+  blocks Gateway stream schedules and trigger scripts. Timed Codex turns
+  continue. `agents.defaults.compaction.memoryFlush.enabled=false` prevents
+  local reads and writes during memory flush. Codex tools run in the Harness,
+  which file-transfer reaches through the node.
 - For a Codex workspace-node Gateway’s `codex` and `openai` rows,
   `pinCodexProviderTransport` drops request overrides and replaces authored transports (always for `codex`) with
   `http://127.0.0.1:9`, blocking Gateway-local model access.
@@ -252,23 +239,27 @@ owns recovery. Native provisioning requires Sandbox; expired unpaired setup awai
   stripped; specifically, `thinkingLevels` would trigger native fallback.
   [Capabilities](../reference/harness-execution.md#native-runtime-selection)
   are authored, not inferred.
-- At startup Gateway emits `runtime.gateway_settings_overridden` naming, never
-  valuing, replaced or dropped settings. `occ agent logs` exposes names; the
-  Collector exports only the [event](common-logging.md#7-collector-exports-only-operational-classes).
+- In `occ agent logs`, `runtime.gateway_settings_overridden` lists setting names only.
+  The [Collector](common-logging.md#7-collector-exports-only-operational-classes) omits those names.
   Admission rejects non-list `codexDynamicToolsExclude` and non-object Codex plugin
   `config`, `cron`, `cron.triggers`, `models`, `models.providers`, or components of
   `agents.defaults.compaction.memoryFlush`. It returns `400 INVALID_REQUEST`
   naming the path without creating a revision. OCC's earlier model check returns
   the same error for non-object provider rows or `models` that are not Agent-model
   catalog lists.
-- Default reads cover the enrolled Agent's Harness workspace and managed skill
-  roots for previews, browsing, bootstrap and outputs. Symlinks are not followed;
-  explicit policies remain authoritative.
-- `runtime-entrypoints.ts:configureWorkspaceNodePlugins` defaults writes to
-  owner documents, memory, `skills/**`, the two ClawHub lockfiles,
-  `.openclaw/skill-installs/**`, and staged inbound files. It leaves explicit
-  node and wildcard policies unchanged. `file.create` preserves existing files.
-  Reads above 16 MiB retain caller and node limits; command admission does not replace path authorization.
+- `runtime-entrypoints.ts:configureWorkspaceNodePlugins` grants default reads of
+  the Harness workspace and managed skill roots. Symlinks are not followed.
+  Default writes cover owner documents, memory, `skills/**`, both ClawHub lockfiles,
+  `.openclaw/skill-installs/**` and staged inbound files. `file.create` preserves existing files.
+  Admitted commands require path authorization. Reads above 16 MiB retain caller and node limits.
+
+**Bounded replies on paired nodes.** Even a `boundedReplies`-only
+`plugins.entries["file-transfer"].config.nodes[deviceId]` entry suppresses generated
+grants and shadows display-name and wildcard (`*`) policies, including denies.
+Generated grants have no supported opt-in. In a complete saved device-ID policy,
+change only `boundedReplies` to `true`. [Save all Configuration `values`](../reference/configuration.md#create-read-update-and-delete)
+with the generation you read as `expectedGeneration`. After deployment, match the
+active revision's `configurationId` and `configurationGeneration` to the save response.
 
 The chart supplies worker credentials/public trust; Compute installs Envoy access.
 Memory uses node duplex and native file workers; index/embedding configuration
@@ -343,26 +334,21 @@ replays it. Cleanup closes the native client.
 
 ## Debugging and Verification
 
-- For setup failure, check Agent revision and work status, the selected Driver's
-  support, native release, defaults identity and durable workspace placement.
-  Do not delete a completion marker to force a replay; missing initialized
-  storage needs operator recovery, not the creation payload.
-- A stale `workspaceDefaultsId` rejects creation with `409 RESOURCE_CONFLICT`;
-  reload the Console create form and resubmit. Creation
-  does not prove runtime initialization; verify the selected version and live content.
+- Check revision/work status, Driver support, native release/defaults
+  identity and durable workspace placement. Missing initialized storage needs
+  operator recovery, not creation payload replay or completion-marker deletion.
+- For stale `workspaceDefaultsId` (`409 RESOURCE_CONFLICT`), reload and resubmit
+  the Console form. Verify the active revision and live content after deployment.
 - First use, retry, and redeploy require
   [real-workflow proof](../../specs/plans/34-agent-workspace-files-setup.md#verification).
-- For `503 DEPENDENCY_UNAVAILABLE`, check the Compute routing settings and key
-  mount, then the Gateway, Certificate, SecurityPolicy, and HTTPRoute status.
-  Check DNS/CA trust and exact NetworkPolicy peers before changing native auth.
-- `403 FORBIDDEN` can indicate missing exact-Agent IAM or session PUT CSRF
-  rejection. Granting a native service scope does not change human IAM.
-- An authenticated native upgrade failure can indicate missing trusted-proxy
-  configuration, a simultaneous token, a loopback real IP, or absent native
-  identity scopes. Do not fix it by inventing a forwarded address.
-- [Testing](../testing/README.md) distinguishes fixture and runtime proof: a
-  calculated URL, ready proxy or rendered chart does not prove file writes or
-  model use.
+- For `503 DEPENDENCY_UNAVAILABLE`, check Compute routing and key mount, then Gateway,
+  Certificate, SecurityPolicy, HTTPRoute, DNS, CA trust and exact NetworkPolicy peers
+  before changing native auth.
+- For `403 FORBIDDEN`, check Agent IAM and session headers. Native scopes cannot
+  grant human IAM permissions.
+- For authenticated native upgrade failures, check trusted proxies, simultaneous tokens,
+  loopback real IP and native identity scopes. Never fabricate forwarded addresses.
+- Confirm writes and model use with [runtime checks](../testing/README.md).
 
 ## Related docs
 
@@ -378,6 +364,14 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-11-29 00:48: Document Codex workspace startup. (authoring-run/df0338fb-82b4-4046-bb41-db73b1341680 - 838bb8d67c3dd765727a1a47a0f68a9458e7ebd5)
+- 2026-11-23 00:59: Clarify browser checks. (authoring-run/49bec6dd-1c1d-4c16-932a-ea8c0ccfdae0 - fc352442c5ac75f023ec877deeb93636e238dd33)
+- 2026-11-22 09:27: Explain bounded reply policy selection. (authoring-run/50df6805-135e-42e6-a549-2a24c9b17fb8 - 1a8d9d9f46da702b830d50cc53215317d602ab4c)
+- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
+- 2026-11-20 16:54: Point to Agent draft operations. (authoring-run/1d1eaa12-f12f-4086-bf6e-c99b882c7f39 - 193c5644e642321ea5c5f626cdf1d49729637cab)
+
+- 2026-11-11 23:39: Preserve safe initializer error codes and earlier setup errors. (authoring-run/1e3b3e18-4b6f-4cdb-b1a6-c99b3336bb19 - 707390bb16f132b70addcf3079a81bf493387712)
+
 - 2026-11-11 09:02: Retain native effort capabilities without request overrides. (authoring-run/34b5633f-b4b7-4b67-98ff-d5b3c3ab1a6b - 9f30b1e6b9f6552865d47fedd6d0b82729bf70fb)
 
 - 2026-11-05 00:00: Clarify enrollment limits. (authoring-run/813d3dd8-d371-45db-a6f1-d70156152311 - a23d33a4d561d0678410a993e5c10a8cddf1a720)
@@ -392,6 +386,8 @@ replays it. Cleanup closes the native client.
 - 2026-10-26 22:29: Point workspace setup to the version and template digest it checks. (authoring-run/f4c463b0-af6d-4850-a166-c663a7e78c64 - 855eeed7cb66c8f85b0ad9672d561bf0a825e621)
 
 - 2026-10-26: An Agent with no running version answers `409` instead of `503`. (fix-dogfood-r51)
+
+- 2026-10-23 13:17: Describe direct Harness inputs. (authoring-run/2c3f5532-2023-4496-954f-df02d9be44c1 - bd4948208)
 
 - 2026-10-14: Merge current contracts with native provisioning and retained-workspace preparation. (Codex/01a13654-be66-7741-b54f-f8ae80f2d496)
 

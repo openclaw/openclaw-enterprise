@@ -41,9 +41,10 @@ Node 24 to remove types, preserve line numbers, and serve JavaScript at the same
 URL as before.
 
 Node resolves imports literally, including imports inside an `.mts` file. Point
-Node callers of a standalone module directly at its `.mts` source. For example,
-when the starter model moves, change the first-agent scripts and test helpers to
-import `agents/starter-model.mts`.
+Node callers of a standalone module directly at its `.mts` source. The first-agent
+CLI (`scripts/first-agent.ts`), model helper (`scripts/first-agent-model.ts`), and CI
+smoke Agent checks (`scripts/ci/first-agent-smoke/agents.ts`) all import
+`agents/starter-model.mts` directly.
 Test browser behavior through the served `.mjs` URLs, where the controller
 resolves the whole module graph.
 
@@ -99,9 +100,9 @@ Stories reach error states through real controls after loading fixture data.
 | Agent detail                                                                       | First and later drafts, version details, native JSON and plugin editors, immutable plugin snapshot, queued/running/succeeded/failed activity, exact-version diagnostics, error and permission states.                                                                                                                                                                                                             |
 | Navigation components                                                              | Account menu, Namespace switcher, mobile drawer, admin link and denial, OCE branding, simulated OCC version, missing development metadata, debug runtime image identities and unavailable metadata.                                                                                                                                                                                                               |
 | Channels                                                                           | Unconfigured cards, Slack editor with pairing/open/disabled policies, everyone and restricted channel sender access, incomplete sender access, unsupported mixed sender lists, unsupported wildcard channel maps, read-only snapshot, save conflict.                                                                                                                                                              |
-| Credentials                                                                        | Named Secret selection and creation, API-key and Slack Secret switching, denied metadata and grants, partially missing tokens, missing authentication, operator-managed credentials, issued ChatGPT account, model Secret replacement, pending grants, and unknown authentication saves.                                                                                                                          |
+| Credentials                                                                        | Source enrollment through presets and Connection Templates, value replacement, delete and disconnect outcomes, and denied access. Agent stories cover model and Slack Source selection, missing authentication, and pending or unconfirmed saves.                                                                                                                                                                 |
 | Native admin                                                                       | Available launch, stopped or unsupported runtime, denied panel hidden. The launch target is an explanatory fixture page.                                                                                                                                                                                                                                                                                          |
-| Workspace                                                                          | Four editable deployed files, undeployed Agent, denied reads, initial operate denial, a retained editor after an operate grant or revocation, missing file, unknown write outcome, rereads after a version change.                                                                                                                                                                                                |
+| Workspace                                                                          | Four editable deployed files, undeployed Agent, denied reads, an unreachable gateway with one Retry notice, initial operate denial, a retained editor after an operate grant or revocation, missing file, unknown write outcome, rereads after a version change.                                                                                                                                                  |
 | Stop Agent                                                                         | Confirmation, stopped requested state, permission denial, unknown outcome requiring refresh.                                                                                                                                                                                                                                                                                                                      |
 | Deletion                                                                           | Confirmation, pending cleanup, permission denial, conflict, unknown outcome.                                                                                                                                                                                                                                                                                                                                      |
 
@@ -109,8 +110,7 @@ Pending-read stories use the real client's 15-second timeout; reset them to repl
 loading.
 
 In **Pages → Create Agent → Repository-only Credential Proxy**, check that the
-model-only Dedicated OpenClaw form explains the deployment requirement beside
-**Create Agent**. Choose Codex, select the repository, and turn off issue
+model-only Dedicated OpenClaw form permits creation without a repository selection. Choose Codex, select the repository, and turn off issue
 management under **Customize access** to use its approved access level.
 
 ## Return navigation

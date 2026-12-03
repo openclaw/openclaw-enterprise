@@ -82,33 +82,56 @@ trust and API egress. Provider bodies share a 64 KiB limit and requests share a
 
 ## Recovery-only password sign-in
 
-By default every enrolled account can still sign in with its password once a
-provider is enabled, so strangers who know an email can spend that account's
-password sign-in budget. `OCC_AUTH_PASSWORD_SIGN_IN=recovery-only` (Helm
+By default, enabled, enrolled users who know their password can still use it
+after you enable a provider. Strangers who know an email address can spend
+that account's password sign-in budget. `OCC_AUTH_PASSWORD_SIGN_IN=recovery-only` (Helm
 `auth.passwordSignIn: recovery-only`; default `all`) removes that surface:
 only the recovery account signs in with a password, and every other account uses
 its attached Google or OIDC identity. It requires a configured provider;
 startup and Helm refuse it otherwise, and any other value.
 
+State uses the current stored designation before reading a password credential.
 Every other email, existing or not, receives the ordinary `401` bad-credential
 answer after the same password hashing, audited as `INVALID_CREDENTIALS`; no
-account is read, so the answer reveals nothing. `GET /api/auth/providers`
+other account's credential is read, so the answer reveals nothing. `GET /api/auth/providers`
 reports `password: false`. The Console keeps the password form behind
 **Recovery sign-in** while discovering sign-in methods, then adds the configured
-provider buttons. During a provider outage only the recovery account can sign in.
+provider buttons. If all configured providers are unavailable, only the recovery
+account can complete a new sign-in in this mode.
 
-An account without an identity for a configured provider cannot sign in until an
-administrator attaches one. Each startup with `recovery-only` logs
-`authentication.password-sign-in-warning` (`EXTERNAL_IDENTITY_MISSING`) with the
-enabled accounts, other than the recovery account, that lack one, in the
-`skippedUserIds` fields that the activation warning also uses. To switch:
+Keep `all` until you can verify access for every enabled, enrolled account.
 
-1. Keep `all`. As an Installation administrator, attach an identity to every
-   ordinary account ([attachment](#external-sign-in-profile)), and
-   have each person sign in with it once.
-2. Set `recovery-only` and upgrade. If the warning lists accounts, attach their
-   identities; that takes effect without a restart. Setting `all` again and upgrading restores
-   passwords.
+1. Obtain a complete, current roster of user IDs, including other
+   administrators and accounts created at first OIDC sign-in. No API lists
+   all accounts. Maintenance `status` counts cannot establish coverage.
+2. As a human Installation administrator, check `GET /api/auth/recovery`
+   and [read each account by ID](#session-and-recovery-controls) with
+   `GET /api/auth/accounts/:userId`. Check `disabled` and `methods`. For each
+   enabled, enrolled account except recovery, ensure at least one attached
+   [Google](../../guides/deploy/google-sign-in.md#attach-and-detach) or
+   [OIDC](../../guides/deploy/oidc-sign-in.md#attach-and-detach) identity belongs to a
+   configured provider instance. Attach one if needed.
+3. Have each of those users verify a fresh provider sign-in to the intended
+   OCE account. Verify a fresh password sign-in for the recovery account.
+   If the roster is incomplete or a check fails, keep `all`. Otherwise
+   set `recovery-only` and upgrade.
+4. Check the API startup logs. When logging is configured,
+   `authentication.password-sign-in-warning` reports `EXTERNAL_IDENTITY_MISSING`
+   for missing attachments. `skippedUserCount` counts the affected accounts.
+   `skippedUserIds` contains at most 100 IDs and can omit filtered IDs even
+   when `skippedUserIdsTruncated` is false. Reconcile against the full roster.
+   A quiet log cannot prove access.
+
+If you find gaps after the upgrade, restore `all` and upgrade again. This
+allows password sign-in for users who know their local password. First-login
+OIDC enrollment gives users no usable password. Attaching a missing identity
+takes effect without a restart.
+
+State orders password-session creation with online recovery replacement. If the
+move commits first, the former holder's login receives the same audited `401`,
+even if its password was already verified. If session creation commits first,
+that session remains valid after the move. Lock failure or an uncertain session
+commit returns `503 DEPENDENCY_UNAVAILABLE` without a cookie or session key.
 
 The setting gates new password sign-ins only. Password sessions that already
 exist keep working until they expire (at most 8 hours): those of ordinary
@@ -143,12 +166,20 @@ user. The caller needs every IAM grant of the current holder's Principal (else
 `403`). The variable, like `auth:maintain activate --recovery-user`, then only
 seeds first activation; a differing value warns, and each start re-checks the holder.
 
-Account reads and mutations require a human session, exact `Origin`, and
-Installation `administer`; service keys are refused. Account mutations also
-require every IAM grant of the target account's Principal (else `403`, audited as
-`ACCOUNT_PRINCIPAL_GRANTS_NOT_COVERED` with the target `userId` and `principalId`, the current
-holder's for a recovery move); Agent `administer`
-counts for a delegated Agent `read_logs` grant, as for [service keys](service-api-keys.md#issuance).
+Account and recovery routes require a current human session and Native IAM
+Installation `administer`. For `GET /api/auth/accounts/:userId` and
+`GET /api/auth/recovery`, send the exact configured `Origin` or use a browser
+fetch from the Console origin. When a GET has no `Origin`, the controller
+requires the configured Console `Host`, `Sec-Fetch-Site: same-origin`,
+`Sec-Fetch-Mode: cors` or `same-origin`, and `Sec-Fetch-Dest: empty`.
+
+Account and recovery mutations require the exact configured `Origin`. For a
+mutation that takes `expectedVersion`, the caller must also hold every IAM grant
+of the target account's Principal. For a recovery move, this check applies to the
+current holder. A refusal returns `403` and records
+`ACCOUNT_PRINCIPAL_GRANTS_NOT_COVERED` with the affected `userId` and `principalId`.
+Agent `administer` counts for a delegated Agent `read_logs` grant, as for
+[service keys](service-api-keys.md#issuance).
 After locking, State rechecks caller authority, target coverage and the
 recovery successor, then the session. Policy stays stable through commit.
 Lock contention returns retryable `503`; lost caller authority or target coverage
@@ -180,10 +211,12 @@ version, disabled state, or session binding, so it cannot disable an account or
 revoke its sessions online. Enable an external provider to use these controls.
 
 Password sign-in has the password-only profile's
-[failure-counting limit](../authentication.md#session-lifecycle): only failed sign-ins
-spend it, and a spent email is slowed and answered with `429` and `Retry-After`. The
-recovery account and Installation administrators are slowed, never refused: their
-correct password still signs in. A browser with a valid
+[failure-counting limit](../authentication.md#session-lifecycle). Only failed
+sign-ins spend the budget. Once it runs out, the API delays the response.
+The recovery account and Installation administrators eligible for password
+sign-in can still sign in on that attempt with the correct password. Under
+`recovery-only`, only the recovery account can do so. If the limit blocks
+sign-in, the API returns `429` with `Retry-After`. A browser with a valid
 [known-device cookie](../authentication.md#known-devices) for the email spends its own
 budget instead. Google and OIDC start, callback, and result each allow 30
 requests/minute and four active per client address, eight active in all; a sign-in

@@ -34,7 +34,7 @@ they keep their URLs and remain searchable.
 Use the [documentation taxonomy](../taxonomy.md) to select a kind and its template.
 
 For proposals and implementation planning, follow
-[RFCs and implementation plans](specifications.md), including numbering,
+[RFCs and implementation plans](specifications.md), including naming,
 document ownership, and historical preservation.
 
 Use a short sidebar label: `Overview`, `Configure`, and `Troubleshoot` work when
@@ -69,18 +69,23 @@ set `last_verified` to the review date:
 ---
 tags: [human_verified]
 last_verified: "2026-11-04"
+verified_by: octocat
 ---
 ```
 
-Use a real date in `YYYY-MM-DD` format. Update it only after another human review,
-not after an automated check or routine edit. Preserve any existing tags. The
-site shows a **Human verified** badge and the date below the page title. Select
-the badge with a pointer or keyboard to read its explanation.
-Pages without the tag have no badge; tags on embedded snippets do not transfer
-to the containing page. The badge is omitted from sidebar labels and search text.
+Use a real date in `YYYY-MM-DD` format and preserve existing tags. To give
+readers a contact, set `verified_by` to the reviewer's GitHub username without
+`@`. The site links to that public profile beside the **Human verified** badge
+and date. Omit `verified_by` to show only the badge and date.
 
-Human-verified pages can still be out of date. Later edits may not have been
-reviewed. These fields do not identify the reviewer or reviewed revision.
+Update the date only after another human review. At that point, update or
+remove the username so it refers to the person who reviewed the page on that
+date. Never infer the reviewer from the author or commit history.
+
+Select the badge below the page title to read its explanation. Later edits
+may be unreviewed. The badge does not identify a Git revision. Only the page's
+own tag enables the badge. Tags on embedded snippets do not transfer to the
+page. Sidebar labels and search text omit the badge and reviewer.
 
 Existing tagged pages have dates backfilled from the Git commits that recorded
 their verification tags. Each backfilled field has a comment with that commit.

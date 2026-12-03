@@ -10,6 +10,7 @@ import {
   OpenShellProviderAlreadyExistsError,
   OpenShellRequestReplayRefusedError,
   OpenShellSandboxAlreadyExistsError,
+  OpenShellSecretCreateRefusedError,
   OpenShellWorkspaceAlreadyExistsError,
   REPLAY_REFUSAL_REASONS,
   openShellErrorReason,
@@ -54,6 +55,7 @@ export {
   OpenShellProviderAlreadyExistsError,
   OpenShellRequestReplayRefusedError,
   OpenShellSandboxAlreadyExistsError,
+  OpenShellSecretCreateRefusedError,
   OpenShellWorkspaceAlreadyExistsError,
 } from "./openshell-gateway-errors.ts";
 
@@ -127,6 +129,8 @@ export interface OpenShellSandboxResponse {
   readonly restartCount?: number;
   /** Authenticated 0.1.5 supervisor configuration report, not evidence a request used it. */
   readonly configurationAdmission?: Readonly<Record<string, unknown>>;
+  /** Explicit Gateway activation state; absence is not evidence that a target is idle. */
+  readonly configurationActivated?: boolean;
   readonly mainProcessInstanceId?: string;
   readonly mainProcessStartedAt?: string;
   readonly serviceUrls: Readonly<Record<string, string>>;
@@ -157,9 +161,18 @@ export interface OpenShellProviderProfileEndpoint {
   readonly access?: "NETWORK_ACCESS_PRESET_FULL" | "NETWORK_ACCESS_PRESET_READ_WRITE";
   readonly mcp?: { readonly strict_tool_names: boolean; readonly versions: readonly string[] };
   readonly rules?: readonly {
-    readonly allow: { readonly method: string; readonly path?: string };
+    readonly allow: {
+      readonly method: string;
+      readonly path?: string;
+      /** `L7Allow.query` uses matcher messages, not the authored-policy string shorthand. */
+      readonly query?: Readonly<Record<string, OpenShellL7QueryMatcher>>;
+    };
   }[];
 }
+
+export type OpenShellL7QueryMatcher =
+  | { readonly glob: string; readonly any?: never }
+  | { readonly any: readonly string[]; readonly glob?: never };
 
 /** Exact stock endpoint sent at import and compared when the provider is observed. */
 export function openShellProfileEndpoint(endpoint: OpenShellProviderProfileEndpoint) {
@@ -171,21 +184,13 @@ export function openShellProfileEndpoint(endpoint: OpenShellProviderProfileEndpo
   };
 }
 
-export type OpenShellRefreshStrategy =
-  | "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_CLIENT_CREDENTIALS"
-  | "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN";
-
-/** Gateway-owned refresh for one profile credential; the token endpoint lives only here. */
-export interface OpenShellProfileCredentialRefresh {
-  readonly strategy: OpenShellRefreshStrategy;
-  readonly tokenUrl: string;
-  readonly scopes: readonly string[];
-  readonly refreshBeforeSeconds?: number;
-  readonly material: readonly {
-    readonly name: string;
-    readonly required: boolean;
-    readonly secret: boolean;
-  }[];
+export interface OpenShellWorkspaceSecret {
+  readonly name: string;
+  readonly id: string;
+  readonly workspace: string;
+  readonly labels: Readonly<Record<string, string>>;
+  readonly allowedEndpoints: readonly string[];
+  readonly resourceVersion: string;
 }
 
 /** The subset of an upstream ProviderProfile that OpenClaw Enterprise defines. */
@@ -200,7 +205,6 @@ export interface OpenShellProviderProfile {
     readonly authStyle: string;
     readonly headerName: string;
     readonly stablePlaceholder?: boolean;
-    readonly refresh?: OpenShellProfileCredentialRefresh;
   }[];
   readonly files?: readonly {
     readonly path: string;
@@ -245,27 +249,6 @@ export interface OpenShellProviderResponse {
   readonly labels: Readonly<Record<string, string>>;
   readonly config: Readonly<Record<string, string>>;
   readonly resourceVersion: string;
-}
-
-export interface OpenShellRefreshConfigureRequest {
-  readonly expirationTime?: string;
-  readonly workspace: string;
-  readonly provider: string;
-  readonly credentialKey: string;
-  readonly strategy: OpenShellRefreshStrategy;
-  /** Write-only material; never logged or returned by this client. */
-  readonly material: Readonly<Record<string, string>>;
-  readonly requestId: string;
-}
-
-/** Gateway refresh state without token values or refresh material. */
-export interface OpenShellRefreshStatus {
-  readonly status: string;
-  readonly expirationTime?: string;
-  readonly nextRefreshTime?: string;
-  readonly lastRefreshTime?: string;
-  readonly recoveryAction?: string;
-  readonly failureCode?: string;
 }
 
 export interface OpenShellProviderDesiredIdentity {
@@ -317,6 +300,14 @@ export interface OpenShellSandboxProviderStatus {
 export interface OpenShellProviderDetachResult {
   readonly detached?: boolean;
   readonly receiptId?: string;
+}
+
+export interface OpenShellProviderAttachResult {
+  readonly sandbox: OpenShellSandboxResponse;
+  readonly attached: boolean;
+  readonly receiptId: string;
+  readonly providerId: string;
+  readonly providerResourceVersion: string;
 }
 
 export interface OpenShellSandboxLogsRequest {
@@ -372,6 +363,11 @@ export interface OpenShellSandboxObserver {
     request: OpenShellSandboxDeleteRequest,
     signal: AbortSignal,
   ): Promise<OpenShellSandboxResponse | undefined>;
+  /** Complete paginated Workspace Sandbox inventory. */
+  listSandboxes?(
+    workspace: string,
+    signal: AbortSignal,
+  ): Promise<readonly OpenShellSandboxResponse[]>;
 }
 
 /** Narrows a gateway client to its Sandbox record read; the result exposes nothing else. */
@@ -396,8 +392,33 @@ export interface OpenShellPolicyStatus {
   readonly policy: Readonly<Record<string, unknown>>;
 }
 
+export interface OpenShellSecretClient {
+  createSecret(
+    workspace: string,
+    name: string,
+    value: string,
+    allowedEndpoints: readonly string[],
+    labels: Readonly<Record<string, string>>,
+    signal: AbortSignal,
+  ): Promise<OpenShellWorkspaceSecret>;
+  getSecret(
+    workspace: string,
+    name: string,
+    signal: AbortSignal,
+  ): Promise<OpenShellWorkspaceSecret | undefined>;
+  updateSecret(
+    workspace: string,
+    name: string,
+    value: string,
+    resourceVersion: string,
+    signal: AbortSignal,
+  ): Promise<OpenShellWorkspaceSecret>;
+  deleteSecret(workspace: string, name: string, signal: AbortSignal): Promise<void>;
+  revealSecret(workspace: string, name: string, signal: AbortSignal): Promise<string>;
+}
+
 export interface OpenShellGatewayClient
-  extends OpenShellSandboxLogReader, OpenShellSandboxObserver {
+  extends OpenShellSandboxLogReader, OpenShellSandboxObserver, Partial<OpenShellSecretClient> {
   getPolicyStatus?(
     request: OpenShellPolicyRequest,
     signal: AbortSignal,
@@ -417,6 +438,18 @@ export interface OpenShellGatewayClient
     readonly chunks: readonly Readonly<Record<string, unknown>>[];
     readonly version: string;
   }>;
+  stopSandbox?(
+    request: OpenShellSandboxDeleteRequest,
+    signal: AbortSignal,
+  ): Promise<OpenShellSandboxResponse>;
+  startSandbox?(
+    request: OpenShellSandboxDeleteRequest,
+    signal: AbortSignal,
+  ): Promise<OpenShellSandboxResponse>;
+  updateSandbox?(
+    request: OpenShellSandboxCreateRequest & { readonly expectedResourceVersion: string },
+    signal: AbortSignal,
+  ): Promise<OpenShellSandboxResponse>;
   health(signal: AbortSignal): Promise<void>;
   getGatewayInfo?(signal: AbortSignal): Promise<RecordValue>;
   /** Stock preview reads. The operator independently controls gateway access and every writer. */
@@ -424,6 +457,7 @@ export interface OpenShellGatewayClient
     workspace: string,
     sandboxId: string,
     signal: AbortSignal,
+    provider?: string,
   ): Promise<boolean>;
   getSandboxConfig?(workspace: string, sandbox: string, signal: AbortSignal): Promise<RecordValue>;
   getSandboxPolicyStatus?(
@@ -431,6 +465,8 @@ export interface OpenShellGatewayClient
     sandbox: string,
     signal: AbortSignal,
   ): Promise<RecordValue>;
+  /** Checks explicit memberships at the time of the read. Platform Admins and operators can bypass membership. */
+  hasNoWorkspaceMembers?(workspace: string, signal: AbortSignal): Promise<boolean>;
   getWorkspace(name: string, signal: AbortSignal): Promise<OpenShellWorkspaceResponse | undefined>;
   createWorkspace(
     name: string,
@@ -447,14 +483,20 @@ export interface OpenShellGatewayClient
     request: OpenShellSandboxDeleteRequest,
     signal: AbortSignal,
   ): Promise<OpenShellSandboxResponse | undefined>;
-  /** The exposed service's URL, or undefined when the endpoint does not exist. */
-  getServiceUrl(request: OpenShellServiceRequest, signal: AbortSignal): Promise<string | undefined>;
   getService(
     workspace: string,
     sandbox: string,
     name: string,
     signal: AbortSignal,
   ): Promise<OpenShellServiceResponse | undefined>;
+  /** Restore a Harness exposure; callers read back the exact endpoint before starting it. */
+  exposeService?(
+    request: OpenShellServiceRequest & {
+      readonly targetPort: number;
+      readonly authorizationMode: "bearer_passthrough";
+    },
+    signal: AbortSignal,
+  ): Promise<void>;
   /**
    * Removes one exposed service endpoint. Resolves only once OpenShell confirms the endpoint
    * gone (COMPLETED or ALREADY_ABSENT); any other answer is a failure. NOT_FOUND is one too: it
@@ -548,11 +590,16 @@ export interface OpenShellGatewayClient
     signal: AbortSignal,
     credentialExpirationTimes?: Readonly<Record<string, string>>,
   ): Promise<void>;
-  /** Static credential rotation, conditional on the previously observed provider version. */
+  /** Prepares authentication before a caller's final credential and route reads. */
+  prepareProviderCredentialUpdate?(
+    signal: AbortSignal,
+  ): Promise<NonNullable<OpenShellGatewayClient["updateProviderCredentialsConditionally"]>>;
+  /** Static credential rotation, conditional on the observed version and optional dispatch guard. */
   updateProviderCredentialsConditionally?(
     request: OpenShellProviderCreateRequest,
     expectedResourceVersion: string,
     signal: AbortSignal,
+    canDispatch?: () => boolean,
   ): Promise<OpenShellProviderResponse>;
   /** Merges nonempty configuration into an existing provider with optimistic concurrency. */
   updateProviderConfig(
@@ -569,6 +616,22 @@ export interface OpenShellGatewayClient
     credentialKey: string,
     signal: AbortSignal,
   ): Promise<{ readonly value: string; readonly expirationTime?: string }>;
+  /** Adds an existing Provider; the caller reads back membership before starting the Sandbox. */
+  attachSandboxProvider(
+    workspace: string,
+    sandbox: string,
+    provider: string,
+    signal: AbortSignal,
+    conditional: { readonly expectedResourceVersion: string; readonly requestId: string },
+  ): Promise<void>;
+  /** Native delivery requires correlated ATTACH receipt evidence before it can proceed. */
+  attachSandboxProviderWithReceipt?(
+    workspace: string,
+    sandbox: string,
+    provider: string,
+    signal: AbortSignal,
+    conditional: { readonly expectedResourceVersion: string; readonly requestId: string },
+  ): Promise<OpenShellProviderAttachResult | undefined>;
   /** Undefined when the Sandbox no longer exists, so nothing remains to revoke. */
   detachSandboxProvider(
     workspace: string,
@@ -584,45 +647,26 @@ export interface OpenShellGatewayClient
     signal: AbortSignal,
     receiptId?: string,
   ): Promise<OpenShellSandboxProviderStatus>;
-  configureProviderRefresh(
-    request: OpenShellRefreshConfigureRequest,
-    signal: AbortSignal,
-  ): Promise<OpenShellRefreshStatus>;
-  rotateProviderCredential(
-    workspace: string,
-    provider: string,
-    credentialKey: string,
-    requestId: string,
-    signal: AbortSignal,
-  ): Promise<OpenShellRefreshStatus>;
-  /** Undefined when the provider or its refresh state does not exist. */
-  getProviderRefreshStatus(
-    workspace: string,
-    provider: string,
-    credentialKey: string,
-    signal: AbortSignal,
-  ): Promise<OpenShellRefreshStatus | undefined>;
-  /** Idempotent; an absent provider or refresh state counts as removed. */
-  deleteProviderRefresh(
-    workspace: string,
-    provider: string,
-    credentialKey: string,
-    signal: AbortSignal,
-  ): Promise<void>;
   close(): void;
 }
 
 type OpenShellMethod =
+  | "ExposeService"
   | "GetSandboxConfig"
   | "ListSandboxes"
   | "ListWorkspaceMembers"
+  | "StopSandbox"
+  | "StartSandbox"
+  | "UpdateSandbox"
   | "GetSandboxPolicyStatus"
   | "UpdateConfig"
   | "GetDraftPolicy"
-  | "ConfigureProviderRefresh"
-  | "RotateProviderCredential"
-  | "GetProviderRefreshStatus"
   | "GetProviderCredentials"
+  | "CreateSecret"
+  | "GetSecret"
+  | "UpdateSecret"
+  | "DeleteSecret"
+  | "RevealSecret"
   | "Health"
   | "GetGatewayInfo"
   | "GetSandboxPolicyStatus"
@@ -638,6 +682,7 @@ type OpenShellMethod =
   | "GetSandboxProviderStatus"
   | "CreateProvider"
   | "UpdateProvider"
+  | "AttachSandboxProvider"
   | "DetachSandboxProvider"
   | "GetProvider"
   | "ListProviders"
@@ -646,8 +691,7 @@ type OpenShellMethod =
   | "ListProviderProfiles"
   | "ImportProviderProfiles"
   | "UpdateProviderProfiles"
-  | "DeleteProviderProfile"
-  | "DeleteProviderRefresh";
+  | "DeleteProviderProfile";
 
 type OpenShellUnaryMethod = (
   request: RecordValue,
@@ -671,6 +715,13 @@ function gatewayRequestFailureMessage(
   error: unknown,
 ): string {
   const grpcStatus = rawStatusCode(error);
+  if (method === "UpdateConfig" && grpcStatus === 10) {
+    const reason =
+      openShellErrorReason(error, grpcStatus) === "RESOURCE_VERSION_CONFLICT"
+        ? "RESOURCE_VERSION_CONFLICT"
+        : "UNKNOWN";
+    return `OpenShell UpdateConfig failed with gRPC status 10 (reason ${reason}).`;
+  }
   // A failure without a gRPC status (a local client error) keeps only its class: its message
   // can be any library text, and the API logs this message for a 503 (http.dependency_unavailable).
   const detail =
@@ -723,6 +774,12 @@ function createSandboxValidationCategory(
     return "RESOURCE_METADATA_FORBIDDEN";
   }
   if (grpcStatus === 9) {
+    if (
+      details ===
+      "caller driver config is disabled; a gateway administrator must enable allow_driver_config"
+    ) {
+      return "CALLER_DRIVER_CONFIG_DISABLED";
+    }
     // b2069a2 resource_admission.rs reports the kind and name before a fixed label
     // refusal. Classify the exact shape without retaining names or supplier text.
     if (
@@ -924,6 +981,30 @@ function providerResponse(value: unknown, operation: string): OpenShellProviderR
   });
 }
 
+function workspaceSecret(value: unknown): OpenShellWorkspaceSecret {
+  const secret = asRecord(value);
+  const metadata = asRecord(secret?.metadata);
+  const endpoints = asRecord(secret?.refresh_use)?.allowed_endpoints ?? [];
+  if (
+    !isNonEmptyString(metadata?.id) ||
+    !isNonEmptyString(metadata?.name) ||
+    !isNonEmptyString(metadata?.workspace) ||
+    !/^[1-9]\d*$/.test(String(metadata?.resource_version ?? "")) ||
+    !Array.isArray(endpoints) ||
+    !endpoints.every(isNonEmptyString)
+  ) {
+    throw new OpenShellGatewayFailure("OpenShell returned invalid Workspace Secret metadata.");
+  }
+  return {
+    id: metadata.id,
+    name: metadata.name,
+    workspace: metadata.workspace,
+    resourceVersion: String(metadata.resource_version),
+    labels: stringMap(metadata.labels, "Secret labels"),
+    allowedEndpoints: endpoints,
+  };
+}
+
 function profileMessage(profile: OpenShellProviderProfile): RecordValue {
   return {
     id: profile.id,
@@ -938,25 +1019,6 @@ function profileMessage(profile: OpenShellProviderProfile): RecordValue {
       ...(credential.stablePlaceholder === undefined
         ? {}
         : { stable_placeholder: credential.stablePlaceholder }),
-      ...(credential.refresh === undefined
-        ? {}
-        : {
-            refresh: {
-              strategy: credential.refresh.strategy,
-              token_url: credential.refresh.tokenUrl,
-              ...(credential.refresh.refreshBeforeSeconds === undefined
-                ? {}
-                : {
-                    refresh_before: { seconds: credential.refresh.refreshBeforeSeconds, nanos: 0 },
-                  }),
-              scopes: [...credential.refresh.scopes],
-              material: credential.refresh.material.map((item) => ({
-                name: item.name,
-                required: item.required,
-                secret: item.secret,
-              })),
-            },
-          }),
     })),
     files: (profile.files ?? []).map((file) => ({
       path: file.path,
@@ -1034,25 +1096,19 @@ function timestampText(value: unknown): string | null {
   return `${date.toISOString().slice(0, 19)}.${String(nanos).padStart(9, "0")}Z`;
 }
 
-function refreshStatus(value: unknown, operation: string): OpenShellRefreshStatus {
-  const status = asRecord(value);
-  if (typeof status?.status !== "string" || status.status.length === 0) {
-    throw new OpenShellGatewayFailure(`OpenShell ${operation} returned no refresh status.`);
-  }
-  const time = (field: unknown) => timestampText(field) ?? undefined;
-  const expirationTime = time(status.expiration_time);
-  const nextRefreshTime = time(status.next_refresh_time);
-  const lastRefreshTime = time(status.last_refresh_time);
-  return Object.freeze({
-    status: status.status,
-    ...(expirationTime === undefined ? {} : { expirationTime }),
-    ...(nextRefreshTime === undefined ? {} : { nextRefreshTime }),
-    ...(lastRefreshTime === undefined ? {} : { lastRefreshTime }),
-    ...(typeof status.recovery_action === "string"
-      ? { recoveryAction: status.recovery_action }
-      : {}),
-    ...(isNonEmptyString(status.failure_code) ? { failureCode: status.failure_code } : {}),
-  });
+function validProviderReceiptTimestamp(value: unknown): boolean {
+  const timestamp = asRecord(value);
+  const seconds = Number(timestamp?.seconds ?? 0);
+  const nanos = Number(timestamp?.nanos ?? 0);
+  return (
+    timestamp !== undefined &&
+    Number.isSafeInteger(seconds) &&
+    seconds >= -62_135_596_800 &&
+    seconds <= 253_402_300_799 &&
+    Number.isInteger(nanos) &&
+    nanos >= 0 &&
+    nanos <= 999_999_999
+  );
 }
 
 function sandboxLogLine(value: unknown): OpenShellSandboxLogLine {
@@ -1177,6 +1233,9 @@ function sandboxResponse(
     labels: stringMap(metadata?.labels, "Sandbox labels"),
     annotations: stringMap(metadata?.annotations, "Sandbox annotations"),
     ...(spec === undefined ? {} : { spec: Object.freeze({ ...spec }) }),
+    ...(typeof status?.configuration_activated === "boolean" && {
+      configurationActivated: status.configuration_activated,
+    }),
     ...(status?.configuration_activated === true &&
       asRecord(status.configuration_admission) && {
         configurationAdmission: asRecord(status.configuration_admission)!,
@@ -1335,6 +1394,15 @@ async function loadGrpc(): Promise<{
       }`,
     );
   }
+}
+
+/** The credential update failed or was refused before the RPC was dispatched. */
+export class OpenShellGatewayDispatchRefusedError extends OpenShellGatewayFailure {}
+
+interface OpenShellGrpcRequestContext {
+  readonly grpc: typeof import("@grpc/grpc-js");
+  readonly client: OpenShellGrpcClient;
+  readonly headers: Metadata;
 }
 
 export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
@@ -1635,26 +1703,58 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     return this.unary("GetGatewayInfo", {}, signal);
   }
 
-  /** A snapshot, never a lock against a later operator attachment. */
-  async readExclusivePreviewWorkspace(workspace: string, sandboxId: string, signal: AbortSignal) {
-    const workspace_scope = { workspace: nonempty(workspace, "preview workspace") };
-    const members = await this.unary(
+  async hasNoWorkspaceMembers(workspace: string, signal: AbortSignal) {
+    const response = await this.unary(
       "ListWorkspaceMembers",
-      { workspace_scope, page_size: 1 },
+      { workspace_scope: { workspace }, page_size: 1 },
       signal,
     );
-    if (
-      members.next_page_token ||
-      !Array.isArray(members.members ?? []) ||
-      (members.members as unknown[] | undefined)?.length
-    ) {
+    const members = response.members ?? [];
+    return !response.next_page_token && Array.isArray(members) && members.length === 0;
+  }
+
+  async readExclusivePreviewWorkspace(
+    workspace: string,
+    sandboxId: string,
+    signal: AbortSignal,
+    provider?: string,
+  ) {
+    const workspace_scope = { workspace: nonempty(workspace, "preview workspace") };
+    if (!(await this.hasNoWorkspaceMembers(workspace, signal))) {
       return false;
     }
     const { sandboxes, next_page_token } = await this.unary(
       "ListSandboxes",
-      { workspace_scope, page_size: 2 },
+      { workspace_scope, page_size: provider === undefined ? 2 : 100 },
       signal,
     );
+    if (provider !== undefined) {
+      if (!provider || !sandboxId || !Array.isArray(sandboxes) || next_page_token) {
+        return false;
+      }
+      const recipients: string[] = [];
+      for (const sandbox of sandboxes) {
+        const record = asRecord(sandbox);
+        const meta = asRecord(record?.metadata);
+        const spec = asRecord(record?.spec);
+        const attached = spec?.providers ?? [];
+        if (
+          !meta ||
+          meta.workspace !== workspace ||
+          typeof meta.id !== "string" ||
+          !meta.id ||
+          !spec ||
+          !Array.isArray(attached) ||
+          !attached.every((name: unknown) => typeof name === "string" && name.length > 0)
+        ) {
+          return false;
+        }
+        if (attached.includes(provider)) {
+          recipients.push(meta.id);
+        }
+      }
+      return recipients.length === 1 && recipients[0] === sandboxId;
+    }
     const only = Array.isArray(sandboxes) && sandboxes.length === 1 && asRecord(sandboxes[0]);
     const meta = only && asRecord(only.metadata);
     return (
@@ -1821,6 +1921,65 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     );
   }
 
+  async stopSandbox(request: OpenShellSandboxDeleteRequest, signal: AbortSignal) {
+    return sandboxResponse(
+      await this.unary(
+        "StopSandbox",
+        {
+          name: request.name,
+          workspace_scope: { workspace: request.workspace },
+        },
+        signal,
+      ),
+      "StopSandbox",
+      this.options.endpoint,
+      false,
+    );
+  }
+
+  async startSandbox(request: OpenShellSandboxDeleteRequest, signal: AbortSignal) {
+    return sandboxResponse(
+      await this.unary(
+        "StartSandbox",
+        {
+          name: request.name,
+          workspace_scope: { workspace: request.workspace },
+        },
+        signal,
+      ),
+      "StartSandbox",
+      this.options.endpoint,
+      false,
+    );
+  }
+
+  async updateSandbox(
+    request: OpenShellSandboxCreateRequest & { readonly expectedResourceVersion: string },
+    signal: AbortSignal,
+  ) {
+    const template = asRecord(request.spec.template);
+    return sandboxResponse(
+      await this.unary(
+        "UpdateSandbox",
+        {
+          name: request.name,
+          workspace_scope: { workspace: request.workspace },
+          image: template?.image,
+          command: { argv: request.spec.command },
+          environment: { values: request.spec.environment },
+          labels: { values: request.labels },
+          annotations: { values: request.annotations },
+          expected_resource_version: request.expectedResourceVersion,
+          request_id: request.requestId,
+        },
+        signal,
+      ),
+      "UpdateSandbox",
+      this.options.endpoint,
+      false,
+    );
+  }
+
   async getSandbox(
     request: OpenShellSandboxDeleteRequest,
     signal: AbortSignal,
@@ -1844,28 +2003,63 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     }
   }
 
-  async getServiceUrl(
-    request: OpenShellServiceRequest,
+  async listSandboxes(
+    workspace: string,
     signal: AbortSignal,
-  ): Promise<string | undefined> {
-    let response: RecordValue;
-    try {
-      response = await this.unary(
-        "GetService",
+  ): Promise<readonly OpenShellSandboxResponse[]> {
+    const selectedWorkspace = nonempty(workspace, "OpenShell Workspace");
+    const sandboxes: OpenShellSandboxResponse[] = [];
+    const ids = new Set<string>();
+    const names = new Set<string>();
+    const tokens = new Set<string>();
+    let pageToken = "";
+    do {
+      signal.throwIfAborted();
+      const response = await this.unary(
+        "ListSandboxes",
         {
-          sandbox: request.sandbox,
-          name: request.service,
-          workspace_scope: { workspace: request.workspace },
+          workspace_scope: { workspace: selectedWorkspace },
+          page_size: 100,
+          page_token: pageToken,
         },
         signal,
       );
-    } catch (error) {
-      if (await this.isStatus(error, "NOT_FOUND")) {
-        return undefined;
+      const page = response.sandboxes ?? [];
+      const next = response.next_page_token ?? "";
+      if (
+        !Array.isArray(page) ||
+        typeof next !== "string" ||
+        (next !== "" && (next.trim() !== next || tokens.has(next)))
+      ) {
+        throw new OpenShellGatewayFailure("OpenShell ListSandboxes returned an invalid page.");
       }
-      throw error;
-    }
-    return normalizeServiceUrl(response.url, this.options.endpoint);
+      for (const value of page) {
+        const sandbox = sandboxResponse(
+          { sandbox: value },
+          "ListSandboxes",
+          this.options.endpoint,
+          false,
+        );
+        if (
+          !sandbox.id ||
+          sandbox.workspace !== selectedWorkspace ||
+          ids.has(sandbox.id) ||
+          names.has(sandbox.name)
+        ) {
+          throw new OpenShellGatewayFailure(
+            "OpenShell ListSandboxes returned an invalid Sandbox identity.",
+          );
+        }
+        ids.add(sandbox.id);
+        names.add(sandbox.name);
+        sandboxes.push(sandbox);
+      }
+      if (next) {
+        tokens.add(next);
+      }
+      pageToken = next;
+    } while (pageToken);
+    return sandboxes;
   }
 
   async getService(
@@ -1916,6 +2110,27 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       advertisedUrl: serviceUrl(response.url).toString(),
       url: normalizeServiceUrl(response.url, this.options.endpoint),
     });
+  }
+
+  async exposeService(
+    request: OpenShellServiceRequest & {
+      readonly targetPort: number;
+      readonly authorizationMode: "bearer_passthrough";
+    },
+    signal: AbortSignal,
+  ): Promise<void> {
+    await this.unary(
+      "ExposeService",
+      {
+        sandbox: nonempty(request.sandbox, "OpenShell Sandbox name"),
+        name: request.service,
+        target_port: request.targetPort,
+        workspace_scope: { workspace: request.workspace },
+        authorization_mode: "SERVICE_AUTHORIZATION_MODE_BEARER_PASSTHROUGH",
+        request_id: randomUUID(),
+      },
+      signal,
+    );
   }
 
   async deleteService(
@@ -2297,10 +2512,42 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     );
   }
 
-  async updateProviderCredentialsConditionally(
+  async prepareProviderCredentialUpdate(
+    signal: AbortSignal,
+  ): Promise<NonNullable<OpenShellGatewayClient["updateProviderCredentialsConditionally"]>> {
+    const authenticated = await this.authenticate(signal).catch(() => {
+      throw new OpenShellGatewayDispatchRefusedError("OpenShell credential update was not sent.");
+    });
+    return (request, version, write, canDispatch) =>
+      this.updateProviderCredentialsWithVersion(
+        request,
+        version,
+        write,
+        canDispatch,
+        authenticated,
+      );
+  }
+
+  updateProviderCredentialsConditionally(
     request: OpenShellProviderCreateRequest,
     expectedResourceVersion: string,
     signal: AbortSignal,
+    canDispatch?: () => boolean,
+  ): Promise<OpenShellProviderResponse> {
+    return this.updateProviderCredentialsWithVersion(
+      request,
+      expectedResourceVersion,
+      signal,
+      canDispatch,
+    );
+  }
+
+  private async updateProviderCredentialsWithVersion(
+    request: OpenShellProviderCreateRequest,
+    expectedResourceVersion: string,
+    signal: AbortSignal,
+    canDispatch: () => boolean = () => true,
+    authenticated?: OpenShellGrpcRequestContext,
   ): Promise<OpenShellProviderResponse> {
     if (
       !/^[1-9]\d*$/u.test(expectedResourceVersion) ||
@@ -2322,6 +2569,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
           type: request.type,
           profile_workspace: request.workspace,
           credentials: { ...request.credentials },
+          ...(request.config === undefined ? {} : { config: { ...request.config } }),
         },
         workspace_scope: { workspace: request.workspace },
         credential_expiration_times: Object.fromEntries(
@@ -2333,12 +2581,15 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         request_id: randomUUID(),
       },
       signal,
+      this.requestTimeoutMs,
+      canDispatch,
+      authenticated,
     );
     return {
       ...providerResponse(response.provider, "UpdateProvider"),
-      ...(Array.isArray(response.target_receipts) &&
+      ...((response.target_receipts === undefined || Array.isArray(response.target_receipts)) &&
         typeof response.mutation_id === "string" && {
-          targetReceipts: response.target_receipts,
+          targetReceipts: response.target_receipts ?? [],
           mutationId: response.mutation_id,
         }),
     };
@@ -2353,11 +2604,12 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
   ): Promise<OpenShellProviderResponse> {
     if (
       Object.keys(config).length === 0 ||
-      Object.values(config).some((value) => !isNonEmptyString(value))
+      Object.values(config).some((value) => typeof value !== "string")
     ) {
-      // OpenShell interprets an empty value as a request to delete that field.
-      throw new OpenShellGatewayFailure("OpenShell provider config updates must be nonempty.");
+      throw new OpenShellGatewayFailure("OpenShell provider config updates require string fields.");
     }
+    // Empty string values deliberately request deletion under UpdateProvider's
+    // patch contract; an empty map would leave all config unchanged.
     if (!/^[1-9]\d*$/u.test(expectedResourceVersion)) {
       throw new OpenShellGatewayFailure(
         "OpenShell provider config updates require a positive resource version.",
@@ -2415,6 +2667,118 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       throw new OpenShellGatewayFailure("The OpenShell credential has expired.");
     }
     return Object.freeze({ value, ...(expirationTime === null ? {} : { expirationTime }) });
+  }
+
+  async attachSandboxProvider(
+    workspace: string,
+    sandbox: string,
+    provider: string,
+    signal: AbortSignal,
+    conditional: { readonly expectedResourceVersion: string; readonly requestId: string },
+  ): Promise<void> {
+    if (!/^[1-9]\d*$/.test(conditional.expectedResourceVersion) || !conditional.requestId) {
+      throw new OpenShellGatewayFailure(
+        "A conditional attach requires a resource version and request ID.",
+      );
+    }
+    await this.unary(
+      "AttachSandboxProvider",
+      {
+        sandbox: nonempty(sandbox, "OpenShell Sandbox name"),
+        provider: nonempty(provider, "OpenShell provider name"),
+        workspace_scope: { workspace },
+        expected_resource_version: conditional.expectedResourceVersion,
+        request_id: conditional.requestId,
+      },
+      signal,
+    );
+  }
+
+  async attachSandboxProviderWithReceipt(
+    workspace: string,
+    sandbox: string,
+    provider: string,
+    signal: AbortSignal,
+    conditional: { readonly expectedResourceVersion: string; readonly requestId: string },
+  ): Promise<OpenShellProviderAttachResult | undefined> {
+    if (!/^[1-9]\d*$/.test(conditional.expectedResourceVersion) || !conditional.requestId) {
+      throw new OpenShellGatewayFailure(
+        "A conditional attach requires a resource version and request ID.",
+      );
+    }
+    let response: RecordValue;
+    try {
+      response = await this.unary(
+        "AttachSandboxProvider",
+        {
+          sandbox: nonempty(sandbox, "OpenShell Sandbox name"),
+          provider: nonempty(provider, "OpenShell provider name"),
+          expected_resource_version: conditional.expectedResourceVersion,
+          workspace_scope: { workspace: nonempty(workspace, "OpenShell Workspace name") },
+          request_id: conditional.requestId,
+        },
+        signal,
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof OpenShellAdmissionLimitError) {
+        throw new OpenShellAdmissionLimitError(
+          "AttachSandboxProvider",
+          gatewayRequestFailure("AttachSandboxProvider", error.cause),
+        );
+      }
+      if (
+        error instanceof OpenShellGatewayRequestFailure ||
+        error instanceof OpenShellGatewayUnavailableError
+      ) {
+        throw error;
+      }
+      throw gatewayRequestFailure("AttachSandboxProvider", error);
+    }
+    const receipt = asRecord(response.receipt);
+    const desired = asRecord(receipt?.desired);
+    if (
+      !isNonEmptyString(receipt?.receipt_id) ||
+      !isNonEmptyString(receipt.mutation_id) ||
+      receipt.provider !== provider ||
+      receipt.workspace !== workspace ||
+      receipt.kind !== "PROVIDER_MUTATION_KIND_ATTACH" ||
+      desired?.sandbox !== sandbox ||
+      !isNonEmptyString(desired.sandbox_id) ||
+      !isNonEmptyString(desired.provider_id) ||
+      !validProviderReceiptTimestamp(receipt.persisted_time)
+    ) {
+      return undefined;
+    }
+    let attachedSandbox: OpenShellSandboxResponse;
+    try {
+      attachedSandbox = sandboxResponse(
+        response,
+        "AttachSandboxProvider",
+        this.options.endpoint,
+        false,
+      );
+    } catch {
+      return undefined;
+    }
+    if (
+      attachedSandbox.name !== sandbox ||
+      attachedSandbox.workspace !== workspace ||
+      !attachedSandbox.id ||
+      desired.sandbox_id !== attachedSandbox.id ||
+      (desired.attachment_epoch ?? "") !==
+        (attachedSandbox.spec?.provider_attachment_epoch ?? "") ||
+      !/^[1-9]\d*$/.test(attachedSandbox.resourceVersion ?? "")
+    ) {
+      return undefined;
+    }
+    return Object.freeze({
+      sandbox: attachedSandbox,
+      attached: response.attached === true,
+      receiptId: receipt.receipt_id,
+      providerId: desired.provider_id,
+      providerResourceVersion: String(desired.provider_resource_version ?? "0"),
+    });
   }
 
   async detachSandboxProvider(
@@ -2557,109 +2921,87 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     });
   }
 
-  async configureProviderRefresh(
-    request: OpenShellRefreshConfigureRequest,
-    signal: AbortSignal,
-  ): Promise<OpenShellRefreshStatus> {
-    const response = await this.unary(
-      "ConfigureProviderRefresh",
-      {
-        provider: nonempty(request.provider, "OpenShell provider name"),
-        credential_key: nonempty(request.credentialKey, "OpenShell credential key"),
-        strategy: request.strategy,
-        ...(request.expirationTime === undefined
-          ? {}
-          : { expiration_time: timestampMessage(request.expirationTime) }),
-        material: { ...request.material },
-        workspace_scope: { workspace: request.workspace },
-        request_id: nonempty(request.requestId, "OpenShell request ID"),
-      },
-      signal,
-    );
-    return refreshStatus(response.status, "ConfigureProviderRefresh");
-  }
-
-  async rotateProviderCredential(
+  async createSecret(
     workspace: string,
-    provider: string,
-    credentialKey: string,
-    requestId: string,
+    name: string,
+    value: string,
+    allowedEndpoints: readonly string[],
+    labels: Readonly<Record<string, string>>,
     signal: AbortSignal,
-  ): Promise<OpenShellRefreshStatus> {
+  ) {
     const response = await this.unary(
-      "RotateProviderCredential",
+      "CreateSecret",
       {
-        provider: nonempty(provider, "OpenShell provider name"),
-        credential_key: nonempty(credentialKey, "OpenShell credential key"),
         workspace_scope: { workspace },
-        request_id: nonempty(requestId, "OpenShell request ID"),
+        name,
+        value,
+        refresh_use: { allowed_endpoints: [...allowedEndpoints] },
+        labels: { ...labels },
+        request_id: randomUUID(),
       },
       signal,
     );
-    return refreshStatus(response.status, "RotateProviderCredential");
+    return workspaceSecret(response.secret);
   }
 
-  async getProviderRefreshStatus(
-    workspace: string,
-    provider: string,
-    credentialKey: string,
-    signal: AbortSignal,
-  ): Promise<OpenShellRefreshStatus | undefined> {
-    let response: RecordValue;
+  async getSecret(workspace: string, name: string, signal: AbortSignal) {
     try {
-      response = await this.unary(
-        "GetProviderRefreshStatus",
-        {
-          provider: nonempty(provider, "OpenShell provider name"),
-          credential_key: nonempty(credentialKey, "OpenShell credential key"),
-          workspace_scope: { workspace },
-        },
+      const response = await this.unary(
+        "GetSecret",
+        { workspace_scope: { workspace }, name },
         signal,
       );
+      return workspaceSecret(response.secret);
     } catch (error) {
       if (await this.isStatus(error, "NOT_FOUND")) {
         return undefined;
       }
       throw error;
     }
-    const credentials = Array.isArray(response.credentials) ? response.credentials : [];
-    const match = credentials.find(
-      (candidate) => asRecord(candidate)?.credential_key === credentialKey,
-    );
-    return match === undefined ? undefined : refreshStatus(match, "GetProviderRefreshStatus");
   }
 
-  async deleteProviderRefresh(
+  async updateSecret(
     workspace: string,
-    provider: string,
-    credentialKey: string,
+    name: string,
+    value: string,
+    resourceVersion: string,
     signal: AbortSignal,
-  ): Promise<void> {
-    let response: RecordValue;
-    try {
-      response = await this.unary(
-        "DeleteProviderRefresh",
-        {
-          provider: nonempty(provider, "OpenShell provider name"),
-          credential_key: nonempty(credentialKey, "OpenShell credential key"),
-          workspace_scope: { workspace },
-          allow_missing: true,
-          request_id: randomUUID(),
-        },
-        signal,
-      );
-    } catch (error) {
-      // allow_missing covers absent refresh state; an absent provider is also already clean.
-      if (await this.isStatus(error, "NOT_FOUND")) {
-        return;
-      }
-      throw error;
-    }
+  ) {
+    const response = await this.unary(
+      "UpdateSecret",
+      {
+        workspace_scope: { workspace },
+        name,
+        value,
+        expected_resource_version: resourceVersion,
+        request_id: randomUUID(),
+      },
+      signal,
+    );
+    return workspaceSecret(response.secret);
+  }
+
+  async deleteSecret(workspace: string, name: string, signal: AbortSignal) {
+    const response = await this.unary(
+      "DeleteSecret",
+      { workspace_scope: { workspace }, name, allow_missing: true, request_id: randomUUID() },
+      signal,
+    );
     if (!deletionConfirmed(response)) {
-      throw new OpenShellGatewayFailure(
-        "OpenShell DeleteProviderRefresh did not confirm deletion.",
-      );
+      throw new OpenShellGatewayFailure("OpenShell DeleteSecret did not confirm deletion.");
     }
+  }
+
+  async revealSecret(workspace: string, name: string, signal: AbortSignal) {
+    const response = await this.unary(
+      "RevealSecret",
+      { workspace_scope: { workspace }, name },
+      signal,
+    );
+    if (!isNonEmptyString(response.value)) {
+      throw new OpenShellGatewayFailure("OpenShell returned no Workspace Secret value.");
+    }
+    return response.value;
   }
 
   close(): void {
@@ -2672,17 +3014,41 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       });
   }
 
-  private async unary(
-    method: OpenShellMethod,
-    request: RecordValue,
-    signal: AbortSignal,
-    timeoutMs: number = this.requestTimeoutMs,
-  ): Promise<RecordValue> {
+  private async authenticate(signal: AbortSignal): Promise<OpenShellGrpcRequestContext> {
     signal.throwIfAborted();
     const { grpc, client } = await this.ensureClient();
     signal.throwIfAborted();
     const headers = await openShellGatewayGrpcMetadata(grpc, this.options.auth);
     signal.throwIfAborted();
+    return { grpc, client, headers };
+  }
+
+  private async unary(
+    method: OpenShellMethod,
+    request: RecordValue,
+    signal: AbortSignal,
+    timeoutMs: number = this.requestTimeoutMs,
+    canDispatch?: () => boolean,
+    authenticated?: OpenShellGrpcRequestContext,
+  ): Promise<RecordValue> {
+    const unsent = () =>
+      new OpenShellGatewayDispatchRefusedError("OpenShell credential update was not sent.");
+    let context: OpenShellGrpcRequestContext;
+    try {
+      context = authenticated ?? (await this.authenticate(signal));
+      if (canDispatch?.() === false) {
+        throw unsent();
+      }
+      signal.throwIfAborted();
+    } catch (error) {
+      // The guarded write has not reached gRPC. This includes a bearer read
+      // that fails after the deadline and never reaches the abort check.
+      if (method === "CreateSecret") {
+        throw new OpenShellSecretCreateRefusedError();
+      }
+      throw canDispatch === undefined ? error : unsent();
+    }
+    const { grpc, client, headers } = context;
     return new Promise<RecordValue>((resolve, reject) => {
       let call: ClientUnaryCall | undefined;
       const abort = () => {
@@ -2709,16 +3075,19 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
             if (error !== null) {
               const details = asRecord(error)?.details;
               const code = statusCode(error);
-              // Refresh and plaintext-read errors must not expose credential backend messages.
+              // The pinned Gateway refuses this request before staging a value. Any
+              // other response, including a changed message, leaves the outcome unknown.
               if (
-                [
-                  "GetProviderCredentials",
-                  "ConfigureProviderRefresh",
-                  "RotateProviderCredential",
-                  "GetProviderRefreshStatus",
-                  "DeleteProviderRefresh",
-                ].includes(method)
+                method === "CreateSecret" &&
+                code === grpc.status.FAILED_PRECONDITION &&
+                details ===
+                  "workspace secrets are not enabled; set enable_workspace_secrets after every gateway supports them"
               ) {
+                reject(new OpenShellSecretCreateRefusedError());
+                return;
+              }
+              // Never include server-supplied details from operations on private material.
+              if (method === "GetProviderCredentials" || method.endsWith("Secret")) {
                 reject(gatewayRequestFailure(method, error));
               } else if (
                 code === grpc.status.RESOURCE_EXHAUSTED &&
@@ -2813,19 +3182,39 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       oneofs: true,
     });
     const loaded = grpc.loadPackageDefinition(packageDefinition) as unknown as {
-      readonly openshell?: { readonly v1?: { readonly OpenShell?: ServiceClientConstructor } };
+      readonly openshell?: {
+        readonly v1?: {
+          readonly OpenShell?: ServiceClientConstructor;
+          readonly SandboxUpdates?: ServiceClientConstructor;
+        };
+      };
     };
     const OpenShell = loaded.openshell?.v1?.OpenShell;
     if (OpenShell === undefined) {
       throw new OpenShellGatewayFailure("OpenShell gRPC service was not found in the proto.");
     }
     const { target, credentials } = openShellGatewayGrpcChannel(grpc, this.options);
-    return {
-      grpc,
-      client: new OpenShell(target, credentials, {
-        "grpc.max_receive_message_length": MAX_RECEIVE_MESSAGE_BYTES,
-      }) as unknown as OpenShellGrpcClient,
-    };
+    const client = new OpenShell(target, credentials, {
+      "grpc.max_receive_message_length": MAX_RECEIVE_MESSAGE_BYTES,
+    }) as unknown as OpenShellGrpcClient;
+    const updateDefinition = loaded.openshell?.v1?.SandboxUpdates?.service.UpdateSandbox;
+    if (updateDefinition === undefined) {
+      client.close();
+      throw new OpenShellGatewayFailure(
+        "SandboxUpdates service is missing from the local descriptor.",
+      );
+    }
+    client.UpdateSandbox = (request, headers, options, callback) =>
+      client.makeUnaryRequest(
+        updateDefinition.path,
+        updateDefinition.requestSerialize,
+        updateDefinition.responseDeserialize,
+        request,
+        headers,
+        options,
+        callback,
+      );
+    return { grpc, client };
   }
 }
 

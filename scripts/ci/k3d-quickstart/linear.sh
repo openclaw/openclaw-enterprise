@@ -6,14 +6,15 @@ umask 077
 
 source "${RUN_DIR:?Missing quickstart run directory}/session.sh"
 guide=docs/guides/integrations/codex-plugins.md
-extractor=scripts/ci/k3d-quickstart/guide-bash.mjs
+extractor=scripts/ci/k3d-quickstart/guide-bash.ts
 team=${OCC_TEST_LINEAR_TEAM_ID:?Set the known team UUID for the connected Linear account}
 [[ $team =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]
 # Extract and check all steps before touching the Agent or sending a turn.
-for stage in catalog deploy prompt send transcript; do
+for stage in catalog select deploy prompt send transcript; do
   case "$stage" in
-    catalog) marker='while true; do' ;;
-    deploy) marker='> "$RUN_DIR/plugin-agent"' ;;
+    catalog) marker='> "$RUN_DIR/plugins"' ;;
+    select) marker='> "$RUN_DIR/plugin-agent"' ;;
+    deploy) marker='> "$RUN_DIR/plugin-stop"' ;;
     prompt) marker='linear_marker="linear-' ;;
     send) marker='turn "$RUN_DIR/linear-prompt"' ;;
     transcript) marker='read -r gateway_ns gateway_pod' ;;
@@ -23,13 +24,13 @@ for stage in catalog deploy prompt send transcript; do
 done
 
 stage_file="$RUN_DIR/linear-stage"
-evidence=scripts/ci/k3d-quickstart/linear-evidence.mjs
+evidence=scripts/ci/k3d-quickstart/linear-evidence.ts
 printf '%s\n' before > "$stage_file"
 request GET "$base/agents/$agent" > "$RUN_DIR/linear-agent-before.json"
 jq -e --arg agent "$agent" --slurpfile onboard "$RUN_DIR/receipt-browser-onboard.json" '
   .data | .id==$agent and .id==$onboard[0].agentId and .activeRevisionId==$onboard[0].revisionId and
-  ((.repositoryBindings // [])|length)==0' "$RUN_DIR/linear-agent-before.json" > /dev/null
-for stage in catalog deploy prompt send; do
+  ((.repositoryAccess.repositories // [])|length)==0' "$RUN_DIR/linear-agent-before.json" > /dev/null
+for stage in catalog select deploy prompt send; do
   printf '%s\n' "$stage" > "$stage_file"
   if [[ $stage == send ]]; then
     # Native Codex may expose the installed plugin through Code Mode discovery.
@@ -43,7 +44,11 @@ for stage in catalog deploy prompt send; do
   if [[ $stage == deploy ]]; then
     revision=$(cat "$RUN_DIR/requested-revision")
     request GET "$base/agents/$agent/deployments/$revision" > "$RUN_DIR/linear-deployment.json"
-    jq -e '.data.status=="succeeded" and (.data.warnings // [])==[]' "$RUN_DIR/linear-deployment.json" > /dev/null
+    jq -e --arg agent "$agent" --arg namespace "$namespace" --arg revision "$revision" \
+      --slurpfile before "$RUN_DIR/linear-agent-before.json" '
+      .data | .deploymentId==$revision and .deploymentId!=$before[0].data.activeRevisionId and
+      .agentId==$agent and .namespaceId==$namespace and .status=="succeeded" and
+      (.warnings // [])==[]' "$RUN_DIR/linear-deployment.json" > /dev/null
   fi
 done
 printf '%s\n' agent > "$stage_file"
@@ -53,7 +58,7 @@ request GET "$base/agents/$agent" > "$RUN_DIR/linear-agent-after.json"
 jq -e --arg a "$agent" --arg r "$revision" --arg p "$plugin" \
     --slurpfile before "$RUN_DIR/linear-agent-before.json" '
       .data | .id==$a and .activeRevisionId==$r and .plugins[$p].enabled==true and
-      .repositoryBindings==$before[0].data.repositoryBindings and
+      .repositoryAccess==$before[0].data.repositoryAccess and
       .credentialSources==$before[0].data.credentialSources' "$RUN_DIR/linear-agent-after.json" > /dev/null
 # Use the displayed call and its matched result if the fresh session retained
 # both. The guide's native reader handles hidden rows and dispatch_action.

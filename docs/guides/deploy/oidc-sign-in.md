@@ -24,8 +24,8 @@ together with Google. One issuer is supported per Installation.
 - A controller image that includes OIDC sign-in.
   [Build a compatible image](production-installation.md#build-and-publish-production-images).
 - An IdP that serves its issuer, authorization, token and JWKS URLs over HTTPS on port
-  443 from one DNS host name, and signs ID tokens with RS256 keys of at least 2,048 bits.
-- API Pod HTTPS egress to that host. Browsers, not the API, visit the authorization URL.
+  443 with DNS host names, and signs ID tokens with RS256 keys of at least 2,048 bits.
+- API Pod HTTPS egress to the token and JWKS hosts. Browsers visit the authorization URL.
 - A certificate the API and users' browsers trust. Publicly trusted certificates need
   no extra chart configuration. For a private IdP CA, use the
   [CA Secret settings](#trust-a-private-idp-ca) below; browser trust is managed separately.
@@ -38,20 +38,33 @@ example `https://occ.example.com/api/auth/providers/oidc/callback`. The controll
 sends PKCE and a nonce. It requests `openid`, adding `email`, `profile` and
 configured additional scopes when enrollment is enabled. Save the client ID and secret to protected files.
 
+For first-login account creation, configure the IdP to include a standard `email`
+and the admission group claim in its signed ID token. A single group may be a
+string; multiple groups use an array of strings. Set
+`auth.oidc.enrollment.createAccount.requireVerifiedEmail: false` only when your
+policy permits creating accounts with unverified email. The default is `true`.
+The same field works in `controlPlane.oidc.enrollment` for installation profiles
+and in the `OCC_AUTH_OIDC_ENROLLMENT` JSON object. See the
+[enrollment policy](../../reference/authentication/team-enrollment.md) for claim
+validation, initial access and collision handling.
+
 Copy four values from the IdP's discovery document
 (`<issuer>/.well-known/openid-configuration`): `issuer`, `authorization_endpoint`,
 `token_endpoint` and `jwks_uri`. The controller never fetches the discovery document, so
 these values are reviewed configuration. Each must be `https:` on port 443 with a DNS
-host name, no user name, query or fragment, and all four must share the issuer's host.
+host name and no user name, query or fragment. The endpoint hosts can differ. Review the
+token URL carefully: the controller sends the confidential client secret to that exact URL. It
+does not accept token endpoints from responses or follow redirects.
 Copy the issuer exactly, without a port: the controller compares it byte for byte with the
 token's `iss`.
 
-| IdP      | Values that fit                                                                                                                                                                  |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Keycloak | Issuer `https://<host>/realms/<realm>`; endpoints `…/protocol/openid-connect/{auth,token,certs}`; a confidential client. Verified in CI; see [Keycloak](oidc-keycloak.md).       |
-| Okta     | Org server `https://<org>.okta.com` with `/oauth2/v1/…`, or a custom server `https://<org>.okta.com/oauth2/<id>` with `/oauth2/<id>/v1/…`.                                       |
-| Auth0    | Issuer `https://<tenant>.auth0.com/` (with the trailing slash) or the custom domain for all four values; the application must sign with RS256.                                   |
-| Entra ID | Tenant **v2** only: `https://login.microsoftonline.com/<tenant>/v2.0`, `/oauth2/v2.0/{authorize,token}`, `/discovery/v2.0/keys`. The v1 issuer `sts.windows.net` does not match. |
+| IdP      | Values that fit                                                                                                                                                                                    |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Google   | [Public metadata](https://accounts.google.com/.well-known/openid-configuration) uses issuer `https://accounts.google.com`, token host `oauth2.googleapis.com`, and JWKS host `www.googleapis.com`. |
+| Keycloak | Issuer `https://<host>/realms/<realm>`; endpoints `…/protocol/openid-connect/{auth,token,certs}`; a confidential client. Verified in CI; see [Keycloak](oidc-keycloak.md).                         |
+| Okta     | Org server `https://<org>.okta.com` with `/oauth2/v1/…`, or a custom server `https://<org>.okta.com/oauth2/<id>` with `/oauth2/<id>/v1/…`.                                                         |
+| Auth0    | Issuer `https://<tenant>.auth0.com/` (with the trailing slash) or the custom domain for all four values; the application must sign with RS256.                                                     |
+| Entra ID | Tenant **v2** only: `https://login.microsoftonline.com/<tenant>/v2.0`, `/oauth2/v2.0/{authorize,token}`, `/discovery/v2.0/keys`. The v1 issuer `sts.windows.net` does not match.                   |
 
 The `issuer` value must equal the ID token's `iss` exactly, trailing slash included.
 
@@ -82,49 +95,16 @@ auth:
     clientSecretKey: client-secret
     tokenAuth: client_secret_post # or client_secret_basic
     displayName: Acme SSO # optional button label, up to 40 characters
-    egressCidrs: [] # optional IPv4 CIDRs
 ```
 
 OIDC supports [native browser access](native-admin.md); enable it separately
 when users need Agent chat or administration.
 
 Rendering fails on the URL rules above, a shared Secret, an HTTP base URL,
-an unknown `tokenAuth`, a label over 40 characters, or an invalid CIDR;
-the API refuses the same values at startup. The chart adds the API-only NetworkPolicy
-`openclaw-enterprise-api-oidc-login-egress` on TCP 443. Empty `egressCidrs` allows any
-address except link-local `169.254.0.0/16`; list the IdP's ranges to narrow it.
-
-The policy matches the destination Pod port after the Service forwards the connection,
-not the Service port. An IdP outside the cluster is reached on 443. For an IdP that runs
-in the cluster behind a Service whose `targetPort` is not 443 (for example, an ingress
-gateway Service mapping 443 to Pod port 10443), the API's connection is refused, and
-sign-in fails with audit reason `PROVIDER_UNAVAILABLE`. `egressCidrs` cannot help,
-because the port is fixed. Add your own egress policy for the API Pod to the IdP's Pods
-on their target port:
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: openclaw-enterprise-api-in-cluster-idp-egress
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: openclaw-enterprise
-      app.kubernetes.io/component: api
-  policyTypes: [Egress]
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: idp-gateway # the IdP Service's Namespace
-          podSelector:
-            matchLabels:
-              app: idp-gateway # the Pods behind the IdP Service
-      ports:
-        - protocol: TCP
-          port: 10443 # the Service's targetPort
-```
+an unknown `tokenAuth`, or a label over 40 characters. The API refuses the same
+values at startup. The API uses the chart's unrestricted
+[control-plane egress](../../reference/settings/production.md#required-production-controller-environment).
+Check DNS, routing, TLS trust, and destination-side ingress if the provider is unreachable.
 
 The API reads these variables; see
 [production settings](../../reference/settings/oidc.md):
@@ -220,8 +200,7 @@ missing Secret or key leaves the Pod at `Init:0/1`; its events
 `FailedMount`. To recover, restore the previous values and run `helm upgrade`, or fix the
 input as described under [Rotate the IdP CA](#rotate-the-idp-ca).
 
-Once the rollout succeeds, list the roots the API trusts. The image has no `openssl`,
-so this uses its Node and changes nothing:
+After rollout, list the additional CA certificates assembled for the API.
 
 ```bash
 kubectl -n openclaw-system exec deployment/openclaw-enterprise-api -c api -- node -e '
@@ -233,50 +212,49 @@ for (const block of pem.match(/-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFIC
 }'
 ```
 
-It prints the IdP roots, then any Gateway roots. Then check recovery password sign-in,
-IdP sign-in and Gateway access.
+Compare the fingerprints with the expected IdP and Gateway certificates. The list
+can include intermediates and omits Node's default roots. Check recovery password
+sign-in, fresh IdP sign-in and Gateway access.
 
-This extends public trust **process-wide in the API** for clients that use
-Node's default trust. The chart does not add IdP roots to workers or Jobs, and
-dedicated Agent (Harness) Pods receive only the Gateway CA through
-`OCC_GATEWAY_CA_PATH`, or no extra CA without one. It preserves the Gateway CA selected by the chart, including an
-external issuer's `gatewayRouting.caSecretName` and `caSecretKey`. Do not replace
-`NODE_EXTRA_CA_CERTS` separately. URL, port, hostname, certificate and token checks
-still apply. If the IdP certificate already chains to a root in the
-`gatewayRouting.caSecretName` bundle, the API trusts it without these values, but that
-bundle also reaches workers and database clients; use these values to keep IdP trust
-API-only with isolated database trust. See the [trust contract](../../reference/settings/oidc.md).
+The bundle extends Node's default trust process-wide in the API. Keep the chart's
+`NODE_EXTRA_CA_CERTS` and the separate database CA configuration. An IdP whose
+certificate already chains to a trusted Gateway root needs no additional CA.
+Keep IdP-only CAs out of the Gateway bundle because workers and dedicated
+Agents can receive it too. See the [trust contract](../../reference/settings/oidc.md).
 
 ### Rotate the IdP CA
 
-The init container copies the inputs once, when the Pod starts. Prefer a new
-versioned Secret for every change: changing `caSecretName` changes the Pod template,
-so `helm upgrade` alone replaces the API Pod.
+Plan for an API interruption. The init container assembles the bundle at Pod
+startup. Restarting the API container alone keeps the old snapshot.
 
-1. Overlap: create `occ-oidc-ca-v2` holding the old and new CA certificates together,
-   set `caSecretName: occ-oidc-ca-v2`, run `helm upgrade` and the `rollout status`
-   check above, and list the trusted roots.
-2. Move the IdP to certificates from the new CA, and check IdP sign-in.
-3. Remove the old CA: create `occ-oidc-ca-v3` holding only the new CA, and upgrade and
-   check the same way.
-4. Delete the superseded Secrets once you no longer need them to roll back:
-   `kubectl -n openclaw-system delete secret occ-oidc-ca-v1 occ-oidc-ca-v2`.
+1. Create a Secret with an unused name in the release namespace. Include both
+   old and new CAs. Set `auth.oidc.caSecretName` and `auth.oidc.caSecretKey`
+   to its name and bundle key. Run `helm upgrade`, wait for the API rollout
+   and verify both fingerprints as above.
+2. Switch the IdP to a certificate from the new CA. Verify a fresh IdP sign-in.
+3. Upgrade again with a new Secret containing only the new CA. Wait for rollout,
+   verify the fingerprints and repeat the access checks. The API still trusts the old CA
+   if the Gateway bundle or Node's default roots supply it.
+4. Have the owner retire superseded Secrets only after checking that no consumer
+   or rollback needs them.
 
-Editing a Secret in place, including a combined Gateway CA Secret, changes nothing
-until the API Pod is replaced, and restarting only the API container keeps the old
-snapshot. The plain `kubectl create secret` command fails once the Secret exists, so
-replace its contents and then the Pod:
+If you must update a mutable Secret in place, check the API Deployment's
+`oidc-ca` volume for `secret.secretName` and `secret.items[].key`. Have the owner
+check all consumers and update only that key. Use a new Secret for immutable inputs.
+Stop if the update fails or is uncertain. After confirming the update, replace
+the Pod and repeat the checks above. Substitute your namespace and Deployment.
 
 ```bash
-kubectl -n openclaw-system create secret generic occ-oidc-ca-v2 \
-  --from-file=ca.pem=/secure/occ/idp-ca-bundle.pem \
-  --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n openclaw-system rollout restart deployment/openclaw-enterprise-api
 kubectl -n openclaw-system rollout status deployment/openclaw-enterprise-api --timeout=5m
 ```
 
-Replacing the single API replica interrupts service until it is ready. Ordinary leaf
-renewal under the same CA needs no restart.
+Replacing the single API replica interrupts Console requests and closes open Agent
+connections. After the API is ready, reload the named Agent page. With the same
+authentication settings, a live Console session and an unexpired host-only handle
+can reopen the same Agent revision. If the handle expired or the revision changed,
+open the Agent again from the Console. Ordinary leaf renewal under the same CA
+needs no restart.
 
 ## Find a person's subject
 
@@ -311,13 +289,20 @@ The subject is 1–255 printable ASCII characters without spaces. The call retur
 when OIDC is off, the version is stale, the account is disabled, or another account
 holds the subject ("The external identity is already assigned."). Attachment advances
 the account version and ends the account's sessions. The method's `providerId` starts
-with `oidc:`; detach it with `POST /api/auth/accounts/:userId/methods/:methodId/detach`.
-Detaching removes that provider from the account and ends every session, including password
-sessions, but other enabled sign-in methods remain usable.
+with `oidc:`.
 
-Accounts are created with a password, and an OIDC identity can be attached only
-afterwards. To add someone who should sign in only through the IdP, follow
-[Add a person](../topics/iam.md#add-a-person), which covers the password left behind.
+Before detaching an identity, have the person start a new session on the same
+account with a sign-in method they will keep. If they cannot sign in, stop.
+If you plan to disable a provider or change the password policy, verify that the
+method will still work.
+
+Use `POST /api/auth/accounts/:userId/methods/:methodId/detach` with the current
+account version. Detaching removes the identity and ends all sessions for that
+account, including password sessions.
+
+When OCE creates an account at first OIDC sign-in, it generates a password and
+discards it. For accounts you create manually, see
+[Add a person](../topics/iam.md#add-a-person).
 
 ## Changes, rotation and outages
 

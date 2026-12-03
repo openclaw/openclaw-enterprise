@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { basename, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { teamReviewProof } from "../../tests/fixtures/skipper-team-review-journey.mjs";
+import { record } from "./records.ts";
 
 export const skipperImageScope = "checkout-images-with-synthetic-model-trust-layer";
 const installedTestPath = "tests/integration/skipper-prepared-git-installed.test.mjs";
@@ -46,11 +47,6 @@ export function skipperSelectedFailure(resultText: string) {
   const failed = file.tests.map(record).find((entry) => entry.status === "failed");
   const fileFailure = failed?.error == null ? record(file.fileFailure) : undefined;
   return { error: record(failed?.error ?? fileFailure?.error), fileFailure };
-}
-
-function record(value: unknown): Record<string, unknown> {
-  assert.ok(value !== null && typeof value === "object" && !Array.isArray(value));
-  return value as Record<string, unknown>;
 }
 
 /** Publish the passed runner result without copying diagnostics or inventing coverage. */
@@ -146,11 +142,78 @@ export function skipperOperationDiagnostic(value: unknown) {
   ) {
     return undefined;
   }
-  const { operation, exitCode, signal, code, gatewayCategory, httpStatus } = diagnostic;
+  const { operation, exitCode, signal, code, gatewayCategory, httpStatus, gatewayFetchElapsedMs } =
+    diagnostic;
   const gatewayChatPhase = skipperGatewayChatPhases.find(
     (phase) => phase === diagnostic.gatewayChatPhase,
   );
+  const {
+    runtimeSignal,
+    modelRequestObservation,
+    gatewayTransportCause,
+    gatewayListener,
+    helperEntered,
+  } = diagnostic;
+  const attributed = operation === "gateway-chat" && gatewayChatPhase !== undefined;
+  const timedTransport =
+    gatewayCategory === "transport" &&
+    (gatewayTransportCause === "socket-closed" ||
+      gatewayTransportCause === "connection-reset" ||
+      gatewayTransportCause === "headers-timeout");
   return {
+    ...(attributed &&
+    gatewayChatPhase === "native-git" &&
+    httpStatus === 0 &&
+    timedTransport &&
+    gatewayTransportCause === "socket-closed" &&
+    (gatewayListener === "responding" ||
+      gatewayListener === "unreachable" ||
+      gatewayListener === "unavailable")
+      ? { gatewayListener }
+      : {}),
+    ...(attributed &&
+    gatewayChatPhase === "native-git" &&
+    httpStatus === 0 &&
+    gatewayCategory === "transport" &&
+    modelRequestObservation === "observed" &&
+    diagnostic.modelFixtureSelectedTerminalSuccess === true
+      ? { modelFixtureSelectedTerminalSuccess: true as const }
+      : {}),
+    ...(attributed &&
+    typeof runtimeSignal === "string" &&
+    [
+      "thread-filesystem-sandbox-denied",
+      "thread-start",
+      "model-transport",
+      "no-known-signal",
+      "logs-unavailable",
+    ].includes(runtimeSignal)
+      ? { runtimeSignal }
+      : {}),
+    ...(operation === "gateway-exec" && modelRequestObservation === "observed"
+      ? { modelRequestObservation }
+      : {}),
+    ...(operation === "gateway-exec" && helperEntered === true ? { helperEntered } : {}),
+    ...(operation === "gateway-chat" &&
+    gatewayChatPhase === "native-git" &&
+    httpStatus === 0 &&
+    (timedTransport || gatewayCategory === "client-deadline") &&
+    typeof gatewayFetchElapsedMs === "number" &&
+    Number.isInteger(gatewayFetchElapsedMs) &&
+    gatewayFetchElapsedMs >= 0 &&
+    gatewayFetchElapsedMs <= 240_000
+      ? { gatewayFetchElapsedMs }
+      : {}),
+    ...(attributed &&
+    httpStatus === 0 &&
+    (timedTransport || (gatewayCategory === "transport" && gatewayTransportCause === "other"))
+      ? { gatewayTransportCause }
+      : {}),
+    ...(attributed &&
+    typeof modelRequestObservation === "string" &&
+    ["observed", "none-in-window", "unavailable"].includes(modelRequestObservation)
+      ? { modelRequestObservation }
+      : {}),
     kind: "skipper-operation",
     operation: operation as SkipperOperation,
     ...(operation === "gateway-chat" && gatewayChatPhase ? { gatewayChatPhase } : {}),
@@ -165,6 +228,7 @@ export function skipperOperationDiagnostic(value: unknown) {
       "unavailable",
       "unclassified",
       "transport",
+      "client-deadline",
       "response-body",
       "response-json",
     ].includes(gatewayCategory)
@@ -315,24 +379,9 @@ export function qualifySkipperRelease(selection: unknown, evidence: unknown, cur
   const receipt = record(evidence);
   assert.equal(receipt.sourceSha, expected.sourceSha);
   assert.equal(receipt.imageScope, skipperImageScope);
-  assert.equal(receipt.version, 1);
-  assert.equal(receipt.command, "run");
   assert.equal(receipt.lane, "skipper-prepared-git-installed");
-  assert.equal(receipt.status, "passed");
-  assert.equal(receipt.exitCode, 0);
-  const counts = passedCounts;
-  assert.deepEqual(receipt.counts, counts);
-  assert.deepEqual(receipt.issues ?? [], []);
-  assert.ok(Array.isArray(receipt.files) && receipt.files.length === 1);
-  const file = record(receipt.files[0]);
-  assert.equal(file.path, installedTestPath);
-  assert.equal(file.status, "passed");
-  assert.deepEqual(file.counts, counts);
-  assert.deepEqual(file.cleanup, { status: "passed" });
-  assert.ok(Array.isArray(file.tests) && file.tests.length === 1);
-  const test = record(file.tests[0]);
-  assert.equal(test.name, installedTestName);
-  assert.equal(test.status, "passed");
+  const runner = projectSkipperRunnerReceipt(receipt);
+  assert.equal(runner.files[0]?.exercised, true, "Incomplete installed Skipper runner evidence");
   assert.ok(Array.isArray(receipt.proof));
   const teamReview = receipt.proof.includes(teamReviewProof[0]);
   assert.deepEqual(receipt.proof, [

@@ -24,7 +24,7 @@ type manifestRetry struct {
 	attemptTimeout time.Duration
 }
 
-// The same rule as scripts/ci/routing.mjs (fetchPinnedBytes) and
+// The same rule as scripts/ci/routing.ts (fetchPinnedBytes) and
 // scripts/ci/download-pinned.sh: eight attempts, backoff doubling from 2 s to a
 // 20 s cap. Schedule a retry only when its delay fits the 120 s budget.
 var developmentManifestRetry = manifestRetry{
@@ -50,9 +50,9 @@ const (
 )
 
 // downloadDevelopmentManifest fetches a pinned manifest and verifies its
-// checksum. Network failures and HTTP 408, 429 and 5xx are retried; any other
-// status, a refused certificate, an oversized body and a checksum mismatch fail
-// at once.
+// checksum. Network failures and HTTP 408, 429, 5xx and 618 are retried; any
+// other status, a refused certificate, an oversized body and a checksum
+// mismatch fail at once.
 func downloadDevelopmentManifest(
 	ctx context.Context,
 	log io.Writer,
@@ -117,8 +117,7 @@ func fetchDevelopmentManifest(
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		status := response.StatusCode
-		transient := status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500 && status <= 599
-		return nil, transient, manifestHTTPStatus, fmt.Errorf("download pinned manifest: HTTP %d", status)
+		return nil, transientManifestHTTPStatus(status), manifestHTTPStatus, fmt.Errorf("download pinned manifest: HTTP %d", status)
 	}
 	data, err = io.ReadAll(io.LimitReader(response.Body, developmentManifestLimit+1))
 	if err != nil {
@@ -164,4 +163,14 @@ func transientManifestError(ctx context.Context, err error) bool {
 		!errors.As(err, &unknownAuthority) &&
 		!errors.As(err, &hostname) &&
 		!errors.As(err, &invalid)
+}
+
+// transientManifestHTTPStatus classifies HTTP responses from pinned release
+// endpoints that should be retried. GitHub's release edge can return
+// non-standard HTTP 618 as a transient response alongside 408, 429 and 5xx.
+func transientManifestHTTPStatus(status int) bool {
+	return status == http.StatusRequestTimeout ||
+		status == http.StatusTooManyRequests ||
+		status >= 500 && status <= 599 ||
+		status == 618
 }

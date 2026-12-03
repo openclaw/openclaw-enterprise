@@ -609,6 +609,278 @@
       "tag": "0076_native_browser_access",
       "breakpoints": true,
       "sha256": "5ba98d253eb755b61548a60471475a45d704622059db76fe5b769461ab628aec"
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1787000000077,
+      "tag": "0077_control_plane_audit",
+      "breakpoints": true,
+      "sha256": "bc4935537596f312db39e299b0b2d10f8a920225b37dd9ad4f6734387a58178d"
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1787000000078,
+      "tag": "0078_preserve_pending_sandbox_policy_application",
+      "breakpoints": true,
+      "sha256": "ecea7db627931734acba60f4a8d7fa23dd6c6209f07ed1901507ffe47347a789"
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1787000000079,
+      "tag": "0079_predecessor_replacement",
+      "breakpoints": true,
+      "sha256": "1881fc6c24f3af183ac775c2f8c794330a35f80d7be751d63dd0a342677021c9"
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1787000000080,
+      "tag": "0080_revision_runtime_inputs",
+      "breakpoints": true,
+      "sha256": "3957c54b4daa32c608905c225811c465fe5d8f926675b2bd08a202507747e3ab"
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1787000000081,
+      "tag": "0081_restart_continuation",
+      "breakpoints": true,
+      "sha256": "58478352e5d45836ab2ae3a25a5b6327bb12a8caa16b4106b22c2b45194def86"
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1787000000082,
+      "tag": "0082_authentication_states",
+      "breakpoints": true,
+      "sha256": "59e90f20b8c414c285cf23d63b94a756d1b00a462676d56544758e4bdfca6c09"
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1787000000083,
+      "tag": "0083_native_restart_recovery",
+      "breakpoints": true,
+      "sha256": "27e861992ec56c20840335d6fc65d52050a17eb38cf6beb91ba2ad5bc0955ca5"
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1787000000084,
+      "tag": "0084_revision_egress_installations",
+      "breakpoints": true,
+      "sha256": "b59c64d118c0f6a4f6d12af6c3b78166f64e8677ff9659842a4f2507d66fe44f"
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1787000000085,
+      "tag": "0085_static_token_service_sources",
+      "breakpoints": true,
+      "sha256": "864f62240041297afe02c8847732860b037823fe7b511cb46f12e031e9c25b62"
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1787000000086,
+      "tag": "0086_token_service_source_ownership",
+      "breakpoints": true,
+      "sha256": "339f0125ccf416748271fcc126510499b6d4845c0844c829ac181fbdcd54f86f"
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1787000000087,
+      "tag": "0087_repository_network_policy",
+      "breakpoints": true,
+      "sha256": "52658cb136ca38859c1fd990d591539e4688b8bf4dfab8e213dc2893efef97f4"
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1787000000088,
+      "tag": "0088_standalone_credential_deployment",
+      "breakpoints": true,
+      "sha256": "35de75ecbcca20089aa03df77ad57050767343d7126bd8a5cac078c9d912b34c"
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1787000000089,
+      "tag": "0089_static_connection_templates",
+      "breakpoints": true,
+      "sha256": "e4e1d6c173fb12e28720db6ab6b1979eb9c40360524ee0dc1f4cdcfd50a77e5d"
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1787000000090,
+      "tag": "0090_native_git_delivery",
+      "breakpoints": true,
+      "sha256": "d8dd9f9b4b1fde20f9f1bb3819558e27fc08aa8518cc4b71c27f25240bed4dcb"
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1787000000091,
+      "tag": "0091_agent_network_proxy",
+      "breakpoints": true,
+      "sha256": "783860431b4b1943ae2506b82c4deac22d340394d3b9853e1918241239514e24"
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1787000000092,
+      "tag": "0092_agent_network_proxy_admission",
+      "breakpoints": true,
+      "sha256": "c719093a7321459ec0bd0e61f2c29937e4c1c41d0e499be347d01b620387f0d1"
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1787000000093,
+      "tag": "0093_agent_repository_api_limits",
+      "breakpoints": true,
+      "sha256": "47b1bcce662cc2a2e1f6f7dd1ddeb2f3bf6b5bd110684af68350b9a13389d65a"
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1787000000094,
+      "tag": "0094_token_service_source_backend_ref",
+      "breakpoints": true,
+      "sha256": "e2d54419f1fc467e59f83030cd9398809ac35cc33824ee7e0746a7d681b50c85"
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1787000000095,
+      "tag": "0095_credential_cutover",
+      "breakpoints": true,
+      "sha256": "3f4e767bd3fc1aa704898808c985ab415a172a7850ca6df1f25ca3e089310608"
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1787000000096,
+      "tag": "0096_namespace_github_app_clients",
+      "breakpoints": true,
+      "sha256": "6ea0d9ed1c8f2fa502c53f3ea0442cfd5162f0b34a9dd8d9978a248466a8cd4e"
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1787000000097,
+      "tag": "0097_oauth_endpoint_authority",
+      "breakpoints": true,
+      "sha256": "fb12efbb277ee3906c3de3daef18b0a0b1677fd278b6c66355892096856f5070"
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1787000000098,
+      "tag": "0098_shared_git_source_repository_grants",
+      "breakpoints": true,
+      "sha256": "f13cc96459339757dea76ffe3ffca3caaf1353115a110f16a76c0048addfb5ea"
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1787000000099,
+      "tag": "0099_gateway_startup_credentials",
+      "breakpoints": true,
+      "sha256": "c8c944634800ea09c2166cb160226d0f852d4e8a28306705364c701d4cb192c8"
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1787000000100,
+      "tag": "0100_native_github_pull_request_publication",
+      "breakpoints": true,
+      "sha256": "61ceb2b3dadc83a167ea12f2efa22b6fc2708be8119cbc2e9590da71ac6095b4"
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1787000000101,
+      "tag": "0101_agent_deployment_subjects",
+      "breakpoints": true,
+      "sha256": "2199fcbdcfc28642441cea0cd114ad86ef1ebf8fa552c9e19daf0bbfbca56446"
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1787000000102,
+      "tag": "0102_namespace_plugin_releases",
+      "breakpoints": true,
+      "sha256": "42c15c0f9f8c7805c7a79e522c1b53ce0f14d68ee499a0df8d0ac75fc78294e2"
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1787000000103,
+      "tag": "0103_strands_box_agent_github_pr",
+      "breakpoints": true,
+      "sha256": "4946994afab69d03a54391fc0315149e9c5214161aadaca6edf2d4be5959ee65"
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1787000000104,
+      "tag": "0104_namespace_participants_ran",
+      "breakpoints": true,
+      "sha256": "7932a5b4429bee30d8e5907bfca200c12ad866c70801950554bf707ad787c8dd"
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1787000000105,
+      "tag": "0105_narrow_github_token_scopes",
+      "breakpoints": true,
+      "sha256": "dee897c06fbb2bf3667f0f3963a122d430f05ba41e70d035df4354fe94a3109e"
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1787000000106,
+      "tag": "0106_credential_client_receipts",
+      "breakpoints": true,
+      "sha256": "3d6ebe564cd0d1ddda8ff6a2984ab534840e32577135927fb6ee0bd017fef9f3"
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1787000000107,
+      "tag": "0107_oauth_client_token_urls",
+      "breakpoints": true,
+      "sha256": "9cd9afa5bd50327d022fe440bb2082aebfa44cd37e53a2504c086a0e866c218a"
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1787000000108,
+      "tag": "0108_credential_request_headers",
+      "breakpoints": true,
+      "sha256": "1d0c5a48fd7dbaae8a9cfc56cadc5f1878de1d748ca505e84e642726238ce2a2"
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1787000000109,
+      "tag": "0109_oauth_source_publication",
+      "breakpoints": true,
+      "sha256": "e61c47ea593a329d568b26fa894b01978bba5201f890527e0c5130e7cccf15c1"
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1787000000110,
+      "tag": "0110_runtime_audit",
+      "breakpoints": true,
+      "sha256": "45ddb9e30adaa26b8dde0b0e75106ca237a2f5cb2d31b3b6fdd56fef0e29ec00"
     }
   ],
   "initialSchemaStates": {
@@ -622,18 +894,8 @@
     "ownerOnly": {
       "owner": "occ_migrator",
       "privileges": [
-        [
-          "occ_migrator",
-          "occ_migrator",
-          "CREATE",
-          false
-        ],
-        [
-          "occ_migrator",
-          "occ_migrator",
-          "USAGE",
-          false
-        ]
+        ["occ_migrator", "occ_migrator", "CREATE", false],
+        ["occ_migrator", "occ_migrator", "USAGE", false]
       ],
       "objects": 0,
       "defaultPrivileges": 0,
@@ -701,10 +963,289 @@
       "35e58241d2983bd4fc147d33258696016190972b54fd75d58e2821f031facd06",
       "e49f7d68ea7114a24cc7250d84eb8d98ec8253fcf486635c479888a109ea6733",
       "6956ee10610cf9510a9e5c8f1322d3c6dcf73489118e2b3ca72c9549855538b5"
+    ],
+    "025fa63491e14fb1f90c09d7405bd1fa8b39f7e1bb919d17572b58436391794e": [
+      "73ffc39e55e725c1423e91e51489fedef548592484fc9cc428519e96aea00620",
+      "aa5d41836dd94fae93779ca589f0541befc0928b6a6cab0967714b464c95ad64",
+      "8f63d4abe3671116df2fbfa971f4c97f7a0b7bf3c86f7452c4e68d95057d5636",
+      "ce9b73d341d1a485ed97f6a7b25be33167ea128cc3a7abb1fbe9a3f723aa4110"
+    ],
+    "4368f8db721cd6b233dc2c65895de016de99af92f87919db5ba17153c8aba229": [
+      "04fe8a0e06b47df90fc85d6574a1b61683cdeb022d807dc02aebc63dd5f82eb8",
+      "46828204b66558dfe6f98f3fa5fc5c134f5ca0117935333b13a4b1062de36045",
+      "7089c819126448433be9b51828c6e633738ee3d2c6ecc36a7e30206ba75c8c5b",
+      "7cd7806efb03f12ad4294bf5b93491e112949ec5d01c017fae0eed48379b8dc3"
+    ],
+    "a78f05679e8ef8432c94d3bdffeb21681297793829c78efef7278f1b29337128": [
+      "7a34e6d23136dfa66f773822fac4b7bf78c66b7576dd21084c6f5a7353718b38",
+      "8805973595c56ffb40b6982fa1f157f2255f415de4b2ec43c8cd56330e845c1f",
+      "ac33dc63c5b79fc01681d1b12fc3e3f59cd9b3895a3f38ca849eb775ff1b03dc",
+      "e456f78c99fc5970c27260b8adb3406bb650245e288632d606278afd4927e470"
+    ],
+    "c8639ab415c7d833c777d79a526357de1021552a731b873b32ba79a9b4e81f1b": [
+      "0f6315ea4559f989500e569a1dfc76e1b77add13cf38079ce339eafa5190f170",
+      "57938eff2c6acb6bafaa38ebfa315bb11fbe5d737b8ceee26892b2aac514325c",
+      "78b2e95f6b363174498fbf9d11b4cbe728641081fa840fb1a7b01f4b7fbfe781",
+      "8689d8385dd83d6ee536176954e7d3ab59ee1a793f1bdf834a1a072c685d0d79"
+    ],
+    "58b727523d2262fa6285e129c4517dcb50e02fbf1449e1afa81a336e1024cacc": [
+      "90eac6704be098dd457d17131fc210f7a4f35a40061a9235527abd13444ad529",
+      "f7ee04c47ae160df8579bfe28173f5d184c61351899d545b517872fafe74910e",
+      "2e1da524037470b09be9269bbfbe5a3c4f125027f4493cd4a58913a27161a8d5",
+      "ce5d061bb3881ed7ab17baf2f55c379bc79354da0e8af3537ea418bce8c7d5e6"
+    ],
+    "6962482f409df2fcc7b09ce8b355d3c50ef6e2525056c9dcee1c055514f21cb3": [
+      "3483a4073e9c9de038fcb23b021fa93e19868afb34610bdbce7050261b544b39",
+      "5ab240ee32eee350ec23a8a9aed9e6f634fa6501ffe462453bc1cf85b8202829",
+      "744dc63a09eec4a37ed5f38f62ccbdfa7815c9f1905b29a906517d965e2f00c7",
+      "9726b29c8f483e1109908d22703cf1f9ee7f31f8a97ada16d1a09eea3e13bee5",
+      "d28c8b0dec581df8406b17a70bd1f51f28587b3fb441df04b4f87c8b1fd2e43c"
+    ],
+    "558b69b0eb318fc085e48f0763c0da4cc6504670bbb8a697c736191a8dc41bb0": [
+      "762355f9e18ad40e48c42f607edd34985bf1382661261e3a87a9100573a18fc3",
+      "270e5c0cc493478646efa9bcec8cd2bcc0f58f2de608e73f7c700c5c02f2d9b1",
+      "b7dace82f94388d971c68242498f63c813e298803454017640092f4a53f94322",
+      "73eebe79dd0709ff9ebc47fda7cac056617280d0f86c263f77a2c20096f2ccd5",
+      "bbe335cac5b6b741e58fba656bc12c666a939eff7d97b53f58fe203f5c59b7cb"
+    ],
+    "9ed49e9cf8e6ad55e553f2609ba4db22d24c21c80ac3fbd63b0a9f304016525b": [
+      "d2f81b19f90050955258d357077550eef4edec3341d2c7e6c124df564c4ad294",
+      "244b96c82eea3e1422acae0a7e5c58153b97f6dda219cb3549e1175a8a8e5413",
+      "5383c5a2dd260f32336dda69da3f9c767668fe2ba4855774ae3ee444d6984dc3",
+      "ca67e8d4c661ff303ef59a7e6084a6669098cd517fbcd590128fad40eeaf0bae",
+      "c122f2dad7c3dfb56dc799f6a808cdb2935b9f2f5c1472854c83bc188fed55de"
+    ],
+    "46b5b1593daa0a0bbfeb8d0b84e2314d0f68f9adc5d598bb6b9e2d3bdc8403d6": [
+      "68b4d77e1f53f11c6a410f50a9100fb76cf7dd81df49eb4d6aa20ae5f21c7796",
+      "1d2d0fc1b137e5f25b28688adf78aedca0548988614bb5042bc18a1cce9e1cf7",
+      "56e94bbe9ef1fa05d302f9090690b540926de41f183a0104583e882a84ecfbab",
+      "6afd60122c9c4e0ee4668f7afca7d8feb511b1e78d328a2f1992edffe4390250",
+      "f1188c4853cd18b96081ecc624fcb711c054d7b240c828d6825dfb6cd1b6d91e",
+      "e9119c2f7ee965c1216521b9a1a47e498eef466737fdd7baa4d61c3d86fd845e",
+      "8194addaca8ee44f7ec95b01182379d1b8d7ac3e7bfcba9219a4a4543a9b7aa8"
+    ],
+    "fba152519ec5acd43443a58546f900db80e483ba5b41d9f4af293abaae4212fd": [
+      "52a0da96f7e8212780e5ec4b44ac9b8f81d775bc9fa598b921bba884de60248f",
+      "619ec6057611885f1577c598d900fca7034488c7f1e4eaea9587d5f6d3b0912e",
+      "917194829d7ab90a02672b5bc49088096f63594b340105b3c2dc3e69db0c4e60",
+      "a17ffd1d84981730ec7bf064ba804031b5e9812944493f2d775acbd6e01fba7d",
+      "a6d1c4b81b14a91d4079d2fd9cd4b0fa620dccc3fb3b41259c7ca16ab92b2001",
+      "d21de353db10b0bf6a262db432ca9b04ec6623f2a57d7138dd49c2bfae845f81",
+      "dc932aed0deb074ef9cd405a74221a29b94b67bfe2eeaf4983b1e7bba6b919a8"
+    ],
+    "4c974fa824c55127bc3af850db325edf37d7e2bc91fe2872b5474c6b237da438": [
+      "02cddc8425c98c0b890f62eb6d267134e4efd95f883042660ccb8dd79fe635a8",
+      "105aa3dcf8d9424f82ab14e36fa13b2531b5f312e8ce92734f2d876d6ae2bc18",
+      "1f74e168583bcff88433deeafaa4b12c8550924f662372e48abb70a039bdf098",
+      "5e2384bc1b4daa3dd999ff19edaaedb31185e479f9c2795d62e06267eec2061f",
+      "670594c78778aa7900bd140b08925f8d621762f9dc1b6a9d0546a49e21e7e2d8",
+      "ee0a67c09ceccb9e45080e4c6b2172c21bd8070b45aa8c46a524d213b512c0d2",
+      "f5330390755f20ee8afc24e42d5980f4c968763fea29ef3b74ba085e8e149457"
+    ],
+    "602e4fbe38884d045da8334ae658d22890d2eb7b87c7eefc21ebe9a691d887bf": [
+      "236f884e7c48020441b98ce7960f844fa609c473b08585041e75ca30b38f92e5",
+      "304794faadcd8e066402062ee2ebbd982fbeb20cc99f7d05684186d2ace97ae4",
+      "445f280d8b4c8ff64cd0a20a426c134f7a0b488e68bb355b46434ee9c8690320",
+      "8577ee14e1b542b04ba0f106382d9d0a089851234a95b33194b2f77379d632ed",
+      "a1a92cd45abcf3798d96ba67ccdb21154badf795253ba78c114a9b39ea3a77bc",
+      "caa88574e08698012f3f5af3294cd6ef95c988c4010fed45324552853b31b817",
+      "cf4096d983dec96207a51c20c7fbcad6699148264e80c77fa766d896ceb85fc5"
+    ],
+    "d7d57933e74466375e7f243cfbe72c411ac7f33571f5f26bc3094074a06ad8f6": [
+      "3c5a03963f9b73f2286625696abcc930a307bfdef1d9faed03fb42d5a38fda49",
+      "4b37c86b472fa3383ff52dd9fd9c668d0b54fbf97a9e788203584ae2cf42b8d1",
+      "87aecf21dc945c1e7dadb9a8dff38bbffe959f9602bd20578a0ba2c7593f1cfa",
+      "d8a0d6a4d794b7ec8bb73f1d0127e7f3099cc7e2377940bc10a34402c0e81933",
+      "e7abf310066730629a9f6d1ee1328cdea23905074d38650ece2e5625ce2f1f46",
+      "f4aa4444a108362f733c0e85a17b11d5921dc25ffebc56327c8ab02dcf4a5bb4",
+      "f8b940796c0c1542509523c5291417c985b55a37fcd5d35f8758def36260a549"
+    ],
+    "0ab6fa92112169e58c54a516e5333303417a4b9b3c1f65f625f8d869ab81e31b": [
+      "3fa368c5beaebaac3f783c786c836afa0ef4552fbc7ff2d7e6f40fb6c47a4980",
+      "581ae6249b516f8d6719c05d1421b2d62f4d39d2c8ade6cc55ef92909ac266c5",
+      "58a791574ced110654951f96d2b702e332f23267149f4c53bc4d37a25b4698a9",
+      "8a78352d9046887347d9dd5cdb3d8782c9b03f44a4714b71e73eab8a57f75f12",
+      "b367e7b0b77bd184d68c73622e3c3e5b2f2e9d0880a6cf8a4d029455ebf25da8",
+      "cc35e1acb37766072e89bf2dbd68d6dbee1bd6bb0b24253fe56da0161b98eed9",
+      "f5f1b9ab0cf632c9cbe2c60eeccde43173a7867509ed3d4815093c552fe53e72"
+    ],
+    "df92ef74e54d39b560f4b33118a8560b68e57c02636342bde80b8c9309ea07d3": [
+      "fc9dd917b095de962f2596617f8b701e84a7a67d2a60d0c8272a419f17cbb622"
+    ],
+    "38db6291bcefdfd438f397b5dac550104c9f322aa2aec119ca0cc4c7c31acebf": [
+      "6eaa74fbb6332efe2d2d9b1d03c3e129fd43ca6926f687e510d2840d076e1f9e",
+      "792210515edcfd1e85f9c85c5dd9e4dad2291e24354c6f8438c41a24ec94ec68",
+      "7c5617542e25f15565e704a1d3bf4dd351657a8ed84995082ee366b1acd542ab",
+      "9e5ad784e6d65dac253cb11e1e4fc4c7ffb30816d46437caaac0387610d6564b",
+      "bec44d7825f79d08a57e3ea8c5998c3480d3454c0b29bfd465b8b59626b68613",
+      "da9d6f0ee4f24c72f8610ff92dab93999ef8f39c06b7e792a2184482281e384d",
+      "e09d2713fb2c674d3d5a916609159973d5708b04931d31b379cfc53cd9398479"
+    ],
+    "3142f5cd7ac198011875f0a0b26e23a9a795a1541acb7a67cf2eea62473088b9": [
+      "46c129d7cdcba99cc417b6a3933f0bc7c80f210c3590255b106c44ab4fd25552",
+      "98894b385289029cd53531bb1f10ccc4d778fa7be82b025b703dbee4b1c5bce0",
+      "9ae867a96f927964bed484c9315ad372ef21ae07b0aa4fd09c98a282a59bdd4f",
+      "a1af8be8b8e1c9f15972d10b269427a207160997e795bdf045bdb2d5a2088bb8",
+      "a2acbc1db3320005d5ba55aefbc487ca5b3db864a91ae0f93104ce59513b6fb0",
+      "b5650d39fc5a73696389c816c15e124eb64e90cbc5a996053bf404e168b3707e",
+      "c0a6af53240acda9c9e56fdf2539711ca33242e6ebedbf80a06884dacbd7f040"
+    ],
+    "f643644ede20df1495b56b330f7b12997d659ae29807484f16a546a160ec8f3e": [
+      "03694ea197a6ec8b3a530831900f0a0206b88d09fbc10da6d42c8e37a7982a82",
+      "0d3b7fe0cc7b917f631331047467397789b6c9569d9d395df31fb4c9661e3976",
+      "2889b952dae8980cce8db7ced6d4610f5e84df02699e73c084d788c8cd14353d",
+      "3772c18c381c1283d40f4502c31cfb233cd7b4ae0dd5fd79098adf363a346945",
+      "9b7afeb544cbf6519f0cd4972de1a0ff719823a0e0e67d2b0eaf62016c891613",
+      "a577c19d9d1738c96fc101351fc0c7b6f11ed80290fbdc5c85f1cd66989175d1",
+      "e974a14d21876b0601847b3770a03eca92713eaf384772b37b4f70f74ca7b3ff"
+    ],
+    "dfc903e1ed8df94391bca529422e32db936c4ea5f0106b3297f3a6359f832334": [
+      "240d1f44f76c8ca5a93a3e355d72e8c88a1f9bb81e7306a09160ce63514a1d71",
+      "4b3a8e988c1f077b17c01c6b07ef0987b6f47673cc6967e8bfeeabd33314dbbb",
+      "96d50727d9597c5d47b0a027280d4dcc0374049545420a0b88a079be7d63b17e",
+      "ae52e944da576547ffc70a802c2c159c14d20cd63194e9953833a07a0d9a5a4e",
+      "c7ebbbccd7cf8389bf22b34eaa1d02c7eef155f5b7c26b191c800f38ed80c0bb",
+      "d529304ebea2116a80d2d8a5330336c5c95d6dd40a0b0602585d7a5d5604041c",
+      "f66780986545357e663fce1f7df7d223568c6f6dcf926602c1ff3c928532cefb"
+    ],
+    "e5206b563b039db975bc282dd4c620dcaa1453eaab4a64049a6652200e9f02aa": [
+      "08ba947a684d64d69f77d66c09e00bb073e0a9af9b9733166936c5f7913ea785",
+      "1d331fc76e388f8fc07a51b51b65bf7f928c284bd2101f7797644b85c4f4709b",
+      "1eeb1b281a5a3066bcc00753848bddc10aef9e94a9a74092e441f0a73ea5ade8",
+      "320443ef2e7a328aa29f5984358e5e2172e6a93ab1b4de6c6394e11e8890148a",
+      "7926917d79804ae4e59007d7bea7ee29d99ed2f1338dede9c286bb8e2e9ec6cd",
+      "7bdb5cbc42b48c4b6b75a1b2e746694d958b1db95e176f0401e7f4e7b1c726ee",
+      "bdd9aa2a65ad52240d31fe64a40ff6af1264cbdac8bb2f4dfa115731e9ae24a7"
+    ],
+    "a44fc9a21dc89366b538065b2d43353ba6901b4b2ceae115a0752242a345f323": [
+      "906f125a82d5b1079d6c5a0b71b2e8e940c9d2620b9dd7fb774f199ae165f1ad",
+      "976f077a2c9274aa54fa3642d38790130548379d95708689ed01346189697da1",
+      "bbc0bce5a47daa6a84369ab3820f5d924f46c295e6a5608fa934f6073e98ee7e",
+      "d8166017fb5cc69957a031985d7834cdbbd9257d99ff2689fd661c642f0e951b",
+      "d9f324a9ee2a1ca519174c6965656b9ca9cda5e11ee314bb8065d9ed779586a0",
+      "e8fb4d2c640a1693c3ac3afed4fac7889ae385cc7e198bc2585b9e905012c9b1",
+      "f5b56feb53205b9b0736ec14dc2d42604057c11615138abdcb89e7252a38cc42"
+    ],
+    "1e94152f097386bbe3413ab5f319a2617f017b89c685ac059cbe646594a91155": [
+      "45190363f14f0ef3a0ed597dea67ef40288266df29cb7007f7437011ed6301b2",
+      "5efc4747d74788ede70eca689b923b6385f15fea70929a6c77f55d134c12d2ee",
+      "68157249fad028fcde70c7f3d46d4d813d362ac04b213bb312637704c162d35d",
+      "9a1362ff91f4ef963d0e603d5c65744e5cd91fb57ccdcaf3de3c6e87647a2bcb",
+      "9d0de4f1dacf00e8666e99482343d320fba5e5b730b1e39ae05dc55108451aca",
+      "a838882c48b011dbf697ddd8cfd9305d87f1f21333740e4c097bb2ac59516bbf",
+      "e6d5a97a31791a22301746ddba28bf41c1f8a794f22d6fbc063ead97ea558e2f"
+    ],
+    "c36527db89096b5bf0eae3bfa880986db02d195c9c17da00e45ac1aa91d8eb10": [
+      "1779d0fcfa04610a063a55ef765e7dab48b01ad7106f6ff07011d530ad90932c",
+      "370c60edba1cdeea4feb489778233ddbc367cb3e3397d248db1440de9f55229a",
+      "50fca97a070cb9691ced6f1de99271cf9862929dc0c4a3705889cba609a07509",
+      "842f644cc1d5d374ad1e11acfd379b375681f353bed5d24cc5a991b3abf6d6da",
+      "8b1a9954f1cfcea1a2121f09b1ff53508648c87b75cfcfaa2b7fc11efdb41511",
+      "9cc1c6426b9894106caf9afbf2b9916dcece739b174e11f2c9f6609e0ddb3668",
+      "cae71e27cf1f7096cafc38e04251c8cbb323b4a432f5fd7073e82ce216a14cf6"
+    ],
+    "27515391035c1b59d678970feca31da0abd9a64921c0cf1f4cd3cec9c85fea47": [
+      "4c64360b1fe15772fc2a95972e1cdef57ec53a59c320cdeb724db2fc5f400b6e",
+      "c084a2139d48197a3fce79f722ce221c10923eb78865a03002b287f8d88c38d3",
+      "c1025323a2bd870f954cc9c42cac1eff3462669c7eb124afe145fe27e0be5af7",
+      "c156d2a8e871fc6bf4678fd9f3f6ae4b1783cd4bcf9e8dae0fd38a3eac23d7a4",
+      "c1b34c62099eedbbf92026d1e41dd37f3a1d5928b6c080769a4d2447af9ea033",
+      "c57b9c2957581c2ed30321e19095038f313f1d00de341cd4d4b81c57eb4473b4",
+      "db64d890738c55aec3a4c388ff9e99e7bf83599073a1b1d3a43ce04d4f7a693d"
+    ],
+    "0182c02fcbbcd561a9164ee759524b2d8c1ba82968189e738a1ed14368ae4598": [
+      "21455a40248ed6905a401c011081a22e62bed7499644b9828e00c8f51002aa2f",
+      "248d58a7874bb94d5c7d8fdaa356e991bc38fe6c670374c27004b39395b23397",
+      "3eb94dee23e59088c2aaf8544a1499b85187389d0dc8e3e06fe27a0eb6fd9a83",
+      "4242f2e10abce17df519f5bf96f7194fa2e0b7e373277c20ca01ee70d8e1f525",
+      "46e4a05b56b566c6be0db6a04921617231442a63bd6c5e114bfc50352dbaaeff",
+      "ea50140aa32ce8499aa2046ebfd9c07849a0b5b5587efdd028a43ed490a712a4",
+      "eefb18f9d3e33b143fa1b4ab8d804b595a9ce8301cc53b05cdf17b0a07c02285"
+    ],
+    "2ddc68159a19cfdd56d9eb38c00ecac67d5e43b012170fcfc472d40d6ea2d7b7": [
+      "09be801c5de1f9e7e73efd5a96f236afcdf3ad923c3c42609914a6e378d2273f",
+      "198286b849979378fe322114b6de1bfe117003ba8f998d36b0f445fd5ab4e39a",
+      "214adb102b30d3c7522a058cba25537a14b778469c942b7ff5a66c6265f1b394",
+      "9ec9a5bc3152846962443b966910e00c78414c37daed564df4cc29a4cd7f2753",
+      "abf02fa1cc45d006b64dde8b16cbb6680717658ad6f6b913deb097b60ca1f8f3",
+      "ed99cdfda900b0e4e7b89975214ea6afaecf1e2df8812bdc464e3cea53d1029b",
+      "f249b8c75cab6057c57daa68901ddbc2ff55d4df51d5272ab6ca93130dc836ef"
+    ],
+    "5225ad4e6c277e494e28a85f02bc664427a92634c312c8d3140f5b62c2863a83": [
+      "14e39626a1966e42ac7c798553d3fc13f36a44b16ca5662e15acaebe8a1eca88",
+      "39f0c3f6feb8861b2d995a525972f870371dd449d1ff574fc3f6c882bfc3239a",
+      "59d35b29d0a90fcf5d33a441ae3cbe2db86dd335895f81e5fab27ef3ced03ea6",
+      "7d91a165df0b4ec56df8575b59e682507dc6c98e13916371c376b253a29593ba",
+      "8924330673720d4e1d6a3db1cefc99e63ce30060eb0ab03d5603c415f59f96b3",
+      "c1d6d82f63c478d3a1b8e787a7ae97c037d9c75a889929525cdedb3dd1a2b0cb",
+      "ce9624048a3ea113277a1da830cbfc185679fdcda41cb4d60df0458ac124134f"
+    ],
+    "10569c224075c7c8c236bc628880ac64a058fbc4162cfb7694c552e8737e17ec": [
+      "3d2d3cbfe630d9d3d1e9d1fe886312c9487cd16b98179fe0b29346162cd4c374",
+      "8ab68e6e340d7ad201a48385037def4e0e342d99654b4facc04432d705b95e60",
+      "9c5dac8d28dd58b17e6dc49a795253476420f852ecb0f1c9d691c89fba01ca82",
+      "b30d5d7aa8b8bc948e63e40116b9972b54a5afe946d22f7a907ea5584889d4a1",
+      "b4520475299af34dc70f21f3287e03191d2722cf3c4a88b5336bb1d32f81b1a7",
+      "cffe068aa1710028e93dd26b9d9299ab1321a51f307b587eaba2ae5b7b3c40ab",
+      "e349965f4f504037130b2dfe318e5713d5b4442ab9373db33b3c606a212cae90"
+    ],
+    "f4f866b8362386c2a1d264730b34f8defa027905b61171e7bd5b339deb08dc23": [
+      "21e43528866062a00e50ef745dd556fb11f413dfe37f8b9da7a0427b670d62ec",
+      "2f2dd85b80dd01ac6b58b70816e3ff920d084a74e5cefbe1a896cb4b7ca9d5f8",
+      "8845a5d1602edb9b028c696b9be4e47a88bf09d1bb8cfa6c04065bd4d0d359c5",
+      "9b75ad42d937b7230c05f5b74f5478eb31ec085c03b38b68478dcc3de07fb2cc",
+      "9c3767d36fa9b0d9946097e8b8bc23507121ec74cd9042b32fe35516af2a6fbf",
+      "a99729def90426c2b9f96635a0c9bfb9a09cb709fe43932726a5611d24f94db0",
+      "dacb743947e7a8e06737dae034d9150b878e4692b54ec0a98bb0d6a7f01b28c0"
+    ],
+    "8c7857b4e8d86974c405417c0512b4a57e98a5959c400fde4b044cc04e6d9e58": [
+      "2357ade11b5aebe5e029fa92b62d8ba40fccb23912da2bf1aa1cb5c384005fc5",
+      "4b37e4aff70cb7d4c278ce7d7bd15a5847179beaa2358eab324e57907eb684e9",
+      "5b85b83f597a819329ec10daf27ffd4b8c29db8e5ab0a329ba90089134bcadc0",
+      "6251a9fa778ef0aeb723ddbc0ce2aab6aa6e7de1cd66cb12c872ead2c6f874a4",
+      "85470d17a119667f3c4ed4df6765faed9a3575f4d5d7a7dc34296c78cdf2acd9",
+      "a053bbd39a32972e28bac77726f3929bfd01aa10dc56b6eea59732702caa7228",
+      "aa30b4b293ed76bf674198d92268e29c2b8a2b3001c295dff3bb29272a0926b1"
+    ],
+    "593ea9aea89d80051f35767f3c6225e00db63e836d37e9ac480248f0e27d2e83": [
+      "117ccf529d6daeaa3d2f482c490e3ad94dc8bb2958f0a28174c95f2f2cfabb86",
+      "1daacfd5316c0fe1f475bd60b51fb16a2088f7931d7cb27fdf177712d1f08975",
+      "3afb509f80b7c14ccf8bc563058ff7bbc45e9e122858fc1da9f0b63bf88b13e4",
+      "3b70dc5806dfb830e1a63043b8d9463791c309d21b3b20744af13bb7e213d63b",
+      "3f9a881787227d9a777f6393c4e300a4625f3b9ef6a0bfa64d1264f156481513",
+      "5c43ac765ca1838a0a4aa1f0822a26c54f66d3b03da2d38fbd97e631b9920b7e",
+      "7fd32668fa9b77f1d1aaadf212208bb681ae6777b5b21c74045a7c55d71c40da"
+    ],
+    "34f3dcff1123238fba020af807381ee18b25f30ed71616a6de3f9904880c3b0f": [
+      "1c0cc2eb8e228ec848dac829f22a7cc6b7e9a81936e5ff1b9954a8a585739b02",
+      "41a9f172a38e6a0677ca6ab15df01dd3334b468b1ae373c8d091fa888fe66e1d",
+      "7c31b4b26007835385ccb5954c22d674085fd3d1454abc218344e62fb2e21d4b",
+      "9bb3822a1aad9bba419714884c1e27b505ab4864c683373b2f58e090cd5017fe",
+      "b7eb64855fa174e9fd34449ebc9dfaacea2b3e623b68b87af98c32d12665f2ad",
+      "c2fe734ae5506ed0300d04e02a8fd28424f652097d60c2da1c84be9cd9bac20e",
+      "eb0a303b44a4548ef9e97ab36f2985693884e2648fe3c05800928e7ed0b62b79"
+    ],
+    "bd1ffc1e64e661c5b0f81dd6dab8989953d2c9ee2d9481ea017d4ddfa7fd8006": [
+      "087cd5de7440d8ceb0e61993a211525e007615b10f52d686aac276935f759e7f",
+      "220d631f3b35af0211f1862c575756c80481c89087aacba59bd77acdcb0b6369",
+      "37731914bc185b62cb57672174d68cdcbfd1c772cc6d4a988b302565b5a4a6e4",
+      "6f0fc4edb5c1f8f868bde96a346397e31c65b2f5b5251e14c82e21bfb54114c4",
+      "c4fe70e8d5eae7ddbceb2f2aaa22cd502fdd4a4072de08e0e9c8dae4e596ae03",
+      "d184c4aef86e22a6395c18382827fe526091b8e9fd3b96c86bb8478eee2d0130",
+      "f06bf1c2b9d5e6a0add88dbf46f90a1b0ef062d859f9141e4b06a673b856e174"
+    ],
+    "35165f75a05e36e8127670bb8b92b5f20a3c92f47816d27f68fae0b8bcce9a73": [
+      "0c5d10ee4565906c3b86feea69c4ed2fae1b40e52ff5ac94eedc316ad593a87f",
+      "40f3182742a95309b9db407f1e35deb0f15a1511cc15346b2c4dc83d75a43120",
+      "5a002c4905c4cf7d3528ce7c70f6a3b5454a766935d2a3ca228b4e15d10cb53b",
+      "8e54cc0cf98a03e1236f18dc8f4e8f27448fb3b6149dbee706f63b054cd20083",
+      "9974c93dbeb3b0937cbdfd83823c7fe1dac66f51b6bff597a43985369de1e353",
+      "9989de5cc37231291d0831bb32e58c46cde919af4bf4fb94d239e56890e0258b",
+      "be2fdda69eaaf62c297bc6487466a68515f12fdcaffa1f703338cdde36f341aa"
     ]
   },
   "catalogs": {
-    "completed": "3c4fbf128dd283e684211b88abf6c5dbd102463e7eec1dfcf5e7172180c611ed",
+    "completed": "35165f75a05e36e8127670bb8b92b5f20a3c92f47816d27f68fae0b8bcce9a73",
     "empty": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "prePresetsMain": "7fe2e7ccc13ce974d03137b5117752ff03e7c001d2916d50c300ddbdf826207a",
     "main": "bd490d16dd23ec1ea722bb370155e9454fb52187bd2b16cd8a0fe277e3e41bde",
@@ -752,10 +1293,44 @@
     "preSavedConnections": "1989ad2291a59e5d15e7f35fd008677449cac6cd11e653605b3d48675655dba9",
     "preDefaultUsers": "b3d9b0b499a4ea4a0cab68cd2836ab6ceba96be82c3f2bb6faac5e7fcb2a06c4",
     "preNativeBrowserAccess": "d2bd6eeba2ea3063bd043a75e52699dbd79dd35187fa3ff1f2f111dfa71946f5",
+    "preControlPlaneAudit": "3c4fbf128dd283e684211b88abf6c5dbd102463e7eec1dfcf5e7172180c611ed",
     "preHarnessOverrides": "451fc5103dcacb194c7decfd419da6444995d78ddbd4f44ee4f69217b4cb6c5b",
     "preAccountAdministrationPolicy": "c1e2e44e89e14f9408c939d4e2caf72d49dabc200df617f52b11a7050c36828c",
     "preFiniteRepositorySessionWithdrawal": "c806edfa92f7889a92783f40ea6d0dbed281250ebdc632a363d724f12a2d1d33",
-    "preHumanAuthenticationResults": "9398601c17f3ae475fc41fafd162e6da4383fe37ac25318bd03efc7dfb161600"
+    "preHumanAuthenticationResults": "9398601c17f3ae475fc41fafd162e6da4383fe37ac25318bd03efc7dfb161600",
+    "prePendingSandboxPolicyApplication": "025fa63491e14fb1f90c09d7405bd1fa8b39f7e1bb919d17572b58436391794e",
+    "prePredecessorReplacement": "4368f8db721cd6b233dc2c65895de016de99af92f87919db5ba17153c8aba229",
+    "preRevisionRuntimeInputs": "a78f05679e8ef8432c94d3bdffeb21681297793829c78efef7278f1b29337128",
+    "preRestartContinuation": "c8639ab415c7d833c777d79a526357de1021552a731b873b32ba79a9b4e81f1b",
+    "preAuthenticationStates": "58b727523d2262fa6285e129c4517dcb50e02fbf1449e1afa81a336e1024cacc",
+    "preNativeRestartRecovery": "6962482f409df2fcc7b09ce8b355d3c50ef6e2525056c9dcee1c055514f21cb3",
+    "preRevisionEgressInstallations": "558b69b0eb318fc085e48f0763c0da4cc6504670bbb8a697c736191a8dc41bb0",
+    "preStaticTokenServiceSources": "9ed49e9cf8e6ad55e553f2609ba4db22d24c21c80ac3fbd63b0a9f304016525b",
+    "preTokenServiceSourceOwnership": "46b5b1593daa0a0bbfeb8d0b84e2314d0f68f9adc5d598bb6b9e2d3bdc8403d6",
+    "preRepositoryNetworkPolicy": "fba152519ec5acd43443a58546f900db80e483ba5b41d9f4af293abaae4212fd",
+    "preStandaloneCredentialDeployment": "4c974fa824c55127bc3af850db325edf37d7e2bc91fe2872b5474c6b237da438",
+    "preStaticConnectionTemplates": "602e4fbe38884d045da8334ae658d22890d2eb7b87c7eefc21ebe9a691d887bf",
+    "preNativeGitDelivery": "d7d57933e74466375e7f243cfbe72c411ac7f33571f5f26bc3094074a06ad8f6",
+    "preAgentNetworkProxy": "0ab6fa92112169e58c54a516e5333303417a4b9b3c1f65f625f8d869ab81e31b",
+    "preAgentNetworkProxyAdmission": "df92ef74e54d39b560f4b33118a8560b68e57c02636342bde80b8c9309ea07d3",
+    "preAgentRepositoryApiLimits": "38db6291bcefdfd438f397b5dac550104c9f322aa2aec119ca0cc4c7c31acebf",
+    "preTokenServiceSourceBackendRef": "3142f5cd7ac198011875f0a0b26e23a9a795a1541acb7a67cf2eea62473088b9",
+    "preTokenServiceCredentialSources": "f643644ede20df1495b56b330f7b12997d659ae29807484f16a546a160ec8f3e",
+    "preNamespaceGitHubAppClients": "dfc903e1ed8df94391bca529422e32db936c4ea5f0106b3297f3a6359f832334",
+    "preOAuthEndpointAuthority": "e5206b563b039db975bc282dd4c620dcaa1453eaab4a64049a6652200e9f02aa",
+    "preSharedGitSourceRepositoryGrants": "a44fc9a21dc89366b538065b2d43353ba6901b4b2ceae115a0752242a345f323",
+    "preGatewayStartupCredentials": "1e94152f097386bbe3413ab5f319a2617f017b89c685ac059cbe646594a91155",
+    "preNativeGitHubPullRequestPublication": "c36527db89096b5bf0eae3bfa880986db02d195c9c17da00e45ac1aa91d8eb10",
+    "preAgentDeploymentSubjects": "27515391035c1b59d678970feca31da0abd9a64921c0cf1f4cd3cec9c85fea47",
+    "preNamespacePluginReleases": "0182c02fcbbcd561a9164ee759524b2d8c1ba82968189e738a1ed14368ae4598",
+    "preStrandsBoxAgentGitHubPr": "2ddc68159a19cfdd56d9eb38c00ecac67d5e43b012170fcfc472d40d6ea2d7b7",
+    "preNamespaceParticipantsRan": "5225ad4e6c277e494e28a85f02bc664427a92634c312c8d3140f5b62c2863a83",
+    "preNarrowGitHubTokenScopes": "10569c224075c7c8c236bc628880ac64a058fbc4162cfb7694c552e8737e17ec",
+    "preCredentialClientReceipts": "f4f866b8362386c2a1d264730b34f8defa027905b61171e7bd5b339deb08dc23",
+    "preOAuthClientTokenUrls": "8c7857b4e8d86974c405417c0512b4a57e98a5959c400fde4b044cc04e6d9e58",
+    "preCredentialRequestHeaders": "593ea9aea89d80051f35767f3c6225e00db63e836d37e9ac480248f0e27d2e83",
+    "preOAuthSourcePublication": "34f3dcff1123238fba020af807381ee18b25f30ed71616a6de3f9904880c3b0f",
+    "preRuntimeAudit": "bd1ffc1e64e661c5b0f81dd6dab8989953d2c9ee2d9481ea017d4ddfa7fd8006"
   },
   "ledgerCatalogs": {
     "initialized": "62946da6b1fc2b06df09e97dda4cf1831f170a2f3d5ff35a9f107af206c425dc",
@@ -764,7 +1339,7 @@
   "catalogEvidence": {
     "postgres": "18.6",
     "drizzleOrm": "0.45.4",
-    "method": "Historical catalogs retain their recorded qualification. The catalog through 0075 was measured on PostgreSQL 18.6 after stock Drizzle execution with occ_migrator. Logical restore aliases were measured using pg_dump and pg_restore for canonical and Provider histories through 0075 and upgraded canonical restores from prefixes 51 and 74. The native catalog through 0076 was measured on PostgreSQL 18.6 with stock Drizzle. Its logical restore aliases were measured from completed canonical and Provider archives and restored canonical prefixes 51, 74, and 75 upgraded to 0076."
+    "method": "Historical catalogs retain their recorded qualification. The catalog through 0075 was measured on PostgreSQL 18.6 after stock Drizzle execution with occ_migrator. Logical restore aliases were measured using pg_dump and pg_restore for canonical and Provider histories through 0075 and upgraded canonical restores from prefixes 51 and 74. The native catalog through 0076 was measured on PostgreSQL 18.6 with stock Drizzle. Its logical restore aliases were measured from completed canonical and Provider archives and restored canonical prefixes 51, 74, and 75 upgraded to 0076. The native catalog through 0078 was measured on PostgreSQL 18.6 with stock Drizzle after the unchanged public 0077. Its logical restore aliases were measured from completed canonical and Provider archives and restored canonical prefixes 51, 74, 75, 76, and 77 upgraded to 0078. The 0079 catalogs were measured with stock Drizzle on PostgreSQL 18.6 for canonical and Provider histories, including pg_dump and pg_restore of prefixes 51, 74 through 79. The same procedure qualified 0080, including archives through 0080. The native catalog through 0081 was measured on PostgreSQL 18.6 after stock Drizzle execution with occ_migrator. Its logical restore aliases were measured from completed canonical and Provider archives and restored canonical prefixes 51 and 74 through 80 upgraded to 0081. The same PostgreSQL 18.6 procedure qualified 0082 on canonical and Provider histories, including their completed archives and restored canonical prefixes 51 and 74 through 81 upgraded to 0082. The native catalog through 0083 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Logical restore aliases for 0083 were measured with real pg_dump/pg_restore for completed canonical and Provider histories and restored canonical prefixes 51 and 74 through 82 upgraded with stock Drizzle. The native catalog through 0084 was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump/pg_restore of completed canonical and Provider histories and canonical prefixes 51 and 74 through 83 upgraded with stock Drizzle. The native catalog through 0085 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Its completed canonical logical restore alias was measured with real pg_dump/pg_restore. Its upgraded logical restore aliases were measured with real pg_dump/pg_restore of canonical prefixes 51 and 63 through 84 upgraded with stock Drizzle. The native catalog through 0086 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Its completed canonical logical restore alias was measured with real pg_dump/pg_restore. Its upgraded logical restore aliases were measured with real pg_dump/pg_restore of canonical prefixes 51 and 63 through 85 upgraded with stock Drizzle. The native catalogs through 0085–0087 were measured on PostgreSQL 18.6 using stock Drizzle. The 0085 aliases include a restore at 0084 followed by stock 0085. The 0086 and 0087 aliases were measured with pg_dump/pg_restore at 0051 and 0074 through the target migration followed by the stock suffix. A further 0087 alias was measured the same way from canonical prefixes 63 through 68 upgraded to 0087 with stock Drizzle. The native catalog through 0088 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator for canonical and Provider histories. Its logical restore aliases were measured with pg_dump/pg_restore for completed canonical and Provider histories and restored canonical prefixes 51 and 74 through 87 upgraded with stock Drizzle. A further 0088 alias was measured with real pg_dump/pg_restore of canonical prefixes 63 through 68 upgraded with stock Drizzle, directly and through 0085 and 0086. The native catalog through 0089 was measured on PostgreSQL 18.6 after stock Drizzle execution as occ_migrator. Its completed canonical restore and restored prefix representatives 51, 63, 74, 75, 81, 84, and 88 upgraded through the stock and production suffixes were measured with real pg_dump/pg_restore. The 0090 catalog and seven logical restore variants were measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator, using pg_dump and pg_restore on completed canonical and Provider histories and canonical prefixes 51, 63 through 68 and 74 through 89. The 0091 and 0092 Agent network proxy catalogs were measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Completed canonical logical restores and seven supported restored-prefix catalog variants were measured with pg_dump and pg_restore. The 0093 catalog and seven logical restore variants were measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator, using pg_dump and pg_restore on completed canonical and Provider histories and canonical prefixes 51 and 63 through 92. The 0094 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Seven 0094 logical restore aliases were measured with pg_dump and pg_restore of canonical prefix lengths 51, 63, 69, 75, 76, 82, and 85 upgraded through 0094. A completed 0094 restore matched one of those aliases. The 0095 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical prefixes 51 and 63 through the completed 0095 catalog. The 0096 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 96, applying the remaining SQL after each restore. The 0097 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 97, applying the remaining SQL after each restore. The 0098 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 98, applying the remaining SQL after each restore. The 0099 native catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 98, applying the remaining SQL after each restore, and from the completed 0099 catalog. The 0100 GitHub pull request publication catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator after Gateway startup credentials. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 100, applying the remaining SQL after each restore. The 0101 Agent deployment subjects catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, and 100, and from the completed 0101 catalog, applying the remaining SQL after each restore. The 0102 Namespace plugin release catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 102, applying the remaining migrations after each restore. The 0103 Strands Box Agent GitHub PR publication catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, 100, 101, and 102, and from the completed 0103 catalog, applying the remaining SQL after each restore. The 0104 Namespace participant history catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 104, applying the remaining migrations after each restore. The 0105 GitHub token scope narrowing catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, and 100 through 105, applying the remaining migrations after each restore. The 0106 Credential Client custody catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, 100, 101, 102, 103, 104, 105, and 106, applying the remaining migrations after each restore. The 0107 OAuth Client token URL catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, 100, 101, 102, 103, 104, 105, 106, and 107, applying the remaining migrations after each restore. The 0108 credential header catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, 100, 101, 102, 103, 104, 105, 106, 107, and 108, applying the remaining migrations after each restore. The 0109 OAuth Source publication catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51, 63, 69, 75, 76, 82, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, and 109, applying the remaining migrations after each restore. The 0110 runtime audit catalog was measured on PostgreSQL 18.6 with stock Drizzle as occ_migrator. Logical restore aliases were measured with pg_dump and pg_restore at canonical history counts 51 and 63 through 110, applying the remaining migrations after each restore."
   },
   "compatibleLineages": {
     "providerCompleted": {

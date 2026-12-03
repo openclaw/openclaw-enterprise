@@ -2,13 +2,18 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { type IncomingHttpHeaders, type OutgoingHttpHeaders } from "node:http";
-import { request as httpsRequest } from "node:https";
+import {
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type OutgoingHttpHeaders,
+} from "node:http";
+import { request as httpsRequest, Server as HttpsServer } from "node:https";
 import { stripTypeScriptTypes } from "node:module";
+import { text } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
-import { assertApiError } from "../helpers/api-error.mjs";
+import { assertApiError } from "../helpers/api-error.ts";
 import {
   authorizationDenials,
   backendFixtures,
@@ -16,18 +21,30 @@ import {
   grantMember,
   memberRole,
 } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { bindRole, grantRole, restrict } from "../helpers/iam-grants.mjs";
-import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { bindRole, grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
+import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import {
   authenticatedHeaders,
   cookieHeaderFromSetCookie,
+  createAuthenticatedControllerRequest,
   setCookieHeaders,
-} from "../helpers/auth-session.mjs";
+} from "../helpers/auth-session.ts";
 
 import { Check } from "typebox/value";
 import { Type, type TSchema } from "typebox";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import {
+  SandboxNetworkPolicyConfiguration,
+  type AgentRevision,
+  type ChannelCredentialReader,
+  type ProtectedRepositoryNetworkPolicyContext,
+  type RepositoryNetworkGrant,
+  type SandboxDriver,
   type Permission,
   type PermissionAction,
   type ResourceKind,
@@ -35,15 +52,27 @@ import {
   type SecretBinding,
   type SecretBindings,
 } from "../../packages/contracts/src/index.ts";
-import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
+import {
+  DependencyUnavailableError,
+  OpenClawController,
+  ResourceStateConflictError,
+  type PlatformStateStore,
+} from "../../packages/occ/src/index.ts";
+import {
+  SandboxPolicyResponse,
+  SandboxPolicyViewResponse,
+} from "../../packages/contracts/src/api/sandbox-policy.ts";
 import {
   AgentCallerPermissionsResponse,
   AgentSecretPermissionsResponse,
+  NamespaceAgentCapabilitiesResponse,
   NamespaceCallerPermissionsResponse,
   NamespaceSecretPermissionsResponse,
   NamespaceListResponse,
+  NamespaceResponse,
   AgentListResponse,
   ConfigurationResponse,
+  CredentialSourceResponse,
   SecretDetailResponse,
   SecretListResponse,
   InstallationResponse,
@@ -52,6 +81,8 @@ import {
   type NamespaceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
+import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
+import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import contract from "../../packages/contracts/openapi/occ-api.openapi.json" with { type: "json" };
 
 type Fixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
@@ -95,6 +126,32 @@ function noSecretProviderFields(backend: unknown) {
   assert.equal(typeof backend.id, "string");
   assert.equal(backend.type, "chatgpt");
 }
+
+test("the authenticated injection fixture forwards the console origin and session", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const request = await createAuthenticatedControllerRequest(
+    fixture.app,
+    fixture.credentials,
+    fixture.origin,
+  );
+  const { status: createdStatus, ...created } = await request("POST", "/namespaces", {
+    name: "Injected session",
+  });
+  const createdEnvelope: unknown = created;
+  assert.equal(createdStatus, 201);
+  assert.ok(Check(NamespaceResponse, createdEnvelope));
+  assert.equal(createdEnvelope.data.name, "Injected session");
+  const { status: observedStatus, ...observed } = await request(
+    "GET",
+    `/namespaces/${createdEnvelope.data.id}`,
+  );
+  const observedEnvelope: unknown = observed;
+  assert.equal(observedStatus, 200);
+  assert.ok(Check(NamespaceResponse, observedEnvelope));
+  assert.equal(observedEnvelope.data.id, createdEnvelope.data.id);
+  assert.equal(observedEnvelope.data.name, createdEnvelope.data.name);
+});
 
 test("console Backend API returns only safe Installation-admin summaries", async (t) => {
   const fixture = await createConsoleAppFixture(t);
@@ -232,6 +289,83 @@ test("console collection APIs keep exact Namespace and Agent IAM boundaries", as
   );
 });
 
+test("the Namespace Agent capabilities authorize before resolving the exact Namespace", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const provisioning = await fixture.createNamespace("Provisioning capabilities");
+  const ready = await fixture.createNamespace("Ready capabilities", { ready: true });
+  assert.equal(provisioning.status, "provisioning");
+  assert.equal(ready.status, "ready");
+  const missingId = `ns_${randomUUID()}`;
+  const creator = await fixture.createAccountWithPolicy("capabilities-creator", (principal) => {
+    grantRole(fixture.policy, principal.id, {
+      id: "capabilities-create-only",
+      namespaceId: undefined,
+      resource: undefined,
+      permissions: { agent: ["create"] },
+    });
+  });
+  const creatorSession = await fixture.signIn(creator.credentials);
+  const readCapabilities = (namespaceId: string, session: Session) =>
+    fixture.request("GET", `/namespaces/${namespaceId}/agent-capabilities`, { session });
+
+  // Installation-wide Agent create covers the missing collection too, but grants no
+  // Namespace read. The capability response must preserve that permission distinction.
+  assertApiError(
+    await fixture.request("GET", `/namespaces/${ready.id}`, { session: creatorSession }),
+    403,
+    "FORBIDDEN",
+  );
+  for (const namespace of [provisioning, ready]) {
+    const response = await readCapabilities(namespace.id, creatorSession);
+    const { capabilities } = checkedResponse(
+      fixture,
+      response,
+      NamespaceAgentCapabilitiesResponse,
+    ).data;
+    assert.equal(Object.hasOwn(capabilities, "agentProvisioning"), false);
+  }
+  assertApiError(await readCapabilities(missingId, creatorSession), 404, "NOT_FOUND");
+
+  // A Namespace reader without Agent create cannot distinguish an absent Namespace from
+  // the existing one. Moving the existence check ahead of authorization would expose it.
+  const reader = await fixture.createNamespaceMember("capabilities-reader", ready.id, [
+    ["read", "namespace"],
+  ]);
+  const readerSession = await fixture.signIn(reader.credentials);
+  for (const namespaceId of [ready.id, missingId]) {
+    assertApiError(await readCapabilities(namespaceId, readerSession), 403, "FORBIDDEN");
+  }
+
+  // Reading the advisory capabilities grants no later write authority. A new Restriction
+  // still refuses the real Agent-create request at its Agent collection authorization.
+  const configuration = await fixture.createConfiguration(ready.id);
+  restrict(fixture.policy, "create", "agent", { namespaceId: ready.id });
+  const deniedBefore = fixture.auditSink.events.length;
+  assertApiError(
+    await fixture.request("POST", `/namespaces/${ready.id}/agents`, {
+      session: creatorSession,
+      body: {
+        name: "Refused after capability read",
+        configurationId: configuration.id,
+        harnessAuth: null,
+      },
+    }),
+    403,
+    "FORBIDDEN",
+  );
+  const denial = fixture.auditSink.events
+    .slice(deniedBefore)
+    .find((event) => event.kind === "authorization_denial");
+  assert.ok(denial);
+  assert.equal(denial.action, "openclaw.agents.create");
+  assert.deepEqual(denial.authorization, {
+    principalId: creator.principal.id,
+    action: "create",
+    resource: { kind: "agent", id: ready.id, namespaceId: ready.id },
+  });
+});
+
 // The Secrets page disables Create Secret on a false answer (finding 2365), so the answer must be
 // the decision createSecret makes: Secret create on the Namespace collection, not Secret read and
 // not Agent create. Each step proves the answer against the same real POST.
@@ -261,6 +395,7 @@ test("the Namespace Secret create answer matches what Secret creation checks", a
     agents: { create: true },
     secrets: { create: false },
     installation: { administer: false },
+    publishPlugins: false,
   });
   // A false answer is not an attempted operation: only the real POST is audited as denied.
   const denials = () => authorizationDenials(fixture.auditSink);
@@ -494,6 +629,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     agents: { create: true },
     secrets: { create: true },
     installation: { administer: true },
+    publishPlugins: true,
   });
 
   // Namespace read plus exact read and deploy on one Agent: only deploy is reported.
@@ -580,6 +716,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     agents: { create: false },
     secrets: { create: false },
     installation: { administer: false },
+    publishPlugins: false,
   });
   // A false flag is an answer, not an attempted operation, so nothing is audited as denied.
   const denials = () => authorizationDenials(fixture.auditSink);
@@ -1129,20 +1266,54 @@ test("the Agent Secret answer names the readable Secrets a binding save would be
   assert.equal(missing.status, 404);
 });
 
+function createSecretAnswerReadRecorder(t: TestContext) {
+  const unit = new AsyncLocalStorage<symbol>();
+  let units = 0;
+  const decisions: { action: PermissionAction; unitId: symbol | undefined }[] = [];
+  const wrapState = (state: PlatformStateStore): PlatformStateStore => ({
+    read: (work) => {
+      units += 1;
+      return unit.run(Symbol(), () => state.read(work));
+    },
+    transact: (work) => state.transact(work),
+  });
+
+  function observe(iamDriver: Fixture["iamDriver"], answer: () => Promise<string[]>) {
+    const authorize = iamDriver.authorize;
+    iamDriver.authorize = async (request) => {
+      if (request.resource.kind === "secret") {
+        decisions.push({ action: request.action, unitId: unit.getStore() });
+      }
+      return authorize.call(iamDriver, request);
+    };
+    t.after(() => {
+      iamDriver.authorize = authorize;
+    });
+
+    return async () => {
+      decisions.length = 0;
+      units = 0;
+      const denied = await answer();
+      // All Secret decisions for this answer must share the same read unit.
+      const unitId = decisions[0]?.unitId;
+      assert.notEqual(unitId, undefined, "Expected a Secret decision inside a read unit");
+      assert.ok(
+        decisions.every((decision) => decision.unitId === unitId),
+        "Secret decisions must share one read unit",
+      );
+      return { denied, units, decisions: [...decisions] };
+    };
+  }
+
+  return { wrapState, observe };
+}
+
 // The answer makes one decision per readable Secret. They share one platform read unit, so the
 // native IAM Driver reads its policy once for all of them; outside a unit each would check out
 // its own database connection and policy read (finding 2473). The units the answer opens do not
 // grow with the number of Secrets.
 test("the Agent Secret answer makes its Secret decisions in one read unit", async (t) => {
-  const unit = new AsyncLocalStorage<boolean>();
-  let units = 0;
-  const wrapState = (state: PlatformStateStore): PlatformStateStore => ({
-    read: (work) => {
-      units += 1;
-      return unit.run(true, () => state.read(work));
-    },
-    transact: (work) => state.transact(work),
-  });
+  const { wrapState, observe } = createSecretAnswerReadRecorder(t);
   const { fixture, namespace, agent, app, bot, member } = await secretAnswerFixture(t, {
     wrapState,
   });
@@ -1157,23 +1328,7 @@ test("the Agent Secret answer makes its Secret decisions in one read unit", asyn
     [],
   );
   editor.grant("configuration", "update", "configuration", agent.configurationId);
-  const decisions: { action: PermissionAction; inUnit: boolean }[] = [];
-  const authorize = fixture.iamDriver.authorize;
-  fixture.iamDriver.authorize = async (request) => {
-    if (request.resource.kind === "secret") {
-      decisions.push({ action: request.action, inUnit: unit.getStore() === true });
-    }
-    return authorize.call(fixture.iamDriver, request);
-  };
-  t.after(() => {
-    fixture.iamDriver.authorize = authorize;
-  });
-  const measure = async () => {
-    decisions.length = 0;
-    units = 0;
-    const denied = await editor.answer();
-    return { denied, units, decisions: [...decisions] };
-  };
+  const measure = observe(fixture.iamDriver, editor.answer);
   const few = await measure();
   // The bound Slack Secrets and the fixture's Harness authentication Secret.
   assert.equal(few.denied.length, 3);
@@ -1183,9 +1338,8 @@ test("the Agent Secret answer makes its Secret decisions in one read unit", asyn
   }
   const many = await measure();
   assert.equal(many.denied.length, 9);
-  // Each readable Secret costs a read and an operate decision, all inside a read unit.
+  // Each readable Secret costs a read and an operate decision in the shared read unit.
   assert.equal(many.decisions.filter(({ action }) => action === "operate").length, 9);
-  assert.ok(many.decisions.every(({ inUnit }) => inUnit));
   assert.equal(many.units, few.units);
 });
 
@@ -1362,15 +1516,7 @@ test("the Namespace Secret answer names the readable Secrets Agent creation woul
 // native IAM Driver reads its policy once for all of them, as for the Agent Secret answer
 // (finding 2473). The units the answer opens do not grow with the number of Secrets.
 test("the Namespace Secret answer makes its Secret decisions in one read unit", async (t) => {
-  const unit = new AsyncLocalStorage<boolean>();
-  let units = 0;
-  const wrapState = (state: PlatformStateStore): PlatformStateStore => ({
-    read: (work) => {
-      units += 1;
-      return unit.run(true, () => state.read(work));
-    },
-    transact: (work) => state.transact(work),
-  });
+  const { wrapState, observe } = createSecretAnswerReadRecorder(t);
   const { fixture, namespace, model, bot, member } = await namespaceSecretAnswerFixture(t, {
     wrapState,
   });
@@ -1383,33 +1529,21 @@ test("the Namespace Secret answer makes its Secret decisions in one read unit", 
     ],
     [],
   );
-  const decisions: { action: PermissionAction; inUnit: boolean }[] = [];
-  const authorize = fixture.iamDriver.authorize;
-  fixture.iamDriver.authorize = async (request) => {
-    if (request.resource.kind === "secret") {
-      decisions.push({ action: request.action, inUnit: unit.getStore() === true });
-    }
-    return authorize.call(fixture.iamDriver, request);
-  };
-  t.after(() => {
-    fixture.iamDriver.authorize = authorize;
-  });
-  const measure = async () => {
-    decisions.length = 0;
-    units = 0;
-    const denied = await creator.answer();
-    return { denied, units, decisions: [...decisions] };
-  };
+  const measure = observe(fixture.iamDriver, creator.answer);
   const few = await measure();
-  assert.deepEqual(few.denied, [model.id, bot.id].sort());
+  const expectedDenied = [model.id, bot.id];
+  assert.deepEqual(few.denied, [...expectedDenied].sort());
+  assert.equal(few.decisions.filter(({ action }) => action === "read").length, 2);
+  assert.equal(few.decisions.filter(({ action }) => action === "operate").length, 2);
   for (let index = 0; index < 6; index += 1) {
-    await fixture.createSecret(namespace.id, `Extra key ${index}`, "extra-value");
+    const extra = await fixture.createSecret(namespace.id, `Extra key ${index}`, "extra-value");
+    expectedDenied.push(extra.id);
   }
   const many = await measure();
-  assert.equal(many.denied.length, 8);
-  // Each readable Secret costs a read and an operate decision, all inside a read unit.
+  assert.deepEqual(many.denied, expectedDenied.sort());
+  // Each readable Secret costs a read and an operate decision in the shared read unit.
+  assert.equal(many.decisions.filter(({ action }) => action === "read").length, 8);
   assert.equal(many.decisions.filter(({ action }) => action === "operate").length, 8);
-  assert.ok(many.decisions.every(({ inUnit }) => inUnit));
   assert.equal(many.units, few.units);
 });
 
@@ -1419,7 +1553,15 @@ test("the Namespace Secret answer makes its Secret decisions in one read unit", 
 // Secrets and the Harness authentication Secret, and only for a caller who may update the Agent
 // and read its Configuration. Each step proves the answer against the same real Agent PATCH.
 test("the Agent sources answer matches what a real Agent update checks", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+  const secretDriver = createTestSecretDriver();
+  let state: PlatformStateStore | undefined;
+  const fixture = await createConsoleAppFixture(t, {
+    secretDriver,
+    wrapState(current: PlatformStateStore) {
+      state = current;
+      return current;
+    },
+  });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Agent sources", { ready: true });
   const bound = await fixture.createSecret(namespace.id, "Bound token", "bound-token-value");
@@ -1528,33 +1670,46 @@ test("the Agent sources answer matches what a real Agent update checks", async (
   assert.equal(withoutUpdate.agentSourcesOperate, false);
   assertApiError(await save(), 403, "FORBIDDEN");
 
-  // A ServiceAccount used for Harness authentication is checked with read, not operate: every
-  // update reads it, so the answer needs that grant too (finding 2459).
+  // A current managed Harness Source requires exact Source operate, not ServiceAccount read.
   editor.permissions.push({ action: "update", resourceKind: "agent" });
-  // Issuance is outside this test: the account is seeded through State as the console tests do.
-  const controller: unknown = fixture.controller;
-  assert.ok(controller instanceof OpenClawController);
-  const account = await controller.transact((state) =>
-    state.serviceAccounts.createServiceAccount({
-      id: `sa_${randomUUID()}`,
-      namespaceId: namespace.id,
-      name: "Harness account",
-    }),
+  assert.ok(fixture.controller instanceof OpenClawController && state);
+  const { driver: privateSecrets } = useInstallationSecretDriver(fixture.controller);
+  assert.ok(privateSecrets.privateSecrets);
+  fixture.controller.selectDriver("secret", secretDriver.id);
+  const instance = await fixture.controller.activateTokenServiceInstance(
+    "answer-tokens",
+    randomUUID(),
   );
+  const tokens = new OCCTokenServiceDriver(
+    "answer-tokens",
+    fixture.controller.installation.id,
+    privateSecrets.privateSecrets,
+    instance,
+    state,
+  );
+  fixture.controller.registerDriver(tokens);
+  fixture.controller.selectDriver("token_service", tokens.id);
+  const source = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: {
+      name: "Managed Harness Source",
+      type: "static",
+      config: { provider_preset: "openai" },
+      secret: "controlled-answer-model-key",
+    },
+  });
+  assert.equal(source.status, 201);
+  const sourceId = source.data.id;
   const switched = await fixture.request("PATCH", agentPath, {
     body: {
       configurationId: agent.configurationId,
-      harnessAuth: {
-        method: "codex_pat",
-        source: { kind: "service_account", namespaceId: namespace.id, id: account.id },
-      },
+      harnessAuth: { method: "credential_source", sourceId },
+      credentialSources: [{ sourceId }],
     },
   });
   assert.equal(switched.status, 200, JSON.stringify(switched.body));
-  // Operate on every bound Secret and Configuration read, but no ServiceAccount read.
   assert.equal(await answer(), false);
   assertApiError(await save(), 403, "FORBIDDEN");
-  grant("agent-sources-account", "read", "service_account", account.id);
+  grant("agent-sources-managed", "operate", "credential_source", sourceId);
   assert.equal(await answer(), true);
   assert.equal((await save()).status, 200);
 });
@@ -1630,6 +1785,54 @@ test("console static routes expose only public assets and preserve API JSON fail
   const methodMiss = await fixture.rawRequest("POST", "/backends");
   assert.equal(methodMiss.response.status, 405);
   assert.equal(errorBody(methodMiss.text).error.code, "METHOD_NOT_ALLOWED");
+});
+
+test("Console HTTPS ingress stops listening before it closes connections and awaits its close callback", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  const origin = new URL(fixture.origin);
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    httpsRequest(
+      new URL("/console/", origin),
+      {
+        hostname: "127.0.0.1",
+        servername: origin.hostname,
+        headers: { host: origin.host },
+      },
+      resolve,
+    )
+      .on("error", reject)
+      .end();
+  });
+  assert.equal(response.statusCode, 200);
+  assert.match(await text(response), /src="\/console\/console\.mjs"/);
+
+  // Observe Node's listener and callback while both shutdown methods run normally.
+  const { close, closeAllConnections } = HttpsServer.prototype;
+  let listeningAtSweep: boolean | undefined;
+  let closeCallbackRan = false;
+  t.mock.method(HttpsServer.prototype, "closeAllConnections", function (this: HttpsServer) {
+    listeningAtSweep = this.listening;
+    return closeAllConnections.call(this);
+  });
+  t.mock.method(
+    HttpsServer.prototype,
+    "close",
+    function (this: HttpsServer, callback?: (error?: Error) => void) {
+      if (callback === undefined) {
+        return close.call(this);
+      }
+      return close.call(this, (error) => {
+        closeCallbackRan = true;
+        callback(error);
+      });
+    },
+  );
+
+  // The next fixture cleanup may proceed only after the HTTPS server has closed.
+  fixture.registerCleanupBeforeAppClose(() => {
+    assert.equal(listeningAtSweep, false);
+    assert.equal(closeCallbackRan, true);
+  });
 });
 
 test("console scripts and styles are compressed when accepted; the shell and binaries are not", async (t) => {
@@ -2034,6 +2237,995 @@ test("untrusted cookie mutations do not clean up an expired session", async (t) 
   });
   assert.equal(trusted.response.status, 401, trusted.text);
   assert.equal(fixture.memoryDatabase.session.includes(expired), false);
+});
+
+async function setDesiredRepositoryPolicy(
+  controller: OpenClawController,
+  namespaceId: string,
+  agentId: string,
+  repositoryNetworkPolicy: readonly RepositoryNetworkGrant[],
+) {
+  // Use persisted policy to exercise deployment independently of first-save admission.
+  return controller.transact(async (unit) => {
+    await unit.namespaces.lockNamespace(namespaceId);
+    await unit.agents.lockAgent(namespaceId, agentId);
+    const current = await unit.sandboxPolicies.find(namespaceId, agentId);
+    assert.ok(current);
+    const saved = await unit.sandboxPolicies.save(
+      { ...current, version: current.version + 1, repositoryNetworkPolicy },
+      current.version,
+    );
+    assert.ok(saved);
+    return saved;
+  });
+}
+
+const slackBotTokenPath = "/channels/slack/botToken";
+
+async function enrollChannelSource(
+  fixture: Fixture,
+  state: PlatformStateStore,
+  secretDriver: ReturnType<typeof createTestSecretDriver>,
+  namespaceId: string,
+  value: string,
+) {
+  const controller = fixture.controller;
+  assert.ok(controller && secretDriver.privateSecrets);
+  const instance = await controller.activateTokenServiceInstance("channel-tokens", randomUUID());
+  const owner = new OCCTokenServiceDriver(
+    "channel-tokens",
+    controller.installation.id,
+    secretDriver.privateSecrets,
+    instance,
+    state,
+  );
+  controller.registerDriver(owner);
+  controller.selectDriver("token_service", owner.id);
+  const response = await fixture.request("POST", `/namespaces/${namespaceId}/credential-sources`, {
+    body: { name: "Channel credential", type: "static", secret: value },
+  });
+  assert.equal(response.status, 201, JSON.stringify(response.body));
+  return { owner, source: checkedResponse(fixture, response, CredentialSourceResponse, 201).data };
+}
+
+test("deployment delivers a Channel Source only through the captured validator", async (t) => {
+  const secretDriver = createTestSecretDriver();
+  let state: PlatformStateStore | undefined;
+  const fixture = await createConsoleAppFixture(t, {
+    secretDriver,
+    stateOwnedIAM: true,
+    gatewayStartupSourceDelivery: (compute: { id: string }, owner: unknown) =>
+      compute.id === "console-compute" && owner instanceof OCCTokenServiceDriver,
+    wrapState(current: PlatformStateStore) {
+      state = current;
+      return current;
+    },
+  });
+  await fixture.bootstrap();
+  const controller = fixture.controller;
+  assert.ok(controller);
+  const namespace = await fixture.createNamespace("Channel validator identity", { ready: true });
+  const marker = `synthetic-channel-${randomUUID()}`;
+  assert.ok(state);
+  const { source } = await enrollChannelSource(fixture, state, secretDriver, namespace.id, marker);
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Channel validation Agent",
+    createHarnessConfiguration("codex", "gpt-4.1"),
+    {
+      executionMode: "dedicated",
+      secretBindings: { CHANNEL_TOKEN: { source: source.ref, delivery: { type: "env" } } },
+    },
+  );
+
+  const channel = new SlackChannelDriver(async () => assert.fail("Unexpected provider request"));
+  const accepted = t.mock.fn(async (value: string) => {
+    assert.ok(value === marker, "the selected validator must receive the bound Source value");
+  });
+  const diverted = t.mock.fn(async () => {});
+  async function validate(
+    this: SlackChannelDriver,
+    _values: Readonly<Record<string, unknown>>,
+    use: ChannelCredentialReader,
+  ) {
+    assert.ok(this === channel, "the selected validator must keep its Driver receiver");
+    channel.validateCredentials = validate;
+    await use("CHANNEL_TOKEN", slackBotTokenPath, accepted);
+  }
+  Object.defineProperty(validate, "call", {
+    async value(
+      _driver: unknown,
+      _values: Readonly<Record<string, unknown>>,
+      use: ChannelCredentialReader,
+    ) {
+      await use("CHANNEL_TOKEN", slackBotTokenPath, diverted);
+    },
+  });
+  channel.validateCredentials = validate;
+  controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+
+  const first = await fixture.request("POST", `${path}/deploy-first`, {
+    body: {
+      key: "channel-validator",
+      expectedConfigurationId: agent.configurationId,
+      expectedGeneration: 1,
+    },
+  });
+  assert.equal(first.status, 202, JSON.stringify(first.body));
+  const delegated = await state.read((view) => view.iamPolicy.listAccessBindings(namespace.id));
+  assert.ok(
+    delegated.some(
+      (binding) =>
+        binding.subjectId === agent.servicePrincipalId &&
+        binding.resourceKind === "credential_source" &&
+        binding.resourceId === source.id,
+    ),
+    "deployment must delegate the exact Source to the Agent principal",
+  );
+  assert.equal(
+    diverted.mock.callCount(),
+    0,
+    "the validator's own call must never receive the Source value",
+  );
+  assert.equal(accepted.mock.callCount(), 1);
+
+  // After the capability's two method checks, snapshot lookup installs an alternate validator
+  // that restores the original before Source handoff.
+  const contractReads = [validate, validate];
+  Object.defineProperty(channel, "validateCredentials", {
+    configurable: true,
+    get() {
+      const checked = contractReads.shift();
+      if (checked !== undefined) {
+        return checked;
+      }
+      Object.defineProperty(channel, "validateCredentials", {
+        configurable: true,
+        writable: true,
+        async value(_values: Readonly<Record<string, unknown>>, use: ChannelCredentialReader) {
+          channel.validateCredentials = validate;
+          await use("CHANNEL_TOKEN", slackBotTokenPath, diverted);
+        },
+      });
+      return validate;
+    },
+  });
+  const later = await fixture.request("POST", `${path}/deploy`);
+  assert.equal(diverted.mock.callCount(), 0, "the alternate callback must never receive the value");
+  assert.equal(later.status, 202);
+  assert.equal(accepted.mock.callCount(), 2);
+});
+
+test("deploy checks repository policy authority and freezes the selected Sandbox Driver result", async (t) => {
+  const providerDefaults = { repositoryAccess: { state: "deny-all" } };
+  const deploymentSteps: string[] = [];
+  const assertSteps = (...expected: string[]) =>
+    assert.deepEqual(deploymentSteps.splice(0), expected);
+  const sandbox: SandboxDriver = {
+    id: "repository-policy-test-sandbox",
+    implementation: "test",
+    capability: "sandbox",
+    facets: ["networking", "filesystem", "process"],
+    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+    networkPolicy: { wildcards: true, portRanges: true, live: true },
+    async provisionHarness() {
+      assert.fail("HTTP admission must not provision the Sandbox");
+    },
+    async cleanup() {
+      assert.fail("HTTP admission must not clean up the Sandbox");
+    },
+    admitNetworkPolicy(additions, version) {
+      return {
+        driverId: this.id,
+        implementation: this.implementation,
+        version,
+        additions,
+        defaults: {},
+      };
+    },
+    admitRepositoryNetworkPolicy(policy, base) {
+      deploymentSteps.push("admit Sandbox repository policy");
+      assert.ok(Object.isFrozen(policy.grants));
+      assert.ok(Object.isFrozen(base.defaults));
+      return policy.grants.length === 0
+        ? providerDefaults
+        : {
+            repositoryAccess: {
+              grants: policy.grants.map(({ repository, access }) => ({ repository, access })),
+            },
+          };
+    },
+    async observeNetworkPolicy() {
+      assert.fail("live repository policy application must not observe provider state");
+    },
+    async applyNetworkPolicy() {
+      assert.fail("live repository policy application must not change provider state");
+    },
+  };
+  const alternateSandbox: SandboxDriver = {
+    ...sandbox,
+    id: "alternate-repository-policy-test-sandbox",
+  };
+  const installationLimit = [{ repository: "example/approved", access: "write" }] as const;
+  const requested = [{ repository: "example/approved", access: "read" }] as const;
+  const approvedNamespaceId = `ns_${randomUUID()}`;
+  const unapprovedNamespaceId = `ns_${randomUUID()}`;
+  // Bootstrap creates the default Namespace before the two in this test.
+  const namespaceIds = [`ns_${randomUUID()}`, approvedNamespaceId, unapprovedNamespaceId];
+  // The registry must bind the two exact API IDs before the Installation starts.
+  const resourceIdPrefixes = new Map<ResourceKind, string>([
+    ["agent", "agt"],
+    ["agent_revision", "rev"],
+    ["configuration", "cfg"],
+    ["sandbox_policy", "sbp"],
+    ["secret", "sec"],
+    ["credential_source", "cs"],
+  ]);
+  const github = {
+    id: "test-github",
+    type: "github",
+    configuration: { registryPath: "/unused/test/registry.json" },
+    drivers: { repo: "test-repository-policy" },
+  };
+  const registry = validateGitHubRepositoryRegistry(
+    {
+      version: 1,
+      backendId: github.id,
+      providerInstanceId: "test-provider",
+      appId: "123",
+      githubInstallationId: "456",
+      maximumDurationSeconds: 3600,
+      repositories: [
+        {
+          repositoryRef: "approved",
+          repositoryId: "789",
+          repository: "example/approved",
+          namespaces: [{ namespaceId: approvedNamespaceId, profiles: ["git-read"] }],
+        },
+      ],
+    },
+    github.id,
+  );
+  const namespacePolicy = new GitHubRepositoryPolicy(
+    { driverId: github.drivers.repo, backendId: github.id },
+    registry,
+    { sessionDurationSeconds: 600 },
+  );
+  const replacementPolicy = new GitHubRepositoryPolicy(
+    { driverId: "replacement-repository-policy", backendId: github.id },
+    {
+      ...registry,
+      repositories: registry.repositories.map((repository) => ({
+        ...repository,
+        namespaces: [{ namespaceId: unapprovedNamespaceId, profiles: ["git-read"] }],
+      })),
+    },
+    { sessionDurationSeconds: 600 },
+  );
+  const secretDriver = createTestSecretDriver({ id: "console-secret" });
+  let channelState: PlatformStateStore | undefined;
+  const fixture = await createConsoleAppFixture(t, {
+    sandboxDriver: sandbox,
+    secretDriver,
+    stateOwnedIAM: true,
+    nativeWorkerSupport: "custom-image",
+    gatewayStartupSourceDelivery: (selected: { id: string }, owner: unknown) =>
+      selected.id === "console-compute" && owner instanceof OCCTokenServiceDriver,
+    wrapState(current: PlatformStateStore) {
+      channelState = current;
+      return current;
+    },
+    createId: (kind: ResourceKind) => {
+      if (kind === "namespace") {
+        return namespaceIds.shift() ?? assert.fail("unexpected Namespace creation");
+      }
+      const prefix = resourceIdPrefixes.get(kind);
+      assert.ok(prefix, `unexpected resource kind: ${kind}`);
+      return `${prefix}_${randomUUID()}`;
+    },
+    backends: [...backendFixtures, github],
+    repositoryAdmission: { backendId: github.id, policy: namespacePolicy },
+    repositoryNetworkPolicyCeiling: installationLimit,
+    driverConfigurations: [sandbox, alternateSandbox].map((driver) => ({
+      capability: "sandbox",
+      driverId: driver.id,
+      implementation: driver.implementation,
+      definition: {
+        configurationSchema: { type: "object" },
+        configurationContributions: [SandboxNetworkPolicyConfiguration],
+        validateConfiguration: () => [],
+      },
+    })),
+  });
+  await fixture.bootstrap();
+  const controller: OpenClawController | undefined = fixture.controller;
+  assert.ok(controller);
+  controller.registerDriver(alternateSandbox);
+  controller.registerDriver(namespacePolicy);
+  controller.registerDriver(replacementPolicy);
+  controller.selectDriver("repo", namespacePolicy.id);
+  const compute = controller.selectedDriver("compute");
+  const originalAdmitRevision = compute.admitRevision?.bind(compute);
+  const originalSnapshotRuntimeInputs = compute.snapshotRuntimeInputs?.bind(compute);
+  const validatePolicy = async (context: ProtectedRepositoryNetworkPolicyContext) => {
+    deploymentSteps.push("validate policy");
+    assert.ok(Object.isFrozen(context));
+    if (
+      context.sandboxDriverId !== sandbox.id ||
+      context.sandboxPolicy?.driverId !== sandbox.id ||
+      context.sandboxPolicy.repositoryNetworkPolicy === undefined
+    ) {
+      throw new Error("Unsupported Sandbox and policy pairing.");
+    }
+  };
+  const validateProtectedRepositoryNetworkPolicy = t.mock.fn(validatePolicy);
+  const admitRevision = t.mock.fn((revision: Readonly<AgentRevision>) => {
+    deploymentSteps.push("admit revision");
+    assert.ok(Object.isFrozen(revision));
+    return originalAdmitRevision?.(revision);
+  });
+  const credentialStatus = t.mock.fn(async () => true);
+  const provisionCredentials = t.mock.fn(async () => true);
+  Object.assign(compute, {
+    validateProtectedRepositoryNetworkPolicy,
+    admitRevision,
+    snapshotRuntimeInputs(revision: Readonly<AgentRevision>) {
+      deploymentSteps.push("snapshot runtime inputs");
+      assert.ok(Object.isFrozen(revision.compute));
+      // The synthetic topology above supports ordinary ACLs. Kubernetes snapshots images
+      // only for its own supported ACL topology, protected dedicated Codex.
+      return revision.sandboxPolicy?.repositoryNetworkPolicy === undefined
+        ? originalSnapshotRuntimeInputs?.(revision)
+        : undefined;
+    },
+    requiresAgentRuntimeCredentials: true,
+    async getAgentRuntimeCredentialStatus() {
+      deploymentSteps.push("credential status");
+      return { transportConfigured: await credentialStatus() };
+    },
+    async provisionAgentRuntimeCredentials() {
+      deploymentSteps.push("credential provisioning");
+      return { transportConfigured: await provisionCredentials() };
+    },
+  });
+  const namespace = await fixture.createNamespace("Repository policy admission", { ready: true });
+  const createAgent = (namespaceId: string, name = "Policy admission Agent") =>
+    fixture.createAgent(namespaceId, name, createHarnessConfiguration("openclaw", "gpt-4.1"), {
+      executionMode: "dedicated",
+    });
+  const agent = await createAgent(namespace.id);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const policyPath = `${path}/sandbox-policy/networking`;
+  const readRevisions = () =>
+    controller.transact((unit) => unit.revisions.listRevisions(namespace.id, agent.id));
+  const legacy = await createAgent(namespace.id, "Legacy deployment");
+  const previous = await fixture.seedActiveAgentRevision(namespace.id, legacy.id);
+  // Ordinary admission checks credentials first; explicit policy must pass Compute first.
+  assertSteps("credential status", "admit revision", "snapshot runtime inputs");
+  const enabled = await fixture.request("PATCH", `${policyPath}/editing`, {
+    body: { enabled: true },
+  });
+  assert.equal(enabled.status, 200);
+
+  // The same request is in the Installation ceiling for both Namespaces. Only
+  // the Namespace named in the registry may reach Sandbox Driver admission.
+  const unapprovedNamespace = await fixture.createNamespace("No repository grant", { ready: true });
+  const unapprovedAgent = await createAgent(unapprovedNamespace.id);
+
+  // A Namespace reader can see their Agent's policy but cannot enumerate the
+  // Installation's repository delegation or learn a stronger access level.
+  const reader = await fixture.createNamespaceMember(
+    "repository-policy-reader",
+    unapprovedNamespace.id,
+    [
+      ["read", "agent"],
+      ["read", "sandbox_policy"],
+    ],
+  );
+  const session = await fixture.signIn(reader.credentials);
+  const unapprovedPolicy = await fixture.request(
+    "GET",
+    `/namespaces/${unapprovedNamespace.id}/agents/${unapprovedAgent.id}/sandbox-policy/networking`,
+    { session },
+  );
+  assert.equal(unapprovedPolicy.status, 200);
+  assert.deepEqual(unapprovedPolicy.data.repositoryNetworkPolicyCeiling, []);
+
+  const readPolicy = async (url: string) =>
+    checkedResponse(fixture, await fixture.request("GET", url), SandboxPolicyViewResponse).data;
+  const approvedPolicy = await readPolicy(policyPath);
+  assert.deepEqual(approvedPolicy.repositoryNetworkPolicyCeiling, requested);
+
+  // A malformed asynchronous denial must not disclose the Installation's write grant.
+  const invalidApproval = t.mock.method(namespacePolicy, "repositoryNetworkPolicyAllows", () =>
+    Promise.resolve(false),
+  );
+  assert.deepEqual((await readPolicy(policyPath)).repositoryNetworkPolicyCeiling, []);
+  invalidApproval.mock.restore();
+
+  type Reply = Awaited<ReturnType<Fixture["request"]>>;
+  type ErrorCode = ErrorResponse["error"]["code"];
+  const checkedRefusal = (reply: Reply, status: number, code: ErrorCode) => {
+    const { error } = checkedResponse(fixture, reply, ErrorResponse, status);
+    assert.equal(error.code, code);
+    return error;
+  };
+  const assertConflict = (reply: Reply, message: RegExp) => {
+    assert.match(checkedRefusal(reply, 409, "RESOURCE_CONFLICT").message, message);
+  };
+
+  // A formerly valid saved policy can survive a change in Namespace approval.
+  // Recheck it during deployment before persisting a revision or invoking the Driver.
+  await setDesiredRepositoryPolicy(
+    controller,
+    unapprovedNamespace.id,
+    unapprovedAgent.id,
+    requested,
+  );
+  const missingApproval = await fixture.request(
+    "POST",
+    `/namespaces/${unapprovedNamespace.id}/agents/${unapprovedAgent.id}/deploy`,
+  );
+  const cannotVerifyGrants = /Cannot verify Namespace repository network grants/;
+  assertConflict(missingApproval, cannotVerifyGrants);
+  assert.deepEqual(
+    await controller.transact((unit) =>
+      unit.revisions.listRevisions(unapprovedNamespace.id, unapprovedAgent.id),
+    ),
+    [],
+  );
+  assertSteps();
+  assert.deepEqual(await readRevisions(), []);
+
+  const desired = await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, []);
+  const deniedRead = restrict(fixture.policy, "read", "sandbox_policy", {
+    namespaceId: namespace.id,
+    resourceId: desired.id,
+  });
+  const denied = await fixture.request("POST", `${path}/deploy`);
+  assert.match(checkedRefusal(denied, 403, "FORBIDDEN").message, /SandboxPolicy read/);
+  assertSteps();
+  assert.deepEqual(await readRevisions(), []);
+  liftRestriction(fixture.policy, deniedRead);
+
+  const apply = (revisionId: string, expectedVersion: number) =>
+    fixture.request("POST", `${policyPath}/apply`, { body: { revisionId, expectedVersion } });
+  // The saved deny-all policy cannot be applied to the previous, ordinary revision.
+  const enableLegacy = await fixture.request(
+    "PATCH",
+    `/namespaces/${namespace.id}/agents/${legacy.id}/sandbox-policy/networking/editing`,
+    { body: { enabled: true } },
+  );
+  assert.equal(enableLegacy.status, 200);
+  const legacyPolicy = await setDesiredRepositoryPolicy(controller, namespace.id, legacy.id, []);
+  const savedApply = await fixture.request(
+    "POST",
+    `/namespaces/${namespace.id}/agents/${legacy.id}/sandbox-policy/networking/apply`,
+    {
+      body: { revisionId: previous.revision.id, expectedVersion: legacyPolicy.version },
+    },
+  );
+  const requiresDeployment =
+    /confirm its workload has stopped\. Applying the saved policy requires a deployment that can enforce it\./;
+  assertConflict(savedApply, requiresDeployment);
+
+  const deployed = await fixture.deployAgent(namespace.id, agent.id);
+  providerDefaults.repositoryAccess.state = "changed after admission";
+  const revision = (await readRevisions()).find(({ id }) => id === deployed.id);
+  assert.deepEqual(revision?.sandboxPolicy, {
+    driverId: sandbox.id,
+    implementation: sandbox.implementation,
+    version: desired.version,
+    additions: [],
+    defaults: { repositoryAccess: { state: "deny-all" } },
+    repositoryNetworkPolicy: {
+      version: 1,
+      grants: [],
+      identity: '{"version":1,"grants":[]}',
+    },
+  });
+  const policyChecks = ["admit Sandbox repository policy", "validate policy"];
+  const beforeProvisioning = [
+    ...policyChecks,
+    "admit revision",
+    "snapshot runtime inputs",
+    "credential status",
+  ];
+  assertSteps(...beforeProvisioning);
+  const denyAllContext = validateProtectedRepositoryNetworkPolicy.mock.calls.at(-1)?.arguments[0];
+  assert.deepEqual(denyAllContext?.sandboxPolicy, revision?.sandboxPolicy);
+
+  await fixture.activateRevision(namespace.id, agent.id, deployed.id);
+  checkedResponse(
+    fixture,
+    await fixture.request("PUT", policyPath, {
+      body: { expectedVersion: desired.version, additions: [] },
+    }),
+    SandboxPolicyResponse,
+  );
+  assert.deepEqual((await readPolicy(policyPath)).policy.repositoryNetworkPolicy, []);
+  const approved = await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, requested);
+  // Omission keeps the desired list; both the desired and deployed lists are explicit here.
+  assertConflict(await apply(deployed.id, approved.version), requiresDeployment);
+  assert.deepEqual(
+    await controller.transact((unit) => unit.sandboxPolicies.find(namespace.id, agent.id)),
+    approved,
+  );
+  assert.equal((await readRevisions()).length, 1);
+
+  const repositoryDeployment = await fixture.deployAgent(namespace.id, agent.id);
+  const repositoryRevision = (await readRevisions()).find(
+    ({ id }) => id === repositoryDeployment.id,
+  );
+  assert.deepEqual(repositoryRevision?.sandboxPolicy, {
+    driverId: sandbox.id,
+    implementation: sandbox.implementation,
+    version: approved.version,
+    additions: [],
+    defaults: {
+      repositoryAccess: { grants: [{ repository: "example/approved", access: "read" }] },
+    },
+    repositoryNetworkPolicy: {
+      version: 1,
+      grants: [{ repository: "example/approved", access: "read" }],
+      identity: '{"version":1,"grants":[{"repository":"example/approved","access":"read"}]}',
+    },
+  });
+  assertSteps(...beforeProvisioning);
+  const acceptedContext = validateProtectedRepositoryNetworkPolicy.mock.calls.at(-1)?.arguments[0];
+  assert.deepEqual(acceptedContext?.sandboxPolicy, repositoryRevision?.sandboxPolicy);
+  assert.equal(acceptedContext?.sandboxDriverId, sandbox.id);
+
+  const freshAgent = await createAgent(namespace.id, "Fresh policy admission Agent");
+  const freshPath = `/namespaces/${namespace.id}/agents/${freshAgent.id}`;
+  const freshPolicyPath = `${freshPath}/sandbox-policy/networking`;
+  const freshEnabled = await fixture.request("PATCH", `${freshPolicyPath}/editing`, {
+    body: { enabled: true },
+  });
+  assert.equal(freshEnabled.status, 200);
+  const freshPolicy = await readPolicy(freshPolicyPath);
+  assert.equal(freshPolicy.repositoryNetworkPolicySaveSupported, false);
+  const freshSaved = await setDesiredRepositoryPolicy(
+    controller,
+    namespace.id,
+    freshAgent.id,
+    requested,
+  );
+  type DeployRoute = "/deploy" | "/deploy-first";
+  const deployFresh = (route: DeployRoute) =>
+    route === "/deploy-first"
+      ? fixture.request("POST", freshPath + route, {
+          body: {
+            key: "repository-policy-review",
+            expectedConfigurationId: freshAgent.configurationId,
+            expectedGeneration: 1,
+          },
+        })
+      : fixture.request("POST", freshPath + route);
+  const readFreshRevisions = () =>
+    controller.transact((unit) => unit.revisions.listRevisions(namespace.id, freshAgent.id));
+  const assertFreshRefusalEffects = async (...expected: string[]) => {
+    assertSteps(...expected);
+    assert.deepEqual(await readFreshRevisions(), []);
+  };
+  // The fresh Agent has no credentials yet, so successful admission must provision them.
+  credentialStatus.mock.mockImplementation(async () => false);
+  // Each revocation is independent. Read and ordinary deployment authority remain granted.
+  for (const [action, kind, resourceId, route, message] of [
+    ["manage_policy", "agent", freshAgent.id, "/deploy", /Agent manage_policy/],
+    ["update", "sandbox_policy", freshSaved.id, "/deploy-first", /SandboxPolicy update/],
+  ] as const) {
+    const revocation = restrict(fixture.policy, action, kind, {
+      namespaceId: namespace.id,
+      resourceId,
+    });
+    const refused = await deployFresh(route);
+    assert.match(checkedRefusal(refused, 403, "FORBIDDEN").message, message);
+    await assertFreshRefusalEffects();
+    liftRestriction(fixture.policy, revocation);
+  }
+
+  // The supporting Sandbox admits the exact list, but Compute must also admit this topology.
+  Object.assign(compute, { validateProtectedRepositoryNetworkPolicy: undefined });
+  const cannotEnforce = /Compute Driver cannot enforce/;
+  assertConflict(await deployFresh("/deploy"), cannotEnforce);
+  await assertFreshRefusalEffects("admit Sandbox repository policy");
+
+  // The same Harness and grants now use another registered Sandbox. Its policy
+  // admission succeeds, but Compute rejects the pairing asynchronously.
+  Object.assign(compute, { validateProtectedRepositoryNetworkPolicy });
+  controller.selectDriver("sandbox", alternateSandbox.id);
+  assertConflict(await deployFresh("/deploy-first"), cannotEnforce);
+  const refusedContext = validateProtectedRepositoryNetworkPolicy.mock.calls.at(-1)?.arguments[0];
+  assert.equal(refusedContext?.sandboxDriverId, alternateSandbox.id);
+  assert.equal(refusedContext?.sandboxPolicy?.driverId, alternateSandbox.id);
+  assert.deepEqual(refusedContext?.harness, acceptedContext?.harness);
+  assert.deepEqual(
+    refusedContext?.sandboxPolicy?.repositoryNetworkPolicy,
+    acceptedContext?.sandboxPolicy?.repositoryNetworkPolicy,
+  );
+  await assertFreshRefusalEffects(...policyChecks);
+
+  controller.selectDriver("sandbox", sandbox.id);
+  admitRevision.mock.mockImplementationOnce(() => {
+    deploymentSteps.push("admit revision");
+    throw new ResourceStateConflictError("Compute refused the candidate revision.");
+  });
+  assertConflict(await deployFresh("/deploy-first"), /Compute refused the candidate revision/);
+  await assertFreshRefusalEffects(...policyChecks, "admit revision");
+
+  // Replace the approving Repo Driver while Compute is validating that exact policy.
+  // The request must refuse before touching the fresh Agent's runtime credentials.
+  validateProtectedRepositoryNetworkPolicy.mock.mockImplementationOnce(async (context) => {
+    await validatePolicy(context);
+    controller.selectDriver("repo", replacementPolicy.id);
+  });
+  const driversChanged = /Drivers changed during repository network policy admission/;
+  assertConflict(await deployFresh("/deploy"), driversChanged);
+  await assertFreshRefusalEffects(...policyChecks);
+  controller.selectDriver("repo", namespacePolicy.id);
+
+  // A Repo can revoke Namespace permission without changing its registration or method.
+  let namespaceAllowsGrant = true;
+  const allows = () => namespaceAllowsGrant;
+  Object.defineProperty(namespacePolicy, "repositoryNetworkPolicyAllows", {
+    configurable: true,
+    value: allows,
+  });
+  try {
+    const statusCalls = credentialStatus.mock.callCount();
+    const provisioningCalls = provisionCredentials.mock.callCount();
+    validateProtectedRepositoryNetworkPolicy.mock.mockImplementationOnce(async (context) => {
+      await validatePolicy(context);
+      namespaceAllowsGrant = false;
+    });
+    checkedRefusal(await deployFresh("/deploy"), 409, "RESOURCE_CONFLICT");
+    assertSteps(...policyChecks);
+    assert.equal(credentialStatus.mock.callCount(), statusCalls);
+    assert.equal(provisionCredentials.mock.callCount(), provisioningCalls);
+    assert.deepEqual(await readFreshRevisions(), []);
+  } finally {
+    Reflect.deleteProperty(namespacePolicy, "repositoryNetworkPolicyAllows");
+  }
+
+  // Replacing the approving method with an accessor during Compute validation
+  // invalidates the original approval. Refuse before reading credential status.
+  const approvalGetter = t.mock.fn(() => () => true);
+  try {
+    validateProtectedRepositoryNetworkPolicy.mock.mockImplementationOnce(async (context) => {
+      await validatePolicy(context);
+      Object.defineProperty(namespacePolicy, "repositoryNetworkPolicyAllows", {
+        configurable: true,
+        get: approvalGetter,
+      });
+    });
+    assertConflict(await deployFresh("/deploy-first"), driversChanged);
+    assertSteps(...policyChecks);
+    assert.equal(approvalGetter.mock.callCount(), 0);
+    assert.deepEqual(await readFreshRevisions(), []);
+  } finally {
+    Reflect.deleteProperty(namespacePolicy, "repositoryNetworkPolicyAllows");
+  }
+
+  // Neither an immediate approval failure nor a getter that fails after the
+  // credential status check may expose Driver diagnostics or provision credentials.
+  for (const late of [false, true]) {
+    await t.test(late ? "approval recheck throws" : "approval throws", async (t) => {
+      const diagnostic = `synthetic repository approval failure ${randomUUID()}`;
+      const fail = () => {
+        throw new ResourceStateConflictError(diagnostic);
+      };
+      if (late) {
+        credentialStatus.mock.mockImplementationOnce(async () => {
+          Object.defineProperty(namespacePolicy, "repositoryNetworkPolicyAllows", {
+            configurable: true,
+            get: fail,
+          });
+          return false;
+        });
+      } else {
+        Object.defineProperty(namespacePolicy, "repositoryNetworkPolicyAllows", {
+          configurable: true,
+          value: fail,
+        });
+      }
+      t.after(() => {
+        Reflect.deleteProperty(namespacePolicy, "repositoryNetworkPolicyAllows");
+      });
+      const refused = await deployFresh(late ? "/deploy-first" : "/deploy");
+      await assertFreshRefusalEffects(...(late ? beforeProvisioning : []));
+      assert.deepEqual(
+        await controller.transact((unit) => unit.sandboxPolicies.find(namespace.id, freshAgent.id)),
+        freshSaved,
+      );
+      const error = checkedRefusal(refused, 409, "RESOURCE_CONFLICT");
+      assert.equal(
+        error.message,
+        late
+          ? "The selected Drivers changed during repository network policy admission. Review the Installation's Driver selections before deploying."
+          : "Cannot verify Namespace repository network grants. Review the Installation repository policy before deploying.",
+      );
+      assert.ok(!JSON.stringify(refused.body).includes(diagnostic));
+    });
+  }
+
+  // An asynchronous Driver cannot grant repository access, even if it resolves
+  // to true. Its rejection must stay within this request's refusal path.
+  for (const approve of [async () => true, async () => Promise.reject(new Error("refused"))]) {
+    Object.defineProperty(namespacePolicy, "repositoryNetworkPolicyAllows", {
+      configurable: true,
+      value: () => approve() as unknown as boolean,
+    });
+    try {
+      assertConflict(await deployFresh("/deploy"), cannotVerifyGrants);
+      await assertFreshRefusalEffects();
+    } finally {
+      Reflect.deleteProperty(namespacePolicy, "repositoryNetworkPolicyAllows");
+    }
+  }
+
+  // Each awaited credential operation can invalidate the approved topology.
+  // Refuse before the next effect even though the earlier Compute checks passed.
+  const beforeWrite = [...beforeProvisioning, "credential provisioning"];
+  for (const [operation, configured, expectedSteps] of [
+    [credentialStatus, false, beforeProvisioning],
+    [provisionCredentials, true, beforeWrite],
+  ] as const) {
+    operation.mock.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      controller.selectDriver("sandbox", alternateSandbox.id);
+      return configured;
+    });
+    assertConflict(await deployFresh("/deploy"), driversChanged);
+    await assertFreshRefusalEffects(...expectedSteps);
+    controller.selectDriver("sandbox", sandbox.id);
+  }
+
+  // With the original selection and the same permissions, the first deploy can write.
+  const confirmed = await fixture.deployAgent(namespace.id, freshAgent.id);
+  assertSteps(...beforeWrite);
+  const freshRevisions = await readFreshRevisions();
+  assert.deepEqual(
+    freshRevisions.map(({ id }) => id),
+    [confirmed.id],
+  );
+  assert.deepEqual(freshRevisions[0]?.sandboxPolicy?.repositoryNetworkPolicy?.grants, requested);
+
+  await t.test(
+    "Channel provider receives a bound Source only after scoped policy admission",
+    async (channelTest) => {
+      assert.ok(channelState);
+      const { owner, source: token } = await enrollChannelSource(
+        fixture,
+        channelState,
+        secretDriver,
+        namespace.id,
+        "synthetic-channel-value",
+      );
+      const resolutions = channelTest.mock.method(owner, "resolveCredential");
+      const createBoundAgent = (name: string) =>
+        fixture.createAgent(namespace.id, name, createHarnessConfiguration("openclaw", "gpt-4.1"), {
+          executionMode: "dedicated",
+          secretBindings: { CHANNEL_TOKEN: { source: token.ref, delivery: { type: "env" } } },
+        });
+      const bound = await createBoundAgent("Scoped Agent with a Channel");
+      const unscoped = await createBoundAgent("Unscoped Agent with a Channel");
+      const boundPath = `/namespaces/${namespace.id}/agents/${bound.id}`;
+      const unscopedPath = `/namespaces/${namespace.id}/agents/${unscoped.id}`;
+      const intent = {
+        key: "scoped-channel",
+        expectedConfigurationId: bound.configurationId,
+        expectedGeneration: 1,
+      };
+      await setDesiredRepositoryPolicy(controller, namespace.id, bound.id, requested);
+      const channel = new SlackChannelDriver(async () =>
+        assert.fail("Unexpected real provider call"),
+      );
+      const provider = t.mock.fn(async () => {});
+      const channelRefusals: unknown[] = [];
+      channel.validateCredentials = async (_values, use) => {
+        try {
+          await use("CHANNEL_TOKEN", slackBotTokenPath, provider);
+        } catch (error) {
+          channelRefusals.push(error);
+          throw error;
+        }
+      };
+      controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
+      const deployBound = (route: DeployRoute) =>
+        route === "/deploy-first"
+          ? fixture.request("POST", boundPath + route, { body: intent })
+          : fixture.request("POST", boundPath + route);
+      const readIamGrants = () =>
+        controller.transact(async (unit) => ({
+          roles: await unit.iamPolicy.listRoles(namespace.id),
+          bindings: await unit.iamPolicy.listAccessBindings(namespace.id),
+        }));
+      const beforeIam = await readIamGrants();
+      const expectRefusal = async (route: DeployRoute, status: number, code: ErrorCode) => {
+        const credentialStatusCalls = credentialStatus.mock.callCount();
+        const provisionCalls = provisionCredentials.mock.callCount();
+        const reply = await deployBound(route);
+        const error = checkedRefusal(reply, status, code);
+        assert.equal(provider.mock.callCount(), 0);
+        assert.equal(credentialStatus.mock.callCount(), credentialStatusCalls);
+        assert.equal(provisionCredentials.mock.callCount(), provisionCalls);
+        assert.deepEqual(
+          await controller.transact((unit) => unit.revisions.listRevisions(namespace.id, bound.id)),
+          [],
+        );
+        assert.deepEqual(await readIamGrants(), beforeIam);
+        return { reply, error };
+      };
+
+      // Prove the error crossed the bound Source reader after TokenService resolved it.
+      // A failure in an earlier preflight could give the same HTTP response.
+      const privateDiagnostic = "private gateway location hidden from deploy logs";
+      const validateGatewaySettings = t.mock.fn(() => {});
+      Object.assign(compute, { validateGatewaySettings });
+      const warn = t.mock.method(fixture.app.log, "warn");
+      try {
+        for (const route of ["/deploy", "/deploy-first"] as const) {
+          await channelTest.test(
+            `${route} preserves a sanitized bound Source policy preview outage`,
+            async () => {
+              const previousResolutions = resolutions.mock.callCount();
+              const previousRefusals = channelRefusals.length;
+              const previousCalls = warn.mock.callCount();
+              validateGatewaySettings.mock.mockImplementationOnce(() => {
+                throw new DependencyUnavailableError(privateDiagnostic);
+              });
+              const { reply } = await expectRefusal(route, 503, "DEPENDENCY_UNAVAILABLE");
+              assert.equal(resolutions.mock.callCount(), previousResolutions + 1);
+              assert.deepEqual(resolutions.mock.calls.at(-1)?.arguments[0].sourceRef, token.ref);
+              const refusals = channelRefusals.slice(previousRefusals);
+              assert.equal(refusals.length, 1);
+              const [refusal] = refusals;
+              assert.ok(refusal instanceof DependencyUnavailableError);
+              assert.equal(
+                refusal.message,
+                "A required dependency was unavailable during repository policy admission.",
+              );
+              const warnings = warn.mock.calls
+                .slice(previousCalls)
+                .map(({ arguments: args }) => args);
+              const logged = JSON.stringify(warnings);
+              assert.ok(logged.includes("http.dependency_unavailable"));
+              assert.ok(logged.includes(reply.headers.get("x-request-id") ?? "missing request ID"));
+              assert.ok(
+                !logged.includes(privateDiagnostic),
+                "private Driver message reached request logs",
+              );
+              assert.ok(!JSON.stringify(reply.body).includes(privateDiagnostic));
+            },
+          );
+        }
+      } finally {
+        warn.mock.restore();
+      }
+
+      validateProtectedRepositoryNetworkPolicy.mock.mockImplementationOnce(async () => {
+        throw new Error("unsupported topology");
+      });
+      const incompatibleTopology = await expectRefusal("/deploy", 409, "RESOURCE_CONFLICT");
+      assert.match(incompatibleTopology.error.message, cannotEnforce);
+      admitRevision.mock.mockImplementationOnce(() => {
+        throw new ResourceStateConflictError(privateDiagnostic);
+      });
+      const unexpectedConflict = await expectRefusal("/deploy", 409, "RESOURCE_CONFLICT");
+      assert.ok(!JSON.stringify(unexpectedConflict.reply.body).includes(privateDiagnostic));
+      Object.defineProperty(namespacePolicy, "repositoryNetworkPolicyAllows", {
+        value: () => false,
+        configurable: true,
+      });
+      try {
+        await expectRefusal("/deploy-first", 409, "RESOURCE_CONFLICT");
+      } finally {
+        Reflect.deleteProperty(namespacePolicy, "repositoryNetworkPolicyAllows");
+      }
+      const denied = restrict(fixture.policy, "operate", "credential_source", {
+        namespaceId: namespace.id,
+        resourceId: token.id,
+      });
+      const legacyDenied = await fixture.request("POST", unscopedPath + "/deploy");
+      checkedRefusal(legacyDenied, 403, "FORBIDDEN");
+      await expectRefusal("/deploy-first", 403, "FORBIDDEN");
+      liftRestriction(fixture.policy, denied);
+
+      const first = await deployBound("/deploy-first");
+      assert.equal(first.status, 202);
+      assert.equal(provider.mock.callCount(), 1);
+      // Both inputs must survive admission in the same immutable revision; the public
+      // revision projection does not expose the protected Repository policy snapshot.
+      const admitted = await controller.transact((unit) =>
+        unit.revisions.findRevision(namespace.id, bound.id, first.data.revisionId),
+      );
+      assert.ok(admitted);
+      assert.deepEqual(admitted.sandboxPolicy?.repositoryNetworkPolicy?.grants, requested);
+      assert.deepEqual(admitted.secretBindings?.CHANNEL_TOKEN?.source, token.ref);
+      // Receipt replay must bypass a later Channel outage and return the original result.
+      const refuseUse = restrict(fixture.policy, "operate", "credential_source", {
+        namespaceId: namespace.id,
+        resourceId: token.id,
+      });
+      try {
+        const replay = await deployBound("/deploy-first");
+        assert.equal(replay.status, 202);
+        assert.deepEqual(replay.data, first.data);
+        assert.equal(provider.mock.callCount(), 1);
+      } finally {
+        liftRestriction(fixture.policy, refuseUse);
+      }
+
+      // The Channel provider may see the resolved value. Its error is never an admission error.
+      const providerDiagnostic = "private Channel provider request detail";
+      provider.mock.mockImplementationOnce(async () => {
+        throw new DependencyUnavailableError(providerDiagnostic);
+      });
+      const legacyFailure = await fixture.request("POST", unscopedPath + "/deploy");
+      const failure = checkedRefusal(legacyFailure, 503, "CHANNEL_CREDENTIAL_UNAVAILABLE");
+      assert.deepEqual(failure.details, [{ path: slackBotTokenPath, code: "INVALID_VALUE" }]);
+      assert.ok(!JSON.stringify(legacyFailure.body).includes(providerDiagnostic));
+      assert.equal(provider.mock.callCount(), 2);
+      assert.deepEqual(
+        await controller.transact((unit) =>
+          unit.revisions.listRevisions(namespace.id, unscoped.id),
+        ),
+        [],
+      );
+
+      // Once a legacy revision exists, scoped admission still sends the operator recovery.
+      const legacyRevision = await fixture.deployAgent(namespace.id, unscoped.id);
+      await setDesiredRepositoryPolicy(controller, namespace.id, unscoped.id, requested);
+      const unscopedHistory = await fixture.request("POST", unscopedPath + "/deploy");
+      assertConflict(unscopedHistory, /Create a new Agent/);
+      assert.equal(provider.mock.callCount(), 3);
+      const revisions = await controller.transact((unit) =>
+        unit.revisions.listRevisions(namespace.id, unscoped.id),
+      );
+      assert.deepEqual(
+        revisions.map(({ id }) => id),
+        [legacyRevision.id],
+      );
+    },
+  );
+});
+
+test("deploy refuses an explicit repository policy without a supported Sandbox Driver or delegation", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const controller: OpenClawController | undefined = fixture.controller;
+  assert.ok(controller);
+  const namespace = await fixture.createNamespace("Unavailable repository policy", { ready: true });
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Unsupported policy Agent",
+    createHarnessConfiguration("openclaw", "gpt-4.1"),
+  );
+  const deploy = () =>
+    fixture.request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+  for (const { requested, code, path } of [
+    { requested: [], code: "INVALID_VALUE", path: "/repositoryNetworkPolicy" },
+    {
+      requested: [
+        { repository: "example/project", access: "read" } satisfies RepositoryNetworkGrant,
+      ],
+      code: "OUTSIDE_CEILING",
+      path: "/repositoryNetworkPolicy/0",
+    },
+  ]) {
+    await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, requested);
+    const refused = await deploy();
+    assertApiError(refused, 409, "RESOURCE_CONFLICT");
+    const { error } = errorBody(JSON.stringify(refused.body));
+    assert.equal(error.details?.[0]?.code, code);
+    assert.equal(error.details?.[0]?.path, path);
+    assert.deepEqual(
+      await controller.transact((unit) => unit.revisions.listRevisions(namespace.id, agent.id)),
+      [],
+    );
+  }
 });
 
 test("public Agent revisions return the selected binding without private credential resolution metadata", async (t) => {

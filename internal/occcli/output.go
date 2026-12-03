@@ -107,27 +107,17 @@ func (app *application) printCredentialSource(value any, collection bool) error 
 		{title: "TYPE", key: "type"},
 		{title: "STATE", key: "state"},
 	}
-	// List responses carry no live gateway status (that takes a gateway call per source),
-	// so only single-resource tables get the column.
-	if collection {
-		return app.printItems(value, collection, columns)
-	}
-	columns = append(columns, column{title: "GATEWAY STATUS", key: "gatewayStatus"})
-	if app.output == "table" {
+	if !collection && app.output == "table" {
 		if resource, ok := value.(map[string]any); ok {
 			if status, ok := resource["status"].(map[string]any); ok {
-				// Table output shows the live gateway state and, when the driver
-				// reported one, the refresh state. Structured output keeps the
-				// full status and is not given these table-only keys.
-				row := maps.Clone(resource)
-				row["gatewayStatus"] = status["state"]
 				if refresh, ok := status["refresh"].(map[string]any); ok {
 					if state, ok := refresh["state"].(string); ok && state != "" {
+						row := maps.Clone(resource)
 						row["refreshStatus"] = state
 						columns = append(columns, column{title: "REFRESH", key: "refreshStatus"})
+						value = row
 					}
 				}
-				value = row
 			}
 		}
 	}
@@ -269,6 +259,13 @@ func (app *application) printDeploymentStatus(value any, agent map[string]any) e
 	if row["repositoryAccess"] != nil {
 		columns = append(columns, column{title: "REPOSITORY ACCESS", key: "repositoryAccess", format: deploymentErrorText})
 	}
+	if app.output == "table" && row["cleanup"] != nil {
+		columns = append(columns, column{title: "CLEANUP", key: "cleanup", format: func(value any) any {
+			cleanup, _ := value.(map[string]any)
+			status, _ := cleanup["status"].(string)
+			return cmp.Or(status, "unknown")
+		}})
+	}
 	return app.printItems(row, false, columns)
 }
 
@@ -375,6 +372,16 @@ func (app *application) printUnrevokedServiceAccountDeletion(warnings io.Writer,
 }
 
 func (app *application) printItems(value any, collection bool, columns []column) error {
+	return app.printResourceItems(value, collection, columns, false)
+}
+
+// printBrowsingItems keeps metadata readable while making saved-settings errors visible.
+// Structured output preserves the API's typed error; tables add a column only when needed.
+func (app *application) printBrowsingItems(value any, collection bool, columns []column) error {
+	return app.printResourceItems(value, collection, columns, true)
+}
+
+func (app *application) printResourceItems(value any, collection bool, columns []column, showConfigurationErrors bool) error {
 	if app.output != "table" {
 		return app.printStructured(value)
 	}
@@ -387,6 +394,22 @@ func (app *application) printItems(value any, collection bool, columns []column)
 		}
 		if len(items) == 0 {
 			return app.printEmptyList()
+		}
+	}
+	if showConfigurationErrors {
+		// Validate every row before printing, even after finding a configuration error.
+		hasError := false
+		for _, item := range items {
+			resource, ok := item.(map[string]any)
+			if !ok {
+				return fmt.Errorf("OCC returned an invalid resource")
+			}
+			if _, ok := resource["configurationReadError"].(map[string]any); ok {
+				hasError = true
+			}
+		}
+		if hasError {
+			columns = append(columns, column{title: "CONFIGURATION ERROR", key: "configurationReadError", format: configurationReadErrorText})
 		}
 	}
 	return printTable(app.out, items, columns)
@@ -412,39 +435,6 @@ var emptyListTexts = map[string]string{
 func (app *application) printEmptyList() error {
 	_, err := fmt.Fprintln(app.out, cmp.Or(emptyListTexts[app.commandPath], "No resources found."))
 	return err
-}
-
-// printBrowsingItems keeps metadata readable while making saved-settings errors visible.
-// Structured output preserves the API's typed error; tables add a column only when needed.
-func (app *application) printBrowsingItems(value any, collection bool, columns []column) error {
-	if app.output != "table" {
-		return app.printItems(value, collection, columns)
-	}
-	items := []any{value}
-	if collection {
-		var ok bool
-		items, ok = value.([]any)
-		if !ok {
-			return fmt.Errorf("OCC returned an invalid resource collection")
-		}
-		if len(items) == 0 {
-			return app.printEmptyList()
-		}
-	}
-	hasError := false
-	for _, item := range items {
-		resource, ok := item.(map[string]any)
-		if !ok {
-			return fmt.Errorf("OCC returned an invalid resource")
-		}
-		if _, ok := resource["configurationReadError"].(map[string]any); ok {
-			hasError = true
-		}
-	}
-	if hasError {
-		columns = append(columns, column{title: "CONFIGURATION ERROR", key: "configurationReadError", format: configurationReadErrorText})
-	}
-	return printTable(app.out, items, columns)
 }
 
 func configurationReadErrorText(value any) any {

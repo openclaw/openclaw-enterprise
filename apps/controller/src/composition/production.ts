@@ -1,32 +1,42 @@
-import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
+import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
+import { validateAuthSecret } from "../auth/configuration.ts";
+import {
+  CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
+  controlPlaneAuditDatabaseOptions,
+  postgresAgentAuditState,
+} from "./control-plane-audit.ts";
 import { closeResources } from "./close-resources.ts";
 import { installEgressAuthority } from "./egress-authority.ts";
-import { installationControllerOptions } from "./installation-config.ts";
-import type { AuditEvent } from "@openclaw-enterprise/contracts";
 import {
-  validateAuthAccountPrincipalSeed,
-  validatePersistedNativeIAMState,
-  type AuthPrincipalSeed,
-} from "@openclaw-enterprise/iam";
+  credentialSourceDeliveryBinding,
+  installationControllerOptions,
+} from "./installation-config.ts";
+import {
+  installTokenServiceDriver,
+  oauthIssuerForTokenService,
+  scheduleTokenServiceMaintenance,
+  gatewayStartupSourceDelivery,
+} from "./token-service.ts";
+import { installSelectedSandboxDrivers } from "./sandbox-drivers.ts";
+import { validatePersistedNativeIAMState } from "@openclaw-enterprise/iam";
 import {
   createPostgresPool,
   OpenClawController,
-  PostgresHumanAuthentication,
   PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
 import {
-  betterAuthIssuer,
+  createPostgresAuthAccountProvisioner,
   createPostgresControllerAuth,
   type ClientAddressConfiguration,
   type GoogleSignInConfiguration,
   type OidcSignInConfiguration,
   type PasswordHasher,
   type PasswordSlowLaneFloors,
-  type PreparedAuthAccount,
 } from "../auth/index.ts";
 import { createFastifyApp } from "../index.ts";
 import type { ConsoleTheme } from "../console-theme.ts";
-import { SlackChannelDriver } from "../drivers/channel/slack.ts";
+import { createChannelProviders } from "../drivers/channel/index.ts";
+import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
 import type {
   InstallationRuntimeDrivers,
   ServiceAccountDriverFactory,
@@ -66,16 +76,11 @@ export interface ProductionConfig {
   readonly serviceAccountDriverFactory?: ServiceAccountDriverFactory;
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
   readonly gatewayApiKeyPath?: string;
-  readonly channelDirectoryProxyUrl?: string;
-  readonly channelDirectoryManagedProxyHost?: string;
-  /**
-   * OCC_API_HTTPS_EGRESS_OPEN: a sign-in egress rule lets the API reach any address on TCP 443,
-   * so Slack can answer without a proxy. Default: closed.
-   */
-  readonly apiHttpsEgressOpen?: boolean;
+  readonly privateGatewayRuntimeAudit?: boolean;
   readonly nativeAdmin?: NativeAdminAccessConfig;
   /** Default: enabled. `false` makes both runtime routes answer 501. */
   readonly agentRuntimeLogsEnabled?: boolean;
+  readonly controlPlaneAuditEnabled?: boolean;
   /** Receives each composition phase's wall-clock duration, in order, for the startup log. */
   readonly onStartupPhase?: (phase: ProductionStartupPhase, durationMs: number) => void;
 }
@@ -85,11 +90,12 @@ export type ProductionStartupPhase =
 
 /**
  * Code-only dependencies, kept out of `ProductionConfig` so that no setting can supply them:
- * api-startup.mjs passes none. Tests pass a cheap `passwordHasher`; without one the
+ * api-startup.ts passes none. Tests pass a cheap `passwordHasher`; without one the
  * controller hashes with `scryptPasswordHasher`.
  */
 export interface CompositionDependencies {
   readonly passwordHasher?: PasswordHasher;
+  readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
 }
 
 export async function composeProduction(
@@ -99,16 +105,14 @@ export async function composeProduction(
   if (config.mode !== "production") {
     throw new Error("Production OCC composition requires explicit production mode.");
   }
+  validateAuthSecret(config.authSecret);
   const {
     installation,
     computeDriver,
     configurationDriver,
     secretDriver,
     sandboxDriver,
-    credentialGatewayDriver,
-    credentialRefreshDriver,
     protectedDriver,
-    preparedGitHub,
     pluginDrivers,
     repositoryPolicy,
     createIAMDriver,
@@ -134,15 +138,22 @@ export async function composeProduction(
     phaseStartedAt = now;
   };
 
+  const auditEnabled = config.controlPlaneAuditEnabled === true;
   const pool = await createPostgresPool(config.databaseUrl, {
     ...(config.poolMax === undefined ? {} : { max: config.poolMax }),
+    ...(auditEnabled ? controlPlaneAuditDatabaseOptions : {}),
   });
 
   let exchange: Awaited<ReturnType<typeof installEgressAuthority>>;
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(exchange, protectedDriver, preparedGitHub, database);
+    closeResources(
+      exchange,
+      protectedDriver ?? config.drivers.credentialDeliveryRegistration,
+      database,
+    );
   try {
     const state = new PostgresPlatformState(pool, {
+      ...(auditEnabled ? { auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS } : {}),
       preparedTokenProof: config.drivers.tokenService?.postgresCurrentProof,
     });
     const persistedInstallation = await state.loadInstallation();
@@ -154,22 +165,10 @@ export async function composeProduction(
     validatePersistedNativeIAMState(iamState);
     phaseCompleted("database");
     const iamDriver = createIAMDriver(state);
-    const humanAuthentication = new PostgresHumanAuthentication(
+    const provisionAuthAccount = createPostgresAuthAccountProvisioner({
       state,
-      persistedInstallation.id,
-      betterAuthIssuer(persistedInstallation.id),
-    );
-    const provisionAuthAccount = async (
-      seed: AuthPrincipalSeed,
-      auditEvent: AuditEvent,
-      prepared: PreparedAuthAccount,
-      external?: { readonly providerId: string; readonly subject: string },
-    ) => {
-      const current = await state.loadNativeIAMState(persistedInstallation.id);
-      validateAuthAccountPrincipalSeed(seed, current, persistedInstallation.id);
-      // The account, its Principal and bindings, and its enrolment commit together.
-      await humanAuthentication.provisionPasswordAccount(prepared, seed, auditEvent, external);
-    };
+      installationId: persistedInstallation.id,
+    });
 
     const principal = iamState.identities.find((identity) => identity.kind === "principal");
     if (
@@ -214,29 +213,21 @@ export async function composeProduction(
     }
 
     phaseCompleted("computePreflight");
-    const channelDriver = new SlackChannelDriver(
-      globalThis.fetch,
-      config.channelDirectoryProxyUrl,
-      {
-        managedProxyHosts:
-          config.channelDirectoryManagedProxyHost === undefined
-            ? []
-            : [config.channelDirectoryManagedProxyHost],
-        // A closed egress reaches Slack only through a proxy; an open one may reach it
-        // directly, so a timeout there stays a retryable outage (finding 2533).
-        expectProxy: config.apiHttpsEgressOpen !== true,
-      },
-    );
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
-        ...installationControllerOptions(config.drivers.installation),
+        oauthIssuer: oauthIssuerForTokenService(config.drivers),
+        authenticationStateEncryptionSecret: config.authSecret,
+        ...installationControllerOptions(
+          config.drivers.installation,
+          config.drivers.repositoryRegistry,
+        ),
+        credentialSourceDelivery: credentialSourceDeliveryBinding(config.drivers),
+        gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(config.drivers),
         namespaceLifecycleBindings: config.drivers.namespaceLifecycleBindings,
         state,
+        ...(auditEnabled ? { agentAuditState: postgresAgentAuditState(state) } : {}),
         ...(config.drivers.tokenService && { preparedTokens: config.drivers.tokenService }),
-        ...(config.drivers.pluginSourceReader === undefined
-          ? {}
-          : { pluginSourceReader: config.drivers.pluginSourceReader }),
         recordOperations: true,
         backends: installation.backend,
         defaultPresets: config.drivers.defaultPresets ?? [],
@@ -252,33 +243,18 @@ export async function composeProduction(
     controller.selectDriver("compute", computeDriver.id);
     controller.registerDriver(secretDriver);
     controller.selectDriver("secret", secretDriver.id);
-    controller.registerDriver(channelDriver);
-    controller.selectDriver("channel", channelDriver.id);
-    if (protectedDriver !== undefined) {
-      controller.installDriver(protectedDriver, ["sandbox", "credential_proxy"]);
-    } else if (sandboxDriver !== undefined) {
-      controller.registerDriver(sandboxDriver);
-      controller.selectDriver("sandbox", sandboxDriver.id);
-    }
-    if (credentialGatewayDriver !== undefined) {
-      controller.registerDriver(credentialGatewayDriver);
-      controller.selectDriver("credential_gateway", credentialGatewayDriver.id);
-    }
-    if (credentialRefreshDriver !== undefined) {
-      controller.registerDriver(credentialRefreshDriver);
-      controller.selectDriver("credential_refresh", credentialRefreshDriver.id);
-    }
+    controller.installChannelDrivers(
+      config.drivers.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
+    );
+    installSelectedSandboxDrivers(controller, config.drivers);
+    const tokenService = await installTokenServiceDriver(controller, config.drivers, state, {
+      ...(dependencies.githubAppIssuerOptions === undefined
+        ? {}
+        : { githubAppIssuerOptions: dependencies.githubAppIssuerOptions }),
+      ...(config.logger === undefined ? {} : { logger: config.logger }),
+    });
     controller.registerDriver(configurationDriver);
     controller.selectDriver("configuration", configurationDriver.id);
-    // TODO: Select an OpenShell OAuth issuer in the API and worker when its RPC can
-    // take custody of the grant and own refresh. Other installations use the built-in issuer.
-    config.drivers.tokenService?.registerIssuer(
-      new OAuthAccountTokens(
-        state,
-        secretDriver,
-        controller.resolveConnectionClient.bind(controller),
-      ),
-    );
     config.serviceAccountDriverFactory?.(controller, state);
     controller.installPluginDrivers(pluginDrivers ?? []);
     if (repositoryPolicy !== undefined) {
@@ -387,12 +363,19 @@ export async function composeProduction(
         enabled: config.agentRuntimeLogsEnabled !== false,
         cursorSecret: config.authSecret,
       },
-      ...(config.nativeAdmin?.enabled === true && config.gatewayApiKeyPath !== undefined
+      ...(config.gatewayApiKeyPath !== undefined
         ? { nativeAdminGatewayApiKey: () => readWorkspaceFilesApiKey(config.gatewayApiKeyPath!) }
         : {}),
       ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
       resolveHarness: resolveApprovedProductionHarness,
       auditSink: state.auditSink,
+      ...(auditEnabled
+        ? {
+            durableRequestAuditSink: state.auditSink,
+            agentAuditCursorSecret: config.authSecret,
+            ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
+          }
+        : {}),
       backendSummaries: backendSummariesFromDefinitions(installation.backend),
       ...(installation.observability === undefined
         ? {}
@@ -408,14 +391,20 @@ export async function composeProduction(
       ...(workspaceFilesAccess === undefined ? {} : { workspaceFilesAccess }),
     });
     config.drivers.repositoryTransport?.connectRestartObservation?.(pool);
-    await preparedGitHub?.connect(pool);
     exchange = protectedDriver && (await installEgressAuthority(controller, protectedDriver));
     app.get("/healthz", async () => ({ status: "ok" }));
+    const checkDatabaseReadiness = createPostgresReadinessCheck(pool);
     app.get("/readyz", async () => {
-      await pool.query("SELECT 1");
+      await checkDatabaseReadiness();
       return { status: "ready" };
     });
-    app.addHook("onClose", () => close(state));
+    const stopTokenMaintenance = tokenService
+      ? scheduleTokenServiceMaintenance(app, tokenService, config.logger)
+      : undefined;
+    app.addHook("onClose", async () => {
+      await stopTokenMaintenance?.();
+      await close(state);
+    });
     phaseCompleted("routes");
     return app;
   } catch (error) {

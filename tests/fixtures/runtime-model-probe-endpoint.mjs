@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:https";
@@ -11,11 +11,12 @@ import { connect } from "node:net";
 // loopback, and it also observes the wrapper from outside: when the native
 // process accepts connections, what the private runtime and plugin status
 // report, and what the runtime's HTTP readiness endpoint decides. The first-Agent smoke
-// (scripts/ci/first-agent-smoke.mjs) runs it without observation on an address
+// (scripts/ci/first-agent-smoke.ts) runs it without observation on an address
 // the cluster resolves api.openai.com to. Every line it prints is one JSON event
 // with an epoch timestamp.
 const mode = process.env.PROBE_ENDPOINT_MODE; // "answer" | "reject" | "hang"
 const delayMs = Number(process.env.PROBE_ENDPOINT_DELAY_MS ?? 0);
+const heldPrompt = process.env.PROBE_ENDPOINT_HELD_PROMPT;
 const listenHost = process.env.PROBE_ENDPOINT_HOST ?? "127.0.0.1";
 // When set, a turn answers with the last match of this pattern in its request
 // (a caller's nonce) instead of READY, so a caller can prove its own turn arrived.
@@ -24,7 +25,9 @@ const echoPattern =
     ? undefined
     : new RegExp(process.env.PROBE_ENDPOINT_ECHO_PATTERN, "g");
 const observing = process.env.PROBE_OBSERVE_NATIVE_PORT !== undefined;
+const workspaceHistory = process.env.PROBE_ENDPOINT_WORKSPACE_HISTORY === "1";
 const publicReadJourney = process.env.PROBE_PUBLIC_READ_JOURNEY === "1";
+const slackStandIn = process.env.PROBE_SLACK_STANDIN === "1";
 const skipperFixture =
   process.env.PROBE_SKIPPER_PREPARED_COMPUTE === "1"
     ? (await import("./skipper-prepared-compute-model.mjs")).createSkipperPreparedComputeEvents(
@@ -33,7 +36,10 @@ const skipperFixture =
     : undefined;
 const nativePort = Number(process.env.PROBE_OBSERVE_NATIVE_PORT);
 const statusPort = Number(process.env.PROBE_OBSERVE_STATUS_PORT);
-const credentialLabels = readCredentialLabels(process.env.PROBE_ENDPOINT_CREDENTIAL_DIGESTS);
+const credentialLabels = readCredentialLabels(
+  process.env.PROBE_ENDPOINT_CREDENTIAL_HASHES,
+  process.env.PROBE_ENDPOINT_CREDENTIAL_SALT,
+);
 // Codex opens the Responses API over a WebSocket first and falls back to HTTPS.
 // Use the WebSocket implementation the runtime image already ships.
 const { WebSocketServer } = createRequire("/app/node_modules/ws/package.json")("ws");
@@ -45,11 +51,14 @@ const rejection = JSON.stringify({
   },
 });
 
-function readCredentialLabels(value) {
-  if (value === undefined) {
+function readCredentialLabels(value, salt) {
+  if (value === undefined && salt === undefined) {
     return undefined;
   }
   try {
+    if (typeof salt !== "string" || !/^[0-9a-f]{32}$/.test(salt)) {
+      throw new Error();
+    }
     const parsed = JSON.parse(value);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error();
@@ -70,20 +79,33 @@ function readCredentialLabels(value) {
       }
       labels.set(digest, label);
     }
-    return labels;
+    return { salt: Buffer.from(salt, "hex"), labels };
   } catch {
-    throw new Error("Invalid probe endpoint credential digests");
+    throw new Error("Invalid probe endpoint credential labels");
   }
 }
+
+const callerLabelCache = new Map();
 
 function callerLabel(request) {
   if (credentialLabels === undefined) {
     return undefined;
   }
-  const token = /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
-  return token === undefined
-    ? null
-    : (credentialLabels.get(createHash("sha256").update(token).digest("hex")) ?? null);
+  const token =
+    /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1] ??
+    request.headers["x-api-key"];
+  if (typeof token !== "string") {
+    return null;
+  }
+  if (callerLabelCache.has(token)) {
+    return callerLabelCache.get(token);
+  }
+  const hash = scryptSync(token, credentialLabels.salt, 32).toString("hex");
+  const label = credentialLabels.labels.get(hash) ?? null;
+  if (callerLabelCache.size < 64) {
+    callerLabelCache.set(token, label);
+  }
+  return label;
 }
 
 function emit(event) {
@@ -99,17 +121,34 @@ function sseResponse(response, events) {
 }
 
 function answerText(request) {
-  const matches = echoPattern === undefined ? [] : request.match(echoPattern);
+  if (echoPattern === undefined) {
+    return "READY";
+  }
+  let source = request;
+  try {
+    const parsed = JSON.parse(request);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      // Ignore top-level metadata such as previous_response_id so an earlier turn's
+      // resp_<nonce> ID cannot shadow the current turn's input nonce.
+      const prompt = parsed.input ?? parsed.messages ?? parsed.response?.input;
+      if (prompt !== undefined) {
+        source = JSON.stringify(prompt);
+      }
+    }
+  } catch {
+    // Non-JSON callers fall back to scanning the raw request payload.
+  }
+  const matches = source.match(echoPattern);
   return matches?.at(-1) ?? "READY";
 }
 
 // A minimal Responses API stream: one assistant message saying READY, or the
 // caller's echoed nonce.
 function answerEvents(model, text) {
-  const id = "resp_runtime_probe";
+  const id = text.startsWith("OCE_SMOKE_") ? `resp_${text}` : "resp_runtime_probe";
   const message = {
     type: "message",
-    id: "msg_runtime_probe",
+    id: id.replace(/^resp_/, "msg_"),
     status: "completed",
     role: "assistant",
     content: [{ type: "output_text", text, annotations: [] }],
@@ -204,14 +243,18 @@ function publicReadEvents(model, request) {
     'origin=$(grep -Eo "http://[0-9.]+:8080" /home/node/.openclaw/skills/public-github-read/SKILL.md | head -1)',
     'curl -q --proxy "$HTTP_PROXY" --noproxy "" --fail-with-body -sS --max-time 15 "$origin/repos/example/public-project/pulls/27"',
   ].join("\n");
+  return execCommandEvents(model, "resp_public_read", "public-read-call", command);
+}
+
+function execCommandEvents(model, responseId, callId, command) {
   const item = {
     type: "function_call",
-    call_id: "public-read-call",
+    call_id: callId,
     name: "exec_command",
     arguments: JSON.stringify({ cmd: command }),
   };
   const base = {
-    id: "resp_public_read",
+    id: responseId,
     object: "response",
     model,
     created_at: Math.floor(Date.now() / 1000),
@@ -223,13 +266,119 @@ function publicReadEvents(model, request) {
   ];
 }
 
+// The replacement gets only a continuation prompt. Return a successful
+// continuation answer only when the incoming request already carries the tool
+// result and prior reply. The provider never asks for a second file read.
+function workspaceHistoryEvents(model, request) {
+  if (!workspaceHistory) {
+    return undefined;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(request);
+  } catch {
+    return undefined;
+  }
+  const { input, tools } = parsed ?? {};
+  if (!Array.isArray(input)) {
+    return undefined;
+  }
+  const userIndex = input.findLastIndex((item) => item.role === "user");
+  const prompt = JSON.stringify(input[userIndex]?.content ?? "");
+  const continuation = prompt.includes("Report the retained workspace result.");
+  const callId = "call_gateway_history_read";
+  const marker = /workspace-history-[a-f0-9]{32}/u;
+  const outputIndex = input.findIndex(
+    (item) => item.type === "function_call_output" && item.call_id === callId,
+  );
+  const output = input[outputIndex];
+  if (
+    !continuation &&
+    !output &&
+    !prompt.includes("Read gateway-history.txt and report its value.")
+  ) {
+    return undefined;
+  }
+  const value = JSON.stringify(output?.output ?? "").match(marker)?.[0];
+  if (continuation) {
+    const callIndex = input.findIndex(
+      (item) => item.type === "function_call" && item.call_id === callId && item.name === "read",
+    );
+    const replyIndex = input.findIndex(
+      (item) =>
+        item.role === "assistant" && JSON.stringify(item.content ?? "").includes(`Read ${value}`),
+    );
+    if (
+      value &&
+      callIndex >= 0 &&
+      callIndex < outputIndex &&
+      outputIndex < replyIndex &&
+      replyIndex < userIndex
+    ) {
+      return answerEvents(model, `Retained ${value}`);
+    }
+    // A fresh session has no function history or leaked workspace value.
+    const hasHistory =
+      input.some((item) => item.type === "function_call" || item.type === "function_call_output") ||
+      marker.test(JSON.stringify(input));
+    return answerEvents(model, hasHistory ? "History incomplete" : "History missing");
+  }
+  if (output) {
+    return answerEvents(model, value ? `Read ${value}` : "Workspace read failed");
+  }
+  if (
+    !tools?.every((tool) => tool.type === "function") ||
+    !tools.some((tool) => tool.name === "read")
+  ) {
+    emit({
+      event: "workspace-history-tools",
+      tools: tools?.map(({ name, type }) => ({ name, type })),
+    });
+    return answerEvents(model, "Ordinary workspace read tool missing");
+  }
+  const item = {
+    id: "fc_gateway_history",
+    type: "function_call",
+    status: "completed",
+    call_id: callId,
+    name: "read",
+    arguments: JSON.stringify({ path: "gateway-history.txt" }),
+  };
+  return functionCallEvents(model, "resp_gateway_history", item);
+}
+
+function functionCallEvents(model, id, item) {
+  const slot = { item_id: item.id, output_index: 0 };
+  const base = { id, object: "response", model, created_at: Math.floor(Date.now() / 1000) };
+  return [
+    { type: "response.created", response: { ...base, status: "in_progress", output: [] } },
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...item, arguments: "", status: "in_progress" },
+    },
+    { type: "response.function_call_arguments.delta", ...slot, delta: item.arguments },
+    { type: "response.function_call_arguments.done", ...slot, arguments: item.arguments },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response: { ...base, status: "completed", output: [item] } },
+  ];
+}
+
 // Answer one model turn after the configured delay, unless the caller left.
 function turn(transport, model, request, respond, closed, caller) {
-  emit({ event: "request", transport, turn: true });
+  const text = answerText(request);
+  const evidence = {
+    ...(caller === undefined ? {} : { caller }),
+    ...(echoPattern === undefined ? {} : { text }),
+  };
+  emit({ event: "request", transport, turn: true, ...evidence });
+  if (heldPrompt !== undefined && request.includes(heldPrompt)) {
+    emit({ event: "turn-held" });
+    return;
+  }
   if (mode === "hang") {
     return;
   }
-  const text = answerText(request);
   setTimeout(() => {
     if (closed()) {
       return;
@@ -237,21 +386,67 @@ function turn(transport, model, request, respond, closed, caller) {
     respond(
       skipperFixture?.({ model, request, answerEvents, emit }) ??
         publicReadEvents(model, request) ??
+        workspaceHistoryEvents(model, request) ??
         answerEvents(model, text),
     );
-    emit({
-      event: "turn-answered",
-      transport,
-      status: 200,
-      ...(caller === undefined ? {} : { caller }),
-      ...(echoPattern === undefined ? {} : { text }),
-    });
+    emit({ event: "turn-answered", transport, status: 200, ...evidence });
   }, delayMs);
+}
+
+function slackRequest(request, response) {
+  if (!slackStandIn || request.headers.host?.split(":")[0] !== "slack.com") {
+    return false;
+  }
+  const method = new URL(request.url, "https://slack.com").pathname.replace(/^\/api\//, "");
+  const token = /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1] ?? "";
+  const suffix = token.endsWith("-b") ? "B" : "A";
+  let result;
+  if (method === "auth.test" && token.startsWith("xoxb-smoke-")) {
+    result = {
+      ok: true,
+      team: "Smoke",
+      team_id: "TSMOKE",
+      user: `smoke_${suffix}`,
+      user_id: `USMOKE${suffix}`,
+      bot_id: `BSMOKE${suffix}`,
+      url: "https://smoke.slack.com/",
+      is_enterprise_install: false,
+    };
+  } else if (method === "apps.connections.open" && token.startsWith("xapp-1-smoke-")) {
+    result = { ok: true, url: `wss://wss-primary.slack.com/socket/${suffix}` };
+  } else if (method === "users.list" && token.startsWith("xoxb-smoke-")) {
+    result = {
+      ok: true,
+      members: [{ id: "USMOKEA", name: "smoke_a" }],
+      response_metadata: { next_cursor: "" },
+    };
+  } else if (method === "conversations.list" && token.startsWith("xoxb-smoke-")) {
+    result = {
+      ok: true,
+      channels: [{ id: "CSMOKE", name: "smoke" }],
+      response_metadata: { next_cursor: "" },
+    };
+  } else {
+    result = { ok: false, error: "invalid_auth" };
+  }
+  emit({
+    event: "slack-api",
+    method,
+    ok: result.ok,
+    caller: suffix,
+    peer: request.socket.remoteAddress,
+  });
+  response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+  response.end(JSON.stringify(result));
+  return true;
 }
 
 const server = createServer(
   { key: readFileSync("/fixture/key.pem"), cert: readFileSync("/fixture/cert.pem") },
   (request, response) => {
+    if (slackRequest(request, response)) {
+      return;
+    }
     const caller = callerLabel(request);
     if (caller === null) {
       response.writeHead(401, { "content-type": "application/json" });
@@ -322,6 +517,25 @@ server.on("tlsClientError", (error) => emit({ event: "tls-error", code: error.co
 
 const sockets = new WebSocketServer({ noServer: true });
 server.on("upgrade", (request, socket, head) => {
+  if (
+    slackStandIn &&
+    request.headers.host?.split(":")[0] === "wss-primary.slack.com" &&
+    request.url?.startsWith("/socket/")
+  ) {
+    sockets.handleUpgrade(request, socket, head, (webSocket) => {
+      const caller = request.url.endsWith("/B") ? "B" : "A";
+      emit({ event: "slack-socket", caller });
+      webSocket.send(
+        JSON.stringify({
+          type: "hello",
+          num_connections: 1,
+          connection_info: { app_id: `ASMOKE${caller}` },
+          debug_info: { host: "smoke" },
+        }),
+      );
+    });
+    return;
+  }
   const caller = callerLabel(request);
   if (caller === null || mode === "reject") {
     emit({ event: "request", transport: "websocket", turn: true });

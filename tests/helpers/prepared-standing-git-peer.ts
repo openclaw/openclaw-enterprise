@@ -12,15 +12,15 @@ import { startPreparedGitHubGitOwner } from "../../apps/controller/src/backends/
 import type { Clock } from "../../apps/controller/src/drivers/repo/access/backend-contracts.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
 import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
-import { temporaryDirectory } from "../fixtures/repository-credentials/process.mjs";
-import { startGitSmartHttpFixture } from "../fixtures/repository-credentials/git.mjs";
+import { temporaryDirectory } from "../fixtures/repository-credentials/process.ts";
+import { startGitSmartHttpFixture } from "../fixtures/repository-credentials/git.ts";
 import {
   startGitHubFixture,
   fixtureRepository,
   fixtureRepositoryId,
   fixtureAppId,
   fixtureInstallationId,
-} from "../fixtures/repository-credentials/github.mjs";
+} from "../fixtures/repository-credentials/github.ts";
 
 /**
  * The system clock with its wall time `behindMs` early: a worker host whose clock runs behind
@@ -33,9 +33,11 @@ export function clockBehind(behindMs: number): Clock {
 
 export interface SelectedRepositories {
   allowStandingApproval?: true;
+  nativeGit?: "v1";
   selectedRepositoryIds: readonly string[];
   entries: readonly { repositoryRef: string; repositoryId: string; repository: string }[];
   permissions: Readonly<Record<string, "read" | "write">>;
+  additionalPermissions?: readonly Readonly<Record<string, "read" | "write">>[];
 }
 
 export async function standingGitOrigin(
@@ -50,9 +52,7 @@ export async function standingGitOrigin(
 ) {
   const clock = createSystemClock();
   // Keep the prepared owner's real 60 s clock margin and 60 s minimum validity.
-  const github: (t: TestContext, options: object) => ReturnType<typeof startGitHubFixture> =
-    startGitHubFixture;
-  const gh = await github(t, {
+  const gh = await startGitHubFixture(t, {
     clock,
     tokenLifetimeMs,
     beforeIssue,
@@ -63,7 +63,7 @@ export async function standingGitOrigin(
     ...(selection && {
       expectedRepositoryIds: selection.selectedRepositoryIds.map(Number),
       additionalRepositories: selection.entries.slice(1),
-      additionalPermissions: [selection.permissions],
+      additionalPermissions: [selection.permissions, ...(selection.additionalPermissions ?? [])],
     }),
   });
   const tls = gh.tls;
@@ -91,6 +91,7 @@ export async function standingGitOrigin(
               namespaceId,
               profiles: ["github-repository"],
               permissions: selection.permissions,
+              ...(selection.nativeGit && { nativeGit: selection.nativeGit }),
               ...(selection.allowStandingApproval && { allowStandingApproval: true }),
             },
           ],
@@ -122,11 +123,7 @@ export async function standingGitOrigin(
   });
   await writeFile(custodyKeyPath, randomBytes(32), { mode: 0o600 });
 
-  const gitOrigin: (
-    t: TestContext,
-    options: object,
-  ) => ReturnType<typeof startGitSmartHttpFixture> = startGitSmartHttpFixture;
-  const origin = await gitOrigin(t, {
+  const origin = await startGitSmartHttpFixture(t, {
     repository: fixtureRepository,
     tls,
     authorize: gh.authorize,
@@ -251,7 +248,7 @@ export async function preparedStandingGitPeer(
   };
   await noBroker();
   t.after(() => prepared.close());
-  let oid = await origin.ref("main");
+  let oid = await origin.ref("refs/heads/main");
   const base = "/" + fixtureRepository + ".git/";
   const packet = (s: string) => (s.length + 4).toString(16).padStart(4, "0") + s;
   const body = () => Buffer.from(packet("want " + oid + "\n") + "0000" + packet("done\n"));

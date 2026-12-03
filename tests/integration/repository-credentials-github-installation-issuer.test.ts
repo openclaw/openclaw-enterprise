@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:https";
 import test from "node:test";
 import { preparationIssuerAuthority } from "../../apps/controller/src/drivers/repo/github/access/origin.ts";
-import type {
-  GitHubPreparationAdmission,
-  GitHubPreparationStore,
-} from "../../apps/controller/src/drivers/repo/github/access/prepared-contracts.ts";
+import type { GitHubPreparationAdmission } from "../../apps/controller/src/drivers/repo/github/access/prepared-contracts.ts";
 import { createGitHubPreparationOwner } from "../../apps/controller/src/drivers/repo/github/access/prepared-owner.ts";
 import type { GitHubPreparationDiagnostic } from "../../apps/controller/src/drivers/repo/github/access/provider-diagnostics.ts";
+import { createGitHubAppSourceIssuer } from "../../apps/controller/src/drivers/token-service/github-app-issuer.ts";
 import { createOccLogger, emitOccLogEvent } from "../../apps/controller/src/logging.ts";
-import { createControlledClock } from "../fixtures/repository-credentials/clock.mjs";
-import { createPreparedStore } from "../fixtures/repository-credentials/github/prepared-store.mjs";
-import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.mjs";
+import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
+import { createPreparedStore } from "../fixtures/repository-credentials/github/prepared-store.ts";
+import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
 
 function assertCredentialMatches(actual: Uint8Array | undefined, expected: string | undefined) {
   assert.equal(
@@ -74,8 +73,7 @@ test("prepared issuer inherits the installation only for its explicit grant; unu
       issuerAuthority,
       grant: scope,
     };
-    // The JavaScript fixture's transaction callbacks are generic; it returns their actual results.
-    const store = createPreparedStore(admission).connect() as GitHubPreparationStore;
+    const store = createPreparedStore(admission).connect();
     let signingKeyCurrent = true;
     const diagnostics: GitHubPreparationDiagnostic[] = [];
     const logged: Record<string, unknown>[] = [];
@@ -213,8 +211,26 @@ test("prepared issuer inherits the installation only for its explicit grant; unu
   } as const;
   const narrowed = { ...selected, repositories: [repository], permissions: draft };
   const narrowBody =
-    '{"repository_ids":[5321],"permissions":{"metadata":"read","contents":"write","pull_requests":"write"}}';
+    '{"repository_ids":[5321],"permissions":{"contents":"write","metadata":"read","pull_requests":"write"}}';
   await issue(narrow, narrowed, narrowBody, true);
+  // App IDs sign as strings. The legacy issuer accepts a decimal ID beyond JavaScript's safe
+  // integer range because only the repository ID is numeric in the selected issuance body.
+  await issue({ ...narrow, appId: "12345678901234567890" }, narrowed, narrowBody, true);
+  // Both grants use the real issuer path and mint exactly the same effective provider scope.
+  await issue(
+    {
+      id: "independent-grant",
+      isolationId: "another-agent",
+      appId: grant.appId,
+      installationId: grant.installationId,
+      profile: "github-repository",
+      repositories: [{ repositoryId: "5321", repository: repository.full_name }],
+      permissions: { pull_requests: "write", metadata: "read", contents: "write" },
+    },
+    narrowed,
+    narrowBody,
+    true,
+  );
   await issue(narrow, {}, narrowBody, false);
   await issue(narrow, { ...narrowed, repository_selection: "all" }, narrowBody, false);
   await issue(narrow, { ...narrowed, permissions: installed }, narrowBody, false);
@@ -309,7 +325,7 @@ test("background issuer records definite non-issuance only for unambiguous token
       const { reply } = scenario;
       status = scenario.status;
       body = reply.body;
-      const store = createPreparedStore(admission).connect() as GitHubPreparationStore;
+      const store = createPreparedStore(admission).connect();
       const diagnostics: GitHubPreparationDiagnostic[] = [];
       const owner = createGitHubPreparationOwner({
         admission,
@@ -358,4 +374,52 @@ test("background issuer records definite non-issuance only for unambiguous token
       assert.equal(requests, before + 1);
     });
   }
+});
+
+test("GitHub App Source rejects and revokes an Actions token returned after a repository transfer", async (t) => {
+  const tls = await createTlsMaterial(t);
+  const clock = createControlledClock();
+  const repository = { repositoryId: "5321", repository: "test-org/repo" };
+  const permissions = { metadata: "read", contents: "read", actions: "read" } as const;
+  const scope = { appId: "3217", installationId: "91374", repositories: [repository], permissions };
+  let fullName = repository.repository;
+  const requests: string[] = [];
+  const server = createServer(tls, async (req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    if (req.method === "DELETE") {
+      assert(req.headers.authorization === "Bearer transferred-candidate", "wrong token revoked");
+      res.writeHead(204).end();
+      return;
+    }
+    let body = "";
+    for await (const chunk of req) {
+      body += chunk;
+    }
+    assert.deepEqual(JSON.parse(body), { repository_ids: [5321], permissions });
+    res.writeHead(201).end(
+      JSON.stringify({
+        token: fullName === repository.repository ? "approved-candidate" : "transferred-candidate",
+        expires_at: new Date(clock.wallNow() + 3_600_000).toISOString(),
+        repository_selection: "selected",
+        repositories: [{ id: 5321, full_name: fullName }],
+        permissions,
+      }),
+    );
+  });
+  const apiOrigin = await listen(t, server);
+  const issuer = createGitHubAppSourceIssuer({ apiOrigin, ca: tls.ca, clock });
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const key = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const mint = () => issuer.mintInstallationToken(scope, key, t.signal);
+  const approved = await mint();
+  assert.deepEqual(approved.repositories, [repository]);
+
+  // A transfer preserves the numeric ID, so the returned full name must also match the saved grant.
+  fullName = "new-owner/repo";
+  await assert.rejects(mint(), /GitHub did not issue a usable installation token/);
+  assert.deepEqual(requests, [
+    "POST /app/installations/91374/access_tokens",
+    "POST /app/installations/91374/access_tokens",
+    "DELETE /installation/token",
+  ]);
 });

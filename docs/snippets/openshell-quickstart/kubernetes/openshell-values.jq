@@ -24,7 +24,7 @@
     "image": {
       "registry": $registry,
       "repository": $repository,
-      "digest": "sha256:9ca31b210cb0811db12bb52783de74f1fe279722cbc70cc24588e56811616e0d",
+      "digest": "sha256:b8bdb87b1c01ba8d62a9ff1baa33a58479dc6efdbe87474347c356294c56011a",
       "pullPolicy": "IfNotPresent"
     }
   },
@@ -32,7 +32,7 @@
     "image": {
       "registry": $registry,
       "repository": $repository,
-      "digest": "sha256:c931744fd5755e714972f594dc3d65f917bf41fb89af81d0f8ecad66cdc2adc0",
+      "digest": "sha256:9bb61496904121175ac50d377fe4dcfed6db8a17c3c5a8c0a9e5efc93c764c5e",
       "pullPolicy": "IfNotPresent"
     }
   },
@@ -40,7 +40,7 @@
     "image": {
       "registry": $registry,
       "repository": $repository,
-      "digest": "sha256:8128d88fb564497d6c0281295e87eae57f11d21cdc95ac69025a670de5e52c7d",
+      "digest": "sha256:fef5d88fb2470540ef803d9e14f0999eee80aa97b7ab7782f165993a6822aa92",
       "pullPolicy": "IfNotPresent"
     }
   },
@@ -69,7 +69,6 @@
       "signingSecretName": "openshell-jwt-signing-key",
       "gatewayId": "openshell-gateway"
     },
-    "defaultRuntimeClassName": "openshell-sandbox",
     "dataStorageClass": $storageClass,
     "dataStorageSize": "1Gi",
     "drivers": {
@@ -84,6 +83,10 @@
     }
   },
   "gatewayConfig": {
+    "openshell.gateway": {
+      "enable_gateway_service_routing": true,
+      "mutation_admission_limit_per_caller": 5000
+    },
     "openshell.drivers.kubernetes": {
       "allowed_pod_labels": [
         "openclaw.dev/*",

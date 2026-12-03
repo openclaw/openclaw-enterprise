@@ -67,16 +67,11 @@ auth:
     # Google Workspace hosted domains (the ID token's hd claim). Empty accepts any
     # Google account; set, it also requires a verified email address.
     allowedDomains: []
-    # API Pod HTTPS egress for oauth2.googleapis.com and www.googleapis.com; browsers,
-    # not the API, reach accounts.google.com. Empty allows TCP 443 to any address except
-    # link-local 169.254.0.0/16; Google publishes no small stable range, so narrow it with
-    # an egress proxy.
-    egressCidrs: []
   # Optional generic OpenID Connect sign-in (Keycloak, Okta, Entra ID, Auth0) for
   # existing password accounts (API Pod only). Requires HTTPS and a recovery account. Its
   # Secret must differ from auth.google's. Copy issuer and the three URLs
-  # from the IdP's discovery document: each must be https on port 443 on the issuer's
-  # host, with no query or fragment. The API never runs discovery.
+  # from the IdP's discovery document: each must use https on port 443 with a DNS host,
+  # no query or fragment. Hosts can differ. The API never runs discovery.
   oidc:
     enabled: false
     # The exact "iss" value, trailing slash included where the IdP uses one.
@@ -98,11 +93,13 @@ auth:
     tokenAuth: client_secret_post
     # Console button label ("Continue with <displayName>"); empty means "single sign-on".
     displayName: ""
-    # API Pod HTTPS egress for the token and JWKS URLs. Empty allows TCP 443 to any
-    # address except link-local 169.254.0.0/16; list the IdP's IPv4 ranges to narrow it.
-    egressCidrs: []
+    # Optional enrollment: see docs/reference/authentication/team-enrollment.md.
+    # createAccount.requireVerifiedEmail defaults to true; false permits an absent
+    # or false email_verified claim without marking the email as verified.
+    # Admission group strings are one exact group; arrays contain exact strings.
 
 agentNativeAdmin:
+  # Agent DNS suffix: at most 214 characters, reserving the per-Agent host prefix.
   enabled: false
   # host-only-exchange is an explicit opt-in for guarded OIDC sign-in.
   sessionMode: shared-cookie
@@ -116,14 +113,17 @@ agentNativeAdmin:
 agentRuntimeLogs:
   enabled: true
 
+# Durable audit records and the Agent audit API. With Gateway routing, also
+# configures a private receiver for audit events from managed Agent runtimes.
+controlPlaneAudit:
+  enabled: false
+
 bootstrap:
   adminEmail: ""
-  password:
-    claimName: ""
-    mountPath: /var/lib/openclaw/bootstrap
-    fileName: initial-admin-password
-  serviceKey:
-    fileName: initial-admin-service-key.json
+  credentials:
+    secretName: ""
+    passwordKey: admin-password
+    serviceKeyKey: admin-service-key
 
 backend:
   openshell:
@@ -134,9 +134,6 @@ backend:
     enabled: false
     secretName: occ-chatgpt-admin
     key: admin-key
-    # IPv4 /32 destination seen by the pod network for api.chatgpt.com:443.
-    # This permits network egress; it does not configure a forward proxy.
-    providerCidr: ""
 
 repositoryCredentials:
   # Deploy the native repository sender. Select repository.nativeSender in Installation YAML.
@@ -160,7 +157,9 @@ repositoryCredentials:
   # Preserve the current hostname during upgrades; it pins TLS and sessions.
   hostname: ""
   backendId: ""
-  # Operator-created immutable, versioned ConfigMap shared by all three consumers.
+  # Mount this operator-created versioned ConfigMap in API, worker and Installation checks.
+  # Set it for selected TokenService Git even when the legacy sender is disabled; configure
+  # the GitHub Backend registryPath as /etc/openclaw/repository-registry/registry.json.
   registryConfigMapName: ""
   registryKey: registry.json
   serviceConfigSecretName: ""
@@ -176,8 +175,6 @@ repositoryCredentials:
   # gatewayRouting.caSecretName, never with a credential Secret.
   publicCaSecretName: ""
   publicCaKey: ca.crt
-  upstreamCidrs: []
-  upstreamPort: 443 # decimal, without leading zeros
 
 # Anonymous reads of known public GitHub repositories, for ordinary dedicated
 # Codex Agents whose authored proxy allows the exact Service IP. No GitHub App or token required.
@@ -187,6 +184,10 @@ publicGithubRead:
   clusterIP: ""
   # Operator-approved IPv4 CIDRs for api.github.com; no default Internet grant.
   upstreamCidrs: []
+
+# Enable when the Installation selects the in-Pod Strands Box Sandbox Driver.
+strandsBox:
+  workerReadiness: false
 
 gatewayRouting:
   # Requires operator-installed routing controllers/CRDs, an existing GatewayClass,
@@ -241,7 +242,7 @@ database:
   port: 5432
 
 api:
-  # Public branding files: theme.json and referenced images. The API and the pre-upgrade
+  # Public branding files: theme.json and referenced images. The API and the initialization Job's
   # installation check mount them. The check refuses a bundle that API startup would refuse.
   consoleTheme:
     configMapName: ""
@@ -249,18 +250,6 @@ api:
     checksum: ""
   port: 8080
   clients: []
-  # Optional exact HTTP(S) proxy endpoint for API-side Slack directory lookup.
-  # The proxy must allow CONNECT to slack.com:443; empty disables lookup in production.
-  channelDirectoryProxyUrl: ""
-  # API-only HTTPS egress to explicit provider IPv4 /32 hosts for discovery and login.
-  # Hosted codex-plugin needs auth.openai.com and chatgpt.com. Its installation
-  # profile resolves these unless CIDRs are supplied; refresh on DNS changes.
-  # Console model selection does not require discovery.
-  modelDiscoveryCidrs: []
-  # Independent API-only HTTPS egress for managed MCP plugin discovery.
-  # List reviewed endpoint IPv4 /32 hosts; refresh on DNS changes.
-  # This grants TCP 443. Other ports require an external egress policy.
-  pluginDiscoveryCidrs: []
   # Trust client-address headers from a proxy in front of the API. Off by default:
   # the API then rejects forwarded headers and keys sign-in limits on the socket peer.
   # With a preset, requests whose socket peer is inside cidrs may carry forwarded
@@ -280,19 +269,33 @@ api:
     # generic only; ingress-nginx and aws always read x-forwarded-for.
     clientAddressHeader: ""
 
-slackProxy:
-  # Optional chart-managed HTTP CONNECT proxy for Slack channel traffic. It is
-  # inert until enabled. HTTPS egress excludes private and reserved IPv4 ranges.
-  enabled: false
-  serviceName: openclaw-enterprise-slack-proxy
-  port: 3128
+channelEgress:
+  enabled: true
+  gatewayName: openclaw-channel-egress
+  gatewayClassName: eg
+  envoyNamespace: envoy-gateway-system
+  serviceName: openclaw-channel-egress
+  listenerPortStart: 10001
+  listenerPortEnd: 10062
+  occListenerPort: 10000
+  inspectionPort: 19004
+  # Include every Pod, Service and node CIDR, including public node addresses.
+  excludedCidrs: []
+  # Installation-approved proxy endpoints and their exact IPv4 /32 addresses.
+  upstreamProxies: []
+  # Complete public/private trust bundle in the Envoy namespace.
+  proxyTrust:
+    caSecretName: ""
+    caKey: ca.pem
+  image: envoyproxy/envoy@sha256:ccb37e93d8274a525fe00d67287716dbe3d58bc4237d7627af9e64fae0fd25c8
+  replicas: 1
   resources:
     requests:
-      cpu: 25m
-      memory: 64Mi
+      cpu: 100m
+      memory: 128Mi
     limits:
-      cpu: 250m
-      memory: 256Mi
+      cpu: "1"
+      memory: 512Mi
 
 cluster:
   cidrs: []
@@ -309,8 +312,6 @@ executionCluster:
   apiKubeconfigSecretName: ""
   workerKubeconfigSecretName: ""
   kubeconfigKey: kubeconfig
-  apiCidrs: []
-  apiPort: 6443
 
 dns:
   namespace: kube-system
@@ -362,20 +363,6 @@ openshellGit:
   issuerPublicKeyConfigMapName: ""
   # Trusted OpenShell Gateway and supervisor callers: namespace and Pod labels required.
   clients: []
-
-# Optional OCE custody for explicitly enrolled, Agent-scoped GitHub metadata reads.
-# In the Installation's drivers.credential_proxy.configuration.preparedGitHub set
-# custodyKeyPath: /etc/openclaw/prepared-github/custody.key. Supply a dedicated
-# Secret with exactly 32 random binary bytes at custody.key, keep it stable across
-# API and worker restarts, and protect its backup separately from the database.
-# The issuer's App key belongs to an OCC Secret, never to this Secret or Helm values.
-preparedGitHub:
-  custodySecretName: ""
-  # Operator-maintained, exact api.github.com IPv4 destinations for issue/retire.
-  issuerCidrs: []
-  issuerPort: 443 # decimal, without leading zeros
-  # Optional public ca.crt for an explicitly configured private HTTPS issuer.
-  issuerCaConfigMapName: ""
 
 # Closed OpenShell canary only: operator-owned Namespace, no initialization Job.
 # Bind the existing OCE Namespace ID and independently observed Kubernetes UID.

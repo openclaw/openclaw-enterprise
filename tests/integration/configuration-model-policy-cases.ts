@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { ControllerApp } from "../../apps/controller/src/index.ts";
 import type {
-  ErrorResponse,
   OpenClawConfigurationDocument,
   PresetDraftTemplate,
 } from "../../packages/contracts/src/index.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   catalogRowNoModel,
   catalogRowUnselected,
@@ -16,134 +17,135 @@ import {
   runtimePoliciesConflict,
   selectableModelOffProvider,
 } from "../helpers/refusal-text.mjs";
+import type {
+  ConfigurationStore,
+  HttpResponse,
+  StoredConfigurationAgent,
+  StoredConfigurationContext,
+} from "./configuration-stored-fixtures.ts";
 
-type HttpResponse = { readonly status: number; readonly body: unknown };
-type RefusalMessage = ErrorResponse["error"]["message"];
-type DeployRefusal = { readonly status?: number; readonly message?: RefusalMessage };
-
-type StoredRowAgent = {
-  updateSaved(values: OpenClawConfigurationDocument, label: string): Promise<HttpResponse>;
-  refusedAtSaveAndDeploy(
-    values: OpenClawConfigurationDocument,
-    message: RefusalMessage,
-    deploy?: DeployRefusal,
-  ): Promise<void>;
-  deploy(): Promise<HttpResponse>;
-  restore(): Promise<void>;
+type RuntimeDefaults = {
+  model: string;
+  models: Record<string, { agentRuntime: { id: string } }>;
 };
-
-type ModelPolicyFixture = {
-  create(values: OpenClawConfigurationDocument): Promise<HttpResponse>;
-  savePreset(template: PresetDraftTemplate, name: string): Promise<HttpResponse>;
-  storedRowAgent(
-    valid: OpenClawConfigurationDocument,
-    options: { readonly name: string; readonly secretName: string },
-  ): Promise<StoredRowAgent>;
-};
-
-type ConflictCase = readonly [
+type DeployRefusal = { message: string };
+type ModelPolicyRefusal = [
   name: string,
   values: OpenClawConfigurationDocument,
-  message: RefusalMessage,
+  message: string,
   deploy?: DeployRefusal,
 ];
+type IncompleteDraft = [name: string, values: OpenClawConfigurationDocument, deployMessage: string];
 
-type IncompleteDraftCase = readonly [
-  name: string,
-  values: OpenClawConfigurationDocument,
-  deployMessage: RefusalMessage,
-];
-
-// A model and runtime selection, so deployment reaches the Configuration rules.
-export const runtimeDefaults = {
-  model: "openai/gpt-4.1",
-  models: { "openai/gpt-4.1": { agentRuntime: { id: "openclaw" } } },
-} satisfies OpenClawConfigurationDocument;
-export const runtimeSelected = {
-  agents: { defaults: runtimeDefaults },
-} satisfies OpenClawConfigurationDocument;
-
-// The refusal texts the save rules name a field or setting with.
-export const setting = (path: string, requirement: string) =>
-  `Configuration setting ${path} ${requirement}.`;
-
-// A 400 that names `message` and never echoes `sentinel`.
-export function assertRefused(
-  response: HttpResponse,
-  message: RefusalMessage,
-  { label = "", sentinel }: { label?: string; sentinel?: string } = {},
-): void {
-  assert.equal(response.status, 400, `${label}: ${JSON.stringify(response.body)}`);
-  const { body } = response;
-  assert.ok(typeof body === "object" && body !== null && "error" in body, label);
-  const { error } = body;
-  assert.ok(
-    typeof error === "object" && error !== null && "code" in error && "message" in error,
-    label,
-  );
-  assert.equal(error.code, "INVALID_REQUEST" satisfies ErrorResponse["error"]["code"], label);
-  assert.equal(error.message, message, label);
-  if (sentinel !== undefined) {
-    assert.equal(JSON.stringify(response.body).includes(sentinel), false, label);
-  }
+interface ModelPolicyFixtures {
+  runtimeDefaults: RuntimeDefaults;
+  runtimeSelected: OpenClawConfigurationDocument;
+  kubernetesRuleFixture(computeId: string, ...rules: string[]): Promise<StoredConfigurationContext>;
+  storedRowAgent(
+    context: StoredConfigurationContext,
+    values: OpenClawConfigurationDocument,
+    options: { name: string; secretName: string; executionMode?: "dedicated" },
+  ): Promise<StoredConfigurationAgent>;
+  setting(path: string, requirement: string): string;
+  refusedAtSaveAndDeploy(
+    context: StoredConfigurationContext,
+    agent: StoredConfigurationAgent,
+    values: OpenClawConfigurationDocument,
+    message: string,
+    deploy?: DeployRefusal,
+  ): Promise<void>;
+  createAgentConfiguration(
+    context: StoredConfigurationContext,
+    values: OpenClawConfigurationDocument,
+    label?: string,
+  ): Promise<HttpResponse>;
+  updateSaved(
+    context: StoredConfigurationContext,
+    item: string,
+    values: OpenClawConfigurationDocument,
+    label?: string,
+  ): Promise<HttpResponse>;
+  savePreset(
+    context: StoredConfigurationContext,
+    template: PresetDraftTemplate,
+    name: string,
+  ): Promise<HttpResponse>;
+  request(app: ControllerApp, method: string, pathname: string): Promise<HttpResponse>;
+  assertRefused(response: HttpResponse, message: string, options?: { label?: string }): void;
+  writePastOcc(
+    store: ConfigurationStore,
+    configurationId: string,
+    values: OpenClawConfigurationDocument,
+  ): Promise<void>;
 }
 
-export function registerConfigurationModelPolicyCases(
-  createFixture: (id: string) => Promise<ModelPolicyFixture>,
-): void {
+export function registerConfigurationModelPolicyCases(fixtures: ModelPolicyFixtures): void {
+  const {
+    runtimeDefaults,
+    runtimeSelected,
+    kubernetesRuleFixture,
+    storedRowAgent,
+    setting,
+    refusedAtSaveAndDeploy,
+    createAgentConfiguration,
+    updateSaved,
+    savePreset,
+    request,
+    assertRefused,
+    writePastOcc,
+  } = fixtures;
+
   test("Configuration save refuses a provider catalog row that no model selection names, with deployment's text", async () => {
-    // Finding 3019. Every deployment resolves the Harness from the model policy and first refuses a
-    // models.providers.<p>.models row whose id names no primary or fallback model. Save accepted
-    // such a row, so the draft looked ready until Deploy answered 400.
-    const fixture = await createFixture("compute-catalog-integration");
+    // Finding 3019. Save and deployment must agree even for rows stored by older releases.
+    const context = await kubernetesRuleFixture(
+      "compute-catalog-integration",
+      "validateHarnessAuth",
+    );
     const withCatalog = (
-      rows: readonly (OpenClawConfigurationDocument & { readonly id: string })[],
+      ids: readonly string[],
       agents: OpenClawConfigurationDocument = { defaults: runtimeDefaults },
     ): OpenClawConfigurationDocument => ({
       agents,
-      models: { providers: { openai: { models: rows } } },
+      models: { providers: { openai: { models: ids.map((id) => ({ id })) } } },
     });
-    const selected = withCatalog([{ id: "gpt-4.1" }]);
-    const agent = await fixture.storedRowAgent(selected, {
+    const selected = withCatalog(["gpt-4.1"]);
+    const agent = await storedRowAgent(context, selected, {
       name: "Catalog consumer",
       secretName: "catalog-key",
     });
-    const catalogRule = catalogRowUnselected("models.providers.openai");
-    // Create and update refuse the row. A row an older release stored still reads, deployment
-    // refuses it with the same text, and an update that keeps it is refused.
-    await agent.refusedAtSaveAndDeploy(
-      withCatalog([{ id: "gpt-4.1" }, { id: "gpt-unselected" }]),
-      catalogRule,
+    const provider = "models.providers.openai";
+    await refusedAtSaveAndDeploy(
+      context,
+      agent,
+      withCatalog(["gpt-4.1", "gpt-unselected"]),
+      catalogRowUnselected(provider),
     );
-    // With no model selected at all, the row refusal names the model setting instead: save and
-    // deploy share the text (dogfood-member-r67 catalog row 7).
-    await agent.refusedAtSaveAndDeploy(
-      withCatalog([{ id: "gpt-4.1" }], {}),
-      catalogRowNoModel("models.providers.openai"),
+    await refusedAtSaveAndDeploy(
+      context,
+      agent,
+      withCatalog(["gpt-4.1"], {}),
+      catalogRowNoModel(provider),
     );
 
-    // Rows that name a selected model save: the primary by its id or its complete ref, a fallback,
-    // and an Agent entry's own model.
     const fallback = { primary: "openai/gpt-4.1", fallbacks: ["openai/gpt-4.1-mini"] };
     for (const values of [
-      withCatalog([{ id: "openai/gpt-4.1" }]),
-      withCatalog([{ id: "gpt-4.1" }, { id: "gpt-4.1-mini" }], {
+      withCatalog(["openai/gpt-4.1"]),
+      withCatalog(["gpt-4.1", "gpt-4.1-mini"], {
         defaults: { ...runtimeDefaults, model: fallback },
       }),
-      withCatalog([{ id: "gpt-4.1" }], { entries: { main: { model: "openai/gpt-4.1" } } }),
+      withCatalog(["gpt-4.1"], { entries: { main: { model: "openai/gpt-4.1" } } }),
     ]) {
-      await agent.updateSaved(values, JSON.stringify(values));
+      await updateSaved(context, agent.item, values, JSON.stringify(values));
     }
 
-    // A Preset whose model or catalog row waits on a variable names no model yet: a launch can fill
-    // both with one model. It saves; the Configuration a launch creates gets Configuration save's
-    // check.
+    // Presets defer the check until launch supplies the model and catalog row.
     for (const [index, model] of ["openai/{{ vars.model }}", "{{ vars.model }}"].entries()) {
-      const waiting = await fixture.savePreset(
+      const waiting = await savePreset(
+        context,
         {
           variables: { model: { type: "string" }, row: { type: "string" } },
           configuration: {
-            values: withCatalog([{ id: "{{ vars.row }}" }], {
+            values: withCatalog(["{{ vars.row }}"], {
               defaults: { model, models: { [model]: { agentRuntime: { id: "openclaw" } } } },
             }),
           },
@@ -154,12 +156,127 @@ export function registerConfigurationModelPolicyCases(
     }
   });
 
+  test("Configuration admits an exact selectable Codex catalog row without a fallback", async () => {
+    const context = await kubernetesRuleFixture(
+      "compute-selectable-codex-catalog",
+      "validateConfiguration",
+      "validateHarnessAuth",
+      "validateGatewaySettings",
+    );
+    const baseline = createHarnessConfiguration("codex", "test-primary");
+    const primary = "codex/test-primary";
+    const child = "codex/test-child";
+    const manual = "codex/vendor/test-manual";
+    const runtime = { agentRuntime: { id: "codex" } };
+    const defaults = {
+      model: primary,
+      subagents: { model: child },
+      models: { [primary]: runtime, [child]: runtime, [manual]: runtime },
+      modelPolicy: { allow: [primary, child, manual] },
+    };
+    const withCatalog = (
+      id: string,
+      settings = defaults,
+      provider = "codex",
+      rowRuntime?: string,
+    ): OpenClawConfigurationDocument => ({
+      ...baseline,
+      agents: { defaults: settings },
+      models: {
+        providers: {
+          ...baseline.models.providers,
+          [provider]: {
+            models: [
+              ...(provider === "codex" ? [{ id: primary, name: "Primary" }] : []),
+              {
+                id,
+                name: "Manual",
+                ...(rowRuntime ? { agentRuntime: { id: rowRuntime } } : {}),
+              },
+            ],
+          },
+        },
+      },
+    });
+    const agent = await storedRowAgent(context, baseline, {
+      name: "Selectable catalog consumer",
+      secretName: "selectable-catalog-key",
+      executionMode: "dedicated",
+    });
+    const withNested = (ref: string) => ({
+      ...defaults,
+      models: { ...defaults.models, [`codex/${ref}`]: runtime },
+      modelPolicy: { allow: [...defaults.modelPolicy.allow, `codex/${ref}`] },
+    });
+    // A full reference for the primary remains valid even if another policy uses
+    // that spelling as its native ID.
+    const values = withCatalog("vendor/test-manual", withNested(primary));
+    const saved = await updateSaved(context, agent.item, values);
+    const selected = { ...agent, created: saved, valid: values };
+
+    for (const [invalid, provider] of [
+      // For alternatives, a full reference can also match a nested native ID,
+      // even one used only for delegated work.
+      [withCatalog(manual, { ...defaults, subagents: { model: `codex/${manual}` } }), "codex"],
+      [withCatalog(manual, withNested(manual)), "codex"],
+      [
+        withCatalog("test-undeclared", {
+          ...defaults,
+          modelPolicy: { allow: [primary, child, "codex/test-undeclared"] },
+        }),
+        "codex",
+      ],
+      [
+        withCatalog("vendor/test-manual", {
+          ...defaults,
+          modelPolicy: { allow: [primary, child] },
+        }),
+        "codex",
+      ],
+      [
+        withCatalog("vendor/test-manual", {
+          ...defaults,
+          modelPolicy: { allow: [primary, child, "codex/vendor/*"] },
+        }),
+        "codex",
+      ],
+      [withCatalog("vendor/test-manual", defaults, "openai"), "openai"],
+    ] as const) {
+      await refusedAtSaveAndDeploy(
+        context,
+        selected,
+        invalid,
+        provider === "codex"
+          ? "Configuration setting models.providers.codex.models accepts primaries and fallbacks. Alternatives omit the provider prefix. Set both models' agentRuntime.id to codex in agents.defaults.models. List exact refs in agents.defaults.modelPolicy.allow if set."
+          : catalogRowUnselected("models.providers.openai"),
+      );
+    }
+    await refusedAtSaveAndDeploy(
+      context,
+      selected,
+      withCatalog("vendor/test-manual", defaults, "codex", "openclaw"),
+      runtimePoliciesConflict(
+        'agents.defaults.models["codex/vendor/test-manual"]',
+        "codex",
+        "models.providers.codex.models[1]",
+        "openclaw",
+        keepRuntime("codex", "openclaw"),
+      ),
+    );
+    const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+    assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
+  });
+
   test("Configuration save refuses a model policy whose settings conflict, with deployment's text and order", async (t) => {
     // Finding 3020. Every deployment resolves the Harness from the model policy first and refuses
     // a document whose settings conflict. Save accepted these, so the draft looked ready until
     // Deploy answered 400. A draft that still misses a model or a runtime saves (below).
-    const fixture = await createFixture("compute-model-policy-integration");
-    const agent = await fixture.storedRowAgent(runtimeSelected, {
+    const context = await kubernetesRuleFixture(
+      "compute-model-policy-integration",
+      "validateHarnessAuth",
+    );
+    const { configurationDriver } = context;
+    const agent = await storedRowAgent(context, runtimeSelected, {
       name: "Model policy consumer",
       secretName: "model-policy-key",
     });
@@ -174,7 +291,7 @@ export function registerConfigurationModelPolicyCases(
     // Each document sets two values that cannot both hold. Create and update refuse it; a row an
     // older release stored still reads, and deployment refuses it with the same text unless the row
     // names another deployment text.
-    const conflicts: readonly ConflictCase[] = [
+    for (const [name, values, message, deploy] of [
       [
         "an Agent entry's primary that differs from the defaults'",
         {
@@ -310,16 +427,19 @@ export function registerConfigurationModelPolicyCases(
           ),
         },
       ],
-    ];
-    for (const [name, values, message, deploy] of conflicts) {
-      await t.test(`refuses ${name}`, () => agent.refusedAtSaveAndDeploy(values, message, deploy));
+    ] satisfies ModelPolicyRefusal[]) {
+      await t.test(`refuses ${name}`, () =>
+        refusedAtSaveAndDeploy(context, agent, values, message, deploy),
+      );
     }
 
     // Save checks these rules in deployment's order, so a document that breaks two names the same
     // one at save and deploy: each entry's rules come before the next entry's, the entries' before
     // the catalog rule, and the catalog rule before the runtime policies.
     await t.test("names the entry primary before an unselected catalog row", () =>
-      agent.refusedAtSaveAndDeploy(
+      refusedAtSaveAndDeploy(
+        context,
+        agent,
         {
           agents: {
             defaults: runtimeDefaults,
@@ -331,7 +451,9 @@ export function registerConfigurationModelPolicyCases(
       ),
     );
     await t.test("names an entry primary before a later entry's fallback on another provider", () =>
-      agent.refusedAtSaveAndDeploy(
+      refusedAtSaveAndDeploy(
+        context,
+        agent,
         {
           agents: {
             ownership: "explicit",
@@ -346,7 +468,9 @@ export function registerConfigurationModelPolicyCases(
       ),
     );
     await t.test("names an unselected catalog row before conflicting runtime policies", () =>
-      agent.refusedAtSaveAndDeploy(
+      refusedAtSaveAndDeploy(
+        context,
+        agent,
         {
           ...runtimeSelected,
           models: {
@@ -362,7 +486,7 @@ export function registerConfigurationModelPolicyCases(
     // An incomplete draft saves: no model at all, selectable models before any primary, an entry
     // without a model while the defaults set none, or a model without the runtime its provider
     // needs. Deployment still refuses it, naming the setting that is missing (finding 3022).
-    const incompleteDrafts: readonly IncompleteDraftCase[] = [
+    for (const [name, values, deployMessage] of [
       [
         "no model",
         {},
@@ -403,16 +527,14 @@ export function registerConfigurationModelPolicyCases(
         },
         runtimeIdRequired('agents.entries.main.models["openai/gpt-4.1"]', "openclaw"),
       ],
-    ];
-    for (const [name, values, deployMessage] of incompleteDrafts) {
+    ] satisfies IncompleteDraft[]) {
       await t.test(`saves ${name}`, async () => {
         const label = JSON.stringify(values);
-        const created = await fixture.create(values);
-        assert.equal(created.status, 201, `${label}: ${JSON.stringify(created.body)}`);
-        await agent.updateSaved(values, label);
-        const deployed = await agent.deploy();
+        await createAgentConfiguration(context, values, label);
+        await updateSaved(context, agent.item, values, label);
+        const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
         assertRefused(deployed, deployMessage, { label });
-        await agent.restore();
+        await writePastOcc(configurationDriver, agent.configurationId, runtimeSelected);
       });
     }
   });

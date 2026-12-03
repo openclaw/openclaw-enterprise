@@ -1,4 +1,5 @@
 import { asRecord } from "@openclaw-enterprise/utils";
+import { withTenantAccessHint } from "../drivers/compute/operation-context.ts";
 import type { ComputeDriver, SandboxDriver } from "@openclaw-enterprise/contracts";
 import {
   SandboxNamespaceRefusedError,
@@ -59,15 +60,23 @@ export function sandboxNamespaceLifecycleBinding(
       },
       async deleteNamespace({ namespace, signal }) {
         try {
-          await sandbox.cleanup(await resolve(namespace, signal));
+          const context = await resolve(namespace, signal);
+          // The Sandbox cleans tenant resources through the Namespace's own plane client.
+          await withTenantAccessHint(() => sandbox.cleanup(context));
           return { namespaceId: namespace.id, namespaceDeleted: true };
         } catch (error) {
           signal.throwIfAborted();
           const failure = namespaceFailure(error);
+          // A refusal message that sanitizes to nothing still owes a fixed explanation.
+          const sanitized =
+            error instanceof SandboxNamespaceRefusedError
+              ? error.message.replace(/[^A-Za-z0-9._: /@-]/gu, "_").slice(0, 256)
+              : "";
+          const reason = sanitized.length > 0 ? sanitized : "Namespace cleanup failed.";
           return {
             namespaceId: namespace.id,
             namespaceDeleted: false,
-            ...(failure === undefined ? {} : { failure }),
+            ...(failure === undefined ? {} : { failure, reason }),
           };
         }
       },

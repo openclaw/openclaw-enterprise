@@ -34,12 +34,13 @@ Gateways use the control-cluster Gateway namespace. Required
 `runtime.gatewayStorageClassName` selects an operator-provisioned local or cloud
 block StorageClass by DNS-subdomain name.
 
-Select `runtime.gatewayStorageSizeGiB` before creating claims: integer 1–65536 GiB,
-default 10, subject to provider support. Keep this Installation-wide setting
-fixed until normal Agent deletion removes all claims under their original setting. Reuse and final deletion reject
-different capacities without resizing, replacing or adopting claims. Preparation
-may detect the mismatch after stopping the predecessor. Restore the original setting before creating different-sized claims;
-no single setting supports a mixed population.
+Installation-wide `runtime.gatewayStorageSizeGiB` accepts 1–65536 whole GiB
+(default 10), subject to provider support. Reuse and final deletion require
+matching storage requests. The Driver never resizes, replaces or adopts mismatched
+claims. Preparation may detect mismatches after predecessor shutdown.
+Keep or restore the original size until normal Agent deletion removes every claim
+requesting it. Set the new size before creating claims.
+Mixed sizes are unsupported. Don’t edit or delete claims to bypass this check.
 
 The filesystem must support SQLite locking, durable `fsync`, and colocated
 database and WAL/SHM files. The Driver checks claim configuration, not filesystem
@@ -55,11 +56,16 @@ RWO guarantees neither SQLite compatibility nor exclusive Gateway access.
 Replacement uses one replica with `Recreate`. After a node partition or forced
 replacement, fence the old writer before allowing another.
 
-A stop deletes the Gateway and waits for its Pod to disappear before stopping the
-Harness, which finishes active work meanwhile; a refused candidate's stop deletes
-both at once. The Gateway supervisor and Pod allow up to 330 seconds for the
-pinned runtime's drain and cleanup. Idle Gateways exit promptly. Forced
-termination can leave native Gateway locks and an owner lease on retained state.
+With a dedicated Harness, an ordinary stop deletes the Gateway and waits for
+its Pod to disappear before stopping the Harness. For a refused candidate,
+the Driver stops the dedicated Harness before waiting for the Gateway Pod to
+disappear. An embedded Harness stops with the Gateway. Shutdown can interrupt
+active work.
+
+Gateways get up to 330 seconds to drain and clean up. If OpenClaw
+exits non-zero, as when stopped during startup, its running container releases
+its locks; force-terminated or killed after that grace, the container leaves
+them and an owner lease, which the next Pod cannot verify.
 
 If the kubelet restarts an embedded Gateway container in the same Pod, OpenClaw
 can recover locks held by the **first container instance**. Before configurable
@@ -81,9 +87,13 @@ Only the Gateway Pod mounts these writable directories:
 | `media`                     | `/home/node/.openclaw/media`                |
 | `worktrees`                 | `/home/node/.openclaw/worktrees`            |
 | `worktree-sources`          | `/home/node/.openclaw/worktree-sources`     |
+| `skill-library`             | `/home/node/.openclaw/skill-library`        |
 | `sessions` (dedicated mode) | `/home/node/.openclaw/agents/main/sessions` |
 
-Linked worktrees and Git metadata in `worktree-sources` persist across Gateway replacement.
+These directories persist across Gateway replacement.
+
+If an earlier Pod lost a Skill Library bundle, follow
+[recover a missing Skill Library bundle](../../../guides/topics/remote-harness.md#recover-a-missing-skill-library-bundle).
 
 Back up `state/openclaw.sqlite` with its matching `client/credentials.sqlite`.
 Restore both at their original configured paths with private ownership and
@@ -216,22 +226,22 @@ After OCC accepts a newer version that requires earlier workloads to stop, the
 worker stops their reconciliation and maintenance;
 see the [Compute replacement contract](../compute.md#production-revision-stages).
 
-RWX Harness or Gateway claims are rejected during reconciliation and final
-Agent deletion.
-
-As with the Gateway claim, RWO does not fence writers on a partitioned node. Pod
-termination and the storage provider's safe detach/attach behavior remain
-required; the Driver never force detaches a disk. A local-path PV keeps its node
-affinity and cannot move its data to another node. Cross-node rescheduling needs
-an appropriate portable StorageClass, not RWX.
+Reconciliation and final Agent deletion refuse RWX workspace or Gateway claims.
+RWO cannot fence writers on a partitioned node. Terminate the Pod and allow safe
+provider detach/attach. The Driver never force-detaches disks. Local-path PVs retain
+node affinity; moving data across nodes requires a portable StorageClass.
 
 Both claims retain Namespace and Agent ownership across replacements.
-Reconciliation rejects foreign, terminating or incompatible claims without
-mutation. Claims precede Pods; waiting for `Bound` first would deadlock
-`WaitForFirstConsumer`. Workload readiness gates activation. Stop and retirement
-retain both claims. Agent deletion retires all revisions, then deletes owned
-claims by UID. Failed cleanup keeps deletion pending and preserves the Agent's
-database identity for retry.
+Reconciliation leaves foreign, terminating or incompatible claims untouched and refuses reuse.
+Create claims before Pods. Waiting for binding would deadlock `WaitForFirstConsumer`.
+Workload readiness gates activation. Stop and retirement retain both claims.
+Agent deletion retires all revisions, then deletes owned claims by UID.
+On cleanup failure, deletion stays pending and the Agent keeps its database identity for retry.
+
+## Optional scratch storage
+
+For `/sandbox/scratch` storage, see [configuration](configuration.md#scratch-volumes)
+and [setup](../../../guides/topics/remote-harness.md#add-operator-owned-scratch-storage).
 
 ## Managed native configuration
 
@@ -242,9 +252,9 @@ configuration reads and writable native-admin copies.
 
 Canonical Configuration, OCC Secret and managed account credential sources live
 in the shared tenant namespace in a single cluster, or the control-cluster
-storage target with the two-cluster profile. Dedicated Gateways reference
-admitted channel Secrets there directly; Compute verifies their scope and UID.
-There is no Gateway Secret mirror.
+storage target with the two-cluster profile. For admitted Namespace Secret bindings, dedicated Gateways reference the canonical Secret directly; Compute verifies its scope and UID. Slack instead requires static Credential Source bindings, which Compute stages separately for each revision.
+
+See [Gateway startup credentials](gateway-credentials.md) for static Source delivery and cleanup.
 
 New credentials use `transport-<agent-hash>` (configured prefix) with only
 `app-server-token`, and `gateway-password-<agent-hash>` with only
@@ -267,11 +277,9 @@ Stop and retirement wait for the workload to stop, then delete its projection
 and ConfigMaps for that Agent revision by UID. Canonical sources survive retirement; Agent deletion removes transport/password.
 Account and OCC Secret lifecycles remain independent.
 
-Source updates do not restart processes. Update the OCC Secret, redeploy each
-consumer through OCE, wait for readiness and selection, then verify a model
-request. Preparation refreshes the runtime Secret; Pod or Deployment restarts
-only reread the existing projection. See
-[update and redeploy](../kubernetes-secret.md#update-and-redeploy).
+After updating a direct OCC Secret, [redeploy each consumer](../kubernetes-secret.md#update-and-redeploy)
+and verify a model request after activation. Redeployment refreshes the
+projection. A Pod restart rereads the existing projection.
 Deleting a source or runtime Secret does not revoke bytes a process loaded or a
 provider accepted.
 Transport rotation, finite token TTL and immediate revocation remain open; see
@@ -303,34 +311,31 @@ the only Kubernetes gateway mode; the API never returns the password. Plaintext 
 is rejected.
 
 The Agent's required [harnessAuth binding](../../agents.md#harness-authentication)
-selects the model credential. API keys use the selected OCC Secret Driver's
-exact reference; account tokens use an account-owned CP source. Compute selects
-the explicit login mode during workload rendering. The combined embedded workload
-or dedicated Harness receives the selected model credential; a dedicated Gateway does not. A
-[credential source](../../credential-sources.md) binding is the exception: Compute
-renders no model Secret and hands the Credential Gateway's attachments to the
-OpenShell Sandbox instead.
+selects the model credential. For a direct API key or imported PAT, Compute
+configures login and projects the selected Secret into the embedded workload
+or dedicated Harness. For a [TokenService model Source](../../credential-sources.md),
+Compute renders no model Secret. Credential Proxy delivers the credential
+through the Sandbox on approved requests.
 
-If channels are enabled, set `runtime.channels.proxyUrl` to a literal-IP proxy
-URL, or to the Helm-managed proxy Service URL paired with
-`runtime.channels.managedProxy` so Compute limits gateway egress to that proxy's
-Pods by selector. Store the Agent's channel credentials as Namespace Secrets
-referenced by Configuration `secretBindings`; they are available only to the
-dedicated gateway, never to its Codex Harness.
+Enabled channels require [managed channel egress](channel-egress.md). Only the
+Gateway receives its assigned listener URL; Harness transport and model
+credential placement remain separate.
 
-Agent revisions with repository bindings support embedded OpenClaw or dedicated Codex,
-without a Sandbox Driver. Compute delivers each immutable repository-material
-generation only to the container that executes commands:
+For file-based repository sessions without a Sandbox Driver, Compute delivers each
+immutable repository-material generation only to the container that executes commands.
+The [Source-backed Git path](../../repository-credentials/access-levels.md#native-git-delivery)
+uses the Sandbox and Credential Proxy instead.
 
 | Credential material      | Embedded gateway/Harness | Dedicated gateway | Dedicated Codex |
 | ------------------------ | ------------------------ | ----------------- | --------------- |
 | Repository session files | Yes                      | No                | Yes             |
-| Model credential         | Yes                      | No                | Yes             |
+| Direct model credential  | Yes                      | No                | Yes             |
 | Slack channel tokens     | Unsupported              | Yes               | No              |
 
-Readiness must match that consumer's Agent revision ID and credential material generation.
-Credential rotation for the same Agent revision ID replaces the consuming workload; a Ready Pod carrying
-older material is insufficient. Cleanup retains Secrets while owned Deployments
+For file-based repository sessions, readiness must match the consumer's Agent
+revision ID and repository material generation. When that material changes for
+the same revision, Compute replaces the consuming workload and waits for the
+new generation. Cleanup retains Secrets while owned Deployments
 or Pods still reference them. The
 [repository credential flow](../../../flows/agent-repository-credentials.md#4-deliver-and-retain-one-complete-runtime-generation)
 covers generation rechecks, missing-material repair, and how dedicated
@@ -345,7 +350,7 @@ compatibility allowlist in source-backed cases; it does not relax filesystem or
 network policy. [Pod and container hardening](../../security.md#pod-and-container-hardening)
 states when Codex `0.164.0` needs it and which components own those boundaries.
 
-See [service-account credential delivery](../../service-accounts.md#backend-managed-access-tokens)
+See [service-account credential delivery](../../service-accounts.md#version-snapshots-and-credential-delivery)
 for provider-issued credentials and supported execution modes.
 
 ## Related
