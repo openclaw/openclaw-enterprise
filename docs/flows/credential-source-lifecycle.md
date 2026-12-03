@@ -219,6 +219,8 @@ One permission map covers all repositories. Each Sandbox enforces its own routes
   waits through temporary failures. Configuration or reauthorization failures
   return `GITHUB_APP_CONFIGURATION_REQUIRED` immediately. Withdrawal still works.
 
+For unknown registration outcomes, inspect Sources before retrying.
+
 OCC retires deployment-created Git Sources after their last blocking reference
 clears. It retries incomplete removal and preserves manual Sources and shared
 Clients. Removing a Provider stops renewal. Issued tokens can remain valid until expiry.

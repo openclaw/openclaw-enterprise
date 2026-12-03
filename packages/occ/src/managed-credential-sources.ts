@@ -41,6 +41,7 @@ import {
   DependencyUnavailableError,
   DriverSelectionError,
   NamespaceNotReadyError,
+  PostgresCommitOutcomeUnknownError,
   ResourceStateConflictError,
   RetryLaterError,
   ScopeViolationError,
@@ -273,7 +274,8 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     ).catch((error: unknown) => {
       if (
         registration.type === "github-app-installation" &&
-        error instanceof DependencyUnavailableError
+        error instanceof DependencyUnavailableError &&
+        !(error instanceof PostgresCommitOutcomeUnknownError)
       ) {
         throw new RetryLaterError("githubRepositoryEnrollment");
       }

@@ -2,6 +2,7 @@ import {
   ClientRegistrationRefusedError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
+  PostgresCommitOutcomeUnknownError,
   ResourceConflictError,
   ResourceStateConflictError,
   ScopeViolationError,
@@ -23,6 +24,9 @@ export async function driverOperation<T>(
   } catch (error) {
     if (capability === "TokenService") {
       // Driver errors can contain the material supplied to it. Retain only the error category.
+      if (error instanceof PostgresCommitOutcomeUnknownError) {
+        throw new PostgresCommitOutcomeUnknownError();
+      }
       if (error instanceof ClientRegistrationRefusedError) {
         throw new ClientRegistrationRefusedError();
       }
