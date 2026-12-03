@@ -6,11 +6,19 @@ rfc: ../rfcs/20261203-github-app-discovery.md
 
 **RFC-20261203-github-app-discovery** · Planned · [Console workflow and decisions](../rfcs/20261203-github-app-discovery.md)
 
-Replace the ConfigMap edit and restart with two actions. An administrator
-discovers GitHub installations while registering the App. Later the
-administrator refreshes an approved account and grants access to another
-repository. This amends GitHub registration and repository selection in
+Add Console discovery alongside the existing file setup in
 [Credential Design 1.0](../rfcs/20261124-credential-design-1-0/index.md).
+The operator starts the API and Worker with the same GitHub Backend settings.
+If the operator sets `registryPath`, keep using the file for repositories and
+grants, subject to the configured repository limits.
+
+For Console discovery, use TokenService delivery. Omit `registryPath`, prepared
+sender settings and `repositoryNetworkPolicyCeiling`. Reject startup if that
+ceiling is present, even as `[]`. In Helm, leave
+`repositoryCredentials.registryConfigMapName` empty.
+Keep the trusted Backend, origin, duration, delivery and Sandbox network
+restrictions. Start with no imported grants. Require fresh setup for incompatible
+state. Never combine lists or fall back to the file.
 
 ## 1. The administrator connects the App
 
@@ -91,12 +99,6 @@ only affects editing those URLs. [#6188](https://github.com/ai-openshell/openshe
 is optional and does not block Credential Design 1.0.
 
 ## 3. The administrator grants access and the editor selects a repository
-
-For Console-managed Git, omit both the registry and
-`repositoryNetworkPolicyCeiling` at startup, including in Helm. Reject mixed
-settings. Keep the trusted Backend, origin, duration, delivery and Sandbox
-network restrictions. Import no grants. Require fresh setup for incompatible
-state. A failed live check cannot use file policy.
 
 Save the reviewed ID, path and Namespace grants for this Client and account
 in PostgreSQL. Check the policy version on every edit. Require explicit approval

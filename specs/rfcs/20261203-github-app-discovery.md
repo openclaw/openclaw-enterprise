@@ -8,15 +8,24 @@ author: stevenlee-oai
 
 **RFC-20261203-github-app-discovery** · [Implementation plan](../plans/20261203-github-app-discovery.md)
 
-Today an operator supplies the GitHub installation ID, repositories and access
-limits at startup, often in a ConfigMap. Adding a repository can require a
-restart of OpenClaw Control Plane (OCC).
+Today, adding a repository can require a ConfigMap edit and a restart of
+OpenClaw Control Plane (OCC). We propose a Console option. **OCC lists GitHub
+installations when an administrator registers the App. Later the administrator
+can refresh and approve repositories without restarting OCC.**
 
-We propose two changes to the Console. **When an administrator registers an
-App, OCC lists the GitHub accounts where it is installed. After registration,
-the administrator can refresh the repositories for each approved account.**
-OpenClaw Enterprise (OCE) stores explicit approvals in PostgreSQL. Discovery
-alone grants no access.
+The operator chooses one source of repository policy for the OpenClaw
+Enterprise (OCE) Installation when starting the API and Worker.
+
+- **Keep the file.** Set the GitHub Backend’s `registryPath`. The operator’s
+  registry, often a mounted ConfigMap, still defines the GitHub installation,
+  repositories and Namespace grants. The Installation’s
+  `repositoryNetworkPolicyCeiling` still limits Agent access.
+- **Use the Console.** Select TokenService delivery and omit both `registryPath`
+  and `repositoryNetworkPolicyCeiling`. GitHub supplies the list. An Installation
+  administrator approves access in the Console. OCC saves approvals in PostgreSQL.
+
+Discovery alone grants nothing. OCC never combines lists, imports file grants
+or falls back to the file if a GitHub check fails.
 
 ## Give an Agent read access to acme/site
 
@@ -139,9 +148,8 @@ stay private. Agent token issuance stays with the selected custodian.
 
 ## Simplifications
 
-For Console-managed Git, replace the startup registry and repository network
-ceiling together. Never fall back to files. Reuse OCC’s GitHub integration
-and built-in policy without adding discovery to the public Repo Driver.
+Reuse OCC’s GitHub integration and built-in policy. The public Repo Driver
+needs no discovery operations.
 
 ## Acceptance Criteria
 
