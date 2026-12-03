@@ -1280,7 +1280,13 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
                 tokenServiceInstanceId: "tokens",
               },
               ...(direct
-                ? [{ sourceId: "cs_reports", sourceType: "static", tokenServiceInstanceId: "tokens" }]
+                ? [
+                    {
+                      sourceId: "cs_reports",
+                      sourceType: "static",
+                      tokenServiceInstanceId: "tokens",
+                    },
+                  ]
                 : []),
             ],
             executionAdmission: { version: 8, mode: "standalone" },
