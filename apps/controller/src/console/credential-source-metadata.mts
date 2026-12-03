@@ -1,4 +1,7 @@
-import type { CredentialSourceReference } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialSourceReference,
+  CredentialSourceState,
+} from "@openclaw-enterprise/contracts";
 import { responseFields } from "./api-client.mjs";
 
 export type CredentialSourceSummary = {
@@ -6,12 +9,13 @@ export type CredentialSourceSummary = {
   namespaceId: string;
   name: string;
   type: "static" | "oauth2-refresh-token" | "github-app-installation";
-  state: "ready" | "deleting";
+  state: CredentialSourceState;
   createdAt: string;
   ref: CredentialSourceReference;
   connectionTemplateId?: string;
   modelPreset?: "openai" | "codex-pat";
   oauthConsentKind?: "builtin_codex" | "connection_template";
+  oauthIssuer?: string;
   reconnectRequired?: true;
 };
 
@@ -32,7 +36,9 @@ export function readCredentialSourceMetadata(
       data.type !== "oauth2-refresh-token" &&
       data.type !== "github-app-installation") ||
     Object.hasOwn(data, "ownerCapability") ||
-    (data.state !== "ready" && data.state !== "deleting") ||
+    (data.state !== "ready" &&
+      data.state !== "deleting" &&
+      !(data.type === "oauth2-refresh-token" && data.state === "registering")) ||
     typeof data.createdAt !== "string" ||
     !data.createdAt ||
     ref.kind !== "credential_source" ||
@@ -45,8 +51,12 @@ export function readCredentialSourceMetadata(
     return null;
   }
   const preset = data.type === "static" ? responseFields(data.config).provider_preset : undefined;
-  const consentKind =
-    data.type === "oauth2-refresh-token" ? responseFields(data.consent).kind : undefined;
+  const consent = data.type === "oauth2-refresh-token" ? responseFields(data.consent) : undefined;
+  const consentKind = consent?.kind;
+  const oauthIssuer =
+    typeof consent?.issuer === "string" && consent.issuer.trim()
+      ? consent.issuer.trim()
+      : undefined;
   const refresh = responseFields(responseFields(data.status).refresh);
   const reconnectRequired =
     data.type === "oauth2-refresh-token" &&
@@ -68,5 +78,6 @@ export function readCredentialSourceMetadata(
     ...(consentKind === "builtin_codex" || consentKind === "connection_template"
       ? { oauthConsentKind: consentKind }
       : {}),
+    ...(oauthIssuer ? { oauthIssuer } : {}),
   };
 }

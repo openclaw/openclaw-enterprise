@@ -1,10 +1,10 @@
 import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
-import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import { validateAuthSecret } from "../auth/configuration.ts";
 import {
   CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
   controlPlaneAuditDatabaseOptions,
   postgresAgentAuditState,
+  validateOpenShellAuditPool,
 } from "./control-plane-audit.ts";
 import { closeResources } from "./close-resources.ts";
 import { installEgressAuthority } from "./egress-authority.ts";
@@ -14,6 +14,7 @@ import {
 } from "./installation-config.ts";
 import {
   installTokenServiceDriver,
+  oauthIssuerForTokenService,
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
@@ -78,6 +79,8 @@ export interface ProductionConfig {
   readonly serviceAccountDriverFactory?: ServiceAccountDriverFactory;
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
   readonly gatewayApiKeyPath?: string;
+  readonly privateGatewayRuntimeAudit?: boolean;
+  readonly openShellAuditHeaders?: string;
   readonly nativeAdmin?: NativeAdminAccessConfig;
   /** Default: enabled. `false` makes both runtime routes answer 501. */
   readonly agentRuntimeLogsEnabled?: boolean;
@@ -140,6 +143,8 @@ export async function composeProduction(
   };
 
   const auditEnabled = config.controlPlaneAuditEnabled === true;
+  const openShellAuditHeaders =
+    auditEnabled && config.privateGatewayRuntimeAudit ? config.openShellAuditHeaders : undefined;
   const pool = await createPostgresPool(config.databaseUrl, {
     ...(config.poolMax === undefined ? {} : { max: config.poolMax }),
     ...(auditEnabled ? controlPlaneAuditDatabaseOptions : {}),
@@ -153,7 +158,11 @@ export async function composeProduction(
       database,
     );
   try {
+    if (openShellAuditHeaders !== undefined) {
+      validateOpenShellAuditPool(pool);
+    }
     const state = new PostgresPlatformState(pool, {
+      auditReceiptAuthorizations: auditEnabled,
       ...(auditEnabled ? { auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS } : {}),
       preparedTokenProof: config.drivers.tokenService?.postgresCurrentProof,
     });
@@ -217,7 +226,7 @@ export async function composeProduction(
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
-        oauthIssuer: oauthIssuerOperations,
+        oauthIssuer: oauthIssuerForTokenService(config.drivers),
         authenticationStateEncryptionSecret: config.authSecret,
         ...installationControllerOptions(
           config.drivers.installation,
@@ -373,7 +382,14 @@ export async function composeProduction(
       resolveHarness: resolveApprovedProductionHarness,
       auditSink: state.auditSink,
       ...(auditEnabled
-        ? { durableRequestAuditSink: state.auditSink, agentAuditCursorSecret: config.authSecret }
+        ? {
+            durableRequestAuditSink: state.auditSink,
+            agentAuditCursorSecret: config.authSecret,
+            ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
+            ...(openShellAuditHeaders === undefined
+              ? {}
+              : { openShellRuntimeAudit: { writer: state, headers: openShellAuditHeaders } }),
+          }
         : {}),
       backendSummaries: backendSummariesFromDefinitions(installation.backend),
       ...(installation.observability === undefined

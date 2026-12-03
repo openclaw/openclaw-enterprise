@@ -24,6 +24,7 @@ Compose/Kubernetes installations. Results gate neither merge nor publication.
 | Manual on `main` with an exact `test_file`         | Jobs that run that file                                                           |
 | Eligible PR with `full-qa`                         | All four groups                                                                   |
 | Eligible PR with only `qa-openshell-compose`       | Compose OpenShell first-Agent job only                                            |
+| Eligible PR with only `qa-openshell-k3d`           | Kubernetes OpenShell first-Agent job only                                         |
 | Eligible PR with `qa-keycloak-installation`        | Keycloak installation shard only                                                  |
 | Eligible PR with `qa-openclaw-model-ui`            | Kubernetes / OpenClaw / `model-ui` only                                           |
 | Push to `main`, when `QA_ADVISORY_ON_PUSH=true`    | QA matrix, native Agent browser and all OpenShell jobs; no local installation job |
@@ -120,6 +121,7 @@ Landlock check, Docker daemon, cluster and private state.
 
 `run-ci-lane` selects each [OpenShell](../../../scripts/ci/test-suites/openshell.json)
 `test-file` separately (`lane: openshell`). `qa-openshell-compose` selects only the first row.
+`qa-openshell-k3d` selects only the last row.
 
 | Test (source)                                                                                              | Coverage                                                                                                                                                                         |
 | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

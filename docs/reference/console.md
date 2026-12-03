@@ -242,7 +242,7 @@ session may not be revoked.
 
 ## Set initial workspace contents
 
-The create form's **Workspace files** section contains editable OpenClaw defaults
+The create form's **Workspace files** tab contains editable OpenClaw defaults
 for `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and `USER.md`, as complete rendered
 templates: keep or replace each, or clear a field for an empty file.
 Textareas submit LF newlines. The form submits all four fields, including unchanged values,
@@ -279,15 +279,18 @@ For an unavailable gateway, follow the
 
 ## Open the native admin UI
 
-When [Agent native admin UI access](agent-native-admin.md) is enabled, all Agent
-detail tabs, including Configuration and Workspace files, show **Open chat** for chat access or **Open Agent UI** for administration
-in the header and its availability information to callers with exact Agent `operate` or `administer`. Chat access uses `operate`; native administration uses `administer`.
-It is hidden otherwise, when the Installation disables the feature, and until
-the next sign-in or new tab after a denial. The panel reports a stopped Agent
-(including before first deployment) as needing to be started, asks you to check
-deployment and refresh access when a desired-running Agent has no selected version, and reports when native admin is unsupported. Installation
-administrators can [share an Agent](console/agent-sharing.md) with an existing
-person.
+When browser access is available, the Agent header shows **Open chat** for
+`operate` or **Open Agent UI** for `administer`. See [native access](agent-native-admin.md).
+
+After a denied status check, the link stays hidden across navigation, reloads
+and background updates. If you regain access, click **Refresh** in the page
+header. The Console checks your permissions for this Agent. If they allow
+either action, it asks the Controller which link, if any, is available.
+You can also open a new tab or sign in again.
+
+The panel explains when the Agent needs to start, has no selected version
+or does not support browser access. Installation administrators can
+[share an Agent](console/agent-sharing.md) with an existing person.
 
 **Open Agent UI** opens the Agent's selected version in a new tab, even
 from a draft or older version. Its visible warning explains that Gateway managed mode restricts

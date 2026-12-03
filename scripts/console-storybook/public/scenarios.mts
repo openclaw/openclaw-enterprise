@@ -1700,6 +1700,25 @@ const authoredScenarios = {
     description:
       "File selection and role descriptions remain available during reads. Each file shows Loading and disables its editor until the read finishes.",
   } satisfies LocalScenario,
+  workspaceRetry: {
+    group: "Components/Workspace",
+    name: "Retry a failed read",
+    path: `${revision}&tab=workspace`,
+    deployed: true,
+    rules: [0, 2000].map((delayMs) => ({
+      suffix: "/workspace/files/AGENTS.md",
+      method: "GET",
+      status: 503,
+      once: true,
+      delayMs,
+    })),
+    description:
+      "AGENTS.md fails to load. The first retry takes two seconds and fails again. The next succeeds.",
+    steps: [
+      "Tab to Retry and press Enter. Press Enter again while the read is pending. The button keeps focus and the file stays in place when the read fails.",
+      "Press Enter once more. The file loads and focus moves to its tab, or to the Workspace file picker on a phone.",
+    ],
+  } satisfies LocalScenario,
   workspaceNavigation: {
     group: "Components/Workspace",
     name: "Keep unsaved files",
@@ -1739,6 +1758,9 @@ const authoredScenarios = {
     deployed: true,
     description:
       "Choose Instructions (AGENTS.md), Personality (SOUL.md), Identity (IDENTITY.md), or User context (USER.md). Each file has a role description and its own Save and Reload. Changes apply to the live workspace.",
+    steps: [
+      "On desktop, wait for all four files to load. Type one character in Instructions and undo it. Unsaved appears and clears without moving the tabs or the editor.",
+    ],
   } satisfies LocalScenario,
   workspaceCleanCRLF: {
     group: "Components/Workspace",
@@ -2289,7 +2311,7 @@ const authoredScenarios = {
       "Choose Start with default Preset and enter an Agent name.",
       "Select the Agents link, then choose Create Agent again: the form returns with the name.",
       "Choose a listed model, create a model Secret, and select Create Agent: a simulated conflict refuses it once. Leave and return the same way: the name, model, and Secret return, ready to retry.",
-      "Select Cancel and confirm Discard this draft. Choose Create Agent: the initial choices are shown.",
+      "Select Cancel and confirm Discard this draft. Choose Create Agent: a new form opens.",
     ],
     gap: "The fixture demonstrates simulated console state; it does not verify a live backend or deployment.",
   } satisfies LocalScenario,
@@ -2303,7 +2325,7 @@ const authoredScenarios = {
       "Create a Dedicated Agent from the default Preset form after editing IDENTITY.md and clearing USER.md, then inspect the seeded workspace after simulated provisioning.",
     steps: [
       "Start with default Preset, enter a demo Agent name, keep OpenAI with the Codex harness, enter a dummy API key or service account token, and choose a listed model or enter a model ID manually.",
-      "Review AGENTS.md, SOUL.md, IDENTITY.md, and USER.md. Edit IDENTITY.md, leave USER.md empty, and create the Agent.",
+      "On the Workspace files tab, review AGENTS.md, SOUL.md, IDENTITY.md, and USER.md. Edit IDENTITY.md, leave USER.md empty, and create the Agent.",
       "Wait for automatic provisioning and deployment activation; the Console then opens Workspace files for the returned revision.",
       "Open Workspace files and inspect IDENTITY.md or USER.md to confirm the fixture carried the creation-time file contents into the deployed workspace.",
     ],
@@ -2334,7 +2356,7 @@ const authoredScenarios = {
       "Guided create-form state with an existing app Source and a newly enrolled bot Source staged into the Agent Configuration.",
     steps: [
       "Start with default Preset and enter the Agent name.",
-      "Open Configure Slack, select a saved app Source, and add a new bot credential. Confirm the bot token stays masked, create it, and allow everyone in the selected channel.",
+      "On the Channels tab, open Configure Slack, select a saved app Source, and add a new bot credential. Confirm the bot token stays masked, create it, and allow everyone in the selected channel.",
       "Apply channel settings. The form receives Channel JSON and Source references while credential values stay private.",
       "Create the Agent to persist the Configuration. Deployment admission handles the Agent principal’s Source grant.",
     ],

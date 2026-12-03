@@ -762,7 +762,35 @@
       "idx": 109,
       "version": "7",
       "when": 1787000000109,
-      "tag": "0109_scim_directory",
+      "tag": "0109_oauth_source_publication",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1787000000110,
+      "tag": "0110_runtime_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1787000000111,
+      "tag": "0111_direct_template_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1787000000112,
+      "tag": "0112_sandbox_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1787000000113,
+      "tag": "0113_scim_directory",
       "breakpoints": true
     }
   ]

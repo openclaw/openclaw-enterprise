@@ -61,6 +61,11 @@ export interface SlotConnection {
 }
 const pendingConsents = new WeakMap<SlotConnection, AbortController>();
 
+// A lost catalog invalidates the return to this draft, but the user can finish in the provider tab.
+export function retirePluginConsent(connections: SlotConnection) {
+  pendingConsents.delete(connections);
+}
+
 export function pluginConnectionControl(
   context: PluginDiscoveryContext,
   slot: PluginAccountSlot,
@@ -140,7 +145,7 @@ export function pluginConnectionControl(
       .request(`${namespacePath(context.namespaceId)}/connection-templates`, { readOnly: true })
       .then(
         (answer) => {
-          if (!dialog.open || !Array.isArray(answer)) {
+          if (!dialog.open || !dialog.isConnected || !Array.isArray(answer)) {
             return;
           }
           const templates = (answer as ConnectionTemplate[]).filter(
@@ -298,13 +303,26 @@ export function pluginConnectionControl(
         },
       );
     async function start() {
-      if (!selected || !selectedClient || connect.disabled || selectedScopes === null) {
+      if (
+        !dialog.isConnected ||
+        !selected ||
+        !selectedClient ||
+        connect.disabled ||
+        selectedScopes === null
+      ) {
         return;
       }
       attempt?.abort();
       attempt = new AbortController();
       const active = attempt;
       pendingConsents.set(connections, active);
+      // The form survives a picker redraw, but Start over replaces it within the same view.
+      const form = connect.form;
+      const isCurrent = () =>
+        pendingConsents.get(connections) === active &&
+        !active.signal.aborted &&
+        context.isCurrent() &&
+        (!form || form.isConnected);
       connect.disabled = true;
       let accountSaved = false;
       try {
@@ -323,6 +341,9 @@ export function pluginConnectionControl(
           () => {
             transferred = true;
             dialog.close();
+            if (!isCurrent()) {
+              return;
+            }
             connections.report(
               slot,
               "Finish sign-in in the new tab. If you closed it, try again.",
@@ -330,7 +351,7 @@ export function pluginConnectionControl(
             );
           },
         );
-        if (active.signal.aborted || !context.isCurrent()) {
+        if (!isCurrent()) {
           return;
         }
         if (result.outcome === "failed") {
@@ -344,6 +365,9 @@ export function pluginConnectionControl(
         }
         accountSaved = true;
         const freshSlot = await connections.refreshSlot(slot);
+        if (connections.grantOnCreate && !isCurrent()) {
+          return;
+        }
         if (!freshSlot?.sources.some((source) => source.id === result.sourceId)) {
           connections.report(
             slot,
@@ -351,9 +375,13 @@ export function pluginConnectionControl(
           );
           return;
         }
-        connections.report(slot, await connections.attach(freshSlot, result.sourceId, stage));
+        const message = await connections.attach(freshSlot, result.sourceId, stage);
+        // A saved Agent attachment can already have sent its PATCH. Always report that outcome.
+        if (!connections.grantOnCreate || isCurrent()) {
+          connections.report(slot, message);
+        }
       } catch (cause) {
-        if (!active.signal.aborted && context.isCurrent()) {
+        if (isCurrent()) {
           if (accountSaved) {
             connections.report(
               slot,

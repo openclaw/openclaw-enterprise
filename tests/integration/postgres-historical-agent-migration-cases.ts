@@ -764,7 +764,7 @@ export async function assertDrizzleJournalPreserved(
 // empty suspension table so today's IAM driver can evaluate the old policies
 // on both sides of the migration without applying later policy upgrades.
 async function historicalGrantDriver(pool: Pool, migrationsDirectory: string) {
-  const sql = await readFile(join(migrationsDirectory, "0109_scim_directory.sql"), "utf8");
+  const sql = await readFile(join(migrationsDirectory, "0113_scim_directory.sql"), "utf8");
   const create = sql
     .split("--> statement-breakpoint")
     .find((ddl) => ddl.trimStart().startsWith("CREATE TABLE occ.scim_suspended_bindings ("));

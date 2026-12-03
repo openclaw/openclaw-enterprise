@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-01
-last_updated_session: authoring-run/b537699b-7b53-4ee5-8730-d322298004fc
+updated: 2026-12-03
+last_updated_session: authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff
 ---
 
 # Controller Worker Flow
@@ -15,14 +15,13 @@ See the [controller reference](../reference/controller.md) and
 
 ## Entry Points
 
-- Trigger: Compose or Helm starts `apps/controller/src/worker.mjs`; an
-  authenticated API mutation commits Namespace, Agent lifecycle, or Agent revision work.
-- Source: `apps/controller/src/worker.mjs:configuration`,
+- Trigger: Compose or Helm starts `apps/controller/src/worker.mjs`.
+  Authenticated API mutations enqueue Namespace and Agent work.
+- Source: `apps/controller/src/worker-startup.ts:startWorker`,
   `apps/controller/src/worker.ts:ControllerWorker.start`, and
   `packages/occ/src/state/postgres-state.ts:operations.append`.
-- Assumptions: The initialized database contains the singleton Installation; the
-  API and worker share its application role and selected Drivers. Production
-  supplies trusted Installation YAML.
+- Assumptions: The database holds the Installation. API and worker share its
+  application role and Drivers. Production supplies trusted Installation YAML.
 
 ## Flow
 
@@ -60,16 +59,15 @@ graph TD
 
 ### 1. Initialize the independent worker process
 
-`apps/controller/src/worker.mjs:configuration`,
+`apps/controller/src/worker-startup.ts:startWorker`,
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-The [entrypoint](../../apps/controller/src/worker.mjs) validates configuration,
-removes stale readiness, and constructs `ControllerWorker` with an
-application-role pool. Development without `OCC_CONFIG_PATH` preflights Docker;
-production requires explicit configuration.
+`startWorker` validates settings, clears stale readiness and creates `ControllerWorker`
+with an application-role pool. Development without `OCC_CONFIG_PATH` preflights
+Docker. Production requires explicit configuration.
 
-`start()` loads the Installation, validates IAM, attaches lifecycle hooks, and
-preflights Compute before `worker.started`. Unsupported selections stop startup.
+`start()` loads the Installation, validates IAM, attaches lifecycle hooks and
+checks Compute support before `worker.started`. Unsupported selections abort.
 
 `packages/occ/src/state/postgres-metrics.ts:PostgresMetricsSnapshot.collect`
 reads lifecycle and backlog metrics without runtime probes. The
@@ -116,16 +114,20 @@ reauthorizes normally.
 
 Each pass calls `recoverStale()`. When idle and every five claims,
 `withdrawHarnessExposure` sweeps one active-at-start or failed version with
-five logged attempts. On shutdown, interrupted claims follow lease recovery.
+five logged attempts.
 
-`FOR UPDATE SKIP LOCKED` protects each claim. With audit enabled, PostgreSQL
-saves the claim and `controller_work.claimed` record together. The worker starts
-after commit. An insert failure leaves work queued. Each attempt has a new ID,
-even when the count repeats. The lease token stays in the queue.
+`FOR UPDATE SKIP LOCKED` protects claims. With auditing, PostgreSQL commits
+the claim and `controller_work.claimed` together before processing. Audit failure
+leaves work queued. Attempt IDs remain unique across refunds. Lease tokens stay private.
 
-`health()` queries work and emits `worker.health`; `HEALTH_UNAVAILABLE` consumes
-no retries. Progress probes track passes and renewals; see
-[worker settings](../reference/settings/operations.md#controller-worker-environment).
+If shutdown starts during `claim()`, the worker defers the unprocessed claim
+under its lease, restoring the attempt. Audited claims record `WORKER_STOPPING`
+without replacing reconciliation evidence. Lease recovery handles failed returns, interrupted processing and
+capped repository cleanup claims, which may not have incremented the count.
+
+`health()` queries work and emits `worker.health`. `HEALTH_UNAVAILABLE` consumes
+no retries. [Progress probes](../reference/settings/operations.md#controller-worker-environment)
+track passes and renewals.
 
 ### 4. Reload ownership and reauthorize before infrastructure effects
 
@@ -233,7 +235,7 @@ An active setup claim blocks teardown for that Namespace. Compute checks
 deletion eligibility before participant cleanup. Unclaimed external namespaces
 stay intact (`compute-unclaimed`). If Compute setup never completed for an
 OCC-owned Namespace, OCC records `never-ready` and Compute deletes the backing
-namespace without participant cleanup. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box.ts)
+namespace without participant cleanup. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
 completes after 403/404 only when the same Kubernetes client confirms the exact
 backing Namespace's core-v1 `NotFound` (404). Later participants, including Compute,
 still run.
@@ -357,20 +359,18 @@ successor is harmless. Outages do not retire the serving version.
 and `namespace.delete`, it can report a [Kubernetes access hint](../reference/drivers/kubernetes-compute.md#failure-conditions)
 from the current pass, outside the Driver observation. A failed pass also reports
 its bounded `reason`; the audit keeps it and any `participantCleanupSkipped` source.
-A result links to its claim attempt; repeated pending state can use
-`controller_work.deferred` instead of another `reconcile` event. Scoped IAM
-refusals append a claim-protected `authorization_denial` event for Agent deploy;
-its authorization metadata names the denied action and exact resource, and its
-decision reason comes from IAM.
-Lease loss reports `worker.error` `CLAIM_LOST` instead of stale lifecycle state.
-On `SIGTERM` or `SIGINT`, shutdown aborts in-flight work, waits for the loop,
-removes readiness, closes the other parts and then PostgreSQL, and emits `worker.stopped`.
+Results link to claims. Repeated pending states can record `controller_work.deferred`
+instead of `reconcile`. Scoped Agent deploy denials record a claim-protected
+`authorization_denial` with the action, exact resource and IAM reason.
+A lost claim logs `worker.pass-interrupted` during shutdown, including when
+returning work. Otherwise it logs `worker.error` with `CLAIM_LOST`. On `SIGTERM` or
+`SIGINT`, the worker aborts in-flight work, joins the loop, removes readiness,
+closes dependencies (PostgreSQL last), and emits `worker.stopped`.
 
-Each `PostgresWorkQueue.recoverStale()` statement atomically publishes exhausted
-work, failure of a still-provisioning Namespace targeted for `ready`, and audit
-evidence, so final-attempt crashes cannot strand provisioning. At the limit, one more attempt
-goes to a deployment that published its version (`ACTIVE_REVISION_RECOVERY`;
-a failed retry keeps the active runtime) or whose predecessor stop yielded
+`PostgresWorkQueue.recoverStale()` atomically records exhaustion, fails a target
+Namespace still provisioning toward `ready`, and appends audit evidence. A published
+deployment gets one extra attempt (`ACTIVE_REVISION_RECOVERY`, keeping its active
+runtime on failure). So does a deployment whose predecessor stop yielded
 (`PREDECESSOR_STOP_RECOVERY`).
 
 ## Debugging and Verification
@@ -428,6 +428,8 @@ a failed retry keeps the active runtime) or whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-03 07:40: Trace shutdown during claims. (authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff - c1b01649de7a52fa9aa0d9d04cb9d23fe2391d18)
+- 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
 - 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
 - 2026-11-22 23:55: Remove unrelated retry edge. (authoring-run/1addf51b-6904-4124-bfe7-9e103a974c29 - 003f7f0740756b4d685b5d737f6203a626dcd16a)
 - 2026-11-22 10:47: Trace repository cleanup settlement and metrics. (authoring-run/18e09cc2-273a-4950-b512-3648f405ac27 - f31e3395fff2f025a36a31e8b7bcca31d5d45938)

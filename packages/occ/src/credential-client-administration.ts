@@ -392,7 +392,11 @@ export function createCredentialClientAdministration({
     createCredentialClient,
     rotateCredentialClient,
     deleteCredentialClient,
-    ...createCredentialClientCleanup(transactions, tokenServiceDriver, tokenServiceTimeoutMs, now),
+    ...createCredentialClientCleanup(transactions, tokenServiceDriver, tokenServiceTimeoutMs, {
+      installationId,
+      now,
+      timestamp,
+    }),
     withOAuthClientSecret,
   };
 }

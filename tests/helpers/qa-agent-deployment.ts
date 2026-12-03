@@ -5,11 +5,18 @@ import { protectedText } from "./qa-secrets.ts";
 import { waitFor } from "./qa-wait.ts";
 
 type Revision = { id: string };
-type DeploymentAgent = {
+// Leave uncertain requests pending. A stop acknowledgement permits observation
+// without another POST, or a deliberate redeployment during the HTTP chat test.
+export type QaAgentLifecycle = {
+  qaPending?: "deploy" | "stop" | { stopRequestedAt: number };
+  stopped?: boolean;
+  qaOwner?: { closed: boolean };
+};
+
+type DeploymentAgent = QaAgentLifecycle & {
   id: string;
   namespaceId: string;
   preset: string;
-  stopped?: boolean;
   revision?: Revision;
   deployRequestId?: string | undefined;
 };
@@ -20,7 +27,7 @@ interface DeploymentFixture {
     method: "GET" | "POST",
     path: string,
     body?: object,
-    options?: { onMeta(meta: unknown): void },
+    options?: { onMeta(meta: unknown): void; onNamespaceNotReady?(): void },
   ): Promise<unknown>;
   record(name: string, value: unknown): Promise<unknown>;
   kubectl?(...args: string[]): Promise<string>;
@@ -157,12 +164,29 @@ export async function deployQaAgentAndWait(
   }: DeploymentOptions = {},
 ) {
   const base = `/namespaces/${agent.namespaceId}/agents/${agent.id}`;
+  assert.ok(!agent.qaOwner?.closed, "QA worker already closed");
+  assert.ok(typeof agent.qaPending !== "string", "unresolved QA Agent request");
+  const priorStop = agent.qaPending;
+  const wasStopped = agent.stopped;
+  if (agent.qaOwner) {
+    agent.qaPending = "deploy";
+  }
   agent.stopped = false;
   const revision = await f.api(
     "POST",
     base + "/deploy",
     harnessOverrides === undefined ? undefined : { harnessOverrides },
     {
+      // The Controller rejects a non-ready Namespace before admitting a
+      // revision. Only that explicit reply leaves the previous stop in force.
+      onNamespaceNotReady() {
+        if (priorStop) {
+          agent.qaPending = priorStop;
+        } else {
+          delete agent.qaPending;
+        }
+        agent.stopped = wasStopped === true;
+      },
       onMeta(meta) {
         const { requestId } = record(meta, "deployment metadata");
         assert.ok(
@@ -174,6 +198,10 @@ export async function deployQaAgentAndWait(
     },
   );
   assertRevision(revision);
+  if (agent.qaOwner) {
+    assert.ok(revision.id.trim(), "expected a deployment revision");
+    delete agent.qaPending;
+  }
   agent.revision = revision;
   // A timeout names the deployment's last status and attempt, and how long it had that status
   // (finding 2106: six cells timed out at 600 s with no status).

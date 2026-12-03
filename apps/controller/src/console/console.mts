@@ -2745,7 +2745,10 @@ async function loadPage({
           }
           // A denial this tab remembers is audited, so it is not asked again; a rebuild would
           // show the same refusal without asking.
-          if (answer === refusedRead(403) && deniedReads.has(path)) {
+          // The native card can discard a success after a newer permission check. Its
+          // remembered denial still applies even though the view recorded the successful read.
+          const nativeStatus = agentPath !== null && path === `${agentPath}/native-admin`;
+          if ((answer === refusedRead(403) || nativeStatus) && deniedReads.has(path)) {
             refused.set(path, 403);
             return;
           }
@@ -3392,7 +3395,11 @@ async function loadPage({
             }
           },
         },
-        { agent: firstAgent, confirmPermissions: confirmDetailPermissions },
+        {
+          agent: firstAgent,
+          confirmPermissions: confirmDetailPermissions,
+          retryDeniedNativeAccess: fromRefresh,
+        },
       );
       // The load settles with the Agent's page shown, not its placeholder.
       await revealed;

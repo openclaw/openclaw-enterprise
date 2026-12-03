@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { createSecureContext } from "node:tls";
+import type { AgentAuditPage } from "../../../packages/contracts/src/index.ts";
 import { configureModelProviderDNS } from "../../../tests/helpers/runtime-model-provider.ts";
 import {
   minute,
@@ -18,12 +22,24 @@ import {
   type RunOptions,
 } from "./process.ts";
 
-type Api = (method: string, path: string, body?: unknown) => Promise<unknown>;
+type Api = (
+  method: string,
+  path: string,
+  body?: unknown,
+  options?: { signal?: AbortSignal | undefined },
+) => Promise<unknown>;
 
 export class MalformedSuccessfulApiReplyError extends Error {}
 
-export function createApi(origin: string, key: string): Api {
-  return async (method, path, body) => {
+export function createApi(origin: string, key: string) {
+  return async (
+    method: string,
+    path: string,
+    body?: unknown,
+    options?:
+      | { signal?: AbortSignal | undefined; response?: never }
+      | { response: "chat" | "chat_stream"; signal: AbortSignal; expectedStatus: number },
+  ) => {
     const url = new URL(path, origin);
     assert.equal(
       url.origin,
@@ -32,11 +48,11 @@ export function createApi(origin: string, key: string): Api {
     );
     let response: Response;
     try {
-      const signal = AbortSignal.timeout(30_000);
+      const signal = options?.signal ?? AbortSignal.timeout(30_000);
       const json = body === undefined ? undefined : JSON.stringify(body);
-      // Fetch can resend buffered bodies on HTTP 421. Give PUT a one-shot stream.
-      const putBody =
-        json !== undefined && method.toUpperCase() === "PUT" ? new Blob([json]) : undefined;
+      // Fetch can resend buffered bodies on HTTP 421. Send PUT and chat requests only once.
+      const oneShot = method.toUpperCase() === "PUT" || options?.response !== undefined;
+      const payload = json !== undefined && oneShot ? new Blob([json]) : undefined;
       response = await fetch(url, {
         method,
         redirect: "error",
@@ -47,10 +63,10 @@ export function createApi(origin: string, key: string): Api {
           connection: "close",
           "x-api-key": key,
           ...(body === undefined ? {} : { "content-type": "application/json" }),
-          ...(putBody ? { "content-length": String(putBody.size) } : {}),
+          ...(payload ? { "content-length": String(payload.size) } : {}),
         },
-        body: putBody?.stream() ?? json ?? null,
-        ...(putBody ? { duplex: "half" as const } : {}),
+        body: payload?.stream() ?? json ?? null,
+        ...(payload ? { duplex: "half" as const } : {}),
       });
     } catch (error) {
       const failure = error as Error & { cause?: NodeJS.ErrnoException };
@@ -58,12 +74,22 @@ export function createApi(origin: string, key: string): Api {
       throw new Error(`${method} ${path}: ${failure.message}${cause}`, { cause: error });
     }
     const text = await response.text();
+    if (options?.response === "chat_stream") {
+      assert.equal(response.status, options.expectedStatus, `${method} ${path}: chat failed`);
+      assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream(?:;|$)/u);
+      return { body: text, requestId: response.headers.get("x-request-id") };
+    }
     let envelope: unknown;
     try {
       envelope = JSON.parse(text);
     } catch {
       const message = `${method} ${path}: HTTP ${response.status} without JSON`;
       throw response.ok ? new MalformedSuccessfulApiReplyError(message) : new Error(message);
+    }
+    // The chat route returns native Chat Completions JSON. Keep its body out of failure logs.
+    if (options?.response === "chat") {
+      assert.equal(response.status, options.expectedStatus, `${method} ${path}: chat failed`);
+      return { body: envelope, requestId: response.headers.get("x-request-id") };
     }
     if (!response.ok) {
       throw new Error(
@@ -208,6 +234,7 @@ export interface Pod {
   metadata: {
     namespace: string;
     name: string;
+    uid: string;
     creationTimestamp: string;
     deletionTimestamp?: string | null;
     ownerReferences?: {
@@ -220,13 +247,14 @@ export interface Pod {
     labels?: Record<string, string>;
   };
   spec?: {
-    volumes?: { configMap?: { name?: string } }[];
+    volumes?: { name: string; configMap?: { name?: string }; secret?: { secretName?: string } }[];
   };
   status?: {
     phase?: string;
     conditions?: { type: string; status: string; lastTransitionTime?: unknown }[];
     containerStatuses?: {
       name: string;
+      containerID?: string;
       ready?: boolean;
       restartCount?: number;
       state?: { running?: { startedAt?: unknown }; waiting?: unknown; terminated?: unknown };
@@ -247,6 +275,7 @@ interface LocalSetupState {
   keyPath: string;
   cluster: string;
   apiPort: number;
+  browserOrigin?: string;
   platformNamespace: string;
 }
 
@@ -257,7 +286,7 @@ export interface LocalSetup {
   kubeconfig: string;
   context: string;
   origin: string;
-  api: Api;
+  api: ReturnType<typeof createApi>;
 }
 
 export interface SmokeAgent {
@@ -269,6 +298,13 @@ export interface SmokeAgent {
 export interface SmokeStack extends LocalSetup {
   agents: SmokeAgent[];
   namespaceId: string;
+}
+
+function localApiOrigin(port: number): string {
+  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, "Invalid Local Setup API port");
+  const url = new URL("http://127.0.0.1");
+  url.port = String(port);
+  return url.origin;
 }
 
 export async function startLocalSetup(
@@ -296,6 +332,7 @@ export async function startLocalSetup(
   const directory = environment.OCC_DEVELOPMENT_STATE_DIRECTORY;
   const storedState: unknown = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
   const state = storedState as LocalSetupState;
+  const origin = localApiOrigin(state.apiPort);
   const key: unknown = JSON.parse(await readFile(state.keyPath, "utf8"));
   return {
     directory,
@@ -303,23 +340,316 @@ export async function startLocalSetup(
     keyPath: state.keyPath,
     kubeconfig: join(directory, "kubeconfig"),
     context: `k3d-${state.cluster}`,
-    origin: `http://127.0.0.1:${state.apiPort}`,
-    api: createApi(
-      `http://127.0.0.1:${state.apiPort}`,
-      wireField(wireField(key, "data"), "key") as string,
-    ),
+    origin,
+    api: createApi(origin, wireField(wireField(key, "data"), "key") as string),
   };
 }
 
+export type KubernetesAccess = Pick<LocalSetup, "kubeconfig" | "context" | "state"> & {
+  commandOptions?: Pick<RunOptions, "env" | "signal">;
+};
+
 export function kubectl(
-  stack: Pick<LocalSetup, "kubeconfig" | "context">,
+  stack: KubernetesAccess,
   args: readonly string[],
   options: RunOptions = {},
 ) {
   return run("kubectl", ["--kubeconfig", stack.kubeconfig, "--context", stack.context, ...args], {
     timeout: 2 * minute,
+    ...stack.commandOptions,
     ...options,
   });
+}
+
+export async function signInConsole(
+  stack: Pick<LocalSetup, "directory" | "state">,
+  credentials: { email: string; password: string },
+): Promise<Api> {
+  const { cookieHeaderFromSetCookie } = await import("../../../packages/utils/src/index.ts");
+  assert.ok(stack.state.browserOrigin, "Local Setup did not record the Console origin");
+  const origin = new URL(stack.state.browserOrigin);
+  assert.equal(origin.protocol, "https:");
+  assert.equal(origin.hostname, `console.${stack.state.cluster}.oce.localhost`);
+  const agent = new HttpsAgent({
+    keepAlive: false,
+    secureContext: createSecureContext({
+      ca: await readFile(join(stack.directory, "browser-ca.crt")),
+    }),
+  });
+  const signIn = "/api/auth/sign-in/email";
+  let cookie = "";
+  const api: Api = (method, path, body, options) => {
+    const url = new URL(path, origin);
+    assert.equal(url.origin, origin.origin, "refusing to send credentials outside the Console");
+    const content = body === undefined ? undefined : JSON.stringify(body);
+    return new Promise((resolveResponse, reject) => {
+      // Use the real Console ingress and verify its hostname against the Local Setup CA.
+      const request = httpsRequest(
+        {
+          hostname: "127.0.0.1",
+          servername: origin.hostname,
+          port: origin.port || 443,
+          path: url.pathname + url.search,
+          agent,
+          rejectUnauthorized: true,
+          method,
+          headers: {
+            connection: "close",
+            host: origin.host,
+            origin: origin.origin,
+            ...(cookie === "" ? {} : { cookie }),
+            ...(content === undefined
+              ? {}
+              : {
+                  "content-type": "application/json",
+                  "content-length": Buffer.byteLength(content),
+                }),
+          },
+          signal: options?.signal
+            ? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
+            : AbortSignal.timeout(30_000),
+        },
+        (response) => {
+          const chunks: Buffer[] = [];
+          response.on("data", (chunk: Buffer) => chunks.push(chunk));
+          response.once("error", reject);
+          response.once("end", () => {
+            const status = response.statusCode ?? 500;
+            if (status < 200 || status >= 300) {
+              const error = new Error(`${method} ${url.pathname}: HTTP ${status}`);
+              try {
+                const envelope: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+                const reason = wireField(wireField(envelope, "error"), "reason");
+                if (reason === "message_unavailable" || reason === "revision_unavailable") {
+                  Object.assign(error, { reason });
+                }
+              } catch {
+                // Keep the HTTP failure when the response has no JSON error envelope.
+              }
+              reject(error);
+              return;
+            }
+            if (path === signIn) {
+              cookie = cookieHeaderFromSetCookie(response.headers["set-cookie"]);
+              resolveResponse(undefined);
+              return;
+            }
+            try {
+              const envelope: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              resolveResponse(wireField(envelope, "data"));
+            } catch {
+              reject(new Error(`${method} ${url.pathname}: invalid JSON response`));
+            }
+          });
+        },
+      );
+      request.once("error", reject);
+      request.end(content);
+    });
+  };
+  await api("POST", signIn, credentials);
+  assert.ok(cookie.length > 0, "Console sign-in returned no session cookie");
+  return api;
+}
+
+export async function setLocalSetupAudit(
+  stack: Pick<LocalSetup, "directory" | "context" | "kubeconfig" | "state">,
+  enabled: boolean,
+  options?: RunOptions,
+  openShellExporterSecret?: string,
+) {
+  // Later Helm upgrades read this file. A command-line override alone lets
+  // channel setup reset the audit switch and restart serving Gateways.
+  const valuesPath = join(stack.directory, "helm-values.json");
+  const values = JSON.parse(await readFile(valuesPath, "utf8")) as {
+    controlPlaneAudit?: { enabled: boolean; openShellExporterSecret?: string };
+  };
+  values.controlPlaneAudit = {
+    ...values.controlPlaneAudit,
+    enabled,
+    ...(openShellExporterSecret ? { openShellExporterSecret } : {}),
+  };
+  await writeFile(valuesPath, JSON.stringify(values), { mode: 0o600 });
+  await run(
+    "helm",
+    [
+      "upgrade",
+      "openclaw-enterprise",
+      "deploy/helm/openclaw-enterprise",
+      "--namespace",
+      stack.state.platformNamespace,
+      "--kubeconfig",
+      stack.kubeconfig,
+      "--kube-context",
+      stack.context,
+      "-f",
+      valuesPath,
+      "--wait",
+      "--timeout",
+      "5m",
+    ],
+    { timeout: 6 * minute, ...options },
+  );
+
+  // Helm checks the Pod directly. Wait for the local proxy to reach the
+  // replacement API through its Service before sending the next request.
+  const ready = new URL("/readyz", localApiOrigin(stack.state.apiPort));
+  await waitFor(
+    "the local API after the audit setting changes",
+    async () => {
+      const timeout = AbortSignal.timeout(3000);
+      const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+      try {
+        const response = await fetch(ready, { redirect: "error", signal });
+        await response.body?.cancel();
+        return { done: response.status === 200, state: response.status };
+      } catch {
+        options?.signal?.throwIfAborted();
+        return { done: false, state: "unreachable" };
+      }
+    },
+    minute,
+  );
+}
+
+type InstalledAuditStack = Pick<LocalSetup, "kubeconfig" | "context" | "state">;
+
+async function queryAudit(
+  stack: InstalledAuditStack,
+  parameters: Record<string, string>,
+  query: string,
+  options?: RunOptions,
+) {
+  const { stdout } = await kubectl(
+    stack,
+    [
+      "-n",
+      stack.state.platformNamespace,
+      "exec",
+      "-i",
+      "statefulset/postgres",
+      "-c",
+      "postgres",
+      "--",
+      "psql",
+      "-X",
+      "-q",
+      "-t",
+      "-A",
+      "--set",
+      "ON_ERROR_STOP=1",
+      ...Object.entries(parameters).flatMap(([name, value]) => ["--set", `${name}=${value}`]),
+      "--username",
+      "postgres",
+      "--dbname",
+      "openclaw_enterprise",
+    ],
+    { ...options, input: query },
+  );
+  return stdout.trim();
+}
+
+function queryRevision(
+  stack: InstalledAuditStack,
+  revisionId: string,
+  query: string,
+  options?: RunOptions,
+) {
+  return queryAudit(stack, { revision_id: revisionId }, query, options);
+}
+
+const runtimeRows = `FROM occ.audit_events
+  WHERE kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'`;
+
+export async function withRefusedToolAdmission<T>(
+  stack: InstalledAuditStack,
+  revisionId: string,
+  send: () => Promise<T>,
+) {
+  const constraint = `smoke_tool_${randomUUID().replaceAll("-", "")}`;
+  const query = (sql: string) => queryRevision(stack, revisionId, sql);
+  // Reject the admission for the real file read while allowing its request and turn records.
+  await query(`ALTER TABLE occ.audit_events ADD CONSTRAINT ${constraint} CHECK (NOT (
+    kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'
+    AND action = 'openclaw.runtime.tool_attempt.admitted' AND details->>'toolName' = 'read'
+  )) NOT VALID;`);
+  try {
+    const reply = await send();
+    const { stdout } = await kubectl(stack, [
+      "logs",
+      "-n",
+      stack.state.platformNamespace,
+      "statefulset/postgres",
+      "-c",
+      "postgres",
+      "--since=5m",
+    ]);
+    assert.ok(stdout.includes(constraint), "PostgreSQL did not receive the refused tool admission");
+    return reply;
+  } finally {
+    await query(`ALTER TABLE occ.audit_events DROP CONSTRAINT ${constraint};`);
+  }
+}
+
+export async function expectPersistedRuntimeAudit(
+  stack: InstalledAuditStack,
+  revisionId: string,
+  page: AgentAuditPage,
+  options?: RunOptions,
+) {
+  const events = page.events.filter(
+    (event) => event.event === "runtime_activity" && event.details.agentRevisionId === revisionId,
+  );
+  assert.ok(events.length > 0, `The audit API returned no runtime events for ${revisionId}.`);
+  // Read from the installed database after the API read. Later arrivals can add rows.
+  const rows = await queryRevision(stack, revisionId, `SELECT id ${runtimeRows};`, options);
+  const persisted = new Set(rows.split("\n"));
+  for (const { id } of events) {
+    assert.ok(persisted.has(id), `PostgreSQL has no runtime event ${id} for ${revisionId}.`);
+  }
+}
+
+export async function expectNoRuntimeAuditGrant(stack: InstalledAuditStack, revisionId: string) {
+  const count = await queryRevision(
+    stack,
+    revisionId,
+    "SELECT count(*) FROM occ.gateway_runtime_audit_grants WHERE revision_id = :'revision_id';",
+  );
+  assert.equal(count, "0", `The stopped revision ${revisionId} still has an audit credential.`);
+}
+
+export async function apiProcess(
+  stack: Pick<LocalSetup, "kubeconfig" | "context" | "state">,
+  options?: RunOptions,
+) {
+  const { stdout } = await kubectl(
+    stack,
+    [
+      "-n",
+      stack.state.platformNamespace,
+      "get",
+      "pods",
+      "-l",
+      "app.kubernetes.io/instance=openclaw-enterprise,app.kubernetes.io/component=api",
+      "-o",
+      "json",
+    ],
+    options,
+  );
+  const ready = podList(stdout).filter(
+    (pod) =>
+      !pod.metadata.deletionTimestamp &&
+      pod.status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
+  );
+  assert.equal(ready.length, 1, "the chart must have one ready API Pod");
+  const api = ready[0]!;
+  const container = api.status?.containerStatuses?.find(({ name }) => name === "api");
+  assert.ok(api.metadata.uid && container?.containerID, "the API Pod must identify its process");
+  return {
+    podUid: api.metadata.uid,
+    containerId: container.containerID,
+    restartCount: container.restartCount,
+  };
 }
 
 // Answer api.openai.com inside the cluster with the stand-in provider. Agent
@@ -333,12 +663,12 @@ export async function routeModelProvider(
   {
     journey = "PROBE_PUBLIC_READ_JOURNEY",
     cleanup = [],
-    credentialDigests,
+    credentialLabels,
     slackStandIn = false,
   }: {
     journey?: string;
     cleanup?: (() => Promise<unknown>)[];
-    credentialDigests?: Record<string, string>;
+    credentialLabels?: { salt: string; hashes: Record<string, string> };
     slackStandIn?: boolean;
   } = {},
 ) {
@@ -383,8 +713,10 @@ export async function routeModelProvider(
     "--env",
     `${journey}=1`,
     ...(slackStandIn ? ["--env", "PROBE_SLACK_STANDIN=1"] : []),
-    // With digests, the stand-in answers only these credentials and names each caller.
-    ...(credentialDigests === undefined ? [] : ["--env", "PROBE_ENDPOINT_CREDENTIAL_DIGESTS"]),
+    // The stand-in can identify each caller without receiving its credential.
+    ...(credentialLabels === undefined
+      ? []
+      : ["--env", "PROBE_ENDPOINT_CREDENTIAL_SALT", "--env", "PROBE_ENDPOINT_CREDENTIAL_HASHES"]),
     "--entrypoint",
     "node",
     providerImage as string,
@@ -393,9 +725,12 @@ export async function routeModelProvider(
   const { stdout: containerId } = await run("docker", providerArgs, {
     env: {
       ...process.env,
-      ...(credentialDigests === undefined
+      ...(credentialLabels === undefined
         ? {}
-        : { PROBE_ENDPOINT_CREDENTIAL_DIGESTS: JSON.stringify(credentialDigests) }),
+        : {
+            PROBE_ENDPOINT_CREDENTIAL_SALT: credentialLabels.salt,
+            PROBE_ENDPOINT_CREDENTIAL_HASHES: JSON.stringify(credentialLabels.hashes),
+          }),
     },
   });
   cleanup.push(() => run("docker", ["rm", "--force", containerId.trim()]));
@@ -424,8 +759,8 @@ interface ModelEvent {
   peer?: string;
 }
 
-export async function modelEvents(): Promise<ModelEvent[]> {
-  const { stdout } = await run("docker", ["logs", modelContainer]);
+export async function modelEvents(options?: RunOptions): Promise<ModelEvent[]> {
+  const { stdout } = await run("docker", ["logs", modelContainer], options);
   return stdout
     .split("\n")
     .filter((line) => line.startsWith("{"))
