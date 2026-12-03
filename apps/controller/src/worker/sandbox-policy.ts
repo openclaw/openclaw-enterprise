@@ -16,12 +16,20 @@ import {
 } from "@openclaw-enterprise/contracts";
 import {
   SandboxNetworkPolicyConflictError,
+  SandboxRevisionUnsupportedError,
   WorkClaimLostError,
   type ClaimedWork,
   type PlatformUnitOfWork,
   type PostgresPlatformState,
   type PostgresWorkQueueOptions,
 } from "@openclaw-enterprise/occ";
+
+export interface SandboxPolicyCompletion {
+  readonly outcome: WorkOutcome;
+  readonly revisionId?: string;
+  readonly code?: string;
+  readonly failure?: unknown;
+}
 
 interface PolicyWorkOptions {
   readonly configurations: import("@openclaw-enterprise/occ").DriverConfigurationRegistry;
@@ -36,6 +44,7 @@ interface PolicyWorkOptions {
   readonly maxAttempts: number;
   readonly deadlineMs: number;
   readonly leaseDurationMs: number;
+  readonly onComplete?: (completion: SandboxPolicyCompletion) => void;
 }
 
 function ownsApplication(
@@ -129,7 +138,8 @@ export async function reconcileSandboxPolicy(
   options: PolicyWorkOptions,
   claim: ClaimedWork,
 ): Promise<WorkOutcome> {
-  return options.state.transactWithQueue(async (unit, queue) => {
+  let completion: SandboxPolicyCompletion | undefined;
+  const outcome = await options.state.transactWithQueue(async (unit, queue) => {
     if ((await queue.heartbeat(claim)) === undefined) {
       throw new WorkClaimLostError();
     }
@@ -140,9 +150,15 @@ export async function reconcileSandboxPolicy(
     const policy = await unit.sandboxPolicies.find(claim.namespaceId, claim.agentId!);
     if (!ownsApplication(claim, policy) || policy.application.state !== "pending") {
       await queue.complete(claim);
+      completion = {
+        outcome: "success",
+        ...(policy?.application?.revisionId === undefined
+          ? {}
+          : { revisionId: policy.application.revisionId }),
+      };
       return "success";
     }
-    const fail = async (reason: string) => {
+    const fail = async (reason: string, failure?: unknown) => {
       const failed = {
         ...policy,
         application: { ...policy.application, state: "failed" as const, reason },
@@ -150,6 +166,12 @@ export async function reconcileSandboxPolicy(
       await savePolicy(unit, failed);
       await unit.audit.append(applicationAudit(options, claim, failed));
       await queue.fail(claim, { code: reason });
+      completion = {
+        outcome: "permanent",
+        revisionId: policy.application.revisionId,
+        code: reason,
+        ...(failure === undefined ? {} : { failure }),
+      };
     };
     if (
       namespace?.status !== "ready" ||
@@ -279,7 +301,11 @@ export async function reconcileSandboxPolicy(
       }
       // The Driver refused the policy before applying it (finding 2144); a retry cannot help.
       if (error instanceof SandboxNetworkPolicyConflictError) {
-        await fail("SANDBOX_POLICY_UNSUPPORTED");
+        await fail("SANDBOX_POLICY_UNSUPPORTED", error);
+        return "permanent";
+      }
+      if (error instanceof SandboxRevisionUnsupportedError) {
+        await fail("SANDBOX_POLICY_PROVIDER_FAILED", error);
         return "permanent";
       }
       // A refused write may have landed, or the provider may have moved past the pinned
@@ -307,13 +333,19 @@ export async function reconcileSandboxPolicy(
         current !== undefined &&
         current.resourceVersion !== policy.application.expectedProviderVersion
       ) {
-        await fail("SANDBOX_POLICY_PROVIDER_FAILED");
+        await fail("SANDBOX_POLICY_PROVIDER_FAILED", error);
         return "permanent";
       } else if (claim.attemptCount >= options.maxAttempts || claim.ageMs >= options.deadlineMs) {
-        await fail("SANDBOX_POLICY_UNCONFIRMED");
+        await fail("SANDBOX_POLICY_UNCONFIRMED", error);
         return "permanent";
       } else {
         await queue.retry(claim, { code: "DEPENDENCY_UNAVAILABLE" });
+        completion = {
+          outcome: "retry",
+          revisionId: revision.id,
+          code: "DEPENDENCY_UNAVAILABLE",
+          failure: error,
+        };
         return "retry";
       }
     }
@@ -339,6 +371,7 @@ export async function reconcileSandboxPolicy(
       await savePolicy(unit, applied);
       await unit.audit.append(applicationAudit(options, claim, applied));
       await queue.complete(claim);
+      completion = { outcome: "success", revisionId: revision.id };
       return "success";
     } else if (observation.matches && observation.state === "failed") {
       await fail("SANDBOX_POLICY_PROVIDER_FAILED");
@@ -357,9 +390,18 @@ export async function reconcileSandboxPolicy(
         });
       }
       await queue.defer(claim, { code: "SANDBOX_POLICY_PENDING" });
+      completion = {
+        outcome: "pending",
+        revisionId: revision.id,
+        code: "SANDBOX_POLICY_PENDING",
+      };
       return "pending";
     }
   }, options.queueOptions);
+  if (completion !== undefined) {
+    options.onComplete?.(completion);
+  }
+  return outcome;
 }
 
 /** A worker lost after a provider write cannot leave an application pending forever. */
