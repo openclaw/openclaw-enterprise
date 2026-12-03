@@ -85,7 +85,8 @@ missing; it does not expose the incomplete saved payload.
 `packages/occ/src/agent-queries.ts:listRevisions` adds each version's
 `deploymentStatus` and `deploymentErrorCode` from its deployment work record in
 the same read, so a version or Agent with unreadable saved settings keeps its
-status. A version without a deployment work record has `null` for both.
+status. It reads the work records for a page in one `findWorkByKeys` query. A
+version without a deployment work record has `null` for both.
 
 `internal/occcli/cli.go:describeAgentRevisions` reads the Agent to determine its
 selected version, clones each summary, and sets its `active` marker. It keeps

@@ -42,6 +42,15 @@ history transfer, ordering guarantee, turn queue or idempotency key. Shared Agen
 workspace and tool permissions still apply. A retry can execute tools again.
 OCC never repeats a chat request automatically.
 
+The Gateway can also send background utility-model requests after HTTP chat
+turns, including Activity recaps. With `agents.defaults.utilityModel` unset,
+the pinned runtime selects the primary provider's declared small model when
+available (otherwise the primary model) and can issue up to 40 recap requests
+per session per hour. Because a request without `user` starts a new session,
+each independent turn can trigger an additional provider request. To disable
+utility routing, see
+[Stop background model requests](../guides/agent-http-chat.md#stop-background-model-requests).
+
 ## Availability and failures
 
 After authentication, lookup and exact-Agent authorization, OCC first checks for

@@ -314,9 +314,16 @@ async function getAgentSecretPermissions({
   return { operateDenied, unreadableOperateDenied };
 }
 
+// One request answers every probe from one policy snapshot, not one load per probe.
+function inSnapshot<Context extends PermissionAdviceContext, Result>(
+  advice: (context: Context) => Promise<Result>,
+): (context: Context) => Promise<Result> {
+  return (context) => context.controller.readSnapshot(() => advice(context));
+}
+
 export const permissionAdvice = {
-  getNamespaceCallerPermissions,
-  getNamespaceSecretPermissions,
-  getAgentCallerPermissions,
-  getAgentSecretPermissions,
+  getNamespaceCallerPermissions: inSnapshot(getNamespaceCallerPermissions),
+  getNamespaceSecretPermissions: inSnapshot(getNamespaceSecretPermissions),
+  getAgentCallerPermissions: inSnapshot(getAgentCallerPermissions),
+  getAgentSecretPermissions: inSnapshot(getAgentSecretPermissions),
 };

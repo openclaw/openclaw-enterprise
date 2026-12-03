@@ -3125,6 +3125,15 @@ export async function renderAgentDetail(
     logsFailure?.(recoveryLine);
   }
 
+  // The selected version can still have a permission-dependent failure after a newer success.
+  function refreshDeploymentGuidance() {
+    if (latestDeploymentStatus === "failed") {
+      renderLatestDeployment();
+    } else {
+      versionRecord?.rerender();
+    }
+  }
+
   function renderLatestDeployment() {
     // Recovery can change when the outcome arrives, or later when permissions or revision details
     // arrive. Keep an in-use tab in place while that content above it is rendered.
@@ -3776,9 +3785,8 @@ export async function renderAgentDetail(
     if (!context.isCurrent()) {
       return;
     }
-    // A failed-version recovery held for this answer can now show, with or without its draft link.
-    if (latestDeploymentStatus === "failed" && !deleting) {
-      renderLatestDeployment();
+    if (!deleting) {
+      refreshDeploymentGuidance();
     }
     if (!permissions) {
       return;
@@ -5746,9 +5754,7 @@ export async function renderAgentDetail(
           reread === permissionsRereads
             ? Promise.resolve(agentSaveDenial(permissions, agent))
             : latestPermissionsRead.then((newest) => agentSaveDenial(newest, agent));
-        if (latestDeploymentStatus === "failed") {
-          renderLatestDeployment();
-        }
+        refreshDeploymentGuidance();
         applyDraftAccess();
         deletion.applyDelete(permissions?.delete, reread);
         applyOperateAnswer(permissions?.operate, reread);
@@ -7355,14 +7361,24 @@ export async function renderAgentDetail(
         directEditor.setDisabled(true);
         sayDirect("Saving direct API credentials…");
         let mutationStarted = false;
-        let saved: ReturnType<typeof agentForPage> | null = null;
-        let grantingSourceId: string | undefined;
         try {
           const current = await readAgent();
           if (!context.isCurrent()) {
             return;
           }
           assertReadableConfiguration(current);
+          if (
+            serializeDirectRows(directCredentialSourceBindings(current.credentialSources)) !==
+            serializeDirectRows(originalDirectRows)
+          ) {
+            // The Agent PATCH has no precondition: saving now would replace a direct list this
+            // page never showed.
+            sayDirect(
+              "Direct API credentials changed since this page loaded. Reload direct API credentials before saving.",
+              "danger",
+            );
+            return;
+          }
           const credentialSources = mergeCredentialSourceBindings(
             current.credentialSources,
             directEntries,
@@ -7382,25 +7398,69 @@ export async function renderAgentDetail(
           ) {
             throw new Error("The response did not confirm this Agent’s direct API credentials.");
           }
-          saved = updated;
+          // The Agent already holds the new list: a failed grant names its Source and leaves the
+          // list saved; the deploy checks the grant again.
+          const grantFailures = new Map<string, string[]>();
           if (directEntries.length > 0 && context.installationAdmin !== false) {
             sayDirect("Direct API credentials saved. Checking credential source access…");
+            // Refresh replaces the page signal. A refocus can also remove the editor when the
+            // Agent is deleting without replacing the page. Recheck before each IAM request.
+            const grantIsCurrent = () => context.isCurrent() && directForm.isConnected;
+            let grantMutation = false;
+            const grantContext: DetailContext = {
+              ...context,
+              request: (grantPath, options) => {
+                if (!grantIsCurrent()) {
+                  throw new DOMException("View closed", "AbortError");
+                }
+                grantMutation = options?.method === "POST";
+                return context.request(grantPath, {
+                  ...options,
+                  preserveStatusOnBodyError: (status) => grantProblemFor(status) !== null,
+                });
+              },
+            };
             for (const entry of directEntries) {
-              grantingSourceId = entry.sourceId;
-              await ensureCredentialOperateBinding(context, current, {
-                kind: "credential_source",
-                namespaceId,
-                id: entry.sourceId,
-              });
+              try {
+                await ensureCredentialOperateBinding(grantContext, current, {
+                  kind: "credential_source",
+                  namespaceId,
+                  id: entry.sourceId,
+                });
+              } catch (error) {
+                if (!grantIsCurrent()) {
+                  return;
+                }
+                const status = requestFailure(error).status;
+                if (status === 401) {
+                  throw error;
+                }
+                const reason =
+                  grantMutation && grantProblemFor(status) === "refused"
+                    ? "The request to grant it was refused; an Installation administrator can grant it."
+                    : describeFailure(error, { mutation: grantMutation });
+                const sources = grantFailures.get(reason) ?? [];
+                sources.push(directEditor.sourceName(entry.sourceId) ?? entry.sourceId);
+                grantFailures.set(reason, sources);
+              }
             }
           }
           if (context.isCurrent()) {
             context.drafts.forget("directCredentials");
             data.setDirectCredentialsUnsaved(false);
-            directCredentialsSavedNotice =
-              directEntries.length > 0 && context.installationAdmin === false
-                ? `Direct API credentials saved. ${credentialCheckedAtDeploy("credential source")}`
-                : "Direct API credentials saved.";
+            if (grantFailures.size > 0) {
+              const failures = Array.from(
+                grantFailures,
+                ([reason, sources]) => `${sources.join(", ")} is not confirmed. ${reason}`,
+              ).join(" Access to ");
+              directCredentialsSavedNotice = `Direct API credentials saved, but this Agent’s access to ${failures} Deploy checks it again. Select Save direct API credentials to try again.`;
+              directCredentialsSavedTone = "warning";
+            } else {
+              directCredentialsSavedNotice =
+                directEntries.length > 0 && context.installationAdmin === false
+                  ? `Direct API credentials saved. ${credentialCheckedAtDeploy("credential source")}`
+                  : "Direct API credentials saved.";
+            }
             await refreshDraftInPlace({
               agent: updated,
               focus: "Save direct API credentials",
@@ -7413,20 +7473,6 @@ export async function renderAgentDetail(
           const failure = requestFailure(error);
           if (failure.status === 401) {
             context.onExpired();
-            return;
-          }
-          if (saved && grantingSourceId !== undefined) {
-            // The Agent already holds the new list: only this Agent's access grant failed. The
-            // form is saved, and the deploy checks the grant again.
-            const reason =
-              grantProblemFor(failure.status) === "refused"
-                ? "The request to grant it was refused; an Installation administrator can grant it."
-                : describeFailure(error);
-            context.drafts.forget("directCredentials");
-            data.setDirectCredentialsUnsaved(false);
-            directCredentialsSavedNotice = `Direct API credentials saved, but this Agent’s access to ${grantingSourceId} is not confirmed. ${reason} Deploy checks it again.`;
-            directCredentialsSavedTone = "warning";
-            await refreshDraftInPlace({ agent: saved, focus: "Save direct API credentials" });
             return;
           }
           const fields = responseFields(error);

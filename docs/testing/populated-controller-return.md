@@ -94,37 +94,36 @@ Recovery must advance exactly one revision and preserve the completed initialize
 Job, Pod, and committed migration history. The test leaves Helm storage and hooks
 intact. It fails if Helm finishes before interruption.
 
-Archive returns use chart resource defaults. Compare fresh clusters with matching image
-digests and limits. Earlier fixtures used 1 CPU and 1 GiB. `proof.json` records API
-and worker container limits (`null` if absent).
+Compare fresh clusters with matching image digests and limits. Archive returns use
+chart defaults. Earlier fixtures used 1 CPU and 1 GiB.
 
-Compare previous, candidate, and returned `proof.json` rows with UTC HTTP samples.
-Initializer Jobs record UID and creation, start, and completion times. Archive
-rollback retains the candidate Job (`retainedFromCandidate: true`). Pods record UID,
-creation time, container start, and last `Ready=True` transition. Missing or invalid
-times are omitted.
+Compare the previous, candidate, and returned controller observations in
+`proof.json` with the UTC HTTP samples.
 
-An API Pod's optional `apiStartup` gives process startup (`startupMs`) and phase
-durations (`phasesMs`) in milliseconds from its `listening` log. Pod and container
-identities must match before and after the read. Omission leaves timing unknown,
-including for older images. Clocks can differ. These observations cannot establish
+- Initializer Jobs record UID, creation, start, and completion. Optional
+  `containerTimings` records Pod UID and start and finish times for
+  `installation-check`, `migration`, and `bootstrap`. Compare container runtimes
+  and gaps between them. Kubernetes can report both ends in the same second.
+  Migration includes more than SQL. Count a retained Job (`retainedFromCandidate: true`) once.
+- API and worker Pods record UID, limits (`null` if absent), creation, container
+  start, and last `Ready=True` transition. Optional `apiStartup` gives total
+  (`startupMs`) and phase durations (`phasesMs`) from the API's `listening` log
+  when Pod and container identities match across the read.
+
+Missing times are unknown. Clocks can differ. These observations cannot establish
 uninterrupted service or exact downtime.
 
 After the candidate acknowledges the new Agent, the previous image’s migrator
 must report completed history on the candidate database. If this check fails,
 the rehearsal stops before the return measurement or writer shutdown.
 
-The archive taken before the upgrade
-must omit the candidate's acknowledged draft. The archive taken after the write
-must contain it. The previous controller must accept the restored migration
-history. After the return, both OCC components must use the restored database.
-OCC must return both drafts and their acknowledged saved settings, including
-execution mode, with the original service key. Metadata-only responses with
-unreadable settings fail the rehearsal. OCC must also deny an anonymous read
-of the Installation.
+The pre-upgrade archive must omit the acknowledged draft. The post-write archive
+must contain it. The previous controller must accept restored history. Both OCC
+components must use the restored database after return. With the original service
+key, OCC must return both drafts with their saved settings, including execution
+mode. Metadata alone fails. Anonymous Installation reads must be denied.
 
-The private evidence directory also contains `return-progress.json`, which
-identifies the last phase started.
+`return-progress.json` records the last phase started.
 
 The test samples authenticated HTTPS `GET /installation` before, during, and after
 each action, even on failure. The archive return window covers writer shutdown,

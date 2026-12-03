@@ -730,6 +730,44 @@ test("an administrator configures manual OAuth destination HTTP methods, Plugin-
   await pluginOnlyRow.getByText("Plugin-only", { exact: true }).waitFor();
 });
 
+test("a manual OAuth template with methods on only some destinations reads as not direct", async (t) => {
+  const fixture = await clientConsoleFixture(t);
+  const namespace = await fixture.createNamespace("Manual OAuth partial methods", { ready: true });
+  const created = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Partial API",
+      namespaceId: namespace.id,
+      mode: "manual",
+      issuer: "https://identity.example.test",
+      authorizationUrl: "https://identity.example.test/authorize",
+      tokenUrl: "https://identity.example.test/token",
+      scopes: [],
+      destinations: [
+        { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+        { host: "files.example.org", port: 443, path: "/**" },
+      ],
+    },
+  });
+  assert.equal(created.status, 201);
+
+  const { page } = await newPage(t, fixture, { browser });
+  await login(
+    page,
+    fixture,
+    `/console/credentials/connection-templates?namespace=${encodeURIComponent(namespace.id)}`,
+  );
+  const row = page.getByRole("row").filter({
+    has: page.getByRole("rowheader", { name: "Partial API", exact: true }),
+  });
+  await row.getByText("Not direct (1/2 destinations have methods)", { exact: true }).waitFor();
+  assert.equal(await row.getByText(/^Methods:/).count(), 0);
+
+  await row.getByRole("button", { name: "Edit Partial API" }).click();
+  await dialog(page, "Edit connection template")
+    .getByText(/Direct access needs at least one method on every destination\.$/)
+    .waitFor({ state: "attached" });
+});
+
 test("an administrator registers independent OAuth clients with exact availability", async (t) => {
   const fixture = await clientConsoleFixture(t, { publicOrigin: true });
   const namespace = await fixture.createNamespace("OAuth client owners", { ready: true });

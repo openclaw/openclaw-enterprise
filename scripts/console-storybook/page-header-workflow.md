@@ -51,10 +51,9 @@ Namespace control. Check each story at 1440, 1101, 1100, 1024 and 390 px.
    node --test --test-name-pattern="Copy Agent ID gives manual copy instructions when clipboard writes are unavailable" tests/browser/console-page-header.test.ts
    ```
 
-7. Open **Pages / Create Agent / Choose a starting point** and **Pages / Settings / Account**.
-   Create Agent has ← Agents and the Namespace control under its title. Its
-   card heading, **Your next teammate**, is a step smaller than the page title
-   (18 px against 24 px). Settings has no Namespace control.
+7. Open **Pages / Create Agent / New form** and **Pages / Settings / Account**.
+   Create Agent has ← Agents and the Namespace control under its title, then
+   the six tabs. Settings has no Namespace control.
 
 Storybook fixtures are simulated UI proof. They do not verify a live
 deployment or clipboard permissions in a real browser profile.
