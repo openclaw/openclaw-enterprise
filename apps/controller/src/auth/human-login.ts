@@ -28,9 +28,12 @@ import {
 } from "./google.ts";
 import {
   exchangeOidcSubject,
+  normalizeOidcProviders,
   oidcAuthorizationURL,
   oidcNonce,
   oidcProviderId,
+  validateOidcProviders,
+  type ConfiguredOidcProvider,
   type ResolvedOidcLoginConfiguration,
 } from "./oidc.ts";
 import { rejected, type ProviderExchange, type ProviderFailure } from "./provider-transport.ts";
@@ -46,6 +49,7 @@ export interface HumanLoginProviders {
   readonly recoveryUserId: string;
   readonly google?: GoogleLoginConfiguration;
   readonly oidc?: ResolvedOidcLoginConfiguration;
+  readonly oidcProviders?: readonly ConfiguredOidcProvider<ResolvedOidcLoginConfiguration>[];
   /** `recovery-only` admits only the recovery account's password; absent admits every one. */
   readonly passwordSignIn?: "recovery-only";
 }
@@ -123,12 +127,13 @@ function googleProvider(
 }
 
 function oidcProvider(
-  config: ResolvedOidcLoginConfiguration,
+  configured: ConfiguredOidcProvider<ResolvedOidcLoginConfiguration>,
   baseURL: string,
   deadlineMs: number | undefined,
 ): ExternalProvider {
+  const { config, route } = configured;
   const providerId = oidcProviderId(config);
-  const callbackURL = new URL("/api/auth/providers/oidc/callback", baseURL).href;
+  const callbackURL = new URL(`/api/auth/providers/${route}/callback`, baseURL).href;
   return {
     providerId,
     attemptProviderId: `${providerId}:${digest(config.clientSecret)}:${config.enrollment?.policyId ?? digest("null")}`,
@@ -187,11 +192,18 @@ export function createHumanLogin(
   baseURL: string,
   admission: HumanLoginAdmissionOptions = {},
 ) {
-  if (config.google === undefined && config.oidc === undefined) {
+  const configuredOidc = validateOidcProviders(
+    normalizeOidcProviders(config.oidc, config.oidcProviders),
+    { googleEnabled: config.google !== undefined },
+  );
+  if (config.google === undefined && configuredOidc.length === 0) {
     throw new Error("Guarded human sign-in requires a configured external sign-in provider.");
   }
   const { providerDeadlineMs } = admission;
-  if (config.oidc?.enrollment !== undefined && admission.enrollmentPrincipal === undefined) {
+  if (
+    configuredOidc.some((provider) => provider.config.enrollment !== undefined) &&
+    admission.enrollmentPrincipal === undefined
+  ) {
     throw new Error("Automatic enrollment requires native IAM Principal composition.");
   }
   if (
@@ -209,8 +221,13 @@ export function createHumanLogin(
     config.google === undefined
       ? undefined
       : googleProvider(config.google, baseURL, providerDeadlineMs);
-  const oidcLogin =
-    config.oidc === undefined ? undefined : oidcProvider(config.oidc, baseURL, providerDeadlineMs);
+  const oidcLogins = configuredOidc.map((configured) => ({
+    ...(configured.key === undefined ? {} : { key: configured.key }),
+    route: configured.route,
+    label: configured.config.displayName,
+    authorizationUrl: configured.config.authorizationUrl,
+    provider: oidcProvider(configured, baseURL, providerDeadlineMs),
+  }));
   const secure = new URL(baseURL).protocol === "https:";
   const bindingCookie = secure ? "__Host-occ_login_attempt" : "occ_login_attempt";
   const receiptCookie = secure ? "__Host-occ_login_receipt" : "occ_login_receipt";
@@ -443,8 +460,15 @@ export function createHumanLogin(
   // capacity instead of an Installation-wide budget.
   const externalBudget = { perMinute: 30, concurrent: 4 } as const;
   const externalGlobal = { concurrent: 8 } as const;
+  const externalCount = (googleLogin ? 1 : 0) + oidcLogins.length;
   const admitStart = keyedAdmission(externalBudget, externalGlobal);
-  const admitCallback = keyedAdmission(externalBudget, externalGlobal);
+  const admitCallback = keyedAdmission(
+    {
+      perMinute: externalBudget.perMinute,
+      concurrent: externalCount <= 1 ? 4 : 2 * externalCount,
+    },
+    { concurrent: externalCount <= 1 ? 8 : 4 * externalCount },
+  );
   const admitResult = keyedAdmission(externalBudget, externalGlobal);
   const trustedClientAddress = admission.trustedClientAddress === true;
   // `browserCookie` is the attempt or receipt cookie; start has none yet.
@@ -460,9 +484,21 @@ export function createHumanLogin(
   const recoveryOnly = config.passwordSignIn === "recovery-only";
   // Start, callback and result for one external provider. Every provider shares the
   // admission budget, the browser-bound attempt and receipt cookies, PKCE and session binding.
-  function externalProviderEndpoints(name: ExternalProviderName, provider: ExternalProvider) {
+  function externalProviderEndpoints(
+    name: ExternalProviderName,
+    route: string,
+    provider: ExternalProvider,
+  ) {
+    const providerCallback =
+      externalCount > 1
+        ? keyedAdmission({ perMinute: Number.MAX_SAFE_INTEGER, concurrent: 2 }, { concurrent: 4 })
+        : undefined;
+    const admitProviderCallback = <T>(keys: readonly string[], work: () => Promise<T>) =>
+      providerCallback === undefined
+        ? admitCallback.admit(keys, work)
+        : providerCallback.admit(keys, () => admitCallback.admit(keys, work));
     return {
-      start: createAuthEndpoint(`/oce/providers/${name}/start`, { method: "POST" }, async (ctx) =>
+      start: createAuthEndpoint(`/oce/providers/${route}/start`, { method: "POST" }, async (ctx) =>
         admitStart.admit(externalKeys(ctx.headers), async () => {
           const attemptState = secret();
           const browser = secret();
@@ -492,10 +528,10 @@ export function createHumanLogin(
         }),
       ),
       callback: createAuthEndpoint(
-        `/oce/providers/${name}/callback`,
+        `/oce/providers/${route}/callback`,
         { method: "GET", requireRequest: true },
         async (ctx) =>
-          admitCallback.admit(
+          admitProviderCallback(
             externalKeys(ctx.headers, () => ctx.getCookie(bindingCookie)),
             async () => {
               const parameters = new URL(ctx.request!.url).searchParams;
@@ -659,55 +695,75 @@ export function createHumanLogin(
             },
           ),
       ),
-      result: createAuthEndpoint(`/oce/providers/${name}/result`, { method: "POST" }, async (ctx) =>
-        admitResult.admit(
-          externalKeys(ctx.headers, () => ctx.getCookie(receiptCookie)),
-          async () => {
-            const body = ctx.body as { attemptId?: unknown } | undefined;
-            const receipt = verifyLoginReceipt(
-              ctx.context.secret,
-              ctx.getCookie(receiptCookie),
-              provider.providerId,
-            );
-            if (
-              !receipt ||
-              !isBindingValue(body?.attemptId) ||
-              body.attemptId !== receipt.attemptId
-            ) {
-              throw rejected();
-            }
-            const token = await ctx.getSignedCookie(
-              ctx.context.authCookies.sessionToken.name,
-              ctx.context.secret,
-            );
-            if (!token) {
-              throw rejected();
-            }
-            let consumed: boolean;
-            try {
-              consumed = await state.consumeLoginResult(token, receipt);
-            } catch {
-              throw APIError.fromStatus("SERVICE_UNAVAILABLE", {
-                message: "Authentication dependency unavailable.",
+      result: createAuthEndpoint(
+        `/oce/providers/${route}/result`,
+        { method: "POST" },
+        async (ctx) =>
+          admitResult.admit(
+            externalKeys(ctx.headers, () => ctx.getCookie(receiptCookie)),
+            async () => {
+              const body = ctx.body as { attemptId?: unknown } | undefined;
+              const receipt = verifyLoginReceipt(
+                ctx.context.secret,
+                ctx.getCookie(receiptCookie),
+                provider.providerId,
+              );
+              if (
+                !receipt ||
+                !isBindingValue(body?.attemptId) ||
+                body.attemptId !== receipt.attemptId
+              ) {
+                throw rejected();
+              }
+              const token = await ctx.getSignedCookie(
+                ctx.context.authCookies.sessionToken.name,
+                ctx.context.secret,
+              );
+              if (!token) {
+                throw rejected();
+              }
+              let consumed: boolean;
+              try {
+                consumed = await state.consumeLoginResult(token, receipt);
+              } catch {
+                throw APIError.fromStatus("SERVICE_UNAVAILABLE", {
+                  message: "Authentication dependency unavailable.",
+                });
+              }
+              if (!consumed) {
+                throw rejected();
+              }
+              ctx.setCookie(receiptCookie, "", { ...receiptAttributes, maxAge: 0 });
+              // This exchange neither issues nor extends a session.
+              return ctx.json({
+                sessionKey: sessionBindingKey(ctx.context.secret, receipt.sessionId),
               });
-            }
-            if (!consumed) {
-              throw rejected();
-            }
-            ctx.setCookie(receiptCookie, "", { ...receiptAttributes, maxAge: 0 });
-            // This exchange neither issues nor extends a session.
-            return ctx.json({
-              sessionKey: sessionBindingKey(ctx.context.secret, receipt.sessionId),
-            });
-          },
-        ),
+            },
+          ),
       ),
     };
   }
   const googleEndpoints =
-    googleLogin === undefined ? undefined : externalProviderEndpoints("google", googleLogin);
-  const oidcEndpoints =
-    oidcLogin === undefined ? undefined : externalProviderEndpoints("oidc", oidcLogin);
+    googleLogin === undefined
+      ? undefined
+      : externalProviderEndpoints("google", "google", googleLogin);
+  type ExternalProviderEndpoints = ReturnType<typeof externalProviderEndpoints>;
+  const oidcPluginEndpoints: Record<
+    `oceOidc${string}`,
+    ExternalProviderEndpoints[keyof ExternalProviderEndpoints]
+  > = {};
+  for (const entry of oidcLogins) {
+    const endpoints = externalProviderEndpoints("oidc", entry.route, entry.provider);
+    if (entry.route === "oidc") {
+      oidcPluginEndpoints.oceOidcStart = endpoints.start;
+      oidcPluginEndpoints.oceOidcCallback = endpoints.callback;
+      oidcPluginEndpoints.oceOidcResult = endpoints.result;
+    } else {
+      oidcPluginEndpoints[`oceOidc:${entry.key}:start`] = endpoints.start;
+      oidcPluginEndpoints[`oceOidc:${entry.key}:callback`] = endpoints.callback;
+      oidcPluginEndpoints[`oceOidc:${entry.key}:result`] = endpoints.result;
+    }
+  }
   // A rejected password is audited before the refusal. When the audit write fails the
   // answer is 503 (audits fail closed), marked so admission still spends the budget.
   const recordPasswordDenial = () => state.recordDenied("INVALID_CREDENTIALS");
@@ -805,26 +861,28 @@ export function createHumanLogin(
             oceGoogleCallback: googleEndpoints.callback,
             oceGoogleResult: googleEndpoints.result,
           }),
-      ...(oidcEndpoints === undefined
-        ? {}
-        : {
-            oceOidcStart: oidcEndpoints.start,
-            oceOidcCallback: oidcEndpoints.callback,
-            oceOidcResult: oidcEndpoints.result,
-          }),
+      ...oidcPluginEndpoints,
     },
   } satisfies BetterAuthPlugin;
+  const legacyOidc = oidcLogins.find((entry) => entry.route === "oidc");
   return {
     plugin,
     database,
     ...(googleLogin === undefined ? {} : { googleProviderId: googleLogin.providerId }),
-    ...(oidcLogin === undefined || config.oidc === undefined
+    oidcProviders: oidcLogins.map(({ key, route, label, authorizationUrl, provider }) => ({
+      ...(key === undefined ? {} : { key }),
+      route,
+      providerId: provider.providerId,
+      label,
+      authorizationUrl,
+    })),
+    ...(legacyOidc === undefined
       ? {}
       : {
-          oidcProviderId: oidcLogin.providerId,
+          oidcProviderId: legacyOidc.provider.providerId,
           oidcSignIn: {
-            label: config.oidc.displayName,
-            authorizationUrl: config.oidc.authorizationUrl,
+            label: legacyOidc.label,
+            authorizationUrl: legacyOidc.authorizationUrl,
           },
         }),
     // The controller also uses this owner for malformed-email refusals before account reads.

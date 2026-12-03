@@ -1,5 +1,5 @@
 import { ErrorDetail as ErrorDetailSchema } from "@openclaw-enterprise/contracts";
-import { SERVICE_KEY_NAME_MAX_LENGTH } from "../auth/index.ts";
+import { OIDC_PROVIDER_KEY_PATTERN, SERVICE_KEY_NAME_MAX_LENGTH } from "../auth/index.ts";
 import type { RequestOperation } from "./types.ts";
 
 interface AuthOperation extends RequestOperation {
@@ -108,6 +108,10 @@ export function createAuthRouteSchemas() {
   };
 
   const accountParams = closedObject(["userId"], { userId: boundedIdentifier() });
+  const namedOidcAccountParams = closedObject(["userId", "providerKey"], {
+    userId: boundedIdentifier(),
+    providerKey: { type: "string", pattern: OIDC_PROVIDER_KEY_PATTERN.source },
+  });
   const methodParams = closedObject(["userId", "methodId"], {
     userId: boundedIdentifier(),
     methodId: boundedIdentifier(),
@@ -205,15 +209,21 @@ export function createAuthRouteSchemas() {
 
   function changeAccount(
     operation: AuthOperation,
-    operationName: "google" | "oidc" | "disable" | "enable" | "revoke" | "detach",
+    operationName: "google" | "oidc" | "oidc-named" | "disable" | "enable" | "revoke" | "detach",
   ) {
-    const attachesIdentity = operationName === "google" || operationName === "oidc";
+    const attachesIdentity =
+      operationName === "google" || operationName === "oidc" || operationName === "oidc-named";
     return {
       ...installationAdminMetadata(
         operation,
         "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.",
       ),
-      params: operationName === "detach" ? methodParams : accountParams,
+      params:
+        operationName === "detach"
+          ? methodParams
+          : operationName === "oidc-named"
+            ? namedOidcAccountParams
+            : accountParams,
       body: closedObject(attachesIdentity ? ["subject", "expectedVersion"] : ["expectedVersion"], {
         expectedVersion: expectedVersion(),
         ...(attachesIdentity
