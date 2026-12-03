@@ -26,6 +26,7 @@ import { installSelectedSandboxDrivers } from "../../apps/controller/src/composi
 import { gatewayStartupSourceDelivery } from "../../apps/controller/src/composition/token-service.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
@@ -3839,18 +3840,8 @@ test(
             endpoints: fullEndpoints,
           }),
         );
-        // Capture the API process's renewalAuthorizer before withWorker binds its ephemeral worker
-        // pool onto the shared driver instance.
         const boxProxy = box.controller.selectedDriver("credential_proxy_delivery");
-        const renewalAuthorizer = Reflect.get(boxProxy as object, "renewalAuthorizer") as
-          | ((
-              sourceRef: { kind: "credential_source"; namespaceId: string; id: string },
-              agent: string,
-              rev: string,
-              signal: AbortSignal,
-            ) => Promise<boolean>)
-          | undefined;
-        assert.equal(typeof renewalAuthorizer, "function");
+        assert.ok(boxProxy instanceof StrandsBoxCredentialProxyDriver);
         await request(
           "PATCH",
           directAgentPath,
@@ -3958,57 +3949,175 @@ test(
         );
         assert.equal(patchAfterDraftEdit.statusCode, 409, patchAfterDraftEdit.body);
 
-        // 5. Production renewalAuthorizer wired by installTokenServiceDriver authorizes rotating
-        // direct OAuth renewal while running and fails closed with Worker offline on IAM revocation
-        // or persisted withdrawal — while non-model withdrawal keeps POST /chat UNBLOCKED!
+        // 5. Re-bind the live API process's renewalAuthorizer onto the shared Proxy driver
+        // after the ephemeral Worker stopped and closed its own pool, then exercise real
+        // Native IAM grant changes through StrandsBoxCredentialProxyDriver.notifyCredentialUpdated
+        // with the Worker offline — while non-model withdrawal keeps POST /chat UNBLOCKED!
+        await installTokenServiceDriver(
+          selectedController(box.drivers),
+          withCustody(box.drivers),
+          state,
+        );
         const linearRef = {
           kind: "credential_source" as const,
           namespaceId,
           id: linearSource.id,
         };
-        assert.equal(
-          await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
-          true,
-        );
-
-        // IAM revocation on the pushed Source immediately blocks direct OAuth renewal with Worker
-        // offline, whereas revoking operate on an unrelated static binding leaves renewal allowed.
         const stripeRef = {
           kind: "credential_source" as const,
           namespaceId,
           id: stripeSource.id,
         };
-        await withRevokedSourceAccess(
-          box.controller.selectedDriver("iam"),
-          revision.servicePrincipalId,
-          stripeRef,
-          async () => {
-            assert.equal(
-              await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
-              true,
-              "losing operate on an unrelated static binding must not block rotating OAuth renewal",
-            );
-          },
+        const readRefreshSecret = () => {
+          const secret = harness.getObject<V1Secret>("Secret", `${harness.harnessName}-refresh`);
+          const encoded = secret?.data?.["tokens.json"];
+          if (!secret || !encoded) {
+            return undefined;
+          }
+          const payload = JSON.parse(Buffer.from(encoded, "base64").toString("utf8")) as {
+            tokens: Record<string, { version: string; value: string; expiresAt: string }>;
+          };
+          return {
+            resourceVersion: secret.metadata?.resourceVersion,
+            tokens: payload.tokens,
+          };
+        };
+        const pushLinearRenewal = async (version: string) => {
+          const credential = randomUUID();
+          material.push(credential);
+          const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+          let resolveCalls = 0;
+          await boxProxy.notifyCredentialUpdated(
+            { sourceRef: linearRef, version },
+            async () => {
+              resolveCalls += 1;
+              return { version, credential, expiresAt };
+            },
+            subtest.signal,
+          );
+          assert.equal(resolveCalls, 1);
+          return { version, value: credential, expiresAt };
+        };
+        const expectRefusedLinearRenewal = async (version: string) => {
+          let resolveCalls = 0;
+          await assert.rejects(
+            boxProxy.notifyCredentialUpdated(
+              { sourceRef: linearRef, version },
+              async () => {
+                resolveCalls += 1;
+                return {
+                  version,
+                  credential: `lin-refused-${version}-${randomUUID()}`,
+                  expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+                };
+              },
+              subtest.signal,
+            ),
+            {
+              name: "CredentialWithdrawalRefusedError",
+              code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT",
+            },
+          );
+          assert.equal(resolveCalls, 0);
+        };
+
+        const v1 = await pushLinearRenewal("v1");
+        assert.deepEqual(readRefreshSecret()?.tokens[linearSource.id], v1);
+        const versionAfterV1 = readRefreshSecret()?.resourceVersion;
+        assert.ok(versionAfterV1);
+
+        // Locate the actual Native IAM operate bindings for this deployed Agent's ServicePrincipal.
+        const initialBindings = await state.read((view) =>
+          view.iamPolicy.listAccessBindings(namespaceId),
         );
-        await withRevokedSourceAccess(
-          box.controller.selectedDriver("iam"),
-          revision.servicePrincipalId,
-          linearRef,
-          async () => {
-            assert.equal(
-              await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
-              false,
-            );
-          },
+        const stripeOperateBinding = initialBindings.find(
+          (binding) =>
+            binding.subjectKind === "identity" &&
+            binding.subjectId === revision.servicePrincipalId &&
+            binding.resourceKind === "credential_source" &&
+            binding.resourceId === stripeSource.id,
+        );
+        const linearOperateBinding = initialBindings.find(
+          (binding) =>
+            binding.subjectKind === "identity" &&
+            binding.subjectId === revision.servicePrincipalId &&
+            binding.resourceKind === "credential_source" &&
+            binding.resourceId === linearSource.id,
+        );
+        assert.ok(stripeOperateBinding, "expected Native IAM binding on static direct Source");
+        assert.ok(linearOperateBinding, "expected Native IAM binding on rotating direct Source");
+
+        // (a) Revoking real Native IAM credential_source:operate on the unrelated static Source
+        // leaves the rotating Source's renewal allowed and advances the refresh Secret version.
+        await request(
+          "DELETE",
+          `${base}/iam/access-bindings/${stripeOperateBinding.id}`,
+          undefined,
+          204,
+          box.app,
         );
         assert.equal(
-          await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
-          true,
+          (
+            await box.controller.selectedDriver("iam").authorize({
+              principalId: revision.servicePrincipalId,
+              action: "operate",
+              resource: stripeRef,
+            })
+          ).allowed,
+          false,
+        );
+        const v2 = await pushLinearRenewal("v2");
+        const refreshAfterUnrelatedDenial = readRefreshSecret();
+        assert.deepEqual(refreshAfterUnrelatedDenial?.tokens[linearSource.id], v2);
+        assert.notEqual(refreshAfterUnrelatedDenial?.resourceVersion, versionAfterV1);
+
+        // (b) Revoking real Native IAM credential_source:operate on the pushed rotating Source
+        // refuses renewal through notifyCredentialUpdated and leaves the refresh Secret unchanged.
+        await request(
+          "DELETE",
+          `${base}/iam/access-bindings/${linearOperateBinding.id}`,
+          undefined,
+          204,
+          box.app,
+        );
+        assert.equal(
+          (
+            await box.controller.selectedDriver("iam").authorize({
+              principalId: revision.servicePrincipalId,
+              action: "operate",
+              resource: linearRef,
+            })
+          ).allowed,
+          false,
+        );
+        await expectRefusedLinearRenewal("v3");
+        assert.deepEqual(readRefreshSecret(), refreshAfterUnrelatedDenial);
+
+        // Restoring the Native IAM grant on the pushed Source allows renewal to advance again.
+        await request(
+          "POST",
+          `${base}/iam/access-bindings`,
+          {
+            subjectKind: "identity",
+            subjectId: revision.servicePrincipalId,
+            roleId: linearOperateBinding.roleId,
+            resourceKind: "credential_source",
+            resourceId: linearSource.id,
+          },
+          201,
+          box.app,
+        );
+        const v3 = await pushLinearRenewal("v3");
+        const refreshAfterRestore = readRefreshSecret();
+        assert.deepEqual(refreshAfterRestore?.tokens[linearSource.id], v3);
+        assert.notEqual(
+          refreshAfterRestore?.resourceVersion,
+          refreshAfterUnrelatedDenial?.resourceVersion,
         );
 
         // Withdraw the non-model direct OAuth Source with Worker offline:
         // - records pending withdrawal
-        // - immediately blocks direct OAuth renewal
+        // - immediately blocks direct OAuth renewal through notifyCredentialUpdated
         // - keeps POST /chat (resolveAgentChat) UNBLOCKED because model Source is not withdrawn!
         await request(
           "POST",
@@ -4017,11 +4126,8 @@ test(
           202,
           box.app,
         );
-        assert.equal(
-          await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
-          false,
-          "Pending direct withdrawal must immediately block rotating OAuth renewal while Worker is offline",
-        );
+        await expectRefusedLinearRenewal("v4");
+        assert.deepEqual(readRefreshSecret(), refreshAfterRestore);
         assert.equal(
           (await box.controller.resolveAgentChat(principal.id, directBoxAgent.id, namespaceId))
             .revision?.id,
@@ -4029,7 +4135,7 @@ test(
           "Withdrawing a non-model direct Source must keep POST /chat unblocked",
         );
 
-        // 6. Stop retires the Pod/ConfigMap, closes withdrawal as revoked, and unblocks static PATCH (200)!
+        // 6. Stop retires the Pod/ConfigMap/Secrets, closes withdrawal as revoked, and unblocks static PATCH (200)!
         await withWorker(
           box.drivers,
           async () => {
@@ -4057,6 +4163,7 @@ test(
         );
         assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
         assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
+        assert.equal(harness.hasObject("Secret", `${harness.harnessName}-refresh`), false);
         const patchAfterStop = await inject(
           "PATCH",
           `${base}/credential-sources/${stripeSource.id}`,

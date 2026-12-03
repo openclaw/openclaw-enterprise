@@ -363,7 +363,43 @@ export async function attachStagedBoxKubernetesHarness(
       }
       return deserializeStoredObject(created);
     },
-    patch: transport.clients.objects.patch,
+    async patch(ref: KubernetesObject) {
+      const key = objectKey(ref);
+      const previous = transport.objects.get(key);
+      if (
+        previous &&
+        ref.metadata?.resourceVersion !== undefined &&
+        previous.metadata?.resourceVersion !== ref.metadata.resourceVersion
+      ) {
+        throw Object.assign(new Error("conflict"), { statusCode: 409, code: 409 });
+      }
+      const prevMeta: Record<string, unknown> = previous?.metadata ?? {};
+      const nextMeta = structuredClone(ref.metadata ?? {});
+      const patched = {
+        ...previous,
+        ...structuredClone(ref),
+        apiVersion: ref.apiVersion ?? previous?.apiVersion ?? "v1",
+        kind: ref.kind ?? previous?.kind ?? "Secret",
+        metadata: {
+          ...prevMeta,
+          ...nextMeta,
+          name: ref.metadata?.name ?? String(prevMeta.name ?? ""),
+          namespace: ref.metadata?.namespace ?? String(prevMeta.namespace ?? kubernetesNamespace),
+          uid: typeof prevMeta.uid === "string" ? prevMeta.uid : randomUUID(),
+          resourceVersion: String(Number(prevMeta.resourceVersion ?? "0") + 1),
+        },
+        ...(previous && "data" in previous && "data" in ref
+          ? {
+              data: {
+                ...(asRecord((previous as V1Secret).data) ?? {}),
+                ...(asRecord((ref as V1Secret).data) ?? {}),
+              },
+            }
+          : {}),
+      };
+      transport.objects.set(key, patched);
+      return deserializeStoredObject(patched as KubernetesObject);
+    },
     async list(...args: Parameters<KubernetesObjectApi["list"]>) {
       const [, kind, namespace, , , , fieldSelector, labelSelector] = args;
       assert.ok(!fieldSelector, "unsupported field selector");

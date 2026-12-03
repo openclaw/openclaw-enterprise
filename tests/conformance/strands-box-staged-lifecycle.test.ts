@@ -25,7 +25,13 @@ import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compu
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
+import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import {
+  strandsBoxAgentModelGrant,
+  strandsBoxRepositoryCredentialRequests,
+  supportsStrandsBoxCredentialDeployment,
+} from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { SandboxNetworkPolicyConfiguration } from "../../packages/contracts/src/index.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
@@ -2816,7 +2822,19 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
         ],
       },
     },
+    policy: {
+      ...stagedOptions.policy,
+      network: {
+        ...stagedOptions.policy.network,
+        endpoints: [
+          ...stagedOptions.policy.network.endpoints,
+          { host: "github.com", ports: [443] },
+          { host: "api.linear.app", ports: [443] },
+        ],
+      },
+    },
   };
+  assert.deepEqual(StrandsBoxSandboxDriver.validateConfiguration(grantOptions), []);
   const grantDriver = new StrandsBoxSandboxDriver(grantOptions, {
     id: driver.id,
     authentication: { mode: "inCluster" },
@@ -2845,24 +2863,15 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
       projection: { environment: "PARTNER_API_TOKEN" },
     },
   ];
-  const repoRequest = {
-    subject: "agent" as const,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http" as const,
-      method: "GET" as const,
-      path: "/acme/app.git/info/refs",
-    },
-  };
+  const configurationId = "cfg_" + randomUUID();
+  const repoGrants = [{ repository: "acme/app", access: "read" as const }];
+  const repoRequests = strandsBoxRepositoryCredentialRequests(repoGrants);
   const oauthRequest = {
     subject: "agent" as const,
     host: "api.linear.app",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
   };
-  const configurationId = "cfg_" + randomUUID();
-  const repoGrants = [{ repository: "acme/app", access: "read" as const }];
   const combinedRevision = {
     ...staged.revision,
     configurationId,
@@ -2886,14 +2895,17 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
       ...baseDeployment,
       driver: registration.ref,
       networkAccessPolicy: {
-        allowed: [...baseDeployment.networkAccessPolicy.allowed, repoRequest, oauthRequest],
+        allowed: [...baseDeployment.networkAccessPolicy.allowed, ...repoRequests, oauthRequest],
       },
       bindings: combinedBindings,
       injectionPolicies: [
         ...baseDeployment.injectionPolicies,
         {
           bindingRef: "repository",
-          allowedRequests: [{ ...repoRequest, presentation: authorization }],
+          allowedRequests: repoRequests.map((request) => ({
+            ...request,
+            presentation: authorization,
+          })),
         },
         {
           bindingRef: `credential_source:${oauthSourceId}`,
@@ -2920,6 +2932,44 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
       },
     ],
   };
+
+  // Validate the deployment and revision through Strands Box's production admission path
+  // before exercising renewal authorization and withdrawal checks.
+  const modelSource = await store.read((view) =>
+    view.credentialSources.findCredentialSource(namespaceId, modelSourceId),
+  );
+  assert.ok(modelSource && modelSource.ownerCapability === "token_service");
+  assert.deepEqual(
+    strandsBoxAgentModelGrant({
+      agent: combinedRevision,
+      sandbox: grantDriver,
+      source: modelSource,
+      harness: combinedRevision.harness,
+    }),
+    STOCK_RESPONSES_MATCH,
+  );
+  const admissionReasons: string[] = [];
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({
+      sandbox: grantDriver,
+      proxy: grantProxy,
+      policy: combinedRevision.credentialDeployment,
+      explain: (reason) => admissionReasons.push(reason),
+    }),
+    true,
+    admissionReasons.join("; "),
+  );
+  const admissionContext = {
+    namespace: staged.namespace,
+    revision: combinedRevision,
+    signal: t.signal,
+  };
+  grantDriver.requireStaged(admissionContext);
+  await grantProxy.deployProxy(admissionContext, {
+    deployment: { namespaceId, agentId, revisionId },
+    networkAccessPolicy: combinedRevision.credentialDeployment.networkAccessPolicy,
+    injectionPolicies: combinedRevision.credentialDeployment.injectionPolicies,
+  });
 
   await store.transact(async (unit) => {
     await unit.configurations.createConfiguration({
