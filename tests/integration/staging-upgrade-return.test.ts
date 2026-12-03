@@ -1315,7 +1315,7 @@ test("populated return observations bind Kubernetes times to the initializer and
   let logs: string | Error = `{"event":"other","message":"${marker}"}\n${line}\n`;
   let after: unknown = apiPod;
   const diagnostics: string[] = [];
-  let byteLimit = 0;
+  let limitedResponse: string | undefined;
   const inputs: Parameters<typeof rehearsalPlane>[0] = {
     release,
     namespace,
@@ -1356,18 +1356,22 @@ test("populated return observations bind Kubernetes times to the initializer and
       ]);
       assert.ok(options?.protectedInput);
       assert.ok(options.timeout && options.timeout > 0 && options.timeout < 120_000);
+      assert.equal(options.maxStdoutBytes, 1_048_576);
       const operation = args[3];
       assert.ok(operation);
       diagnostics.push(operation);
       assert.equal(args[4], "pod/api-pod");
       if (operation === "logs") {
         assert.equal(args[args.indexOf("-c") + 1], "api");
-        byteLimit = Number(args.find((arg) => arg.startsWith("--limit-bytes="))?.split("=")[1]);
-        assert.ok(
-          Number.isSafeInteger(byteLimit) && byteLimit > line.length && byteLimit <= 1_048_576,
-        );
         if (logs instanceof Error) {
           throw logs;
+        }
+        if (limitedResponse !== undefined) {
+          const limited = args.some((arg) => arg.startsWith("--limit-bytes"));
+          return runFixtureCommand(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], {
+            ...options,
+            input: limited ? limitedResponse : logs,
+          });
         }
         return logs;
       }
@@ -1436,7 +1440,18 @@ test("populated return observations bind Kubernetes times to the initializer and
   await unmeasured();
   after = apiPod;
 
-  // A byte-limited prefix could hide a second listening record even at a line boundary.
+  // A server byte limit can stop one byte short, at a complete line before a second event.
+  // Pass the selected response through the real command capture.
+  limitedResponse = `${line}\n`.padEnd(1_048_575, "\n");
+  logs = `${limitedResponse}${line}\n`;
+  await unmeasured();
+  // Even a unique event is unavailable if the full response exceeds local capture.
+  logs = `${limitedResponse}\n\n`;
+  await unmeasured();
+  logs = `${limitedResponse}\n`;
+  assert.deepEqual((await observe())[0]?.apiStartup, { startupMs: 189, phasesMs });
+  limitedResponse = undefined;
+
   for (const invalid of [
     "",
     `{"service":"occ-api","event":"listening"}\n`,
@@ -1445,7 +1460,6 @@ test("populated return observations bind Kubernetes times to the initializer and
     `${line}\n{"service":"occ-api","event":"listening","event":"other"}\n`,
     line.replace('"startupMs":189', '"startupMs":200,"startupMs":189'),
     `${line}\n{"event":`,
-    `${line}\n`.padEnd(byteLimit, "\n"),
     JSON.stringify({ ...listening, service: "other" }),
     JSON.stringify({ ...listening, event: "other" }),
     JSON.stringify({ ...listening, startupMs: marker }),
@@ -2714,6 +2728,25 @@ test(
     assert.ok(Number(await readFile(heartbeat, "utf8")) > before);
   },
 );
+
+test("bounded fixture stdout counts bytes across writes and never returns an oversized prefix", async () => {
+  const value = "private-output-€";
+  const script = `
+    const bytes = Buffer.from(${JSON.stringify(value)});
+    process.stdout.write(bytes.subarray(0, -1));
+    setTimeout(() => process.stdout.end(bytes.subarray(-1)), 50);
+  `;
+  const read = (maxStdoutBytes: number) =>
+    runFixtureCommand(process.execPath, ["-e", script], { protectedInput: true, maxStdoutBytes });
+  assert.equal(await read(Buffer.byteLength(value)), value);
+  await assert.rejects(read(Buffer.byteLength(value) - 1), (error) => {
+    assert.ok(error instanceof FixtureCommandError);
+    assert.ok(error.settled);
+    assert.equal(error.outcome.exitCode, 0);
+    assert.doesNotMatch(error.message, /private-output/u);
+    return true;
+  });
+});
 
 test("fixture command reports independently signalled child as unsettled", async () => {
   await assert.rejects(

@@ -1172,7 +1172,7 @@ const readyCondition = Type.Object({
   lastTransitionTime: Type.Unknown(),
 });
 
-const startupLogLimit = 1_048_576;
+const startupReadLimit = 1_048_576;
 const startupPhases = [
   "modules",
   "configuration",
@@ -1189,10 +1189,6 @@ const durationMs = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 function parseApiStartup(log: string) {
-  // A truncated prefix cannot establish that the listening event was unique.
-  if (Buffer.byteLength(log) >= startupLogLimit) {
-    return undefined;
-  }
   let timing: { startupMs: number; phasesMs: Record<string, number> } | undefined;
   for (const line of log.split("\n")) {
     // The container can also write plain Node warnings to stderr.
@@ -1250,7 +1246,11 @@ async function readApiStartup(
   }
   const read = async (...args: string[]) => {
     try {
-      return await run("kubectl", [...kubeArgs, ...args], { protectedInput: true, timeout: 5_000 });
+      return await run("kubectl", [...kubeArgs, ...args], {
+        protectedInput: true,
+        timeout: 5_000,
+        maxStdoutBytes: startupReadLimit,
+      });
     } catch (error) {
       if (
         error instanceof FixtureCommandError &&
@@ -1262,7 +1262,8 @@ async function readApiStartup(
     }
   };
   const resource = `pod/${pod.metadata.name}`;
-  const log = await read("logs", resource, "-c", "api", `--limit-bytes=${startupLogLimit}`);
+  // A server-side limit can hide a second listening event even in a short, complete-line prefix.
+  const log = await read("logs", resource, "-c", "api");
   const timing = log && parseApiStartup(log);
   if (!timing) {
     return undefined;
