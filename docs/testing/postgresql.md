@@ -16,21 +16,22 @@ URLs skip cases, so check the test results for skips.
 
 ## Version-worker tests
 
-The application lane prepares isolated databases and removes its resources on
-exit. Its PostgreSQL server is disposable, so preparation turns off `fsync`,
-`synchronous_commit` and `full_page_writes` there; keep no data in it. Each run
-needs its own state file. Preparation stages a container-readable copy of the public
-bootstrap SQL, so restrictive checkout permissions do not need changing. Cleanup
-removes this copy with the disposable server; unexpected files in its directory
-are preserved and reported as a cleanup failure. If directory or SQL creation was
-not durably confirmed, cleanup preserves any unconfirmed contents and state.
-Inspect their ownership before manual removal; a competing process may own the directory.
+Use a separate state file per run. The lane disables `fsync`, `synchronous_commit`
+and `full_page_writes` on its disposable server. Keep no data there.
+Preparation copies public bootstrap SQL for the container. Cleanup removes
+the server and copy. It preserves unexpected or unconfirmed contents and
+reports cleanup failures. Verify ownership before manual removal.
 
-Install dependencies in the same checkout and with the same pnpm settings used
-to run preparation. This includes the `CI` environment setting. Before creating
-a disposable PostgreSQL server, preparation runs pnpm's dependency check in that
-checkout. If pnpm reports an incompatible install, run `pnpm install` with the
-settings for the intended test run.
+If a complete lifecycle result reports `workspace-node-check-failed` in
+`lifecycle.phases.prepare.error.reason`, the workspace Node probe failed
+before PostgreSQL startup. Run `corepack pnpm exec node --version` in the
+same checkout and environment. If `OPENCLAW_CI_COREPACK_BIN` was set, use
+that executable instead of `corepack`.
+
+An empty Corepack cache can fail offline before pnpm starts. Populate the
+cache with the project-pinned pnpm before retrying offline. If pnpm reports
+an incompatible installation, run `pnpm install` with the same pnpm and
+`CI` settings as the test run.
 
 Use Docker Compose, or set `OCC_DOCKER_BIN` to the `podman` executable and
 configure its Compose provider. If you use standalone `podman-compose`, use a
@@ -68,6 +69,12 @@ file database: the suite copies it. The suite rejects a standalone
 retain the state if cleanup fails. The `postgres`, `postgres-platform`, and
 `postgres-auth` lanes use the same prepare, run, and cleanup pattern; see
 [CI lanes](ci/full-integration.md#scenarios).
+
+For the draft pull audit failure case, use `postgres-platform` and select
+`tests/integration/postgres-prepared-repository-git-broker.test.ts` in both
+commands. The file fixture sets `OCC_TEST_REPOSITORY_AUDIT_MIGRATION_DATABASE_URL`
+so the test can reject an audit insert in its disposable database. The broker
+uses the application role throughout the failure and retry.
 
 The container engine assigns each prepared server a loopback host port.
 Preparation records the
@@ -363,19 +370,25 @@ load one fresh, delay the third tab's entry and delay the fourth tab's imports.
 Compare the delayed entry and Agent detail module with the fresh tab.
 Local HTTPS tests compatibility across a switch. It cannot establish continuous availability.
 
-Require a pass without skips. The test performs an ordinary controller-only
-forward upgrade. After the candidate acknowledges an Agent draft save, it checks
-the recovery migrator against the upgraded history and uses the same candidate
-tooling and chart to switch to the recovery controller. It verifies the exact
-draft readback on the same upgraded database without restoring an archive or
-running Helm rollback. The interrupted and ordinary archive modes remain unchanged.
-This trial does not qualify model execution or a production rollout.
+Require a pass without skips. After the controller-only upgrade and an
+acknowledged Agent draft save, the test checks the recovery migrator. It uses
+the candidate tooling and chart to switch controllers on the upgraded database,
+checks the saved draft, then writes and reads another Agent. It neither restores
+an archive nor runs Helm rollback.
 
-For recovery-history screening, use recovery as the released controller and the
-upgraded image as candidate. A separate optional production return compatibility
-report reverses that pair. The upgraded controller is now installed and the
-recovery image is the candidate. Supply that report to the return command's
-`--controller-compatibility-results` option.
+If the candidate's contract supports destination methods, it saves a manual
+template for a synthetic `.test` host. Before and after the switch, both the
+list and individual reads must preserve its ID, Namespace and `GET`-only
+destination. A failed write stops the trial. Older contracts without methods
+record `not-exercised` for this check. The Agent checks still run.
+
+This rehearsal does not test OAuth consent, credential use, model execution
+or production rollout. Both archive modes are unchanged.
+
+For recovery-history screening, use recovery as released and the upgraded
+image as candidate. For the optional return `--controller-compatibility-results`
+report, reverse the pair. The upgraded image is installed and recovery is the
+candidate.
 
 ## Azure workload-identity connections
 

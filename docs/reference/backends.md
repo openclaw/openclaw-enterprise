@@ -184,8 +184,10 @@ Its closed `configuration` accepts:
 - `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
   paths. Use HTTPS and enable operator authentication on the Gateway. Authorized
   OpenShell TokenService callers use this separate mTLS identity to read Provider
-  credentials and reveal Workspace Secrets. Confidential Clients also require
-  [Workspace Secrets and Secret reveal](credential-sources/openshell.md#configure-the-installation).
+  credentials. Namespace Client registration requires this identity and Workspace
+  Secrets. Confidential Template OAuth also needs
+  [Secret reveal](credential-sources/openshell.md#configure-the-installation)
+  for code exchange. Configured GitHub Apps can leave reveal disabled.
   Other RPCs use the configured `auth` identity.
 - `insecureTransport: network-policy`: required when the connection lacks TLS or
   bearer/mTLS authentication, and rejected otherwise. It cannot enable plaintext

@@ -145,9 +145,10 @@ export const connectionTemplateScenarios = {
       click("Register client"),
       { selector: "#credential-client-kind", value: "github-app" },
     ],
-    description: "The App ID is immutable and the private key file contents are write-only.",
+    description:
+      "The repository registry supplies the App ID and installation token URL. The key is write-only.",
     steps: [
-      "Choose Namespace · Engineering in Availability. Enter a sample name and App ID, select an inert .pem file, and register.",
+      "Choose Namespace · Engineering in Availability. Enter a sample name. Review the configured App and installation token URL, select an inert .pem file, and register.",
       "Confirm the catalog shows Namespace · Engineering for the new GitHub App Client.",
     ],
   },
@@ -163,7 +164,7 @@ export const connectionTemplateScenarios = {
     description:
       "The simulated verifier refuses registration and leaves the form open for correction.",
     steps: [
-      "Enter a sample client name and App ID. Select an inert .pem file and choose Register client.",
+      "Enter a sample client name and review the configured App and installation. Select an inert .pem file and choose Register client.",
       "Read the verification message. The form stays open and clears the file before retry.",
     ],
   },
@@ -174,7 +175,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: [{ selector: 'button[aria-label="Rotate Repository automation"]', click: true }],
     description:
-      "The administrator supplies a replacement key; the App ID and cached installation tokens remain unchanged.",
+      "Key rotation preserves the App ID, approved installation URLs and existing installation tokens.",
   },
   credentialsMemberAccess: {
     group: "Pages/Credentials",
@@ -213,7 +214,33 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: openTemplate,
     description:
-      "Enter the authorization server, endpoints and destinations. Leave Use shared callback URL off unless the provider returns the exact issuer in every authorization response. The preview uses a sample callback.",
+      "Enter the authorization server, endpoints and destinations (with optional HTTP methods; leave unchecked for Plugin-only). Leave Use shared callback URL off unless the provider returns the exact issuer in every authorization response. The preview uses a sample callback.",
+  },
+  credentialsManualTemplateMethods: {
+    group: "Pages/Credentials",
+    name: "Manual OAuth template HTTP methods and GitHub hint",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "ready",
+    actions: [
+      ...openTemplate,
+      {
+        selector: 'tr:has(.connection-destination-methods) input[aria-label="Host"]',
+        value: "api.github.com",
+      },
+      {
+        selector: 'tr:has(.connection-destination-methods) input[aria-label="Path"]',
+        value: "/repos/**",
+      },
+      { selector: '.connection-destination-methods input[value="GET"]', click: true },
+      { selector: '.connection-destination-methods input[value="POST"]', click: true },
+    ],
+    description:
+      "Manual OAuth destinations let administrators select allowed HTTP methods for direct API access or leave every method unchecked for Plugin-only templates. Targeting github.com or api.github.com shows a non-blocking hint recommending GitHub App Repository Access.",
+    steps: [
+      "Confirm the inline hint recommends GitHub App Repository Access while keeping Save enabled.",
+      "Toggle GET and POST off to confirm Plugin-only mode, then check GET and POST again and save to verify the method summary in the catalog.",
+      "Edit the template, add a second destination without methods and save: the catalog reads Not direct (1/2 destinations have methods), because direct access needs a method on every destination.",
+    ],
   },
   credentialsManualSharedCallback: {
     group: "Pages/Credentials",

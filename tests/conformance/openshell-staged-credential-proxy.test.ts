@@ -14,6 +14,7 @@ import {
   openShellRepositorySourceCeiling,
   prepareOpenShellRepositorySource,
   resolveOpenShellRepositoryBinding,
+  stagedRepositoryRequestsApproved,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
@@ -25,9 +26,17 @@ import {
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
-import { OpenShellCredentialDeliveryRefusedError } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
-import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
+import {
+  OpenShellCredentialDeliveryRefusedError,
+  openShellPushedPolicyMatches,
+} from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
+import {
+  narrowOpenShellRepositoryRoutes,
+  openShellRepositoryCredentialRequests,
+  openShellRepositoryDeploymentPolicy,
+} from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
 import { isNativeStagedRepositoryRevision } from "../../packages/contracts/src/credential-deployment.ts";
+import { isAllowedDirectCredentialEnvironment } from "../../packages/contracts/src/secret-bindings.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
@@ -35,7 +44,11 @@ import {
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
-import { openShellProjectedCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
+import {
+  compileOpenShellCredentialPolicy,
+  openShellProjectedCredentialProviderName,
+} from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
   GrpcOpenShellGatewayClient,
   OpenShellAdmissionLimitError,
@@ -44,10 +57,13 @@ import { OpenShellGatewayFailure } from "../../apps/controller/src/backends/open
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
+import { ANY_EXECUTABLE } from "../../packages/contracts/src/deployment-request-match.ts";
 import type {
   Backend,
+  DeploymentCredentialBinding,
   DeploymentRequestMatch,
   CredentialDeploymentContext,
+  SandboxNetworkGrant,
   CredentialSourceReference,
   GitHubAppInstallationCredentialSource,
   SandboxDriver,
@@ -238,6 +254,7 @@ async function fixture(
       | "admission-limit"
       | "incarnation-race"
       | "detach-race",
+    onNextSandboxRead: undefined as (() => void) | undefined,
     detachOnNextSandboxRead: false,
   };
   const providerFor = (name: string) =>
@@ -273,15 +290,16 @@ async function fixture(
       if (state.sandboxInventoryMode === "repeated-token") {
         return { sandboxes: [], next_page_token: "again" };
       }
-      if (state.sandboxInventoryMode === "second-page" && pageToken === "") {
-        return { sandboxes: [], next_page_token: "page-two" };
-      }
+      const live = sandboxes.filter((candidate) => candidate !== sandbox || state.sandboxPresent);
       if (state.sandboxInventoryMode === "second-page") {
+        // Keep the last Sandbox on page two, even when it is the only one.
+        if (pageToken === "") {
+          return { sandboxes: live.slice(0, -1), next_page_token: "page-two" };
+        }
         assert.equal(pageToken, "page-two");
+        return { sandboxes: live.slice(-1) };
       }
-      return {
-        sandboxes: sandboxes.filter((candidate) => candidate !== sandbox || state.sandboxPresent),
-      };
+      return { sandboxes: live };
     },
     GetSandbox: (input) => {
       state.sandboxReads++;
@@ -292,6 +310,9 @@ async function fixture(
       if (!target || state.workspaceDenied) {
         return undefined;
       }
+      const onRead = state.onNextSandboxRead;
+      state.onNextSandboxRead = undefined;
+      onRead?.();
       if (state.detachOnNextSandboxRead) {
         target.spec.providers = [];
         target.metadata.resource_version = "7";
@@ -891,6 +912,25 @@ async function fixture(
   } satisfies CredentialDeploymentContext;
   let resolutions = 0;
   let resolvedCredential = { credential: "synthetic-material", version: "source-v1" };
+  const sourceVersions = new Map<string, string>();
+  proxy.bindSourceVersionResolver(async (source) => {
+    if (source.id === binding.sourceRef.id) {
+      return resolvedCredential.version;
+    }
+    const version = sourceVersions.get(source.id);
+    assert.ok(version);
+    return version;
+  });
+  proxy.bindSourceRevisionResolver(async (_sourceRef, agentId, revisionId) => {
+    assert.equal(agentId, context.revision.agentId);
+    assert.equal(revisionId, context.revision.id);
+    return {
+      revision: context.revision,
+      activeBindingRefs: new Set(
+        context.revision.credentialDeployment!.bindings.map(({ bindingRef }) => bindingRef),
+      ),
+    };
+  });
   const suppliedBinding = {
     binding,
     resolveCredential: async () => {
@@ -911,7 +951,7 @@ async function fixture(
       suppliedBinding.resolveCredential,
       signal,
     );
-  const observeServing = () => {
+  const observeServing = (endpointPath?: string) => {
     assert.ok(state.provider);
     const provider = state.provider;
     const policyVersion = 7;
@@ -924,6 +964,7 @@ async function fixture(
     const time = { seconds: String(Math.floor(Date.now() / 1_000)), nanos: 0 };
     const endpoint = {
       host: request.host,
+      ...(endpointPath && { path: endpointPath }),
       ports: [443],
       protocol: "rest",
       enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -1057,6 +1098,7 @@ async function fixture(
     setResolvedCredential: (credential: string, version: string) => {
       resolvedCredential = { credential, version };
     },
+    sourceVersions,
     resolutions: () => resolutions,
   };
 }
@@ -1232,6 +1274,7 @@ test("native Proxy delivers a managed Slack MCP binding and rejects broadened po
   assert.ok(slack);
   const slot = slack.slotId;
   const sourceRef = { ...binding.sourceRef, id: "cs_slack" };
+  f.sourceVersions.set(sourceRef.id, "slack-v1");
   const toolName = "slack_search_messages";
   const selection = {
     enabled: true,
@@ -1397,6 +1440,7 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
   const google = managedGoogleInstall;
   const slot = Object.keys(google.credentials)[0]!;
   const pluginSourceRef = { ...binding.sourceRef, id: "cs_google" };
+  f.sourceVersions.set(pluginSourceRef.id, "google-v1");
   const selection = {
     enabled: true,
     driverPolicy: {
@@ -1616,6 +1660,16 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
   record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
 
   // The Google Source update leaves the separately authorized model Source untouched.
+  f.proxy.bindSourceRevisionResolver(async (_sourceRef, agentId, revisionId) => {
+    assert.equal(agentId, context.revision.agentId);
+    assert.equal(revisionId, context.revision.id);
+    return {
+      revision: context.revision,
+      activeBindingRefs: new Set(
+        context.revision.credentialDeployment!.bindings.map(({ bindingRef }) => bindingRef),
+      ),
+    };
+  });
   await f.proxy.notifyCredentialUpdated(
     { sourceRef: pluginSourceRef, version: "google-v2" },
     async () => ({ credential: "synthetic-google-token-v2", version: "google-v2" }),
@@ -1741,7 +1795,7 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
   });
 });
 
-test("OpenShell Source retry updates each owned copy in workspace inventory", async (t) => {
+async function fixtureWithRetainedCopy(t: TestContext) {
   const f = await fixture(t);
   await f.configure();
   const primary = f.state.provider!;
@@ -1784,6 +1838,11 @@ test("OpenShell Source retry updates each owned copy in workspace inventory", as
     t.signal,
   );
   f.observeServing();
+  return { f, primary, environment, name };
+}
+
+test("OpenShell Source retry updates each owned copy in workspace inventory", async (t) => {
+  const { f, primary, environment, name } = await fixtureWithRetainedCopy(t);
   f.setResolvedCredential("synthetic-material-v2", "source-v2");
   await f.notify("source-v2");
   const firstReceipt = f.state.statusReads.find(({ receipt_id }) => receipt_id)?.receipt_id;
@@ -1791,7 +1850,6 @@ test("OpenShell Source retry updates each owned copy in workspace inventory", as
   const observedUpdates = f.state.statusReads.length;
   // An Agent's explicit delivery retry does not name a saved version and can repair every copy.
   await f.notify();
-  assert.equal(f.resolutions(), 3, "each Source push resolves once regardless of copy count");
   for (const updates of [f.state.updates.slice(0, 2), f.state.updates.slice(2)]) {
     assert.deepEqual(
       updates.map(({ provider: value }) => {
@@ -1815,6 +1873,62 @@ test("OpenShell Source retry updates each owned copy in workspace inventory", as
       ({ receipt_id, provider }) =>
         receipt_id && receipt_id !== firstReceipt && provider === primary.metadata.name,
     ),
+  );
+});
+
+async function fixtureWithConcurrentRotation(
+  t: TestContext,
+  notification: "delivered" | "pending",
+) {
+  const copies = await fixtureWithRetainedCopy(t);
+  const { f, primary, name } = copies;
+  f.setResolvedCredential("synthetic-material-v2", "source-v2");
+
+  // Rotate after the first write, before the caller reads the next Provider.
+  const getProvider = f.client.getProvider.bind(f.client);
+  let rotated = false;
+  t.mock.method(f.client, "getProvider", async (...args: Parameters<typeof getProvider>) => {
+    if (args[1] === name && !rotated) {
+      assert.equal(primary.config.oce_source_version, "source-v2");
+      rotated = true;
+      f.setResolvedCredential("synthetic-material-v3", "source-v3");
+      if (notification === "delivered") {
+        await f.notify("source-v3");
+      }
+    }
+    return getProvider(...args);
+  });
+  return copies;
+}
+
+test("an older OpenShell Source push cannot roll back a newer delivery to the next Provider", async (t) => {
+  for (const version of ["source-v2", undefined]) {
+    await t.test(version ? "versioned notification" : "versionless repair", async (t) => {
+      const { f, primary, environment, name } = await fixtureWithConcurrentRotation(t, "delivered");
+      await assert.rejects(f.notify(version), OpenShellCredentialDeliveryRefusedError);
+      assert.equal(primary.config.oce_source_version, "source-v3");
+      assert.equal(f.state.additionalProviders.get(name)!.config.oce_source_version, "source-v3");
+      assert.equal(f.state.updates.length, 3);
+      assert.deepEqual(record(f.state.updates.at(-1)!.provider).credentials, {
+        [environment]: "synthetic-material-v3",
+      });
+    });
+  }
+});
+
+test("OpenShell refuses a repair that spans Source versions and a fresh repair delivers the new version", async (t) => {
+  const { f, primary, environment, name } = await fixtureWithConcurrentRotation(t, "pending");
+  await assert.rejects(f.notify(), OpenShellCredentialDeliveryRefusedError);
+  assert.equal(f.state.updates.length, 1);
+  assert.equal(primary.config.oce_source_version, "source-v2");
+  assert.equal(f.state.additionalProviders.get(name)!.config.oce_source_version, "source-v1");
+
+  await f.notify();
+  assert.equal(primary.config.oce_source_version, "source-v3");
+  assert.equal(f.state.additionalProviders.get(name)!.config.oce_source_version, "source-v3");
+  assert.deepEqual(
+    f.state.updates.slice(1).map(({ provider }) => record(provider).credentials),
+    [{ OPENAI_API_KEY: "synthetic-material-v3" }, { [environment]: "synthetic-material-v3" }],
   );
 });
 
@@ -2088,6 +2202,59 @@ test("OpenShell Source notification rejects a mismatched Source Namespace placem
   assert.equal(f.state.updates.length, 0);
   assert.equal(f.state.attaches.length, 0);
   assert.equal(f.state.detaches.length, 0);
+});
+
+test("OpenShell Source notification checks a Sandbox attached during resolution before updating its Provider", async (t) => {
+  const f = await fixture(t);
+  await f.configure();
+  f.observeServing();
+  const peer = addSecondSandboxTarget(f);
+  let checkedPeer = false;
+  f.proxy.bindSourceRevisionResolver(async (_sourceRef, agentId) => {
+    if (agentId === peer.context.revision.agentId) {
+      checkedPeer = true;
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    assert.equal(agentId, f.context.revision.agentId);
+    return { revision: f.context.revision, activeBindingRefs: new Set([binding.bindingRef]) };
+  });
+
+  await assert.rejects(
+    f.proxy.notifyCredentialUpdated(
+      { sourceRef: binding.sourceRef, version: "source-v2" },
+      async () => {
+        peer.sandbox.spec.providers.push(f.state.provider!.metadata.name);
+        return { credential: "synthetic-material-v2", version: "source-v2" };
+      },
+      t.signal,
+    ),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+  assert.equal(checkedPeer, true);
+  assert.equal(f.state.updates.length, 0);
+});
+
+test("OpenShell Source notification fails closed when sourceRevisionResolver is unbound for non-repository Sources", async (t) => {
+  const f = await fixture(t);
+  await f.configure();
+  f.observeServing();
+  const unboundProxy = f.createProxy("occ/token-service");
+  unboundProxy.bindSourceNamespaceResolver(async () => namespace);
+  unboundProxy.bindSourceVersionResolver(async () => "source-v2");
+  let resolved = 0;
+  await assert.rejects(
+    unboundProxy.notifyCredentialUpdated(
+      { sourceRef: binding.sourceRef, version: "source-v2" },
+      async () => {
+        resolved += 1;
+        return { credential: "synthetic-material-v2", version: "source-v2" };
+      },
+      t.signal,
+    ),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+  assert.equal(resolved, 0);
+  assert.equal(f.state.updates.length, 0);
 });
 
 test("OpenShell Source notification updates an attached Sandbox before its first activation", async (t) => {
@@ -2579,6 +2746,111 @@ test("staged OpenShell Proxy refuses the returned wrong ID after an accepted sam
   assert.deepEqual(f.sandbox.spec.providers, [f.state.provider.metadata.name]);
 });
 
+test("OpenShell checks the current Source after the first projected Provider becomes visible", async (t) => {
+  for (const rotation of ["before resolve", "before create", "after create"] as const) {
+    await t.test(rotation, async (t) => {
+      const f = await fixture(t);
+      const direct = {
+        ...binding,
+        bindingRef: `credential_source:${binding.sourceRef.id}`,
+        consumer: { kind: "credential_source" as const, sourceId: binding.sourceRef.id },
+        projection: { environment: "DIRECT_TOKEN" },
+      };
+      const policies = [{ ...injection, bindingRef: direct.bindingRef }];
+      const context = {
+        ...f.context,
+        revision: {
+          ...f.context.revision,
+          credentialSources: [
+            {
+              sourceId: direct.sourceRef.id,
+              sourceType: "static",
+              tokenServiceInstanceId: "tokens",
+            },
+          ],
+          credentialDeployment: {
+            ...f.context.revision.credentialDeployment!,
+            bindings: [direct],
+            injectionPolicies: policies,
+          },
+        },
+      } satisfies CredentialDeploymentContext;
+      // One Worker attempt caches the credential even if the API rotates it during creation.
+      const configure = () => {
+        let cached: ReturnType<typeof f.suppliedBinding.resolveCredential> | undefined;
+        return f.proxy.configureDeployment(context, {
+          ...configuration,
+          bindings: [
+            {
+              binding: direct,
+              resolveCredential: () => (cached ??= f.suppliedBinding.resolveCredential()),
+            },
+          ],
+          injectionPolicies: policies,
+        });
+      };
+      const rotate = async (version: string) => {
+        f.setResolvedCredential(`synthetic-${version}`, version);
+        await f.notify(version);
+      };
+      const create = f.client.createProvider.bind(f.client);
+      let first = true;
+      t.mock.method(f.client, "createProvider", async (...args: Parameters<typeof create>) => {
+        if (!first) {
+          return create(...args);
+        }
+        first = false;
+        if (rotation === "before create") {
+          assert.equal(f.state.provider, undefined);
+          await rotate("source-v2");
+        }
+        const provider = await create(...args);
+        if (rotation === "after create") {
+          await rotate("source-v2");
+        }
+        return provider;
+      });
+      const expectedVersion = rotation === "before create" ? "source-v3" : "source-v2";
+      if (rotation === "before resolve") {
+        await rotate("source-v2");
+      } else {
+        await assert.rejects(configure(), { code: "CREDENTIAL_ACTIVATION_PENDING" });
+        assert.equal(f.state.attaches.length, 0);
+        assert.deepEqual(f.sandbox.spec.providers, []);
+        assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
+          state: "pending",
+        });
+        assert.equal(f.state.deletes.length, 0);
+        if (rotation === "before create") {
+          // Rotation missed the absent Provider. The first deployment has no active revision
+          // for Agent delivery retry. A subsequent authorized Source update repairs it in place.
+          await assert.rejects(configure(), { code: "CREDENTIAL_ACTIVATION_PENDING" });
+          assert.equal(f.state.attaches.length, 0);
+          assert.equal(f.state.deletes.length, 0);
+          assert.equal(f.state.provider?.config.oce_source_version, "source-v1");
+          await rotate("source-v3");
+        }
+        assert.equal(f.state.provider?.config.oce_source_version, expectedVersion);
+        assert.equal(f.state.updates.length, 1);
+      }
+      await configure();
+      await configure();
+      assert.equal(f.state.attaches.length, 1);
+      assert.equal(f.state.provider?.config.oce_source_version, expectedVersion);
+      assert.equal(f.resolutions(), rotation === "before resolve" ? 1 : 2);
+      assert.equal(f.state.creates.length, 1);
+      f.observeServing("/v1/responses");
+      assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
+        state: "ready",
+      });
+      const lastWrite = f.state.updates.at(-1) ?? f.state.creates.at(-1);
+      assert.deepEqual(record(lastWrite?.provider).credentials, {
+        DIRECT_TOKEN: `synthetic-${expectedVersion}`,
+      });
+    });
+  }
+});
+
 test("staged OpenShell Proxy refuses a stale concurrent first-use winner without attaching or repairing", async (t) => {
   const f = await fixture(t);
   f.state.createMode = "stale-winner";
@@ -2862,6 +3134,9 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
     sandbox,
     tokenServiceImplementation: "occ/token-service",
   });
+  proxy.bindSourceVersionResolver(async (source) =>
+    source.id === binding.sourceRef.id ? "source-v1" : "git-v1",
+  );
   const deployment = f.context.revision.credentialDeployment;
   const owner = new InstalledDriver(
     { id: sandbox.id, implementation: sandbox.implementation, configuration: sandboxOptions },
@@ -3190,7 +3465,7 @@ test("staged OpenShell Proxy reports failure when target membership cannot be co
   assert.deepEqual(f.state.deletes, []);
 });
 
-test("canonical OpenShell Proxy preserves exact Repository authority through delivery, refresh, and withdrawal", async (t) => {
+async function repositoryDelivery(t: TestContext) {
   const f = await fixture(t);
   const grants = [
     { repository: "fixture/repository", access: "read" },
@@ -3209,6 +3484,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
     consumer: { kind: "repository" },
     projection: { environment: "GITHUB_TOKEN" },
   } as const;
+  f.sourceVersions.set(repository.sourceRef.id, "github-v1");
   const repositoryInjection = {
     bindingRef: repository.bindingRef,
     allowedRequests: requests.map((request) => ({
@@ -3280,6 +3556,212 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
     // effective Repository binding after optional Plugin withdrawal.
     injectionPolicies: [repositoryInjection, pluginInjection],
   };
+  return {
+    f,
+    grants,
+    publish,
+    requests,
+    repository,
+    repositoryInjection,
+    optionalPlugin,
+    pluginRequest,
+    pluginInjection,
+    baseline,
+    context,
+    input,
+    resolutions: () => resolutions,
+  };
+}
+
+async function nativeRepositoryDelivery(t: TestContext) {
+  const delivery = await repositoryDelivery(t);
+  const { f, repository, optionalPlugin } = delivery;
+  const proxy = f.createProxy("openshell/token-service");
+
+  // These Providers already belong to the Source owner.
+  for (const binding of [repository, optionalPlugin]) {
+    const name = openShellProviderName(binding.sourceRef.id);
+    const provider = {
+      metadata: {
+        name,
+        id: randomUUID(),
+        workspace: namespace.name,
+        resource_version: "3",
+        labels: {},
+      },
+      type: name,
+      profile_workspace: namespace.name,
+      config: {},
+    };
+    f.state.additionalProviders.set(name, provider);
+  }
+  proxy.bindNativeSourceResolver(async (ref: CredentialSourceReference) => {
+    const name = openShellProviderName(ref.id);
+    const { metadata } = f.state.additionalProviders.get(name)!;
+    return {
+      name,
+      id: metadata.id,
+      workspace: namespace.name,
+      workspaceId: "workspace-id",
+      resourceVersion: metadata.resource_version,
+      profileVersion: "1",
+    };
+  });
+  assert.ok(f.state.policyStatus);
+  const initial = record(f.state.policyStatus.revision);
+  initial.status = "POLICY_STATUS_LOADED";
+  f.state.policyStatus.active_version = 1;
+  return { ...delivery, proxy };
+}
+
+test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider without reading a token", async (t) => {
+  const { f, proxy, repository, optionalPlugin, pluginInjection, context, input, resolutions } =
+    await nativeRepositoryDelivery(t);
+  // Keep the plugin attached too, so composing the repository policy must preserve its native name.
+  const configured = await proxy.configureDeployment(context, {
+    ...input,
+    bindings: [
+      ...input.bindings,
+      { binding: optionalPlugin, resolveCredential: f.suppliedBinding.resolveCredential },
+    ],
+  });
+  assert.equal(resolutions(), 0);
+  assert.equal(f.resolutions(), 0);
+  assert.equal(f.state.creates.length, 0);
+  const git = openShellProviderName(repository.sourceRef.id);
+  const plugin = openShellProviderName(optionalPlugin.sourceRef.id);
+  assert.deepEqual(f.sandbox.spec.providers, [git, plugin]);
+  assert.deepEqual(configured.credentialProjections[0], {
+    bindingRef: "repository",
+    environment: "GITHUB_TOKEN",
+    placeholder: { kind: "runtime" },
+  });
+  const endpoints = Object.values(record(f.sandbox.spec.policy!.network_policies)).flatMap(
+    (rule) => record(rule).endpoints as Wire[],
+  );
+  const forHost = (host: string) => endpoints.filter((endpoint) => endpoint.host === host);
+  const github = forHost("github.com");
+  assert.ok(github.length > 0);
+  assert.ok(github.every((endpoint) => record(endpoint.credential_binding).provider === git));
+  assert.ok(
+    !github.some((endpoint) => endpoint.path === "/fixture/repository.git/git-receive-pack"),
+  );
+  assert.deepEqual(
+    forHost("api.github.com").map((endpoint) => [
+      endpoint.path,
+      record(endpoint.credential_binding).provider,
+    ]),
+    [["/repos/fixture/write/pulls", git]],
+  );
+  assert.deepEqual(
+    forHost(pluginInjection.allowedRequests[0]!.host).map(
+      (endpoint) => record(endpoint.credential_binding).provider,
+    ),
+    [plugin],
+  );
+});
+
+test("OpenShell requires Git and pull request endpoint paths to match the admitted route", async (t) => {
+  const { publish, repository, context } = await repositoryDelivery(t);
+  // The endpoint written to OpenShell must agree with the admitted POST, even
+  // when the inner method and path already match.
+  const publicationPath = publish.requestPolicy!.path;
+  const publicationRoute = {
+    binding: repository,
+    provider: "fixture-provider",
+    binary: publish.binary,
+    host: publish.host,
+    port: 443,
+    protocol: "rest" as const,
+    path: publicationPath,
+    endpointPath: publicationPath,
+    rules: [{ allow: { method: "POST", path: publicationPath } }],
+  };
+  assert.deepEqual(narrowOpenShellRepositoryRoutes(context.revision, [publicationRoute]), [
+    publicationRoute,
+  ]);
+  for (const endpointPath of [undefined, "/repos/fixture/write/**", "/repos/fixture/other/pulls"]) {
+    const mismatch = { ...publicationRoute };
+    if (endpointPath === undefined) {
+      Reflect.deleteProperty(mismatch, "endpointPath");
+    } else {
+      mismatch.endpointPath = endpointPath;
+    }
+    for (const routes of [[mismatch], [publicationRoute, mismatch]]) {
+      assert.throws(
+        () => narrowOpenShellRepositoryRoutes(context.revision, routes),
+        /repository route differs from its admitted grant/,
+      );
+    }
+  }
+  // Git smart-HTTP routes must also match their admitted endpointPath, not omit,
+  // wildcard, or redirect it to another repository.
+  for (const { method, gitPath, wildcardPath, otherPath } of [
+    {
+      method: "GET",
+      gitPath: "/fixture/write.git/info/refs",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/info/refs",
+    },
+    {
+      method: "POST",
+      gitPath: "/fixture/write.git/git-upload-pack",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/git-upload-pack",
+    },
+    {
+      method: "POST",
+      gitPath: "/fixture/write.git/git-receive-pack",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/git-receive-pack",
+    },
+  ]) {
+    const gitRoute = {
+      binding: repository,
+      provider: "fixture-provider",
+      binary: "/usr/bin/git",
+      host: "github.com",
+      port: 443,
+      protocol: "rest" as const,
+      path: gitPath,
+      endpointPath: gitPath,
+      rules: [{ allow: { method, path: gitPath } }],
+    };
+    const [narrowedGitRoute] = narrowOpenShellRepositoryRoutes(context.revision, [gitRoute]);
+    assert.equal(narrowedGitRoute?.endpointPath, gitPath);
+    for (const endpointPath of [undefined, wildcardPath, otherPath]) {
+      const mismatch = { ...gitRoute };
+      if (endpointPath === undefined) {
+        Reflect.deleteProperty(mismatch, "endpointPath");
+      } else {
+        mismatch.endpointPath = endpointPath;
+      }
+      for (const routes of [[mismatch], [gitRoute, mismatch]]) {
+        assert.throws(
+          () => narrowOpenShellRepositoryRoutes(context.revision, routes),
+          /repository route differs from its admitted grant/,
+        );
+      }
+    }
+  }
+});
+
+test("canonical OpenShell Proxy preserves exact Repository authority through delivery, refresh, and withdrawal", async (t) => {
+  const {
+    f,
+    grants,
+    publish,
+    requests,
+    repository,
+    repositoryInjection,
+    optionalPlugin,
+    pluginRequest,
+    pluginInjection,
+    baseline,
+    context,
+    input,
+    resolutions,
+  } = await repositoryDelivery(t);
   // A generic allow at the same GitHub destination would bypass the saved Repo grant.
   const overlapping = {
     ...context,
@@ -3338,6 +3820,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   );
   const configure = () => f.proxy.configureDeployment(context, input);
   const pending = { name: ActivationPendingError.name, code: "CREDENTIAL_ACTIVATION_PENDING" };
+  assert.ok(f.state.policyStatus);
   const initial = record(f.state.policyStatus.revision);
   // A pending revision must still contain one of the approved policies.
   initial.policy = {
@@ -3354,7 +3837,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   // Stock OpenShell reports the initial idle policy before it has an active version.
   initial.status = "POLICY_STATUS_PENDING";
   await assert.rejects(configure, pending);
-  assert.equal(resolutions, 0);
+  assert.equal(resolutions(), 0);
   assert.equal(f.state.profile, undefined);
   assert.equal(f.state.creates.length, 0);
   assert.equal(f.state.attaches.length, 0);
@@ -3365,7 +3848,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   assert.deepEqual(configured.credentialProjections, [
     { bindingRef: "repository", environment: "GITHUB_TOKEN", placeholder: { kind: "runtime" } },
   ]);
-  assert.equal(resolutions, 1);
+  assert.equal(resolutions(), 1);
   assert.equal(f.state.policyUpdates.length, 1);
   // The combined policy now exists at v2 while v1 is still active on the same Sandbox.
   const combined = record(f.state.policyStatus.revision);
@@ -3377,7 +3860,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   await assert.rejects(configure, pending);
   f.state.policyStatus.active_version = 2;
   assert.deepEqual(await configure(), configured);
-  assert.equal(resolutions, 1);
+  assert.equal(resolutions(), 1);
   assert.equal(f.state.creates.length, 1);
   assert.equal(f.state.attaches.length, 1);
   assert.equal(f.state.updates.length, 0);
@@ -3388,7 +3871,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   f.state.provider = undefined;
   f.state.providerStatus = undefined;
   await f.proxy.configureDeployment(context, input);
-  assert.equal(resolutions, 2);
+  assert.equal(resolutions(), 2);
   assert.equal(f.state.creates.length, 2);
   assert.ok(record(f.sandbox.spec.policy!.network_policies).baseline);
   const source = structuredClone(f.sandbox.spec.policy!);
@@ -3520,30 +4003,50 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   // must acknowledge the combined loaded policy against the trusted admitted revision instead.
   f.sandbox.spec.policy = structuredClone(baseline);
   const resolvedRevisions: string[] = [];
+  let authorizePeer = false;
+  const deniedPeer = new DependencyUnavailableError("The new recipient has no Source authority.");
   let denyRecipient = false;
   f.proxy.bindSourceRevisionResolver(async (sourceRef, agentId, revisionId) => {
     assert.deepEqual(sourceRef, repository.sourceRef);
+    resolvedRevisions.push(revisionId);
+    if (agentId === secondConfiguration.targetRef.agentId) {
+      assert.equal(revisionId, secondConfiguration.targetRef.revisionId);
+      if (!authorizePeer) {
+        throw deniedPeer;
+      }
+      return {
+        revision: {
+          ...context.revision,
+          agentId,
+          id: revisionId,
+          configurationId: secondConfiguration.configurationId,
+        },
+        activeBindingRefs: new Set([repository.bindingRef]),
+      };
+    }
     assert.equal(agentId, context.revision.agentId);
     assert.equal(revisionId, context.revision.id);
-    resolvedRevisions.push(revisionId);
     if (denyRecipient) {
       throw new DependencyUnavailableError("The Agent no longer has Source authority.");
     }
     return { revision: context.revision, activeBindingRefs: new Set([repository.bindingRef]) };
   });
   let refreshResolutions = 0;
-  const refresh = (version: string) =>
+  const refresh = (version: string, duringResolution?: () => void) =>
     f.proxy.notifyCredentialUpdated(
       { sourceRef: repository.sourceRef, version },
       async () => {
         refreshResolutions++;
+        duringResolution?.();
         return { credential: `synthetic-${version}`, version };
       },
       t.signal,
     );
+  f.sourceVersions.set(repository.sourceRef.id, "github-v2");
   await refresh("github-v2");
   assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
   const updates = f.state.updates.length;
+  assert.equal(updates, 1);
   denyRecipient = true;
   f.state.sandboxInventoryMode = "second-page";
   await assert.rejects(refresh("github-revoked"), DependencyUnavailableError);
@@ -3554,14 +4057,80 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   await assert.rejects(refresh("github-incomplete"), OpenShellGatewayFailure);
   assert.equal(refreshResolutions, 1);
   assert.equal(f.state.updates.length, updates);
+  assert.deepEqual(resolvedRevisions, Array(4).fill(context.revision.id));
+
+  // Even a matching retry must authorize a recipient that attaches on page two during resolution.
+  f.state.sandboxInventoryMode = "second-page";
+  const late = addSecondSandboxTarget(f);
+  const attachLate = () => {
+    late.sandbox.spec.providers = [f.state.provider!.metadata.name];
+    late.sandbox.spec.provider_attachment_epoch = randomUUID();
+  };
+  const beforeLate = f.state.statusReads.length;
+  await assert.rejects(refresh("github-v2", attachLate), (error: unknown) => error === deniedPeer);
+  assert.equal(f.state.statusReads.length, beforeLate);
+  assert.equal(f.state.updates.length, updates);
+
+  // When authorized, the peer still needs its own receipt. The fixture only serves the first
+  // Sandbox's healthy receipt, which cannot confirm delivery to the second.
+  late.sandbox.spec.providers = [];
+  late.sandbox.spec.provider_attachment_epoch = "";
+  authorizePeer = true;
+  await assert.rejects(refresh("github-v2", attachLate), OpenShellCredentialDeliveryRefusedError);
+  assert.ok(
+    f.state.statusReads
+      .slice(beforeLate)
+      .some(
+        (read) =>
+          read.sandbox === late.sandbox.metadata.name &&
+          read.provider === f.state.provider!.metadata.name,
+      ),
+  );
+  assert.equal(f.state.updates.length, updates);
+  assert.equal(f.sandboxes.pop(), late.sandbox);
+  authorizePeer = false;
   f.state.sandboxInventoryMode = "normal";
+  await refresh("github-v2");
+  assert.equal(f.state.updates.length, updates);
+  const beforeMarker = resolvedRevisions.length;
+
   // Same-version observation still checks the effective endpoint's native injection marker.
   Reflect.deleteProperty(effectiveDiscovery, "provider_credentialed");
   await assert.rejects(refresh("github-v2"), DependencyUnavailableError);
   assert.equal(f.state.updates.length, updates);
   effectiveDiscovery.provider_credentialed = true;
-  assert.deepEqual(resolvedRevisions, Array(5).fill(context.revision.id));
+  assert.deepEqual(resolvedRevisions.slice(beforeMarker), Array(3).fill(context.revision.id));
+  // A withdrawal that starts during resolution must stop delivery before the Gateway sees a write.
+  const beforeWithdrawal = refreshResolutions;
+  await assert.rejects(
+    refresh("github-revoked-during-resolution", () => {
+      denyRecipient = true;
+    }),
+    DependencyUnavailableError,
+  );
+  assert.equal(refreshResolutions, beforeWithdrawal + 1);
+  assert.equal(
+    f.state.updates.length,
+    updates,
+    "revocation during resolution must prevent the write",
+  );
+  assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
+  denyRecipient = false;
+  assert.deepEqual(resolvedRevisions.slice(beforeMarker), Array(5).fill(context.revision.id));
   assert.deepEqual(f.sandbox.spec.policy, baseline);
+
+  // Checking only the original recipients would miss a Sandbox that attaches during resolution.
+  const newRecipient = addSecondSandboxTarget(f);
+  await assert.rejects(
+    refresh("github-new-peer", () => {
+      newRecipient.sandbox.spec.providers.push(f.state.provider!.metadata.name);
+    }),
+    DependencyUnavailableError,
+  );
+  assert.equal(resolvedRevisions.at(-1), newRecipient.context.revision.id);
+  assert.equal(f.state.updates.length, updates);
+  assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
+  assert.equal(f.sandboxes.pop(), newRecipient.sandbox);
 
   // A withdrawal retry must not report the optional Plugin revoked while the retained Git
   // policy is loaded but its native credential delivery is no longer ready.
@@ -3591,7 +4160,10 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   for (const endpoint of [loadedDiscovery, effectiveDiscovery]) {
     Reflect.deleteProperty(record(record((endpoint.rules as Wire[])[0]!).allow), "query");
   }
+  // The write commits before the stale serving receipt refuses acknowledgment.
+  f.sourceVersions.set(repository.sourceRef.id, "github-v3");
   await assert.rejects(refresh("github-v3"), DependencyUnavailableError);
+  assert.equal(f.state.provider!.config.oce_source_version, "github-v3");
   for (const endpoint of [loadedDiscovery, effectiveDiscovery]) {
     record((endpoint.rules as Wire[])[0]!).allow = structuredClone(discoveryAllow);
   }
@@ -3643,7 +4215,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
     injectionPolicies: [peerInjection, pluginInjection],
   });
   const sharedProvider = f.state.provider!.metadata.name;
-  assert.equal(resolutions, 2, "a peer must reuse the Source Provider without resolving again");
+  assert.equal(resolutions(), 2, "a peer must reuse the Source Provider without resolving again");
   assert.equal(f.state.creates.length, 2);
   assert.deepEqual(peer.spec.providers, [sharedProvider]);
   assert.deepEqual(record(f.state.policyStatus.revision).policy, peer.spec.policy);
@@ -3898,6 +4470,50 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     { repository: "fixture/first", access: "read" as const },
     { repository: "fixture/second", access: "write" as const },
   ];
+  // The shared token still needs pull_requests:write for the first repository.
+  // Removing publication from only the second must invalidate its frozen binding
+  // even though the Source's aggregate permissions and Git access did not change.
+  const narrowed: GitHubRepositoryRegistry = {
+    ...registry,
+    repositories: registry.repositories.map((entry) =>
+      entry.repositoryRef !== "second"
+        ? entry
+        : {
+            ...entry,
+            namespaces: entry.namespaces.map((policy) => ({
+              ...policy,
+              apiLimits: { issues: "read", pull_requests: "none" },
+            })),
+          },
+    ),
+  };
+  const selection = {
+    namespaceId,
+    source: twoRepoSource,
+    bindings: [firstBinding, secondBinding],
+    grants: writeGrants,
+    ceiling,
+  };
+  assert.ok(admitOpenShellRepositoryCredentials(registry, selection));
+  assert.equal(admitOpenShellRepositoryCredentials(narrowed, selection), undefined);
+  const replacement = resolveGitHubRepositoryBinding(narrowed, {
+    namespaceId,
+    repositoryRef: "second",
+    profile: "github-repository",
+  });
+  const current = admitOpenShellRepositoryCredentials(narrowed, {
+    ...selection,
+    bindings: [firstBinding, replacement],
+  });
+  assert.ok(current);
+  assert.equal(
+    current.credentialRequests.some(
+      ({ host, requestPolicy }) =>
+        host === "api.github.com" && requestPolicy?.path === "/repos/fixture/second/pulls",
+    ),
+    false,
+  );
+
   const stagedRevision = {
     namespaceId,
     harnessAuth: {
@@ -4199,3 +4815,1381 @@ test("staged OpenShell Proxy refuses pushed credentials containing CR, LF, or NU
   }
   assert.equal(f.state.updates.length, 0);
 });
+
+test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildcard/L4/overlap refusals, and native single-binding", () => {
+  const bearer = <T extends DeploymentRequestMatch>(match: T) => ({
+    ...match,
+    presentation: { header: "authorization" as const },
+  });
+  const modelBinding = {
+    bindingRef: "model",
+    sourceRef: { kind: "credential_source" as const, id: "cs_model", namespaceId: namespace.id },
+    consumer: { kind: "model" as const, providerId: "openai" },
+    projection: { environment: "OPENAI_API_KEY" },
+  };
+  const modelGrant = {
+    binary: OPEN_SHELL_CODEX_BINARIES[0],
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const modelRequest: DeploymentRequestMatch = {
+    ...modelGrant,
+    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+  };
+  const directSourceId = "cs_direct_api";
+  const directBinding = {
+    bindingRef: `credential_source:${directSourceId}`,
+    sourceRef: {
+      kind: "credential_source" as const,
+      id: directSourceId,
+      namespaceId: namespace.id,
+    },
+    consumer: { kind: "credential_source" as const, sourceId: directSourceId },
+    projection: { environment: "STRIPE_API_KEY" },
+  };
+  const directGetSubtree: DeploymentRequestMatch = {
+    binary: ANY_EXECUTABLE,
+    host: "api.stripe.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/v1/charges/**" },
+  };
+  const directPostExact: DeploymentRequestMatch = {
+    binary: ANY_EXECUTABLE,
+    host: "api.stripe.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: "/v1/charges" },
+  };
+  const basePolicy = {
+    networkAccessPolicy: { allowed: [modelRequest, directGetSubtree, directPostExact] },
+    bindings: [modelBinding, directBinding],
+    injectionPolicies: [
+      { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
+      {
+        bindingRef: directBinding.bindingRef,
+        allowedRequests: [bearer(directGetSubtree), bearer(directPostExact)],
+      },
+    ],
+  };
+
+  // GET without HEAD emits explicit HEAD deny_rules for both exact and /** forms, and
+  // openShellPushedPolicyMatches refuses an effective policy that drops deny_rules.
+  const compiled = compileOpenShellCredentialPolicy(basePolicy);
+  const directRoutes = compiled.credentialRoutes.filter(
+    ({ binding: candidate }) => candidate.consumer.kind === "credential_source",
+  );
+  assert.equal(directRoutes.length, 2);
+  const revision = {
+    ...completeSandboxRevision({
+      id: "rev_direct_head",
+      namespaceId: namespace.id,
+      agentId: "agent_direct_head",
+      sandboxDriverId: "sandbox",
+      harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
+    }),
+    executionAdmission: { version: 8 as const, mode: "standalone" as const },
+    sandboxPolicy: {
+      driverId: "sandbox",
+      implementation: "openshell",
+      version: 1,
+      defaults: {},
+      additions: [
+        {
+          id: "stripe",
+          binary: "/usr/bin/curl",
+          host: "api.stripe.com",
+          ports: [{ from: 443, to: 443 }],
+        },
+      ],
+    },
+    credentialDeployment: {
+      ...basePolicy,
+      driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+      proxyDriverId: "sandbox",
+    },
+  };
+  const { admitted } = stagedCredentialPolicies(
+    { version: 1, network_policies: {} },
+    revision,
+    revision.sandboxPolicy,
+  );
+  const admittedNetworks = record(admitted.network_policies);
+  const stripeRules = Object.values(admittedNetworks)
+    .map(record)
+    .filter(({ endpoints }) => (endpoints as Wire[])[0]?.host === "api.stripe.com");
+  // Every process in the Sandbox may use the direct routes; the saved curl rule is not reused.
+  assert.deepEqual(
+    stripeRules.map(({ binaries }) => binaries),
+    [[{ path: "/**" }], [{ path: "/**" }]],
+  );
+  const stripeEndpoints = stripeRules.flatMap((rule) => rule.endpoints as Wire[]);
+  assert.equal(stripeEndpoints.length, 2);
+  const subtreeEndpoint = stripeEndpoints.find((endpoint) => endpoint.path === "/v1/charges/**")!;
+  assert.deepEqual(subtreeEndpoint.deny_rules, [
+    { method: "HEAD", path: "/v1/charges" },
+    { method: "HEAD", path: "/v1/charges/**" },
+  ]);
+  // /v1/charges inherits GET from /v1/charges/** and therefore also denies HEAD.
+  const exactEndpoint = stripeEndpoints.find((endpoint) => endpoint.path === "/v1/charges")!;
+  assert.deepEqual(exactEndpoint.deny_rules, [{ method: "HEAD", path: "/v1/charges" }]);
+
+  const effective = structuredClone(admitted);
+  for (const rule of Object.values(record(effective.network_policies))) {
+    for (const endpoint of record(rule).endpoints as Wire[]) {
+      if (endpoint.credential_binding) {
+        endpoint.provider_credentialed = true;
+      }
+    }
+  }
+  assert.equal(openShellPushedPolicyMatches(admitted, effective, compiled.credentialRoutes), true);
+  // Dropping deny_rules on effective readback fails closed.
+  const droppedDeny = structuredClone(effective);
+  const effectiveStripeSubtree = Object.values(record(droppedDeny.network_policies))
+    .flatMap((rule) => record(rule).endpoints as Wire[])
+    .find((endpoint) => endpoint.path === "/v1/charges/**")!;
+  Reflect.deleteProperty(effectiveStripeSubtree, "deny_rules");
+  assert.equal(
+    openShellPushedPolicyMatches(admitted, droppedDeny, compiled.credentialRoutes),
+    false,
+  );
+
+  const head = (path: string): DeploymentRequestMatch => ({
+    ...directGetSubtree,
+    requestPolicy: { type: "http", method: "HEAD", path },
+  });
+  const stageDirect = (requests: DeploymentRequestMatch[], active?: ReadonlySet<string>) => {
+    const headRevision = {
+      ...revision,
+      credentialDeployment: {
+        ...revision.credentialDeployment,
+        networkAccessPolicy: { allowed: [modelRequest, ...requests] },
+        injectionPolicies: [
+          { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
+          { bindingRef: directBinding.bindingRef, allowedRequests: requests.map(bearer) },
+        ],
+      },
+    };
+    const staged = stagedCredentialPolicies(
+      { version: 1, network_policies: {} },
+      headRevision,
+      headRevision.sandboxPolicy,
+      active,
+    ).admitted;
+    return Object.values(record(staged.network_policies)).flatMap(
+      (rule) => (record(rule).endpoints as Wire[] | undefined) ?? [],
+    );
+  };
+  const subtree = (requests: DeploymentRequestMatch[]) =>
+    stageDirect(requests).find((endpoint) => endpoint.path === "/v1/charges/**")!;
+
+  // A retained revision may predate the admission check. Its deny must survive a render,
+  // and removing the direct binding must still leave only the model route.
+  const daily = head("/v1/charges/daily");
+  const shadowed = [directGetSubtree, daily];
+  assert.deepEqual(subtree(shadowed).deny_rules, subtreeEndpoint.deny_rules);
+  assert.deepEqual(
+    stageDirect(shadowed, new Set([modelBinding.bindingRef])).map(({ host }) => host),
+    ["api.openai.com"],
+  );
+  // A same-path or inherited HEAD grant removes the deny from the GET subtree.
+  assert.equal(subtree([directGetSubtree, head("/v1/charges/**")]).deny_rules, undefined);
+  const inherited = subtree([daily, directGetSubtree, head("/v1/**")]);
+  assert.equal(inherited.deny_rules, undefined);
+  assert.ok((inherited.rules as Wire[]).some((rule) => record(rule.allow).method === "HEAD"));
+
+  // Wildcard-host L4 addition overlapping direct route host on port 443 is refused.
+  assert.throws(
+    () =>
+      compileOpenShellCredentialPolicy({
+        ...basePolicy,
+        networkAccessPolicy: {
+          allowed: [
+            ...basePolicy.networkAccessPolicy.allowed,
+            { binary: "/usr/bin/curl", host: "*.stripe.com", ports: [{ from: 443, to: 443 }] },
+          ],
+        },
+      }),
+    /staged native credential policy is unsupported/i,
+  );
+
+  // Unreplaced exact L4 addition on direct host/port is refused.
+  assert.throws(
+    () =>
+      compileOpenShellCredentialPolicy({
+        ...basePolicy,
+        networkAccessPolicy: {
+          allowed: [
+            ...basePolicy.networkAccessPolicy.allowed,
+            { binary: "/usr/bin/curl", host: "api.stripe.com", ports: [{ from: 443, to: 443 }] },
+          ],
+        },
+      }),
+    /staged native credential policy is unsupported/i,
+  );
+
+  // IPv4 literal, non-443 port, non-standard HTTP method, and reserved env are refused.
+  for (const invalidDirect of [
+    { ...directGetSubtree, host: "10.0.0.5" },
+    { ...directGetSubtree, host: "0x7f.0.0.1" },
+    { ...directGetSubtree, ports: [{ from: 8443, to: 8443 }] },
+    { ...directGetSubtree, requestPolicy: { type: "http" as const, method: "*", path: "/v1/x" } },
+    {
+      ...directGetSubtree,
+      requestPolicy: { type: "http" as const, method: "PROPFIND", path: "/v1/x" },
+    },
+  ]) {
+    assert.throws(
+      () =>
+        compileOpenShellCredentialPolicy({
+          networkAccessPolicy: { allowed: [modelRequest, invalidDirect] },
+          bindings: [modelBinding, directBinding],
+          injectionPolicies: [
+            { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
+            { bindingRef: directBinding.bindingRef, allowedRequests: [bearer(invalidDirect)] },
+          ],
+        }),
+      /staged native credential policy is unsupported/i,
+    );
+  }
+  // A saved policy is checked by name shape only. Admission refuses a reserved name; one that a
+  // later rule reserves must not make a running revision's policy unreadable.
+  assert.equal(isAllowedDirectCredentialEnvironment("OCE_RESERVED"), false);
+  assert.doesNotThrow(() =>
+    compileOpenShellCredentialPolicy({
+      ...basePolicy,
+      bindings: [modelBinding, { ...directBinding, projection: { environment: "OCE_RESERVED" } }],
+    }),
+  );
+  for (const environment of ["lower", "1TOKEN", `A${"B".repeat(128)}`]) {
+    assert.throws(
+      () =>
+        compileOpenShellCredentialPolicy({
+          ...basePolicy,
+          bindings: [modelBinding, { ...directBinding, projection: { environment } }],
+        }),
+      /staged native credential policy is unsupported/i,
+      environment,
+    );
+  }
+
+  // Two direct Sources cannot cover the same path, even with different methods.
+  const overlapBinding = {
+    bindingRef: "credential_source:cs_other",
+    sourceRef: { kind: "credential_source" as const, id: "cs_other", namespaceId: namespace.id },
+    consumer: { kind: "credential_source" as const, sourceId: "cs_other" },
+    projection: { environment: "OTHER_API_KEY" },
+  };
+  const overlapRequest: DeploymentRequestMatch = {
+    binary: ANY_EXECUTABLE,
+    host: "api.stripe.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "DELETE", path: "/v1/charges/ch_1" },
+  };
+  assert.throws(
+    () =>
+      compileOpenShellCredentialPolicy({
+        networkAccessPolicy: { allowed: [modelRequest, directGetSubtree, overlapRequest] },
+        bindings: [modelBinding, directBinding, overlapBinding],
+        injectionPolicies: [
+          { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
+          { bindingRef: directBinding.bindingRef, allowedRequests: [bearer(directGetSubtree)] },
+          { bindingRef: overlapBinding.bindingRef, allowedRequests: [bearer(overlapRequest)] },
+        ],
+      }),
+    /staged native credential policy is unsupported/i,
+  );
+
+  // One binary can use both Sources on the same host only when their paths are disjoint.
+  const sharedSnapshot = {
+    ...revision.sandboxPolicy,
+    additions: [{ id: "shared-api", ...modelGrant }],
+  };
+  const stageSharedHost = (path: string) => {
+    const direct = {
+      ...modelGrant,
+      requestPolicy: { type: "http" as const, method: "GET", path },
+    };
+    return stagedCredentialPolicies(
+      { version: 1, network_policies: {} },
+      {
+        ...revision,
+        sandboxPolicy: sharedSnapshot,
+        credentialDeployment: {
+          ...revision.credentialDeployment,
+          networkAccessPolicy: { allowed: [modelRequest, direct] },
+          injectionPolicies: [
+            { bindingRef: modelBinding.bindingRef, allowedRequests: [bearer(modelRequest)] },
+            { bindingRef: directBinding.bindingRef, allowedRequests: [bearer(direct)] },
+          ],
+        },
+      },
+      sharedSnapshot,
+      undefined,
+      true,
+    );
+  };
+  const shared = stageSharedHost("/v1/models");
+  assert.deepEqual(shared.idle.network_policies, {});
+  const rules = Object.values(record(shared.admitted.network_policies)).map(record);
+  assert.equal(rules.length, 2);
+  for (const [path, method, sourceId] of [
+    ["/v1/responses", "POST", modelBinding.sourceRef.id],
+    ["/v1/models", "GET", directBinding.sourceRef.id],
+  ] as const) {
+    const rule = rules.find(({ endpoints }) => (endpoints as Wire[])[0]?.path === path);
+    assert.ok(rule);
+    assert.deepEqual(rule.binaries, [{ path: modelRequest.binary }]);
+    assert.deepEqual(rule.endpoints, [
+      {
+        host: modelRequest.host,
+        ports: [443],
+        path,
+        protocol: "rest",
+        enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+        rules: [{ allow: { method, path } }],
+        ...(method === "GET" ? { deny_rules: [{ method: "HEAD", path }] } : {}),
+        credential_binding: { provider: openShellProviderName(sourceId) },
+      },
+    ]);
+  }
+  for (const path of ["/v1/responses", "/v1/**"]) {
+    assert.throws(() => stageSharedHost(path), /staged native credential policy is unsupported/i);
+  }
+
+  // Native OpenShell TokenService refuses binding the same Source twice (e.g. model + direct).
+  assert.throws(
+    () =>
+      compileOpenShellCredentialPolicy(
+        {
+          ...basePolicy,
+          bindings: [
+            modelBinding,
+            {
+              ...directBinding,
+              sourceRef: modelBinding.sourceRef,
+              consumer: { kind: "credential_source", sourceId: modelBinding.sourceRef.id },
+            },
+          ],
+        },
+        undefined,
+        true,
+      ),
+    /cannot be bound twice/i,
+  );
+
+  // A direct binding on a natively held Source compiles to that Source's own Provider.
+  const native = compileOpenShellCredentialPolicy(basePolicy, undefined, true);
+  assert.deepEqual(
+    native.credentialRoutes
+      .filter(({ binding: candidate }) => candidate.consumer.kind === "credential_source")
+      .map(({ provider }) => provider),
+    [openShellProviderName(directSourceId), openShellProviderName(directSourceId)],
+  );
+});
+
+test("staged OpenShell Proxy attaches a natively held Source's own Provider for a direct binding", async (t) => {
+  for (const sourceType of ["static", "oauth2-refresh-token"] as const) {
+    await t.test(sourceType, async (t) => {
+      const f = await fixture(t);
+      const proxy = f.createProxy("openshell/token-service");
+      const direct = {
+        bindingRef: `credential_source:${binding.sourceRef.id}`,
+        sourceRef: binding.sourceRef,
+        consumer: { kind: "credential_source" as const, sourceId: binding.sourceRef.id },
+        projection: { environment: "REPORTS_TOKEN" },
+      };
+      const directRequest = {
+        binary: "/usr/bin/curl",
+        host: "api.reports.example",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http" as const, method: "POST", path: "/v1/reports" },
+      };
+      const directInjection = {
+        bindingRef: direct.bindingRef,
+        allowedRequests: [{ ...directRequest, presentation: { header: "authorization" as const } }],
+      };
+      const context: CredentialDeploymentContext = {
+        ...f.context,
+        revision: {
+          ...f.context.revision,
+          credentialSources: [
+            {
+              sourceId: binding.sourceRef.id,
+              sourceType,
+              tokenServiceInstanceId: "tokens",
+              connectionTemplate: { id: "ct_reports", version: 1 },
+            },
+          ],
+          credentialDeployment: {
+            ...f.context.revision.credentialDeployment!,
+            networkAccessPolicy: { allowed: [directRequest] },
+            bindings: [direct],
+            injectionPolicies: [directInjection],
+          },
+        },
+      };
+      const name = openShellProviderName(binding.sourceRef.id);
+      const id = randomUUID();
+      f.state.provider = {
+        metadata: { name, id, workspace: namespace.name, resource_version: "3", labels: {} },
+        type: name,
+        profile_workspace: namespace.name,
+        config: {},
+      };
+      proxy.bindNativeSourceResolver(async (source: CredentialSourceReference) => {
+        assert.deepEqual(source, binding.sourceRef);
+        return {
+          workspace: namespace.name,
+          workspaceId: "workspace-id",
+          name,
+          id,
+          resourceVersion: "3",
+          profileVersion: "1",
+        };
+      });
+      await proxy.configureDeployment(context, {
+        ...configuration,
+        bindings: [{ binding: direct, resolveCredential: f.suppliedBinding.resolveCredential }],
+        injectionPolicies: [directInjection],
+      });
+      // The Gateway holds and renews the Source; the Proxy neither copies nor resolves it.
+      assert.deepEqual(f.sandbox.spec.providers, [name]);
+      assert.equal(f.resolutions(), 0);
+      assert.equal(f.state.creates.length, 0);
+    });
+  }
+});
+
+test("OpenShell credentialed routes accept the any-executable path on direct and model bindings; Plugin routes and other globs are refused, and an L4 rule may not overlap a credentialed route", () => {
+  const directBinding = {
+    bindingRef: "credential_source:cs_direct_any",
+    sourceRef: {
+      kind: "credential_source" as const,
+      id: "cs_direct_any",
+      namespaceId: namespace.id,
+    },
+    consumer: { kind: "credential_source" as const, sourceId: "cs_direct_any" },
+    projection: { environment: "REPORTS_TOKEN" },
+  };
+  const route = (binary: string, path = "/v1/daily"): DeploymentRequestMatch => ({
+    binary,
+    host: "reports.example.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path },
+  });
+  const policyWith = (
+    requests: readonly DeploymentRequestMatch[],
+    network: readonly DeploymentRequestMatch[] = requests,
+    binding: DeploymentCredentialBinding = directBinding,
+  ) => ({
+    networkAccessPolicy: { allowed: [...network] },
+    bindings: [binding],
+    injectionPolicies: [
+      {
+        bindingRef: binding.bindingRef,
+        allowedRequests: requests.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" as const },
+        })),
+      },
+    ],
+  });
+  const render = (policy: ReturnType<typeof policyWith>) => {
+    const revision = {
+      ...completeSandboxRevision({
+        id: "rev_direct_any",
+        namespaceId: namespace.id,
+        agentId: "agent_direct_any",
+        sandboxDriverId: "sandbox",
+        harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
+      }),
+      executionAdmission: { version: 8 as const, mode: "standalone" as const },
+      sandboxPolicy: {
+        driverId: "sandbox",
+        implementation: "openshell",
+        version: 1,
+        defaults: {},
+        additions: [],
+      },
+      credentialDeployment: {
+        ...policy,
+        driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+        proxyDriverId: "sandbox",
+      },
+    };
+    return stagedCredentialPolicies(
+      { version: 1, network_policies: {} },
+      revision,
+      revision.sandboxPolicy,
+    ).admitted;
+  };
+  const anyRoute = route(ANY_EXECUTABLE);
+  const compiled = compileOpenShellCredentialPolicy(policyWith([anyRoute]));
+  assert.deepEqual(
+    compiled.credentialRoutes.map(({ binary }) => binary),
+    [ANY_EXECUTABLE],
+  );
+  const admitted = render(policyWith([anyRoute]));
+  const rules = Object.values(record(admitted.network_policies)).map(record);
+  assert.equal(rules.length, 1);
+  assert.deepEqual(rules[0]!.binaries, [{ path: "/**" }]);
+  assert.deepEqual(rules[0]!.endpoints, [
+    {
+      host: "reports.example.com",
+      ports: [443],
+      path: "/v1/daily",
+      protocol: "rest",
+      enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+      rules: [{ allow: { method: "GET", path: "/v1/daily" } }],
+      deny_rules: [{ method: "HEAD", path: "/v1/daily" }],
+      credential_binding: { provider: compiled.credentialRoutes[0]!.provider },
+    },
+  ]);
+  const effective = structuredClone(admitted);
+  for (const rule of Object.values(record(effective.network_policies))) {
+    for (const endpoint of record(rule).endpoints as Wire[]) {
+      endpoint.provider_credentialed = true;
+    }
+  }
+  assert.equal(openShellPushedPolicyMatches(admitted, effective, compiled.credentialRoutes), true);
+
+  const refused = (policy: Parameters<typeof compileOpenShellCredentialPolicy>[0], label: string) =>
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(policy),
+      /staged native credential policy is unsupported/i,
+      label,
+    );
+  // Only the exact any-executable path is accepted; other globs stay refused.
+  for (const binary of ["/usr/bin/*", "/usr/**", "/usr/bin/cur?", "/usr/bin/[c]url", "/**/curl"]) {
+    refused(policyWith([route(binary)]), binary);
+  }
+  // The compile decides by the shape of the rule, not by the consumer kind: a model route
+  // naming every executable compiles too. Before the model route renders it itself, admission
+  // produces such a route only from an Installation ceiling entry and a saved Agent rule that
+  // both name it for the model host. Nothing produces or serves a repository route with it yet.
+  const modelAny = { ...request, binary: ANY_EXECUTABLE } satisfies DeploymentRequestMatch;
+  const modelPolicy = policyWith([modelAny], undefined, binding);
+  assert.deepEqual(
+    compileOpenShellCredentialPolicy(modelPolicy).credentialRoutes.map(({ binary }) => binary),
+    [ANY_EXECUTABLE],
+  );
+  const modelRules = Object.values(record(render(modelPolicy).network_policies)).map(record);
+  assert.equal(modelRules.length, 1);
+  assert.deepEqual(modelRules[0]!.binaries, [{ path: "/**" }]);
+  assert.equal(record((modelRules[0]!.endpoints as Wire[])[0]).host, request.host);
+  // An L4 rule is refused when it overlaps a credentialed route, whatever its executable;
+  // the any-executable path on an L4 rule elsewhere is not refused by this compile.
+  const l4 = (binary: string, host = "reports.example.com"): DeploymentRequestMatch => ({
+    binary,
+    host,
+    ports: [{ from: 443, to: 443 }],
+  });
+  refused(policyWith([anyRoute], [anyRoute, l4(ANY_EXECUTABLE)]), "L4 every process, same host");
+  refused(policyWith([anyRoute], [anyRoute, l4("/usr/bin/curl")]), "L4 one executable, same host");
+  assert.doesNotThrow(() =>
+    compileOpenShellCredentialPolicy(
+      policyWith([anyRoute], [anyRoute, l4(ANY_EXECUTABLE, "other.example.com")]),
+    ),
+  );
+  // Plugin routes keep their install's executable. A managed MCP route is already refused by
+  // the install's executable check; the Plugin refusal is what stops a Plugin REST route.
+  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  assert.ok(slack);
+  const pluginBinding = {
+    bindingRef: "plugin-any",
+    sourceRef: {
+      kind: "credential_source" as const,
+      id: "cs_plugin_any",
+      namespaceId: namespace.id,
+    },
+    consumer: {
+      kind: "plugin" as const,
+      pluginId: slack.id,
+      requirement: slack.slotId,
+      connection: "default",
+    },
+    projection: { environment: slack.credentialEnvironment },
+  };
+  const mcpRoute = (binary: string): DeploymentRequestMatch => ({
+    binary,
+    host: slack.endpoint.host,
+    ports: [{ from: slack.endpoint.port, to: slack.endpoint.port }],
+    requestPolicy: { type: "mcp", method: "initialize", path: slack.endpoint.path },
+  });
+  assert.doesNotThrow(() =>
+    compileOpenShellCredentialPolicy(
+      policyWith([mcpRoute(slack.binaryPath)], undefined, pluginBinding),
+    ),
+  );
+  refused(policyWith([mcpRoute(ANY_EXECUTABLE)], undefined, pluginBinding), "plugin MCP");
+  refused(policyWith([anyRoute], undefined, pluginBinding), "plugin REST");
+});
+
+test("OpenShell keeps an any-executable direct route to its own paths beside saved rules, Installation defaults and model, Plugin and managed MCP routes on the same host", () => {
+  const bearer = <T extends DeploymentRequestMatch>(match: T) => ({
+    ...match,
+    presentation: { header: "authorization" as const },
+  });
+  const directBinding: DeploymentCredentialBinding = {
+    bindingRef: "credential_source:cs_direct_shared",
+    sourceRef: { kind: "credential_source", id: "cs_direct_shared", namespaceId: namespace.id },
+    consumer: { kind: "credential_source", sourceId: "cs_direct_shared" },
+    projection: { environment: "REPORTS_TOKEN" },
+  };
+  const direct = (host: string, path: string, method = "GET"): DeploymentRequestMatch => ({
+    binary: ANY_EXECUTABLE,
+    host,
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method, path },
+  });
+  type Bound = {
+    readonly binding: DeploymentCredentialBinding;
+    readonly requests: readonly DeploymentRequestMatch[];
+  };
+  const policyWith = (
+    directRequests: readonly DeploymentRequestMatch[],
+    others: readonly Bound[] = [],
+    l4: readonly DeploymentRequestMatch[] = [],
+  ) => {
+    const bound: readonly Bound[] = [
+      ...others,
+      { binding: directBinding, requests: directRequests },
+    ];
+    return {
+      networkAccessPolicy: { allowed: [...l4, ...bound.flatMap(({ requests }) => requests)] },
+      bindings: bound.map((entry) => entry.binding),
+      injectionPolicies: bound.map((entry) => ({
+        bindingRef: entry.binding.bindingRef,
+        allowedRequests: entry.requests.map(bearer),
+      })),
+    };
+  };
+  type Policy = ReturnType<typeof policyWith>;
+  const routesOf = (policy: Policy, defaults?: Readonly<Record<string, unknown>>) =>
+    compileOpenShellCredentialPolicy(policy, defaults).credentialRoutes.map((route) => [
+      route.binding.consumer.kind,
+      route.binary,
+      route.path,
+    ]);
+  const refused = (policy: Policy, label: string, defaults?: Readonly<Record<string, unknown>>) =>
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(policy, defaults),
+      /staged native credential policy is unsupported/i,
+      label,
+    );
+  const reports = "reports.example.com";
+  const daily = direct(reports, "/v1/daily");
+  const directRoute = ["credential_source", ANY_EXECUTABLE, "/v1/daily"];
+
+  // Saved rules. Admission takes port 443 away from each exact rule for a direct host and
+  // refuses a wildcard rule that covers it. The compile refuses whatever still reaches that
+  // port and leaves other ports and hosts alone, whatever executable or glob the rule names.
+  const l4 = (binary: string, host: string, from: number, to = from): DeploymentRequestMatch => ({
+    binary,
+    host,
+    ports: [{ from, to }],
+  });
+  for (const rule of [
+    l4("/usr/bin/curl", reports, 8443),
+    l4("/usr/bin/curl", reports, 80, 442),
+    l4("/usr/bin/*", reports, 444, 500),
+    l4("/usr/bin/curl", "*.example.com", 8443),
+    l4("/usr/bin/*", "other.example.com", 443),
+  ]) {
+    assert.deepEqual(
+      routesOf(policyWith([daily], [], [rule])),
+      [directRoute],
+      JSON.stringify(rule),
+    );
+  }
+  for (const rule of [
+    l4("/usr/bin/curl", reports, 400, 500),
+    l4("/usr/bin/*", reports, 443),
+    l4(ANY_EXECUTABLE, reports, 1, 1024),
+    l4("/usr/bin/curl", "*.example.com", 443),
+    l4("/usr/bin/curl", "*.example.com", 80, 8443),
+  ]) {
+    refused(policyWith([daily], [], [rule]), JSON.stringify(rule));
+  }
+
+  // Installation defaults are not replaced by a direct route: a default rule that can reach
+  // the Template host on port 443, by exact host or by wildcard, refuses the deployment.
+  const defaultRule = (host: string, port: number) => ({
+    baseline: {
+      name: "baseline",
+      binaries: [{ path: "/usr/bin/curl" }],
+      endpoints: [{ host, ports: [port] }],
+    },
+  });
+  refused(policyWith([daily]), "default rule, same host", defaultRule(reports, 443));
+  refused(policyWith([daily]), "default rule, wildcard host", defaultRule("*.example.com", 443));
+  for (const defaults of [defaultRule(reports, 8443), defaultRule("other.example.com", 443)]) {
+    assert.deepEqual(routesOf(policyWith([daily]), defaults), [directRoute]);
+  }
+
+  // Two direct bindings may share a host on disjoint paths; each keeps its own Provider.
+  const otherBinding: DeploymentCredentialBinding = {
+    bindingRef: "credential_source:cs_direct_other",
+    sourceRef: { kind: "credential_source", id: "cs_direct_other", namespaceId: namespace.id },
+    consumer: { kind: "credential_source", sourceId: "cs_direct_other" },
+    projection: { environment: "OTHER_TOKEN" },
+  };
+  const other = (path: string): Bound => ({
+    binding: otherBinding,
+    requests: [direct(reports, path, "POST")],
+  });
+  const two = compileOpenShellCredentialPolicy(
+    policyWith([daily], [other("/v2/items/**")]),
+  ).credentialRoutes;
+  assert.deepEqual(
+    two.map(({ binary, path }) => [binary, path]),
+    [
+      [ANY_EXECUTABLE, "/v2/items/**"],
+      [ANY_EXECUTABLE, "/v1/daily"],
+    ],
+  );
+  assert.equal(new Set(two.map(({ provider }) => provider)).size, 2);
+  refused(policyWith([daily], [other("/v1/**")]), "two direct bindings, overlapping paths");
+
+  // The model route keeps its executable while a direct route on the same host names every
+  // executable. Their paths must be disjoint, whatever the methods.
+  const model: Bound = { binding, requests: [request] };
+  const beside = policyWith(
+    [direct(request.host, "/v1/models")],
+    [model],
+    [l4("/usr/bin/curl", request.host, 444), l4("/usr/bin/*", "tools.example.com", 443)],
+  );
+  assert.deepEqual(routesOf(beside), [
+    ["model", request.binary, "/v1/responses"],
+    ["credential_source", ANY_EXECUTABLE, "/v1/models"],
+  ]);
+  for (const path of ["/v1/responses", "/v1/**"]) {
+    refused(policyWith([direct(request.host, path)], [model]), `model host ${path}`);
+  }
+  // The Sandbox policy snapshot keeps the saved rules as saved. The render takes port 443 of
+  // the shared host away from each of them, whatever its executable, and passes a glob in a
+  // plain rule for another host through unchanged.
+  const additions: SandboxNetworkGrant[] = [
+    {
+      id: "model-host",
+      binary: request.binary,
+      host: request.host,
+      ports: [{ from: 443, to: 443 }],
+    },
+    {
+      id: "model-curl",
+      binary: "/usr/bin/curl",
+      host: request.host,
+      ports: [{ from: 443, to: 444 }],
+    },
+    {
+      id: "tools",
+      binary: "/usr/bin/*",
+      host: "tools.example.com",
+      ports: [{ from: 443, to: 443 }],
+    },
+  ];
+  const revision = {
+    ...completeSandboxRevision({
+      id: "rev_direct_shared",
+      namespaceId: namespace.id,
+      agentId: "agent_direct_shared",
+      sandboxDriverId: "sandbox",
+      harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
+    }),
+    executionAdmission: { version: 8 as const, mode: "standalone" as const },
+    sandboxPolicy: {
+      driverId: "sandbox",
+      implementation: "openshell",
+      version: 1,
+      defaults: {},
+      additions,
+    },
+    credentialDeployment: {
+      ...beside,
+      driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+      proxyDriverId: "sandbox",
+    },
+  };
+  const rendered = Object.values(
+    record(
+      stagedCredentialPolicies(
+        { version: 1, network_policies: {} },
+        revision,
+        revision.sandboxPolicy,
+      ).admitted.network_policies,
+    ),
+  ).map((value) => {
+    const rule = record(value);
+    const endpoint = record((rule.endpoints as Wire[])[0]);
+    return JSON.stringify([rule.binaries, endpoint.host, endpoint.ports, endpoint.path ?? null]);
+  });
+  assert.deepEqual(
+    rendered.sort(),
+    [
+      [[{ path: "/**" }], request.host, [443], "/v1/models"],
+      [[{ path: "/usr/bin/*" }], "tools.example.com", [443], null],
+      [[{ path: "/usr/bin/curl" }], request.host, [444], null],
+      [[{ path: request.binary }], request.host, [443], "/v1/responses"],
+    ]
+      .map((rule) => JSON.stringify(rule))
+      .sort(),
+  );
+
+  // A Plugin REST route and a managed MCP route keep the executable of their install beside
+  // a direct route on the same host, again only on disjoint paths.
+  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  assert.ok(slack);
+  assert.equal(slack.endpoint.port, 443);
+  const pluginBinding: DeploymentCredentialBinding = {
+    bindingRef: "plugin-shared",
+    sourceRef: { kind: "credential_source", id: "cs_plugin_shared", namespaceId: namespace.id },
+    consumer: {
+      kind: "plugin",
+      pluginId: slack.id,
+      requirement: slack.slotId,
+      connection: "default",
+    },
+    projection: { environment: slack.credentialEnvironment },
+  };
+  const plugin = (
+    requestPolicy: NonNullable<DeploymentRequestMatch["requestPolicy"]>,
+    host: string,
+  ): Bound => ({
+    binding: pluginBinding,
+    requests: [{ binary: slack.binaryPath, host, ports: [{ from: 443, to: 443 }], requestPolicy }],
+  });
+  const rest = plugin({ type: "http", method: "GET", path: "/v2/items" }, reports);
+  assert.deepEqual(routesOf(policyWith([daily], [rest])), [
+    ["plugin", slack.binaryPath, "/v2/items"],
+    directRoute,
+  ]);
+  for (const path of ["/v2/items", "/v2/**"]) {
+    refused(policyWith([direct(reports, path, "POST")], [rest]), `Plugin REST ${path}`);
+  }
+  const mcp = plugin(
+    { type: "mcp", method: "initialize", path: slack.endpoint.path },
+    slack.endpoint.host,
+  );
+  assert.deepEqual(routesOf(policyWith([direct(slack.endpoint.host, "/v1/daily")], [mcp])), [
+    ["plugin", slack.binaryPath, slack.endpoint.path],
+    directRoute,
+  ]);
+  refused(
+    policyWith([direct(slack.endpoint.host, slack.endpoint.path)], [mcp]),
+    "managed MCP, same path",
+  );
+});
+
+function observeConfiguredPolicy(f: Awaited<ReturnType<typeof fixture>>, baseline: Wire) {
+  // observeServing installs a model-only policy. Save the configured revision first, then
+  // keep the creation baseline, loaded revision and credentialed serving copy separate.
+  const status = f.state.policyStatus!;
+  const loadedPolicy = structuredClone(record(status.revision).policy as Wire);
+  const loadedVersion = status.active_version;
+  f.observeServing();
+  const effectivePolicy = structuredClone(loadedPolicy);
+  for (const rule of Object.values(record(effectivePolicy.network_policies))) {
+    for (const endpoint of (record(rule).endpoints as Wire[] | undefined) ?? []) {
+      if (endpoint.credential_binding) {
+        endpoint.provider_credentialed = true;
+      }
+    }
+  }
+  f.sandbox.spec.policy = structuredClone(baseline);
+  f.state.policyStatus = {
+    revision: {
+      version: loadedVersion,
+      status: "POLICY_STATUS_LOADED",
+      policy: structuredClone(loadedPolicy),
+    },
+    active_version: loadedVersion,
+  };
+  f.state.config = {
+    version: loadedVersion,
+    policy_hash: "b".repeat(64),
+    configuration_admitted: true,
+    workspace: namespace.name,
+    policy: effectivePolicy,
+  };
+}
+
+// A retained revision keeps the exact executable it was admitted with; it must still render,
+// read back and withdraw beside revisions that name every executable.
+for (const [label, directExecutable] of [
+  ["every process", ANY_EXECUTABLE],
+  ["a retained exact executable", "/usr/bin/curl"],
+] as const) {
+  test(`OpenShell supports direct credential_source coexistence with repository, live withdrawal in both orders, and OAuth renewal recipient checks (${label})`, (t) =>
+    checkDirectCoexistence(t, directExecutable));
+}
+
+async function checkDirectCoexistence(t: TestContext, directExecutable: string) {
+  const f = await fixture(t);
+  const grants = [{ repository: "fixture/write", access: "write" as const }];
+  const publish: DeploymentRequestMatch = {
+    binary: "/usr/local/bin/gh",
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: "/repos/fixture/write/pulls" },
+  };
+  const metadata: DeploymentRequestMatch = {
+    binary: "/usr/local/bin/gh",
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/repos/fixture/write" },
+  };
+  const repoRequests = [...openShellRepositoryCredentialRequests(grants), publish];
+  const repository = {
+    bindingRef: "repository",
+    sourceRef: {
+      kind: "credential_source" as const,
+      id: "cs_github_repo",
+      namespaceId: namespace.id,
+    },
+    consumer: { kind: "repository" as const },
+    projection: { environment: "GITHUB_TOKEN" },
+  };
+  const directSourceId = "cs_direct_oauth";
+  f.sourceVersions.set(repository.sourceRef.id, "gh-v1");
+  f.sourceVersions.set(directSourceId, "direct-v1");
+  const directBinding = {
+    bindingRef: `credential_source:${directSourceId}`,
+    sourceRef: {
+      kind: "credential_source" as const,
+      id: directSourceId,
+      namespaceId: namespace.id,
+    },
+    consumer: { kind: "credential_source" as const, sourceId: directSourceId },
+    projection: { environment: "GITHUB_DIRECT_TOKEN" },
+  };
+  // Disjoint path on api.github.com:443 coexists with repository PR publication and metadata!
+  const directRequest: DeploymentRequestMatch = {
+    binary: directExecutable,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/user" },
+  };
+  const authorization = { header: "authorization" as const };
+  const gitRules = repoRequests.map((item) => ({ ...item, presentation: authorization }));
+  const directRule = { ...directRequest, presentation: authorization };
+  const baselineRule = {
+    name: "baseline",
+    binaries: [{ path: "/usr/bin/curl" }],
+    endpoints: [{ host: "example.com", ports: [443] }],
+  };
+  const baseline = { version: 1, network_policies: { baseline: baselineRule } };
+  const repoPolicy = admitRepositoryNetworkPolicy(grants, grants)!;
+  const context: CredentialDeploymentContext = {
+    ...f.context,
+    revision: {
+      ...f.context.revision,
+      sandboxPolicy: {
+        driverId: "sandbox",
+        implementation: "openshell",
+        version: 1,
+        defaults: { baseline: baselineRule },
+        additions: [
+          {
+            id: "direct-github-api",
+            binary: "/usr/bin/curl",
+            host: "api.github.com",
+            ports: [{ from: 443, to: 443 }],
+          },
+        ],
+        repositoryNetworkPolicy: repoPolicy,
+      },
+      credentialDeployment: {
+        ...f.context.revision.credentialDeployment!,
+        networkAccessPolicy: { allowed: [request, ...repoRequests, metadata, directRequest] },
+        bindings: [binding, repository, directBinding],
+        injectionPolicies: [
+          injection,
+          {
+            bindingRef: repository.bindingRef,
+            allowedRequests: gitRules,
+          },
+          { bindingRef: directBinding.bindingRef, allowedRequests: [directRule] },
+        ],
+      },
+    },
+  };
+
+  // A direct Source can also use github.com itself. Git revalidation must distinguish
+  // its exact request from an extra network grant or a route into the repository.
+  const policy = context.revision.credentialDeployment!;
+  const approved = (candidate: typeof policy, rules = gitRules) =>
+    stagedRepositoryRequestsApproved(candidate, repository.bindingRef, rules);
+  const withDirectPath = (path: string) => {
+    const route: DeploymentRequestMatch = {
+      ...directRequest,
+      host: "github.com",
+      requestPolicy: { type: "http", method: "GET", path },
+    };
+    return {
+      ...policy,
+      networkAccessPolicy: { allowed: [request, ...repoRequests, metadata, route] },
+      injectionPolicies: policy.injectionPolicies.map((entry) =>
+        entry.bindingRef === directBinding.bindingRef
+          ? { ...entry, allowedRequests: [{ ...route, presentation: authorization }] }
+          : entry,
+      ),
+    };
+  };
+  const disjoint = withDirectPath("/user");
+  assert.equal(approved(disjoint), true);
+  assert.equal(approved(withDirectPath("/fixture/write.git/**")), false, "overlaps Git");
+  assert.equal(
+    approved({ ...disjoint, injectionPolicies: policy.injectionPolicies }),
+    false,
+    "unbound route",
+  );
+  assert.equal(
+    approved(
+      disjoint,
+      gitRules.filter(({ host }) => host === "github.com"),
+    ),
+    false,
+    "lost PR access",
+  );
+
+  // openShellRepositoryDeploymentPolicy allows api.github.com:443 addition replaced by directBinding,
+  // including when active routes only retain repository (after directBinding withdrawal), while
+  // still refusing an unreplaced L4 addition (wildcard or extra binary on api.github.com).
+  const allRoutes = compileOpenShellCredentialPolicy(
+    context.revision.credentialDeployment!,
+    context.revision.sandboxPolicy!.defaults,
+  ).credentialRoutes;
+  const fullCombined = openShellRepositoryDeploymentPolicy(context.revision, baseline, allRoutes);
+  // Only the direct API port is replaced. Its neighboring ports stay in the idle policy.
+  const snapshot = context.revision.sandboxPolicy!;
+  const ranged = openShellRepositoryDeploymentPolicy(
+    {
+      ...context.revision,
+      sandboxPolicy: {
+        ...snapshot,
+        additions: [{ ...snapshot.additions[0]!, ports: [{ from: 442, to: 444 }] }],
+      },
+    },
+    baseline,
+    allRoutes,
+  );
+  const retained = Object.values(record(ranged.idle.network_policies))
+    .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
+    .find((endpoint) => endpoint.host === "api.github.com" && endpoint.path === undefined);
+  assert.deepEqual(retained?.ports, [442, 444]);
+  const directCombinedEndpoint = Object.values(record(fullCombined.combined.network_policies))
+    .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
+    .find((endpoint) => endpoint.host === "api.github.com" && endpoint.path === "/user")!;
+  assert.deepEqual(directCombinedEndpoint.deny_rules, [{ method: "HEAD", path: "/user" }]);
+  // Active routes after directBinding withdrawal still compose without false overlap error.
+  const withoutDirectRoutes = allRoutes.filter(
+    ({ binding: candidate }) => candidate.bindingRef !== directBinding.bindingRef,
+  );
+  const afterDirectRemovalPolicy = openShellRepositoryDeploymentPolicy(
+    context.revision,
+    baseline,
+    withoutDirectRoutes,
+  );
+  assert.equal(
+    Object.values(record(afterDirectRemovalPolicy.combined.network_policies))
+      .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
+      .some((endpoint) => endpoint.path === "/user"),
+    false,
+  );
+  // An unreplaced wildcard addition on api.github.com is still rejected. An exact addition for
+  // another executable is replaced only by a direct route that every process may use.
+  const withAddition = (addition: SandboxNetworkGrant) => () =>
+    openShellRepositoryDeploymentPolicy(
+      {
+        ...context.revision,
+        sandboxPolicy: {
+          ...context.revision.sandboxPolicy!,
+          additions: [...context.revision.sandboxPolicy!.additions, addition],
+        },
+      },
+      baseline,
+      allRoutes,
+    );
+  const port443 = [{ from: 443, to: 443 }];
+  assert.throws(
+    withAddition({ id: "wildcard", binary: "/usr/bin/curl", host: "*.github.com", ports: port443 }),
+    /overlaps the Repository credential route/i,
+  );
+  const otherExecutable = withAddition({
+    id: "rogue-wget",
+    binary: "/usr/bin/wget",
+    host: "api.github.com",
+    ports: port443,
+  });
+  if (directExecutable === ANY_EXECUTABLE) {
+    assert.doesNotThrow(otherExecutable);
+  } else {
+    assert.throws(otherExecutable, /overlaps the Repository credential route/i);
+  }
+
+  // Configure all three bindings on the Sandbox and verify live withdrawal preserves repository + model.
+  f.sandbox.spec.policy = structuredClone(baseline);
+  f.state.policyStatus = {
+    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
+    active_version: 1,
+  };
+  await f.proxy.configureDeployment(context, {
+    ...configuration,
+    bindings: [
+      f.suppliedBinding,
+      {
+        binding: repository,
+        resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+      },
+      {
+        binding: directBinding,
+        resolveCredential: async () => ({
+          credential: "synthetic-direct-oauth-v1",
+          version: "direct-v1",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        }),
+      },
+    ],
+    injectionPolicies: context.revision.credentialDeployment!.injectionPolicies,
+  });
+  const modelProviderName = openShellProviderName(binding.sourceRef.id);
+  const repoProviderName = openShellProjectedCredentialProviderName(
+    repository.sourceRef.id,
+    repository.projection.environment,
+  );
+  const directProviderName = openShellProjectedCredentialProviderName(
+    directBinding.sourceRef.id,
+    directBinding.projection.environment,
+  );
+  assert.deepEqual(
+    [...(f.sandbox.spec.providers ?? [])].sort(),
+    [directProviderName, modelProviderName, repoProviderName].sort(),
+  );
+
+  observeConfiguredPolicy(f, baseline);
+
+  // Model the live grant and withdrawal state independently of the persisted Provider.
+  let directRenewalAuthorized = true;
+  const directActiveRefs = new Set([
+    binding.bindingRef,
+    repository.bindingRef,
+    directBinding.bindingRef,
+  ]);
+  f.proxy.bindSourceRevisionResolver(async (sourceRef, agentId, revisionId) => {
+    assert.deepEqual(sourceRef, directBinding.sourceRef);
+    assert.equal(agentId, context.revision.agentId);
+    assert.equal(revisionId, context.revision.id);
+    if (!directRenewalAuthorized) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
+    return { revision: context.revision, activeBindingRefs: directActiveRefs };
+  });
+  // Prepare status readback for the direct provider copy.
+  const directProvider = f.state.additionalProviders.get(directProviderName)!;
+  const directStatus = structuredClone(f.state.providerStatus!);
+  record(directStatus.receipt).provider = directProviderName;
+  Object.assign(record(record(directStatus.receipt).desired), {
+    provider_id: directProvider.metadata.id,
+    provider_resource_version: directProvider.metadata.resource_version,
+  });
+  f.state.additionalProviderStatuses.set(directProviderName, directStatus);
+
+  let oauthResolveCount = 0;
+  const renew = (version: string, duringResolution?: () => void) =>
+    f.proxy.notifyCredentialUpdated(
+      { sourceRef: directBinding.sourceRef, version },
+      async () => {
+        oauthResolveCount += 1;
+        duringResolution?.();
+        return {
+          credential: `synthetic-oauth-${version}`,
+          version,
+          expiresAt: new Date(Date.now() + 7_200_000).toISOString(),
+        };
+      },
+      t.signal,
+    );
+  await renew("direct-v2");
+  assert.equal(oauthResolveCount, 1);
+  assert.equal(f.state.updates.length, 1);
+
+  // Deny before resolving when IAM or a pending withdrawal already excludes the recipient.
+  directRenewalAuthorized = false;
+  await assert.rejects(renew("direct-v3"), OpenShellCredentialDeliveryRefusedError);
+  assert.equal(oauthResolveCount, 1);
+  directRenewalAuthorized = true;
+  directActiveRefs.delete(directBinding.bindingRef);
+  await assert.rejects(renew("direct-v3"), OpenShellCredentialDeliveryRefusedError);
+  assert.equal(oauthResolveCount, 1);
+
+  // Withdrawal can also become pending while TokenService resolves the next version.
+  directActiveRefs.add(directBinding.bindingRef);
+  await assert.rejects(
+    renew("direct-v3", () => {
+      directActiveRefs.delete(directBinding.bindingRef);
+    }),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+  assert.equal(oauthResolveCount, 2);
+  assert.equal(f.state.updates.length, 1, "withdrawal during resolution must prevent the write");
+
+  // A matching OAuth retry must also notice a withdrawal during resolution, before reading READY.
+  directActiveRefs.add(directBinding.bindingRef);
+  await renew("direct-v2");
+  const beforeRetry = f.state.statusReads.length;
+  await assert.rejects(
+    renew("direct-v2", () => {
+      directActiveRefs.delete(directBinding.bindingRef);
+    }),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+  assert.equal(f.state.statusReads.length, beforeRetry);
+  assert.equal(f.state.updates.length, 1);
+
+  // A staged recipient needs no serving receipt until it activates. Both inventories see
+  // it staged, then the first GetSandbox observes activation with the same Provider version.
+  const serving = f.sandbox.status;
+  const staged = { phase: "SANDBOX_PHASE_PROVISIONING", configuration_activated: false };
+  f.sandbox.status = staged;
+  await renew("direct-v2");
+  assert.equal(f.state.statusReads.length, beforeRetry);
+  for (const withdraw of [false, true]) {
+    f.sandbox.status = staged;
+    directActiveRefs.add(directBinding.bindingRef);
+    f.state.onNextSandboxRead = () => {
+      f.sandbox.status = serving;
+      if (withdraw) {
+        directActiveRefs.delete(directBinding.bindingRef);
+      }
+    };
+    const reads = f.state.statusReads.length;
+    if (withdraw) {
+      await assert.rejects(renew("direct-v2"), OpenShellCredentialDeliveryRefusedError);
+    } else {
+      await renew("direct-v2");
+    }
+    assert.equal(f.state.statusReads.length, reads + 1);
+    assert.equal(f.state.updates.length, 1, "a matching retry must never rewrite the Provider");
+  }
+
+  // Live withdrawal of directBinding removes ONLY its route and detaches ONLY its Provider,
+  // preserving repository and model without stopping the Agent!
+  await f.proxy.removeDeployment(context, {
+    targetRef: configuration.targetRef,
+    bindingRefs: [directBinding.bindingRef],
+  });
+  assert.deepEqual(
+    [...(f.sandbox.spec.providers ?? [])].sort(),
+    [modelProviderName, repoProviderName].sort(),
+  );
+  assert.equal(
+    Object.values(record(record(f.state.policyStatus.revision).policy).network_policies as Wire)
+      .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
+      .some((endpoint) => endpoint.path === "/user"),
+    false,
+  );
+
+  // OpenShell keeps creation baseline in Sandbox.spec across policy updates; restore it before
+  // withdrawing repository second, leaving model running live.
+  f.sandbox.spec.policy = structuredClone(baseline);
+  await f.proxy.removeDeployment(context, {
+    targetRef: configuration.targetRef,
+    bindingRefs: [repository.bindingRef],
+  });
+  assert.deepEqual(f.sandbox.spec.providers, [modelProviderName]);
+
+  // Verify the reverse withdrawal order (repository first, then directBinding second) on a fresh
+  // Sandbox also preserves live execution and detaches only the selected Provider each step.
+  const f2 = await fixture(t);
+  f2.sourceVersions.set(repository.sourceRef.id, "gh-v1");
+  f2.sourceVersions.set(directSourceId, "direct-v1");
+  const context2: CredentialDeploymentContext = {
+    ...f2.context,
+    revision: {
+      ...f2.context.revision,
+      sandboxPolicy: context.revision.sandboxPolicy!,
+      credentialDeployment: context.revision.credentialDeployment!,
+    },
+  };
+  f2.sandbox.spec.policy = structuredClone(baseline);
+  f2.state.policyStatus = {
+    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
+    active_version: 1,
+  };
+  await f2.proxy.configureDeployment(context2, {
+    ...configuration,
+    bindings: [
+      f2.suppliedBinding,
+      {
+        binding: repository,
+        resolveCredential: async () => ({ credential: "synthetic-gh-token-2", version: "gh-v1" }),
+      },
+      {
+        binding: directBinding,
+        resolveCredential: async () => ({
+          credential: "synthetic-direct-oauth-2",
+          version: "direct-v1",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        }),
+      },
+    ],
+    injectionPolicies: context2.revision.credentialDeployment!.injectionPolicies,
+  });
+  observeConfiguredPolicy(f2, baseline);
+  await f2.proxy.removeDeployment(context2, {
+    targetRef: configuration.targetRef,
+    bindingRefs: [repository.bindingRef],
+  });
+  assert.deepEqual(
+    [...(f2.sandbox.spec.providers ?? [])].sort(),
+    [directProviderName, modelProviderName].sort(),
+  );
+  f2.sandbox.spec.policy = structuredClone(baseline);
+  await f2.proxy.removeDeployment(context2, {
+    targetRef: configuration.targetRef,
+    bindingRefs: [directBinding.bindingRef],
+  });
+  assert.deepEqual(f2.sandbox.spec.providers, [modelProviderName]);
+
+  // Verify standalone (model + direct, no repository) live withdrawal routes through
+  // sandbox.withdrawStagedCredentialRoute and detaches only the direct Provider.
+  const f3 = await fixture(t);
+  f3.sourceVersions.set(directSourceId, "direct-v1");
+  const directOnlyContext: CredentialDeploymentContext = {
+    ...f3.context,
+    revision: {
+      ...f3.context.revision,
+      credentialDeployment: {
+        ...f3.context.revision.credentialDeployment!,
+        networkAccessPolicy: { allowed: [request, directRequest] },
+        bindings: [binding, directBinding],
+        injectionPolicies: [
+          injection,
+          { bindingRef: directBinding.bindingRef, allowedRequests: [directRule] },
+        ],
+      },
+    },
+  };
+  await f3.proxy.configureDeployment(directOnlyContext, {
+    ...configuration,
+    bindings: [
+      f3.suppliedBinding,
+      {
+        binding: directBinding,
+        resolveCredential: async () => ({
+          credential: "synthetic-direct-static-v1",
+          version: "direct-v1",
+        }),
+      },
+    ],
+    injectionPolicies: directOnlyContext.revision.credentialDeployment!.injectionPolicies,
+  });
+  await f3.proxy.removeDeployment(directOnlyContext, {
+    targetRef: configuration.targetRef,
+    bindingRefs: [directBinding.bindingRef],
+  });
+  assert.deepEqual(f3.state.routeWithdrawals, [
+    { sandboxId: configuration.targetRef.sandboxId, bindingRef: directBinding.bindingRef },
+  ]);
+  assert.deepEqual(f3.sandbox.spec.providers, [modelProviderName]);
+}

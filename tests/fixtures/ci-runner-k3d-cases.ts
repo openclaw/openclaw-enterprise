@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,6 +9,7 @@ type WatchCase = {
   name: string;
   id: string;
   clusterDirectory: string;
+  protectedDirectory?: string;
   captureBarrierDirectory: string;
   podRecords: number;
   eventRecords: number;
@@ -22,10 +23,29 @@ type StartupCase = {
   target: { namespace: string; container: string; labels: Record<string, string> };
 };
 
-export type K3dChildCase = WatchCase | StartupCase | { kind: "stop" } | { kind: "passing" };
+export type K3dChildCase =
+  | WatchCase
+  | StartupCase
+  | { kind: "stop" }
+  | { kind: "passing" }
+  | { kind: "transient"; directory: string };
 
 export async function registerK3dChildTest(scenario: K3dChildCase) {
   switch (scenario.kind) {
+    case "transient":
+      test("short-lived Agent namespace", async () => {
+        // The resource is already gone before waiting for either observer to drain.
+        await writeFile(join(scenario.directory, "created-and-deleted"), "done");
+        for (let attempt = 0; attempt < 500; attempt += 1) {
+          const names = await readdir(scenario.directory);
+          if (names.includes("pods.observed") && names.includes("events.observed")) {
+            return;
+          }
+          await delay(10);
+        }
+        throw new Error("watch peers did not finish observing the short-lived namespace");
+      });
+      break;
     case "watch":
       registerWatchCase(scenario);
       break;
@@ -45,6 +65,7 @@ function registerWatchCase({
   name,
   id,
   clusterDirectory,
+  protectedDirectory,
   captureBarrierDirectory,
   podRecords,
   eventRecords,
@@ -52,24 +73,21 @@ function registerWatchCase({
   const expectedCaptures = Number(process.env.CI_RUNNER_TEST_EXPECTED_CAPTURES ?? 1);
   const barrier = process.env.CI_RUNNER_TEST_CAPTURE_BARRIER ?? "single";
   const markerPrefix = `capture-ready-${barrier}-`;
-  test(name, async () => {
-    if (!process.env.OPENCLAW_CI_CONTAINER_LOG_DIR) {
-      return;
-    }
-    let watchReady = false;
+  async function waitForWatchOutput(directory: string) {
     for (let attempt = 0; attempt < 200; attempt += 1) {
-      const names = await readdir(clusterDirectory);
+      const names = await readdir(directory);
       const streams = await Promise.all(
         names
           .filter((entry) => entry.startsWith("agent-activity-"))
           .map(async (entry) => {
-            const text = await readFile(join(clusterDirectory, entry), "utf8").catch((error) => {
+            const text = await readFile(join(directory, entry), "utf8").catch((error) => {
               if (error?.code === "ENOENT") {
                 return "";
               }
               throw error;
             });
-            return { name: entry, lines: text.split("\n").filter(Boolean).length };
+            // Count only complete records, excluding the intentionally truncated tail.
+            return { name: entry, lines: text.split("\n").length - 1 };
           }),
       );
       const podStreams = streams.filter(({ name: entry }) => entry.endsWith("-pods.ndjson"));
@@ -84,13 +102,20 @@ function registerWatchCase({
         podsReady &&
         eventsReady
       ) {
-        watchReady = true;
-        break;
+        return;
       }
       await delay(10);
     }
-    if (!watchReady) {
-      throw new Error("timed out waiting for Agent namespace watch output");
+    throw new Error("timed out waiting for Agent namespace watch output");
+  }
+  test(name, async () => {
+    if (!process.env.OPENCLAW_CI_CONTAINER_LOG_DIR) {
+      return;
+    }
+    await waitForWatchOutput(clusterDirectory);
+    if (protectedDirectory) {
+      await waitForWatchOutput(protectedDirectory);
+      await chmod(protectedDirectory, 0o500);
     }
     await writeFile(join(captureBarrierDirectory, `${markerPrefix}${id}`), "ready");
     for (let attempt = 0; attempt < 200; attempt += 1) {

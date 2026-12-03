@@ -34,6 +34,7 @@ import {
   DriverConfigurationRegistry,
   OpenClawController,
   SandboxNetworkPolicyConflictError,
+  SandboxRevisionUnsupportedError,
 } from "../../packages/occ/src/index.ts";
 import {
   createAuthenticatedControllerRequest,
@@ -1294,6 +1295,7 @@ async function policyWorkerPass({
     throw apply();
   };
   let failure;
+  let completion;
   const outcome = await reconcileSandboxPolicy(
     {
       configurations,
@@ -1311,6 +1313,9 @@ async function policyWorkerPass({
       maxAttempts: 5,
       deadlineMs: 600_000,
       leaseDurationMs: 30_000,
+      onComplete(result) {
+        completion = result;
+      },
     },
     {
       idempotencyKey: `agent:${policy.agentId}:reconcile:sandbox_policy:${application.id}`,
@@ -1323,7 +1328,7 @@ async function policyWorkerPass({
   ).catch((error) => {
     failure = error;
   });
-  return { applied, outcome, outcomes, policy, failure };
+  return { applied, outcome, outcomes, policy, failure, completion };
 }
 
 test("the policy worker fails a Driver's named policy refusal at once", async () => {
@@ -1340,6 +1345,42 @@ test("the policy worker fails a Driver's named policy refusal at once", async ()
   assert.deepEqual(outcomes, ["fail SANDBOX_POLICY_UNSUPPORTED"]);
   assert.equal(policy.application.state, "failed");
   assert.equal(policy.application.reason, "SANDBOX_POLICY_UNSUPPORTED");
+});
+
+test("the policy worker fails a gateway policy rejection permanently without retrying and preserves closed diagnostics", async () => {
+  for (const validationCategory of ["POLICY_SAFETY", "POLICY_MIDDLEWARE_VALIDATION"]) {
+    const rejection = new SandboxRevisionUnsupportedError(
+      "SANDBOX_POLICY_REJECTED",
+      `OpenShell UpdateConfig rejected the sandbox policy with gRPC status 3 (${validationCategory}).`,
+      {
+        method: "UpdateConfig",
+        grpcStatus: 3,
+        validationCategory,
+      },
+    );
+    const { applied, outcome, outcomes, policy, completion } = await policyWorkerPass({
+      apply: () => rejection,
+      observe: () => ({
+        resourceVersion: "1",
+        policyVersion: "1",
+        state: "applied",
+        matches: false,
+      }),
+    });
+    assert.equal(applied, 1);
+    assert.equal(outcome, "permanent");
+    assert.deepEqual(outcomes, ["fail SANDBOX_POLICY_PROVIDER_FAILED"]);
+    assert.equal(policy.application.state, "failed");
+    assert.equal(policy.application.reason, "SANDBOX_POLICY_PROVIDER_FAILED");
+    assert.equal(completion?.outcome, "permanent");
+    assert.equal(completion?.code, "SANDBOX_POLICY_PROVIDER_FAILED");
+    assert.equal(completion?.failure, rejection);
+    assert.deepEqual(completion?.failure?.requestDiagnostic, {
+      method: "UpdateConfig",
+      grpcStatus: 3,
+      validationCategory,
+    });
+  }
 });
 
 test("the policy worker does not dispatch a write at a known stale provider version", async () => {

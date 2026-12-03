@@ -85,7 +85,10 @@ the selected GitHub Backend ID.
 }
 ```
 
-Use the same short repository name in the Installation's ceiling. The registry
+The short name example uses OCC custody. For OpenShell custody set
+`repository` to the full `owner/project` and add `repositoryId` as a decimal
+string from `gh api repos/owner/project --jq .id`. Use the corresponding
+name in the Installation's ceiling. The registry
 grants access to the Namespace. The ceiling limits the grants its Agents can save.
 
 ```yaml
@@ -110,8 +113,7 @@ In the Namespace registry, select `nativeGit: "v1"` with the
 `github-repository` profile for each selected repository. Register the GitHub
 App Client and choose it on the Agent. Set each repository to **Read-only Git**
 or **Read/write Git**. OCC derives the revision's grants from those selections,
-the current registry and Installation ceiling, and the repository identities
-verified by GitHub. A separately saved `repositoryNetworkPolicy`, even an empty
+the current registry and Installation ceiling, and the selected repository identities. A separately saved `repositoryNetworkPolicy`, even an empty
 list, conflicts with the selection and blocks deployment. Use an Agent draft
 without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 
@@ -123,7 +125,7 @@ Stop a running Agent before deploying changed grants. Removing repositories,
 downgrading Read/write to Read-only, or changing the GitHub App Client
 [withdraws running Git access](../../guides/credential-proxy.md#withdraw-repository-access) without
 replacing its model credential. [Git token renewal](../../guides/repository-credentials/openshell-git-renewal.md)
-stops for withdrawn revisions and does not change the Agent's grants.
+can continue for other Agents sharing the Source.
 
 ### Public repository metadata
 

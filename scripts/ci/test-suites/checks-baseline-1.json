@@ -411,13 +411,15 @@
         "standalone stock Git renders only admitted repositories and refuses executable grants",
         "stock configuration rejects overlapping destinations and foreign profiles",
         "stock rendering refuses credential aliases, extra authorities and another tenant",
-        "a held stock revision projects material only on its launcher and refuses mismatched policies"
+        "a held stock revision projects material only on its launcher and refuses mismatched policies",
+        "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps"
       ]
     },
     {
       "path": "tests/conformance/strands-box-staged-lifecycle.test.ts",
       "expectedTests": [
-        "Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears"
+        "Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears",
+        "staged Box direct static + rotating OAuth sources verify multi-static materialProof, hot-reload -refresh with CAS, and require Stop for withdrawal"
       ]
     },
     {

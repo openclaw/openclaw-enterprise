@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { SpawnOptions } from "node:child_process";
-import { chmod, mkdir, readdir, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, rename, symlink, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -9,6 +9,7 @@ import {
   loadInstallationConfiguration,
   type InstallationRuntimeDrivers,
 } from "../../apps/controller/src/composition/installation-config.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import type { GitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import type { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import { formatStartupConfigurationFailure } from "../../apps/controller/src/startup-failure.ts";
@@ -19,8 +20,13 @@ import type {
   GitHubRepositoryCredentialBackendDefinition,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import type { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import type {
+  createCredentialProxyInstallationConfiguration,
+  createInstallationDriverConfiguration,
+} from "../helpers/installation-driver-configuration.ts";
 import { settled as waitForSiblings } from "../helpers/child-processes.ts";
+import { installedDriverPackage } from "../helpers/installed-driver-package.ts";
+import { setEnvironment } from "../helpers/environment.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type StartupFixture = (
@@ -637,10 +643,174 @@ export function registerStartupDriverResolutionCases(
     repositoryInstallation,
   }: {
     installation: InstallationFactory;
-    credentialProxyInstallation: InstallationFactory;
+    credentialProxyInstallation: typeof createCredentialProxyInstallationConfiguration;
     repositoryInstallation: RepositoryFixture;
   },
 ): void {
+  test("API startup closes its installed registration when composition cannot start", async (t) => {
+    const id = "api-startup-delivery-fixture";
+    const { directory } = await installedDriverPackage(t, id, "protected-execution-driver", [
+      "delivery-only",
+    ]);
+    // startApi discovers installed packages next to its source. Give it an isolated
+    // controller manifest so this exercises real startup without editing the checkout.
+    const controller = new URL("../../apps/controller/", import.meta.url);
+    const owner = join(directory, "apps", "controller");
+    await mkdir(owner, { recursive: true });
+    await mkdir(join(directory, "deploy"));
+    await writeFile(
+      join(owner, "package.json"),
+      JSON.stringify({ type: "module", dependencies: { [id]: "1.0.0" } }),
+    );
+    await rename(join(directory, "node_modules"), join(owner, "node_modules"));
+    await symlink(new URL("node_modules", controller), join(directory, "node_modules"), "dir");
+    await symlink(new URL("plugins", controller), join(owner, "plugins"), "dir");
+    await symlink(new URL("../../packages", import.meta.url), join(directory, "packages"), "dir");
+    await symlink(
+      new URL("../../deploy/presets", import.meta.url),
+      join(directory, "deploy", "presets"),
+      "dir",
+    );
+    await cp(new URL("src", controller), join(owner, "src"), { recursive: true });
+    const { startApi } = (await import(
+      join(owner, "src", "api-startup.ts")
+    )) as typeof import("../../apps/controller/src/api-startup.ts");
+    const { observations } = (await import(
+      join(owner, "node_modules", id, "delivery-only.mjs")
+    )) as typeof import("../fixtures/driver-packages/protected-execution-driver/delivery-only.ts");
+
+    const base = installation();
+    const drivers = {
+      ...base.drivers,
+      sandbox: { id, package: id, configuration: {} },
+      token_service: { id: "occ", configuration: {} },
+    };
+    await t.test("missing ServiceAccount admin key", async (t) => {
+      const chatgpt = createChatGPTInstallation(installation);
+      const backend = chatgpt.backend[0];
+      const path = await fixture(t, {
+        ...base,
+        backend: [
+          {
+            ...backend,
+            configuration: {
+              ...backend.configuration,
+              apiKeyPath: join(directory, "missing-admin-key"),
+            },
+          },
+        ],
+        drivers: { ...drivers, service_account: chatgpt.drivers.service_account },
+      });
+      await assert.rejects(startApi({ ...productionEnvironment(path), ...productionServer }), {
+        message: "The configured ChatGPT admin-key Secret is unavailable.",
+      });
+      assert.equal(observations.closed, 1, "startup must close the installed Driver exactly once");
+    });
+
+    await t.test("database pool refusal with failing Driver cleanup", async (t) => {
+      setEnvironment(t, { OCC_DATABASE_AUTH: "unsupported" });
+      observations.failClose = true;
+      const previousCloses = observations.closed;
+      const path = await fixture(t, { ...base, drivers });
+      await assert.rejects(startApi({ ...productionEnvironment(path), ...productionServer }), {
+        message: "Unsupported OCC_DATABASE_AUTH mode.",
+      });
+      assert.equal(
+        observations.closed,
+        previousCloses + 1,
+        "startup must attempt cleanup and preserve the pool error",
+      );
+    });
+  });
+
+  test("OpenShell TokenService loads Source-backed GitHub access with its paired Proxy in development", async (t) => {
+    const registry = {
+      version: 1,
+      backendId: "github",
+      providerInstanceId: "github-com",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 900,
+      repositories: [
+        {
+          repositoryRef: "project",
+          repository: "example/project",
+          repositoryId: "123",
+          namespaces: [
+            {
+              namespaceId: "ns_repository",
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: { contents: "read", metadata: "read" },
+            },
+          ],
+        },
+      ],
+    };
+    const registryPath = await fixture(t, { ...registry, repositories: [] });
+    await chmod(registryPath, 0o600);
+    const base = credentialProxyInstallation();
+    const { sandbox } = base.drivers;
+    const gateway = {
+      ...base.backend[0],
+      configuration: {
+        ...base.backend[0].configuration,
+        operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
+      },
+      drivers: { sandbox: sandbox.id, token_service: "openshell" },
+    };
+    const github = {
+      id: "github",
+      type: "github",
+      configuration: { registryPath },
+      drivers: { repo: "repository-credentials" },
+    };
+    const installation = {
+      occ: base.occ,
+      drivers: {
+        ...base.drivers,
+        token_service: { id: "openshell", configuration: {} },
+      },
+      backend: [gateway, github],
+      repository: { id: github.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
+      repositoryNetworkPolicyCeiling: [{ repository: "project", access: "read" }],
+    };
+    const path = await fixture(t, { ...installation, repositoryNetworkPolicyCeiling: undefined });
+    const load = (mode: "development" | "production") =>
+      loadInstallationConfiguration({ mode, environment: { OCC_CONFIG_PATH: path } });
+
+    // A configured App can accept a key before any repository is available to the Namespace.
+    const empty = await load("development");
+    assert.equal(empty?.repositoryRegistry?.githubInstallationId, "67890");
+    assert.deepEqual(
+      await empty?.repositoryAdmission?.policy.listOptions({ namespaceId: "ns_repository" }),
+      { options: [] },
+    );
+
+    await writeFile(path, JSON.stringify(installation));
+    const nameOnly = registry.repositories.map((entry) => ({ ...entry, repositoryId: undefined }));
+    await writeFile(registryPath, JSON.stringify({ ...registry, repositories: nameOnly }));
+    await assert.rejects(load("development"), /numeric repositoryId/);
+
+    await writeFile(registryPath, JSON.stringify(registry));
+    const loaded = await load("development");
+    assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repositoryId, "123");
+    assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "example/project");
+    assert.ok(loaded?.openShellTokenServiceBackend?.client.hasOperatorCredentials);
+    const proxy = loaded.credentialDeliveryRegistration?.require("credential_proxy");
+    assert.ok(proxy instanceof OpenShellCredentialProxyDriver && proxy.nativeSourceOwner);
+
+    await assert.rejects(load("production"), /openshell in development/);
+    await writeFile(
+      path,
+      JSON.stringify({
+        ...installation,
+        backend: [{ ...gateway, drivers: { sandbox: sandbox.id } }, github],
+      }),
+    );
+    await assert.rejects(load("development"), /token_service member must match/);
+  });
+
   test("production Kubernetes Compute refuses disabled ServicePrincipal credentials unless a Sandbox is selected", async (t) => {
     // Finding 1753: #1400 dropped this production guard for every install, not only
     // Sandbox-backed ones, so a hand-written Installation could run Agents without it.

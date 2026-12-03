@@ -863,6 +863,10 @@
                     "type": "string"
                   },
                   "createdAt": { "format": "date-time", "type": "string" },
+                  "directCapable": {
+                    "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                    "type": "boolean"
+                  },
                   "id": {
                     "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
@@ -977,6 +981,23 @@
                               "additionalProperties": false,
                               "properties": {
                                 "host": { "type": "string" },
+                                "methods": {
+                                  "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                                  "items": {
+                                    "anyOf": [
+                                      { "const": "GET", "type": "string" },
+                                      { "const": "POST", "type": "string" },
+                                      { "const": "PUT", "type": "string" },
+                                      { "const": "PATCH", "type": "string" },
+                                      { "const": "DELETE", "type": "string" },
+                                      { "const": "HEAD", "type": "string" }
+                                    ]
+                                  },
+                                  "maxItems": 6,
+                                  "minItems": 1,
+                                  "type": "array",
+                                  "uniqueItems": true
+                                },
                                 "path": { "type": "string" },
                                 "port": { "type": "integer" }
                               },
@@ -1029,6 +1050,10 @@
                         "type": "object"
                       },
                       "createdAt": { "format": "date-time", "type": "string" },
+                      "directCapable": {
+                        "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                        "type": "boolean"
+                      },
                       "id": {
                         "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
@@ -1361,6 +1386,7 @@
                   },
                   "state": {
                     "anyOf": [
+                      { "const": "registering", "type": "string" },
                       { "const": "ready", "type": "string" },
                       { "const": "deleting", "type": "string" }
                     ]
@@ -1466,6 +1492,23 @@
               "additionalProperties": false,
               "properties": {
                 "host": { "type": "string" },
+                "methods": {
+                  "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                  "items": {
+                    "anyOf": [
+                      { "const": "GET", "type": "string" },
+                      { "const": "POST", "type": "string" },
+                      { "const": "PUT", "type": "string" },
+                      { "const": "PATCH", "type": "string" },
+                      { "const": "DELETE", "type": "string" },
+                      { "const": "HEAD", "type": "string" }
+                    ]
+                  },
+                  "maxItems": 6,
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
                 "path": { "type": "string" },
                 "port": { "type": "integer" }
               },
@@ -12477,6 +12520,23 @@
                           "additionalProperties": false,
                           "properties": {
                             "host": { "maxLength": 253, "minLength": 1, "type": "string" },
+                            "methods": {
+                              "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                              "items": {
+                                "anyOf": [
+                                  { "const": "GET", "type": "string" },
+                                  { "const": "POST", "type": "string" },
+                                  { "const": "PUT", "type": "string" },
+                                  { "const": "PATCH", "type": "string" },
+                                  { "const": "DELETE", "type": "string" },
+                                  { "const": "HEAD", "type": "string" }
+                                ]
+                              },
+                              "maxItems": 6,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "path": {
                               "maxLength": 512,
                               "minLength": 1,
@@ -13314,6 +13374,23 @@
                           "additionalProperties": false,
                           "properties": {
                             "host": { "maxLength": 253, "minLength": 1, "type": "string" },
+                            "methods": {
+                              "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                              "items": {
+                                "anyOf": [
+                                  { "const": "GET", "type": "string" },
+                                  { "const": "POST", "type": "string" },
+                                  { "const": "PUT", "type": "string" },
+                                  { "const": "PATCH", "type": "string" },
+                                  { "const": "DELETE", "type": "string" },
+                                  { "const": "HEAD", "type": "string" }
+                                ]
+                              },
+                              "maxItems": 6,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "path": {
                               "maxLength": 512,
                               "minLength": 1,
@@ -13660,6 +13737,17 @@
                           {
                             "additionalProperties": false,
                             "properties": {
+                              "allowedTokenUrls": {
+                                "description": "The installation token URL saved from the repository registry. Re-register a Client with no approved URL.",
+                                "items": {
+                                  "maxLength": 2048,
+                                  "pattern": "^https://[^\\s/]",
+                                  "type": "string"
+                                },
+                                "readOnly": true,
+                                "type": "array",
+                                "uniqueItems": true
+                              },
                               "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                               "createdAt": { "type": "string" },
                               "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -13673,7 +13761,14 @@
                                 "type": "string"
                               }
                             },
-                            "required": ["kind", "id", "displayName", "appId", "createdAt"],
+                            "required": [
+                              "kind",
+                              "id",
+                              "displayName",
+                              "appId",
+                              "allowedTokenUrls",
+                              "createdAt"
+                            ],
                             "type": "object"
                           }
                         ]
@@ -13683,6 +13778,19 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
+                        "githubAppRegistration": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
+                            "tokenUrl": {
+                              "maxLength": 2048,
+                              "pattern": "^https://[^\\s/]",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["appId", "tokenUrl"],
+                          "type": "object"
+                        },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -13840,6 +13948,11 @@
                     "properties": {
                       "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
+                      "expectedTokenUrl": {
+                        "description": "Reject registration if the configured installation token URL differs from the one reviewed by the caller.",
+                        "format": "uri",
+                        "type": "string"
+                      },
                       "kind": { "const": "github-app", "type": "string" },
                       "namespaceId": {
                         "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -13943,6 +14056,17 @@
                         {
                           "additionalProperties": false,
                           "properties": {
+                            "allowedTokenUrls": {
+                              "description": "The installation token URL saved from the repository registry. Re-register a Client with no approved URL.",
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "readOnly": true,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                             "createdAt": { "type": "string" },
                             "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -13956,7 +14080,14 @@
                               "type": "string"
                             }
                           },
-                          "required": ["kind", "id", "displayName", "appId", "createdAt"],
+                          "required": [
+                            "kind",
+                            "id",
+                            "displayName",
+                            "appId",
+                            "allowedTokenUrls",
+                            "createdAt"
+                          ],
                           "type": "object"
                         }
                       ]
@@ -14317,6 +14448,17 @@
                         {
                           "additionalProperties": false,
                           "properties": {
+                            "allowedTokenUrls": {
+                              "description": "The installation token URL saved from the repository registry. Re-register a Client with no approved URL.",
+                              "items": {
+                                "maxLength": 2048,
+                                "pattern": "^https://[^\\s/]",
+                                "type": "string"
+                              },
+                              "readOnly": true,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                             "createdAt": { "type": "string" },
                             "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -14330,7 +14472,14 @@
                               "type": "string"
                             }
                           },
-                          "required": ["kind", "id", "displayName", "appId", "createdAt"],
+                          "required": [
+                            "kind",
+                            "id",
+                            "displayName",
+                            "appId",
+                            "allowedTokenUrls",
+                            "createdAt"
+                          ],
                           "type": "object"
                         }
                       ]
@@ -17388,10 +17537,17 @@
                                 "type": "string"
                               },
                               "credentialSources": {
-                                "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                                "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                                 "items": {
                                   "additionalProperties": false,
                                   "properties": {
+                                    "environment": {
+                                      "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "pattern": "^[A-Z][A-Z0-9_]*$",
+                                      "type": "string"
+                                    },
                                     "sourceId": {
                                       "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                       "type": "string"
@@ -17894,10 +18050,17 @@
                     "type": "string"
                   },
                   "credentialSources": {
-                    "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                    "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
+                        "environment": {
+                          "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Z][A-Z0-9_]*$",
+                          "type": "string"
+                        },
                         "sourceId": {
                           "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -18226,10 +18389,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -22212,10 +22382,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -22652,10 +22829,17 @@
                               "type": "string"
                             },
                             "credentialSources": {
-                              "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                              "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                               "items": {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "environment": {
+                                    "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "pattern": "^[A-Z][A-Z0-9_]*$",
+                                    "type": "string"
+                                  },
                                   "sourceId": {
                                     "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -23182,10 +23366,17 @@
                     "type": "string"
                   },
                   "credentialSources": {
-                    "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                    "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
+                        "environment": {
+                          "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Z][A-Z0-9_]*$",
+                          "type": "string"
+                        },
                         "sourceId": {
                           "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -23515,10 +23706,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -24054,7 +24252,7 @@
                           }
                         ],
                         "nextCursor": null,
-                        "projectionVersion": 4,
+                        "projectionVersion": 5,
                         "window": {
                           "end": "2026-10-01T12:00:00.000Z",
                           "start": "2026-09-30T12:00:00.000Z"
@@ -24085,13 +24283,13 @@
                                     "type": "string"
                                   },
                                   "event": {
-                                    "anyOf": [
-                                      { "const": "api_request", "type": "string" },
-                                      { "const": "work_queued", "type": "string" },
-                                      { "const": "work_claimed", "type": "string" },
-                                      { "const": "work_deferred", "type": "string" },
-                                      { "const": "work_completed", "type": "string" },
-                                      { "const": "work_result", "type": "string" }
+                                    "enum": [
+                                      "api_request",
+                                      "work_queued",
+                                      "work_claimed",
+                                      "work_deferred",
+                                      "work_completed",
+                                      "work_result"
                                     ]
                                   },
                                   "id": {
@@ -24104,25 +24302,19 @@
                                     "type": "string"
                                   },
                                   "operationId": { "const": "getAgent", "type": "string" },
-                                  "outcome": {
-                                    "anyOf": [
-                                      { "const": "success", "type": "string" },
-                                      { "const": "denied", "type": "string" },
-                                      { "const": "failure", "type": "string" }
-                                    ]
-                                  },
+                                  "outcome": { "enum": ["success", "denied", "failure"] },
                                   "requestId": {
                                     "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
                                   },
                                   "workId": { "pattern": "^work_[0-9a-f]{64}$", "type": "string" },
                                   "workState": {
-                                    "anyOf": [
-                                      { "const": "queued", "type": "string" },
-                                      { "const": "claimed", "type": "string" },
-                                      { "const": "succeeded", "type": "string" },
-                                      { "const": "failed_permanent", "type": "string" },
-                                      { "const": "superseded", "type": "string" }
+                                    "enum": [
+                                      "queued",
+                                      "claimed",
+                                      "succeeded",
+                                      "failed_permanent",
+                                      "superseded"
                                     ]
                                   }
                                 },
@@ -24163,20 +24355,9 @@
                                     "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
                                     "type": "string"
                                   },
-                                  "outcome": {
-                                    "anyOf": [
-                                      { "const": "success", "type": "string" },
-                                      { "const": "denied", "type": "string" },
-                                      { "const": "failure", "type": "string" }
-                                    ]
-                                  },
+                                  "outcome": { "enum": ["success", "denied", "failure"] },
                                   "provisioningPhase": {
-                                    "anyOf": [
-                                      { "const": "admitted", "type": "string" },
-                                      { "const": "configuration", "type": "string" },
-                                      { "const": "transport", "type": "string" },
-                                      { "const": "handoff", "type": "string" }
-                                    ]
+                                    "enum": ["admitted", "configuration", "transport", "handoff"]
                                   },
                                   "requestId": {
                                     "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -24220,13 +24401,7 @@
                                     "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
                                     "type": "string"
                                   },
-                                  "outcome": {
-                                    "anyOf": [
-                                      { "const": "success", "type": "string" },
-                                      { "const": "denied", "type": "string" },
-                                      { "const": "failure", "type": "string" }
-                                    ]
-                                  },
+                                  "outcome": { "enum": ["success", "denied", "failure"] },
                                   "requestId": {
                                     "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -24250,19 +24425,154 @@
                                 "type": "object"
                               },
                               {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.session.started",
-                                        "type": "string"
+                                "additionalProperties": false,
+                                "properties": {
+                                  "action": {
+                                    "enum": [
+                                      "openclaw.runtime.tool_content.linked",
+                                      "openclaw.runtime.session.started",
+                                      "openclaw.runtime.session.ended",
+                                      "openclaw.runtime.turn.started",
+                                      "openclaw.runtime.turn.completed",
+                                      "openclaw.runtime.model_call.started",
+                                      "openclaw.runtime.model_call.completed",
+                                      "openclaw.runtime.model_attempt.observed",
+                                      "openclaw.runtime.model_response.observed",
+                                      "openclaw.runtime.model_error.observed",
+                                      "openclaw.runtime.tool_call.requested",
+                                      "openclaw.runtime.policy.decided",
+                                      "openclaw.runtime.approval.requested",
+                                      "openclaw.runtime.approval.resolved",
+                                      "openclaw.runtime.tool_attempt.admitted",
+                                      "openclaw.runtime.tool_attempt.started",
+                                      "openclaw.runtime.tool_attempt.completed"
+                                    ]
+                                  },
+                                  "actorId": {
+                                    "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
+                                    "type": "string"
+                                  },
+                                  "details": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "contentKind": { "const": "arguments", "type": "string" },
+                                          "observedBy": { "const": "runtime", "type": "string" },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "transcriptMessageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "sessionId",
+                                          "turnId",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "transcriptMessageId",
+                                          "contentKind"
+                                        ],
+                                        "type": "object"
                                       },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "approvalId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "contentKind": {
+                                            "const": "classifierReason",
+                                            "type": "string"
+                                          },
+                                          "observedBy": { "const": "runtime", "type": "string" },
+                                          "reviewStatus": {
+                                            "enum": ["approved", "denied", "timed_out", "aborted"]
+                                          },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "transcriptMessageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "sessionId",
+                                          "turnId",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "transcriptMessageId",
+                                          "contentKind",
+                                          "approvalId",
+                                          "reviewStatus"
+                                        ],
+                                        "type": "object"
                                       },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -24290,121 +24600,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.session.ended",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "nativeSessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "sessionId"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.turn.started",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "else": {
                                           "not": { "required": ["messageId"], "type": "object" }
@@ -24460,50 +24656,7 @@
                                         "then": { "required": ["messageId"], "type": "object" },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.turn.completed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "else": {
                                           "not": { "required": ["messageId"], "type": "object" }
@@ -24536,16 +24689,12 @@
                                             ]
                                           },
                                           "outcome": {
-                                            "anyOf": [
-                                              {
-                                                "enum": [
-                                                  "succeeded",
-                                                  "failed",
-                                                  "cancelled",
-                                                  "unknown"
-                                                ]
-                                              },
-                                              { "const": "blocked", "type": "string" }
+                                            "enum": [
+                                              "succeeded",
+                                              "failed",
+                                              "cancelled",
+                                              "unknown",
+                                              "blocked"
                                             ]
                                           },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
@@ -24573,50 +24722,7 @@
                                         "then": { "required": ["messageId"], "type": "object" },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.model_call.started",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -24672,50 +24778,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.model_call.completed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -24775,50 +24838,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.model_attempt.observed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "oneOf": [
                                           { "required": ["httpStatus"], "type": "object" },
@@ -24892,50 +24912,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.model_response.observed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -24989,50 +24966,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.model_error.observed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -25079,39 +25013,868 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
+                                      {
+                                        "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                          },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy"
+                                        ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
+                                        "type": "object"
                                       },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
+                                      {
+                                        "additionalProperties": false,
+                                        "else": {
+                                          "properties": {
+                                            "policy": {
+                                              "enum": [
+                                                "tool_policy",
+                                                "gateway_tool_audit",
+                                                "exec_policy",
+                                                "codex_guardian"
+                                              ]
+                                            }
+                                          },
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "decision": {
+                                            "enum": ["allow", "deny", "require_approval"]
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                          },
+                                          "policy": {
+                                            "enum": [
+                                              "tool_policy",
+                                              "gateway_tool_audit",
+                                              "exec_policy",
+                                              "codex_guardian",
+                                              "managed_mcp_policy"
+                                            ]
+                                          },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "policy",
+                                          "decision"
+                                        ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "policy": { "const": "managed_mcp_policy" },
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
+                                        "type": "object"
                                       },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "approvalId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": { "const": "runtime", "type": "string" },
+                                          "reviewTrigger": {
+                                            "enum": [
+                                              "approval-required",
+                                              "allowlist-miss",
+                                              "strict-inline-eval",
+                                              "heredoc",
+                                              "execution-plan-miss",
+                                              "unavailable"
+                                            ]
+                                          },
+                                          "reviewerType": { "const": "auto", "type": "string" },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "sessionId",
+                                          "turnId",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "approvalId",
+                                          "reviewerType",
+                                          "reviewTrigger"
+                                        ],
+                                        "type": "object"
                                       },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "approvalId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "decision": {
+                                            "enum": [
+                                              "allow-once",
+                                              "deny",
+                                              "require_approval",
+                                              "expired",
+                                              "cancelled",
+                                              "unavailable"
+                                            ]
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": { "const": "runtime", "type": "string" },
+                                          "reviewTrigger": {
+                                            "enum": [
+                                              "approval-required",
+                                              "allowlist-miss",
+                                              "strict-inline-eval",
+                                              "heredoc",
+                                              "execution-plan-miss",
+                                              "unavailable"
+                                            ]
+                                          },
+                                          "reviewerType": { "const": "auto", "type": "string" },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "sessionId",
+                                          "turnId",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "approvalId",
+                                          "reviewerType",
+                                          "reviewTrigger",
+                                          "decision"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "approvalId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                          },
+                                          "reviewerType": { "const": "human", "type": "string" },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "approvalId",
+                                          "reviewerType"
+                                        ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "approvalId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "decision": {
+                                            "enum": [
+                                              "allow-once",
+                                              "allow-always",
+                                              "allow-session",
+                                              "deny",
+                                              "expired",
+                                              "cancelled",
+                                              "unavailable"
+                                            ]
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "nativeApprovalId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                          },
+                                          "reviewerId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "reviewerType": { "const": "human", "type": "string" },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "approvalId",
+                                          "reviewerType",
+                                          "decision"
+                                        ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "approvalId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "attemptId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                          },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "attemptId"
+                                        ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "attemptId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                          },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "attemptId"
+                                        ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "attemptId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                          },
+                                          "outcome": {
+                                            "enum": [
+                                              "succeeded",
+                                              "failed",
+                                              "cancelled",
+                                              "unknown",
+                                              "blocked"
+                                            ]
+                                          },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "attemptId",
+                                          "outcome"
+                                        ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "decision": { "enum": ["allow", "deny"] },
+                                          "policy": { "const": "network_policy", "type": "string" },
+                                          "runtimeSource": {
+                                            "const": "openshell",
+                                            "type": "string"
+                                          },
+                                          "sandboxId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "policy",
+                                          "decision",
+                                          "sandboxId"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "decision": { "const": "allow", "type": "string" },
+                                          "operationId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "policy": {
+                                            "const": "repository_send",
+                                            "type": "string"
+                                          },
+                                          "receiptId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "runtimeSource": { "const": "occ", "type": "string" }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "policy",
+                                          "decision",
+                                          "receiptId"
+                                        ],
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "attemptId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "decision": { "const": "allow", "type": "string" },
+                                          "instanceId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "policy": { "const": "egress_send", "type": "string" },
+                                          "runtimeSource": { "const": "occ", "type": "string" },
+                                          "senderGeneration": { "minimum": 1, "type": "integer" },
+                                          "senderId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "useId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "policy",
+                                          "decision",
+                                          "senderId",
+                                          "senderGeneration",
+                                          "instanceId",
+                                          "useId",
+                                          "attemptId"
+                                        ],
+                                        "type": "object"
                                       }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
+                                    ]
+                                  },
+                                  "event": { "const": "runtime_activity", "type": "string" },
+                                  "id": {
+                                    "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  },
+                                  "occurredAt": {
+                                    "format": "date-time",
+                                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
+                                    "type": "string"
+                                  },
+                                  "outcome": { "enum": ["success", "denied", "failure"] },
+                                  "requestId": {
+                                    "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "id",
+                                  "occurredAt",
+                                  "outcome",
+                                  "event",
+                                  "action",
+                                  "details"
+                                ],
+                                "type": "object"
                               }
                             ]
                           },
@@ -25130,7 +25893,7 @@
                             { "type": "null" }
                           ]
                         },
-                        "projectionVersion": { "const": 4, "type": "number" },
+                        "projectionVersion": { "const": 5, "type": "number" },
                         "window": {
                           "additionalProperties": false,
                           "properties": {
@@ -25247,7 +26010,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/message": {
       "get": {
-        "description": "Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a linked turn event and its saved user message from the active revision. OCC records the disclosure before it returns the text.",
+        "description": "Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC checks the event link and records disclosure before it returns the content.",
         "operationId": "getAgentAuditEventMessage",
         "parameters": [
           {
@@ -25334,27 +26097,20 @@
                       "additionalProperties": false,
                       "properties": {
                         "event": {
-                          "anyOf": [
-                            {
-                              "additionalProperties": false,
-                              "properties": {
-                                "action": {
-                                  "const": "openclaw.runtime.turn.started",
-                                  "type": "string"
-                                },
-                                "actorId": {
-                                  "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                  "type": "string"
-                                },
-                                "details": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "enum": [
+                                "openclaw.runtime.turn.started",
+                                "openclaw.runtime.turn.completed",
+                                "openclaw.runtime.tool_content.linked"
+                              ]
+                            },
+                            "actorId": { "pattern": "^(prn|spn)_[a-f0-9-]{36}$", "type": "string" },
+                            "details": {
+                              "anyOf": [
+                                {
                                   "additionalProperties": false,
-                                  "else": {
-                                    "not": { "required": ["messageId"], "type": "object" }
-                                  },
-                                  "if": {
-                                    "properties": { "messageLink": { "const": "linked" } },
-                                    "type": "object"
-                                  },
                                   "properties": {
                                     "agentRevisionId": {
                                       "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -25389,61 +26145,10 @@
                                     "messageId",
                                     "messageLink"
                                   ],
-                                  "then": { "required": ["messageId"], "type": "object" },
                                   "type": "object"
                                 },
-                                "event": { "const": "runtime_activity", "type": "string" },
-                                "id": {
-                                  "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                },
-                                "occurredAt": {
-                                  "format": "date-time",
-                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                  "type": "string"
-                                },
-                                "outcome": {
-                                  "anyOf": [
-                                    { "const": "success", "type": "string" },
-                                    { "const": "denied", "type": "string" },
-                                    { "const": "failure", "type": "string" }
-                                  ]
-                                },
-                                "requestId": {
-                                  "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "occurredAt",
-                                "outcome",
-                                "event",
-                                "action",
-                                "details"
-                              ],
-                              "type": "object"
-                            },
-                            {
-                              "additionalProperties": false,
-                              "properties": {
-                                "action": {
-                                  "const": "openclaw.runtime.turn.completed",
-                                  "type": "string"
-                                },
-                                "actorId": {
-                                  "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                  "type": "string"
-                                },
-                                "details": {
+                                {
                                   "additionalProperties": false,
-                                  "else": {
-                                    "not": { "required": ["messageId"], "type": "object" }
-                                  },
-                                  "if": {
-                                    "properties": { "messageLink": { "const": "linked" } },
-                                    "type": "object"
-                                  },
                                   "properties": {
                                     "agentRevisionId": {
                                       "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -25457,9 +26162,12 @@
                                     },
                                     "messageLink": { "const": "linked", "type": "string" },
                                     "outcome": {
-                                      "anyOf": [
-                                        { "enum": ["succeeded", "failed", "cancelled", "unknown"] },
-                                        { "const": "blocked", "type": "string" }
+                                      "enum": [
+                                        "succeeded",
+                                        "failed",
+                                        "cancelled",
+                                        "unknown",
+                                        "blocked"
                                       ]
                                     },
                                     "runtimeSource": { "enum": ["openclaw", "codex"] },
@@ -25485,51 +26193,194 @@
                                     "messageLink",
                                     "outcome"
                                   ],
-                                  "then": { "required": ["messageId"], "type": "object" },
                                   "type": "object"
                                 },
-                                "event": { "const": "runtime_activity", "type": "string" },
-                                "id": {
-                                  "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "agentRevisionId": {
+                                      "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "type": "string"
+                                    },
+                                    "contentKind": { "const": "arguments", "type": "string" },
+                                    "observedBy": { "const": "runtime", "type": "string" },
+                                    "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                    "sessionId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                      "type": "string"
+                                    },
+                                    "toolCallId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                      "type": "string"
+                                    },
+                                    "toolName": {
+                                      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                      "type": "string"
+                                    },
+                                    "transcriptMessageId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                      "type": "string"
+                                    },
+                                    "turnId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "agentRevisionId",
+                                    "runtimeSource",
+                                    "sessionId",
+                                    "turnId",
+                                    "toolCallId",
+                                    "toolName",
+                                    "observedBy",
+                                    "transcriptMessageId",
+                                    "contentKind"
+                                  ],
+                                  "type": "object"
                                 },
-                                "occurredAt": {
-                                  "format": "date-time",
-                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                  "type": "string"
-                                },
-                                "outcome": {
-                                  "anyOf": [
-                                    { "const": "success", "type": "string" },
-                                    { "const": "denied", "type": "string" },
-                                    { "const": "failure", "type": "string" }
-                                  ]
-                                },
-                                "requestId": {
-                                  "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "agentRevisionId": {
+                                      "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "type": "string"
+                                    },
+                                    "approvalId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                      "type": "string"
+                                    },
+                                    "contentKind": {
+                                      "const": "classifierReason",
+                                      "type": "string"
+                                    },
+                                    "observedBy": { "const": "runtime", "type": "string" },
+                                    "reviewStatus": {
+                                      "enum": ["approved", "denied", "timed_out", "aborted"]
+                                    },
+                                    "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                    "sessionId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                      "type": "string"
+                                    },
+                                    "toolCallId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                      "type": "string"
+                                    },
+                                    "toolName": {
+                                      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                      "type": "string"
+                                    },
+                                    "transcriptMessageId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                      "type": "string"
+                                    },
+                                    "turnId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "agentRevisionId",
+                                    "runtimeSource",
+                                    "sessionId",
+                                    "turnId",
+                                    "toolCallId",
+                                    "toolName",
+                                    "observedBy",
+                                    "transcriptMessageId",
+                                    "contentKind",
+                                    "approvalId",
+                                    "reviewStatus"
+                                  ],
+                                  "type": "object"
                                 }
+                              ]
+                            },
+                            "event": { "const": "runtime_activity", "type": "string" },
+                            "id": {
+                              "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "occurredAt": {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
+                              "type": "string"
+                            },
+                            "outcome": { "enum": ["success", "denied", "failure"] },
+                            "requestId": {
+                              "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["id", "occurredAt", "outcome", "event", "action", "details"],
+                          "type": "object"
+                        },
+                        "message": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "role": { "const": "user", "type": "string" },
+                                "text": { "maxLength": 65536, "type": "string" }
                               },
-                              "required": [
-                                "id",
-                                "occurredAt",
-                                "outcome",
-                                "event",
-                                "action",
-                                "details"
-                              ],
+                              "required": ["role", "text"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "arguments": {
+                                  "additionalProperties": false,
+                                  "minProperties": 1,
+                                  "properties": {
+                                    "command": {
+                                      "maxLength": 4096,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "cwd": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                                    "path": { "maxLength": 4096, "minLength": 1, "type": "string" }
+                                  },
+                                  "type": "object"
+                                },
+                                "role": { "const": "assistant", "type": "string" }
+                              },
+                              "required": ["role", "arguments"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "classifierReason": {
+                                  "maxLength": 4096,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "role": { "const": "toolResult", "type": "string" }
+                              },
+                              "required": ["role", "classifierReason"],
                               "type": "object"
                             }
                           ]
-                        },
-                        "message": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "role": { "const": "user", "type": "string" },
-                            "text": { "maxLength": 65536, "type": "string" }
-                          },
-                          "required": ["role", "text"],
-                          "type": "object"
                         }
                       },
                       "required": ["event", "message"],
@@ -25621,7 +26472,7 @@
           }
         },
         "security": [{ "sessionCookie": [] }],
-        "summary": "Read the saved user message linked to an Agent turn",
+        "summary": "Read the message or tool details linked to an Agent audit event",
         "tags": ["Agents"],
         "x-openclaw-permissions": [
           { "action": "read_audit", "resourceKind": "agent", "scope": "requested" },
@@ -27614,10 +28465,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -35117,10 +35975,17 @@
                               "type": "string"
                             },
                             "credentialSources": {
-                              "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                              "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                               "items": {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "environment": {
+                                    "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "pattern": "^[A-Z][A-Z0-9_]*$",
+                                    "type": "string"
+                                  },
                                   "sourceId": {
                                     "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -38115,10 +38980,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -38855,10 +39727,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -42091,6 +42970,10 @@
                                 "type": "string"
                               },
                               "createdAt": { "format": "date-time", "type": "string" },
+                              "directCapable": {
+                                "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                                "type": "boolean"
+                              },
                               "id": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -42205,6 +43088,23 @@
                                           "additionalProperties": false,
                                           "properties": {
                                             "host": { "type": "string" },
+                                            "methods": {
+                                              "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                                              "items": {
+                                                "anyOf": [
+                                                  { "const": "GET", "type": "string" },
+                                                  { "const": "POST", "type": "string" },
+                                                  { "const": "PUT", "type": "string" },
+                                                  { "const": "PATCH", "type": "string" },
+                                                  { "const": "DELETE", "type": "string" },
+                                                  { "const": "HEAD", "type": "string" }
+                                                ]
+                                              },
+                                              "maxItems": 6,
+                                              "minItems": 1,
+                                              "type": "array",
+                                              "uniqueItems": true
+                                            },
                                             "path": { "type": "string" },
                                             "port": { "type": "integer" }
                                           },
@@ -42257,6 +43157,10 @@
                                     "type": "object"
                                   },
                                   "createdAt": { "format": "date-time", "type": "string" },
+                                  "directCapable": {
+                                    "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                                    "type": "boolean"
+                                  },
                                   "id": {
                                     "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -42628,6 +43532,7 @@
                               },
                               "state": {
                                 "anyOf": [
+                                  { "const": "registering", "type": "string" },
                                   { "const": "ready", "type": "string" },
                                   { "const": "deleting", "type": "string" }
                                 ]
@@ -46881,6 +47786,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "backendId": { "$ref": "#/components/schemas/def-0" },
+                          "credentialSources": { "$ref": "#/components/schemas/def-0" },
                           "executionMode": { "$ref": "#/components/schemas/def-0" },
                           "harnessAuth": { "$ref": "#/components/schemas/def-0" },
                           "initialWorkspaceFiles": {
@@ -47078,6 +47984,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "backendId": { "$ref": "#/components/schemas/def-0" },
+                                "credentialSources": { "$ref": "#/components/schemas/def-0" },
                                 "executionMode": { "$ref": "#/components/schemas/def-0" },
                                 "harnessAuth": { "$ref": "#/components/schemas/def-0" },
                                 "initialWorkspaceFiles": {
@@ -47528,6 +48435,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "backendId": { "$ref": "#/components/schemas/def-0" },
+                                "credentialSources": { "$ref": "#/components/schemas/def-0" },
                                 "executionMode": { "$ref": "#/components/schemas/def-0" },
                                 "harnessAuth": { "$ref": "#/components/schemas/def-0" },
                                 "initialWorkspaceFiles": {
@@ -47816,6 +48724,7 @@
                         "additionalProperties": false,
                         "properties": {
                           "backendId": { "$ref": "#/components/schemas/def-0" },
+                          "credentialSources": { "$ref": "#/components/schemas/def-0" },
                           "executionMode": { "$ref": "#/components/schemas/def-0" },
                           "harnessAuth": { "$ref": "#/components/schemas/def-0" },
                           "initialWorkspaceFiles": {
@@ -48012,6 +48921,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "backendId": { "$ref": "#/components/schemas/def-0" },
+                                "credentialSources": { "$ref": "#/components/schemas/def-0" },
                                 "executionMode": { "$ref": "#/components/schemas/def-0" },
                                 "harnessAuth": { "$ref": "#/components/schemas/def-0" },
                                 "initialWorkspaceFiles": {

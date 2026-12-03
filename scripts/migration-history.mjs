@@ -209,6 +209,15 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preRuntimeAudit";
   }
   if (count === 110 && completedCount > 110) {
+    return "preDirectTemplateCredentialSources";
+  }
+  if (count === 111 && completedCount > 111) {
+    return "preSandboxAudit";
+  }
+  if (count === 112 && completedCount > 112) {
+    return "preGitHubSourceLifecycle";
+  }
+  if (count === 113 && completedCount > 113) {
     return "preLegacyProxySourceRetirement";
   }
   if (count === completedCount) {

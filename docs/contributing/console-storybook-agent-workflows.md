@@ -14,13 +14,19 @@ Compare **New version queued**, **Deployment waiting for runtime**, and
 a separate credential action. Its initial state is not a Stop request; OCC
 generation is simulated.
 
-Choose a Preset, fill its variables, review seeded workspace files, and create
+Choose a Preset on **Basics**, fill its variables, select **Use Preset**,
+review seeded workspace files, and create
 a Codex-harness Agent: the Console submits inline Configuration and Secret
 references, then follows simulated provisioning. Another flow uses the default
 Preset with OpenAI Codex, a new or existing model Secret, and a model, editing
 IDENTITY.md and clearing USER.md first.
 OpenClaw and unsupported-runtime stories keep the draft workflow: provision
 credentials and deploy from Agent detail.
+
+These simulated **Pages → Create Agent** stories show the tabs and Preset states.
+**New form** opens with **No Preset**, the default shortcut and the six tabs. **Preset variables** shows
+a chosen, unused Preset. In **Initial workspace file the API would refuse**,
+**Create Agent** on **Basics** selects **Workspace files**.
 
 **Plugins Curated** exercises token-free discovery against simulated Driver
 responses, leaving access unverified. Hosted discovery requires an eligible Codex
@@ -131,9 +137,9 @@ In **Flows → Keep an Agent draft**, fill a default starter form, leave, and
 re-enter, also after a refused Create: it returns; Cancel clears it.
 
 In **Pages/Create Agent → Preset with an invalid field**, Use Preset names
-`agent.executionMode` and keeps the chooser. **Agent creation needs an
-administrator** shows the denied capability check without retry; **Capability
-check failure** keeps the retry.
+`agent.executionMode`, keeps the variables, and leaves the form unchanged.
+**Agent creation needs an administrator** shows the denied capability check
+without retry; **Capability check failure** keeps the retry.
 
 Use **Pages/Create Agent → Keep Preset variables** before applying a Preset and
 **Keep an unsaved Preset draft** afterward. Ordinary fields survive; token inputs
@@ -176,25 +182,25 @@ during failed or pending reads.
 
 ## Discover and configure plugins
 
-Plugin stories simulate catalogs, Secret metadata, and policy capabilities; they
-do not prove installation, invocation access, runtime enforcement, or live Agent
-turns.
+Stories simulate catalogs, Secret metadata, and policy. Test installation,
+access, enforcement, and live turns separately.
 
-In **Pages/Agent detail → Choose tools for a connected Slack account**, select the
-simulated account and load tools. After the simulated permission error, choose
-**Recheck access**. Verify it disappears and focus moves to **Load plugins**
-when the recheck still owns focus. Choose **Load plugins**, reopen Slack and
-load its tools.
-Enable a tool, open **Tool policy**, and set **Require approval for** to **Every
-action**. Confirm unsupported settings are disabled. Save, reopen, and verify the
-selection. Disable the tool to remove its approval setting. The displayed note
-explains that Gateway approval does not cover direct credentialed scripts.
+In **Pages/Agent detail → Plugin Account Consent**, check Template, OAuth Client,
+and scopes. **Start Failed** and **Start Delayed** cover starting and canceling
+consent. Signed-in tests cover changing accounts during checks.
+
+In **Pages/Agent detail → Choose tools for a connected Slack account**, select
+an account and load tools. After the denial choose **Recheck access**. The
+button disappears. If it had focus, **Load plugins** gains focus. Reload
+plugins, reopen Slack, and load tools. Enable one, open **Tool policy**, and set
+**Require approval for** to **Every action**. Check unsupported settings stay
+disabled. Save and reopen to verify. Disabling the tool clears its approval.
+Gateway approval excludes direct credentialed scripts.
 
 In **Pages/Agent detail → Recover a Slack account after access is restored**,
-follow the same steps through **Recheck access** and **Load plugins**. Reopen
-Slack. Check that no account is eligible. Activate **Recheck accounts** with the
-keyboard. Focus moves to **Load plugins**. Load plugins, reopen Slack, and load
-tools for the restored account.
+repeat the steps above through **Recheck access** and **Load plugins**. Reopen
+Slack. With no eligible account, use **Recheck accounts** by keyboard. Focus
+returns to **Load plugins**. Reload plugins, reopen Slack, and load tools.
 
 In **Create Agent / Discover plugins with a service account token**, expand
 **Access and credential setup** and inspect its links. Collapse it; at 390×844

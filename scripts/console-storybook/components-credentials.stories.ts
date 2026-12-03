@@ -133,3 +133,13 @@ export const AuthOAuthStartTabSwitch = story("authOAuthStartTabSwitch");
 export const AuthOAuthStartTabSwitchRefused = story("authOAuthStartTabSwitchRefused");
 
 export const AuthOAuthRestartTabSwitch = story("authOAuthRestartTabSwitch");
+
+export const DirectApiCredentialsEmpty = story("credentialsDirectEmpty");
+export const DirectApiCredentialsIneligible = story("credentialsDirectIneligible");
+export const DirectApiCredentialsAttached = story("credentialsDirectAttached");
+export const DirectApiCredentialsLoading = story("credentialsDirectLoading");
+export const DirectApiCredentialsDenied = story("credentialsDirectDenied");
+export const DirectApiCredentialsError = story("credentialsDirectError");
+export const DirectApiCredentialsStopRequired = story("credentialsDirectStopRequired");
+export const DirectApiCredentialsRefusedSave = story("credentialsDirectRefusedSave");
+export const DirectApiCredentialsGrantUnconfirmed = story("credentialsDirectGrantUnconfirmed");

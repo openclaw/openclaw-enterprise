@@ -860,6 +860,7 @@ export async function loadInstallationConfiguration(options: {
   readonly gatewayRuntimeAudit?: NonNullable<
     ConstructorParameters<typeof KubernetesComputeDriver>[1]
   >["gatewayRuntimeAudit"];
+  readonly sandboxRuntimeAudit?: OpenShellSandboxDriverSelection["runtimeAudit"];
   /** Real-runtime tests replace the transport or the Driver; never a production path. */
   readonly createOpenShellBackend?: (
     definition: OpenShellBackendDefinition,
@@ -1087,27 +1088,31 @@ async function composeInstallationConfiguration(
   );
   const sshCompute = computePackage === undefined && computeSelection.id === "compute-ssh";
   const kubernetesCompute = computePackage === undefined && !sshCompute;
-  const strandsBoxAgentGrants =
-    sandboxSelection?.id === "strands-box-sandbox" && sandboxSelection.package === undefined
+  // Select the delivery route before loading a Sandbox package. TokenService validation
+  // below enforces development mode and the matching Backend for OpenShell custody.
+  const tokenServiceId = asRecord(drivers.token_service)?.id;
+  const stagedOpenShellGit =
+    openShellBackend !== undefined &&
+    sandboxSelection?.id !== "strands-box-sandbox" &&
+    (tokenServiceId === "occ" || tokenServiceId === "openshell");
+  const boxLauncher =
+    sandboxSelection?.id === "strands-box-sandbox"
       ? asRecord(asRecord(sandboxSelection.configuration)?.kubernetes)?.stockLauncher
       : undefined;
-  const strandsBoxRepositoryStaged =
-    asRecord(
-      Array.isArray(asRecord(strandsBoxAgentGrants)?.agentGrants)
-        ? (asRecord(strandsBoxAgentGrants)?.agentGrants as unknown[])[0]
-        : undefined,
-    )?.allowRepositoryAccess === true;
+  const boxGrants = asRecord(boxLauncher)?.agentGrants;
+  const stagedStrandsBoxGit =
+    tokenServiceId === "occ" &&
+    Array.isArray(boxGrants) &&
+    asRecord(boxGrants[0])?.allowRepositoryAccess === true;
   const repositoryDeliveryMode = selectGitHubRepositoryDelivery(repositoryConfiguration, {
     sandbox: sandboxSelection !== undefined,
     kubernetes: kubernetesCompute,
     stagedTokenService:
-      asRecord(drivers.token_service)?.id === "occ" &&
       kubernetesCompute &&
       sandboxSelection !== undefined &&
       sandboxSelection.package === undefined &&
       options.createSandboxDriver === undefined &&
-      ((openShellBackend !== undefined && sandboxSelection.id !== "strands-box-sandbox") ||
-        strandsBoxRepositoryStaged),
+      (stagedOpenShellGit || stagedStrandsBoxGit),
   });
   const repositoryNetworkPolicyCeiling = loadRepositoryNetworkPolicyCeiling(
     configuration.repositoryNetworkPolicyCeiling,
@@ -1201,6 +1206,11 @@ async function composeInstallationConfiguration(
     sandboxPackage === undefined &&
     (sandbox.configuration as unknown as OpenShellSandboxDriverOptions).integrationMode ===
       "service";
+  if (openShellServiceIntegration && environment.OCC_CHART_OPENSHELL_AUDIT === "true") {
+    throw new Error(
+      "OpenShell network audit requires a separate Sandbox per revision (integrationMode: legacy).",
+    );
+  }
   if (openShellServiceIntegration && options.createSandboxDriver !== undefined) {
     throw new Error(
       "Managed Kubernetes + OpenShell Compute requires its bundled Sandbox collaborator.",
@@ -1243,7 +1253,10 @@ async function composeInstallationConfiguration(
           configuration as unknown as OpenShellSandboxDriverOptions,
           selection,
         )
-      : new bundledSandboxPackage!.OpenShellSandboxDriver(configuration, selection);
+      : new bundledSandboxPackage!.OpenShellSandboxDriver(configuration, {
+          ...selection,
+          ...(options.sandboxRuntimeAudit && { runtimeAudit: options.sandboxRuntimeAudit }),
+        });
   const secret = selected(
     secretSelection,
     "secret",
@@ -1432,6 +1445,14 @@ async function composeInstallationConfiguration(
         { backend: repositoryBackend, selection: repoSelection },
         { allowNameOnlyNativeRepositories: repositoryDeliveryMode === "token-service" },
       );
+      if (
+        tokenServiceId === "openshell" &&
+        repositoryRuntime.repositoryRegistry.repositories.some((entry) => !entry.repositoryId)
+      ) {
+        throw new Error(
+          "OpenShell requires the full repository name and numeric repositoryId for each GitHub registry entry.",
+        );
+      }
     }
   }
   const secretDriver = new KubernetesSecretDriver(

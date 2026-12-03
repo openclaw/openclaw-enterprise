@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { join } from "node:path";
@@ -455,14 +456,19 @@ export async function setLocalSetupAudit(
   stack: Pick<LocalSetup, "directory" | "context" | "kubeconfig" | "state">,
   enabled: boolean,
   options?: RunOptions,
+  openShellExporterSecret?: string,
 ) {
   // Later Helm upgrades read this file. A command-line override alone lets
   // channel setup reset the audit switch and restart serving Gateways.
   const valuesPath = join(stack.directory, "helm-values.json");
   const values = JSON.parse(await readFile(valuesPath, "utf8")) as {
-    controlPlaneAudit?: { enabled: boolean };
+    controlPlaneAudit?: { enabled: boolean; openShellExporterSecret?: string };
   };
-  values.controlPlaneAudit = { ...values.controlPlaneAudit, enabled };
+  values.controlPlaneAudit = {
+    ...values.controlPlaneAudit,
+    enabled,
+    ...(openShellExporterSecret ? { openShellExporterSecret } : {}),
+  };
   await writeFile(valuesPath, JSON.stringify(values), { mode: 0o600 });
   await run(
     "helm",
@@ -555,6 +561,36 @@ function queryRevision(
 const runtimeRows = `FROM occ.audit_events
   WHERE kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'`;
 
+export async function withRefusedToolAdmission<T>(
+  stack: InstalledAuditStack,
+  revisionId: string,
+  send: () => Promise<T>,
+) {
+  const constraint = `smoke_tool_${randomUUID().replaceAll("-", "")}`;
+  const query = (sql: string) => queryRevision(stack, revisionId, sql);
+  // Reject the admission for the real file read while allowing its request and turn records.
+  await query(`ALTER TABLE occ.audit_events ADD CONSTRAINT ${constraint} CHECK (NOT (
+    kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'
+    AND action = 'openclaw.runtime.tool_attempt.admitted' AND details->>'toolName' = 'read'
+  )) NOT VALID;`);
+  try {
+    const reply = await send();
+    const { stdout } = await kubectl(stack, [
+      "logs",
+      "-n",
+      stack.state.platformNamespace,
+      "statefulset/postgres",
+      "-c",
+      "postgres",
+      "--since=5m",
+    ]);
+    assert.ok(stdout.includes(constraint), "PostgreSQL did not receive the refused tool admission");
+    return reply;
+  } finally {
+    await query(`ALTER TABLE occ.audit_events DROP CONSTRAINT ${constraint};`);
+  }
+}
+
 export async function expectPersistedRuntimeAudit(
   stack: InstalledAuditStack,
   revisionId: string,
@@ -616,6 +652,11 @@ export async function apiProcess(
   };
 }
 
+export interface ModelResourceCustody {
+  label: string;
+  recordCreated(field: "networkId" | "containerId", id: string): Promise<void>;
+}
+
 // Answer api.openai.com inside the cluster with the stand-in provider. Agent
 // Pods reach it through their ordinary model egress NetworkPolicy and verify
 // its certificate against the CA added to the runtime image. `providerImage`
@@ -629,39 +670,47 @@ export async function routeModelProvider(
     cleanup = [],
     credentialLabels,
     slackStandIn = false,
+    modelCustody,
   }: {
     journey?: string;
     cleanup?: (() => Promise<unknown>)[];
     credentialLabels?: { salt: string; hashes: Record<string, string> };
     slackStandIn?: boolean;
+    modelCustody?: ModelResourceCustody;
   } = {},
 ) {
-  await run("docker", ["network", "create", "--subnet", modelNetwork.subnet, modelNetwork.name]);
-  cleanup.push(() => run("docker", ["network", "rm", modelNetwork.name]));
+  const labelArgs = modelCustody ? ["--label", modelCustody.label] : [];
+  const { stdout: networkId } = await run("docker", [
+    "network",
+    "create",
+    ...labelArgs,
+    "--subnet",
+    modelNetwork.subnet,
+    modelNetwork.name,
+  ]);
+  const network = modelCustody ? networkId.trim() : modelNetwork.name;
+  cleanup.push(() => run("docker", ["network", "rm", network]));
+  await modelCustody?.recordCreated("networkId", network);
   // Fixed addresses: Docker would otherwise give the node the provider's address.
   await run("docker", [
     "network",
     "connect",
     "--ip",
     nodeModelAddress,
-    modelNetwork.name,
+    network,
     `k3d-${stack.state.cluster}-server-0`,
   ]);
   cleanup.push(() =>
-    run("docker", [
-      "network",
-      "disconnect",
-      modelNetwork.name,
-      `k3d-${stack.state.cluster}-server-0`,
-    ]),
+    run("docker", ["network", "disconnect", network, `k3d-${stack.state.cluster}-server-0`]),
   );
   const providerArgs = [
     "run",
     "--detach",
+    ...labelArgs,
     "--name",
     modelContainer,
     "--network",
-    modelNetwork.name,
+    network,
     "--ip",
     modelAddress,
     "--sysctl",
@@ -697,10 +746,16 @@ export async function routeModelProvider(
           }),
     },
   });
-  cleanup.push(() => run("docker", ["rm", "--force", containerId.trim()]));
+  const container = containerId.trim();
+  cleanup.push(() => run("docker", ["rm", "--force", container]));
+  await modelCustody?.recordCreated("containerId", container);
   await waitFor(
     "the stand-in provider to listen",
-    async () => ({ done: (await modelEvents()).some(({ event }) => event === "listening") }),
+    async () => ({
+      done: (await modelEvents(undefined, modelCustody ? container : modelContainer)).some(
+        ({ event }) => event === "listening",
+      ),
+    }),
     minute,
   );
   await configureModelProviderDNS({
@@ -723,8 +778,11 @@ interface ModelEvent {
   peer?: string;
 }
 
-export async function modelEvents(options?: RunOptions): Promise<ModelEvent[]> {
-  const { stdout } = await run("docker", ["logs", modelContainer], options);
+export async function modelEvents(
+  options?: RunOptions,
+  container = modelContainer,
+): Promise<ModelEvent[]> {
+  const { stdout } = await run("docker", ["logs", container], options);
   return stdout
     .split("\n")
     .filter((line) => line.startsWith("{"))

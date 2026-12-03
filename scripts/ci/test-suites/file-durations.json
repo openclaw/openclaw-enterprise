@@ -359,7 +359,6 @@
     "tests/integration/postgres-default-users.test.ts": 6700,
     "tests/integration/postgres-deployment-inventory.test.ts": 7200,
     "tests/integration/postgres-device-authorization.test.ts": 7900,
-    "tests/integration/postgres-egress-replacement.test.ts": 6300,
     "tests/integration/postgres-iam-durable-authority.test.ts": 5500,
     "tests/integration/postgres-metrics-listener-capacity.test.ts": 17500,
     "tests/integration/postgres-plugin-discovery.test.ts": 9000,

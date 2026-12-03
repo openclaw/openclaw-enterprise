@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-02 21:00"
-last_updated_session: "authoring-run/9b482bb7-9cf2-48e0-99d5-a644354a3cfe"
+updated: 2026-12-04
+last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
 ---
 
 # Audit ledger flow
@@ -67,9 +67,14 @@ graph TD
   Rows --> Decode["Decode envelope and<br/>recognized metadata"]
   Decode --> Result["Return immutable events"]
   Decode -->|invalid row or JSON| Error["Reject list"]
-  Linked["Open a linked turn"] -->|Both grants| Lookup["Read the saved message"]
+  Linked["Open a linked message"] -->|Both grants| Lookup["Read the saved message"]
   Lookup -->|Recheck access| Disclose["Commit the disclosure"]
-  Disclose -->|Confirmed| Text["Return message text"]
+  Disclose -->|Confirmed| Text["Return permitted fields"]
+  Tool["Covered tool request"] --> ToolGate{"OCC saved admission?"}
+  ToolGate -->|Yes| Dispatch["Continue tool checks"]
+  ToolGate -->|No| RefuseTool["Refuse this tool"]
+  Dispatch -->|Observed result| Gateway
+  Supervisor["OpenShell network decision"] -->|Enrolled Sandbox| Ledger
   Embedded["OpenClaw embedded or dedicated worker"] -->|Model calls and attempts| Gateway
   Codex["Dedicated Codex"] -->|Sessions, turns, responses| Gateway
   Gateway["Gateway reports runtime activity"] --> Local{"Queue event on disk?"}
@@ -77,7 +82,7 @@ graph TD
   Local -->|Yes| Deliver["Send to OCC in background"]
   Local -->|No| Warn["Warn of missing record"]
   Warn --> Continue
-  Deliver -->|Temporary failure| Retry["Retry in 15 seconds"]
+  Deliver -->|Temporary failure| Retry["Retry after delay"]
   Deliver -->|Other refusal| Hold["Hold for operator retry"]
   Deliver -->|Committed| Ledger
 
@@ -96,33 +101,30 @@ graph TD
 `apps/controller/src/index.ts:requestAuditHooks` and
 `apps/controller/src/http/agents.ts:getAgent`
 
-With Control Plane audit on after bootstrap, OCC writes
-`openclaw.api.request.admitted` to PostgreSQL before covered handlers run
-(failure returns `503`), and writes `openclaw.api.request.result` before
-sending standard responses (including validation, auth, account, service-key,
-sign-in, recovery, and native administration routes).
-[HTTP chat](agent-http-chat.md) writes `openclaw.agents.chat.*` directly to
-PostgreSQL; relayed responses skip the API result hook. Google/OIDC callbacks
-use the authentication recorder; runtime log reads use the disclosure recorder.
+With Control Plane audit on after bootstrap, OCC saves
+`openclaw.api.request.admitted` before covered handlers run (failure returns
+`503`) and `openclaw.api.request.result` before standard responses (validation,
+auth, account, service-key, sign-in, recovery, and native administration).
+[HTTP chat](agent-http-chat.md) writes `openclaw.agents.chat.*` directly;
+relayed responses skip the API result hook. Google/OIDC callbacks use the
+authentication recorder; runtime log reads use the disclosure recorder.
 
 At shutdown, OCC drains audited `occApiRoutes` handlers and result writes
-(even after disconnect, excluding admitted chat handlers and separate
-account/auth routes), logging `http.audit_drain_started` and
-`http.audit_drain_finished` (`recorded` or `reconcile` with
-`AUDIT_RESULT_UNCONFIRMED` or `COMMIT_OUTCOME_UNKNOWN`). See
-[common logging](common-logging.md#7-collector-exports-only-operational-classes)
-for Collector filtering. Keep writers stopped until transactions settle and
-check `http.audit_append_failed`, `http.commit_outcome_unknown`, and mutation
-audit before retrying.
+(excluding admitted chat and separate account/auth routes), logging
+`http.audit_drain_started` and `http.audit_drain_finished` (`recorded` or
+`reconcile` with `AUDIT_RESULT_UNCONFIRMED` or `COMMIT_OUTCOME_UNKNOWN`). See
+[common logging](common-logging.md#7-collector-exports-only-operational-classes).
+Keep writers stopped until transactions settle and check
+`http.audit_append_failed`, `http.commit_outcome_unknown`, and mutation audit
+before retrying.
 
-Request records carry request ID, operation, method, Installation, and verified
-actor when known; results add HTTP status. Failed result or denial writes log
-`http.audit_append_failed` and preserve the response, except a
-[device login scope denial](credential-source-lifecycle.md#device-authorization-and-configuration)
-(`503`). A concealed resource `404` records `denied`. Successful
-`getAgent` and [single-resource reads](../guides/topics/audit-log.md#api-requests)
-identify their returned resource and Namespace; admission and failed results
-identify the Installation.
+Request rows carry request ID, operation, method, Installation, and verified
+actor; results add HTTP status. Failed result or denial writes log
+`http.audit_append_failed` without changing the response, except
+[device login scope denials](credential-source-lifecycle.md#device-authorization-and-configuration)
+(`503`). Concealed `404`s record `denied`. Successful `getAgent` and
+[single-resource reads](../guides/topics/audit-log.md#api-requests) record the
+resource and Namespace; admission and failed results record the Installation.
 
 ### 2. A caller constructs resource evidence
 
@@ -210,76 +212,143 @@ window, and expire after 15 minutes.
 and `apps/controller/src/http/runtime-audit.ts`
 
 With audit and managed routing, Helm adds a private HTTPS listener. Compute
-mounts the revision token and CA, permits egress, and registers the token hash
-and public replay verifier (replacing stale grants). Stop revokes the grant;
-retirement deletes the Secret. Changes to `controlPlaneAudit.enabled` apply on
-deploy or redeploy.
+mounts the revision token and CA, allows egress, and registers the token hash
+and replay verifier (replacing stale grants while keeping any live
+`sandbox_runtime_audit_bindings` row across Secret rotation). Stop revokes the
+grant; retirement deletes the Secret. `controlPlaneAudit.enabled` changes apply
+on deploy or redeploy.
 
-The plugin records `session_start`, `session_end` (`deleted`), and turns via
-`deploy/runtime/managed-runtime-audit/index.mjs:recordLifecycle` without
-waiting for a session record or OCC:
+`deploy/runtime/managed-runtime-audit/index.mjs:recordLifecycle` records
+`session_start`, `session_end` (`deleted`), and turns without blocking on OCC:
 
-- **Embedded OpenClaw:** `deploy/runtime/managed-runtime-audit/openclaw.mjs:subscribeOpenClawAttempts`
-  matches each POST `traceparent` to one active call on `/responses`,
-  `/chat/completions`, or `/messages`, recording attempt number and HTTP status
-  or `TRANSPORT_ERROR` without URLs or bodies.
-- **Dedicated OpenClaw:** `deploy/runtime/managed-runtime-audit/dedicated.mjs:subscribeDedicatedCalls`
-  subscribes to `openclaw.worker.model` in the current runtime image and queues
-  `model_call.started`, `model_call.completed`, and `model_attempt.observed`.
-  `recordDedicatedModel` records saved `model_response.observed` hashes and
-  `model_error.observed` codes from worker commits.
-- **Dedicated Codex:** `deploy/runtime/managed-runtime-audit/codex.mjs:subscribeCodexResponses`
-  reports `model_response.observed` alongside session and turn events.
+- **Embedded OpenClaw:** `openclaw.mjs:subscribeOpenClawAttempts` matches POST
+  `traceparent` headers to active `/responses`, `/chat/completions`, or
+  `/messages` calls (attempt count, HTTP status or `TRANSPORT_ERROR`, no bodies).
+- **Dedicated OpenClaw:** `dedicated.mjs:subscribeDedicatedCalls` subscribes to
+  `openclaw.worker.model` (`model_call.*`, `model_attempt.observed`);
+  `recordDedicatedModel` logs saved `model_response.observed` hashes and
+  `model_error.observed` codes.
+- **Dedicated Codex:** `codex.mjs:subscribeCodexResponses` reports
+  `model_response.observed` alongside session and turn events.
 
-`deploy/runtime/managed-runtime-audit/sink.mjs:createAuditSink` stores pending
-signed events in `/home/node/.openclaw/state/pending-runtime-audit/observations.sqlite`
-across Pod replacements so a successor Gateway can relay them to the same
-endpoint. OCC checks Agent scope and the original public verifier before
-committing the original revision and event ID (HTTP 204 confirms commit; past
-90 % of the audit storage limit, `gateway_runtime_audit_headroom` stops inserts
-and OCC returns 503). See
-[runtime event recovery](../guides/topics/audit-log.md#recover-delayed-runtime-events)
-for queue limits and retry commands. Retirement revokes the old credential; OCC
-rejects tampered or conflicting records.
+`sink.mjs:createAuditSink` queues all pending signed events in one SQLite spool
+(`/home/node/.openclaw/state/pending-runtime-audit/observations.sqlite`) so a
+replacement Gateway relays them over a keep-alive HTTPS agent. It honors HTTP
+`429` `Retry-After` (`1s`–`15s`) and retries other transient failures after 15 s.
+OCC verifies scope and signature before committing (HTTP 204; past 90 %,
+`gateway_runtime_audit_headroom` returns `503`). See
+[runtime event recovery](../guides/topics/audit-log.md#recover-delayed-runtime-events).
 
-### 8. An analyst opens the user message for a turn
+<a id="8-an-analyst-opens-the-user-message-for-a-turn"></a>
+
+### 8. An analyst opens a turn message or tool content link
 
 `deploy/runtime/managed-runtime-audit/index.mjs:recordInput`,
 `apps/controller/src/http/agent-audit.ts:getAgentAuditEventMessage`, and
 `apps/controller/src/gateway/audit-message-client.ts:readAgentAuditMessage`
 
-The plugin sets `messageLink` and attaches `messageId` only for confirmed
-inputs (matching OpenClaw HTTP inputs via `openai-http` and `<turn ID>:user`).
-`runtimeAuditReference` may hash turn IDs; links need original session and
-message IDs.
+The plugin attaches `messageId` only for confirmed inputs (`openai-http` with
+`<turn ID>:user` for OpenClaw HTTP). Links require original session and message
+IDs (`turnId` may be hashed).
 
-1. `packages/occ/src/agent-audit-reader.ts:selectAgentAuditMessage` checks a
-   human session and direct `read_audit` and `read_audit_content` grants on the
-   Agent in a PostgreSQL transaction. The linked turn must match
-   `activeRevisionId` with desired state `running` (otherwise
-   `revision_unavailable`).
-2. Envoy verifies the OCC service key on the [private route](../reference/gateway-routing.md#endpoint-and-route).
-   OCC requires `operator.sessions.read`, calls `sessions.resolve` and
-   `chat.message.get`, and verifies message ID, user role, turn ID, and visible
-   text (max 64 KiB; otherwise `message_unavailable`). Exceeding four
-   concurrent lookups per API process or five seconds returns `503`.
-3. OCC repeats step 1 and commits `openclaw.audit.agent.message.read` before
-   returning the event and text with `Cache-Control: no-store`.
+1. `packages/occ/src/agent-audit-reader.ts:selectAgentAuditMessage` verifies a
+   human session, direct `read_audit` and `read_audit_content` grants on the
+   Agent, `eligibleReasonLink` (for `tool_content.linked`), and a `running`
+   `activeRevisionId` (otherwise `revision_unavailable`).
+2. Envoy verifies the OCC service key on the
+   [private route](../reference/gateway-routing.md#endpoint-and-route). OCC
+   requires `operator.sessions.read`, calls `sessions.resolve` and
+   `chat.message.get`, and checks message and turn IDs. Turn reads require role
+   `user` and untruncated visible text (≤ 64 KiB; else `message_unavailable`).
+   Tool content reads project permitted `toolCall.arguments` or
+   `details.approvalReviews` fields even when sibling text, stdout, or diff sets
+   `__openclaw.truncated: true` (`display-cap`). More than four concurrent
+   lookups per API process or five seconds returns `503`.
+3. OCC rechecks step 1 and commits `openclaw.audit.agent.message.read` before
+   returning permitted fields with `Cache-Control: no-store`.
+
+### 9. The Gateway records tools, approvals, and content links
+
+`deploy/runtime/managed-runtime-audit/tools.ts` (`createToolAudit`,
+`registerCodexGuardianSubscription`), `managed-mcp.ts:registerManagedMcpAudit`,
+and `tool-content.ts:createToolContentLinks`
+
+The runtime image copies the plugin directory, Node.js loads these TypeScript
+modules directly, and CI checks their types through `tests/tsconfig.json`.
+
+Gateway-gated calls—`before_tool_call` in embedded OpenClaw, dedicated Codex,
+and Gateway-hosted dedicated OpenClaw tools—wait for synchronous
+`tool_attempt.admitted` via `sink.requireRecord`; managed MCP calls also require
+synchronous request, policy, `approval.requested`, and `allow-once`
+`approval.resolved` writes. Failure refuses dispatch, and replay cannot release
+a tool. Dedicated OpenClaw Sandbox tools are only observed asynchronously
+(`runtime`). Revision, session, turn, and `toolCallId` (`local-` UUID when
+managed MCP lacks a verified native ID) identify calls; attempts use `attemptId`
+and reviews use `approvalId`. Codex Guardian (folded into `tools.ts`) watches
+`command`, `applyPatch`, and `mcpToolCall` targets with
+`reviewTrigger: "unavailable"`.
+
+Async records share the single `observations.sqlite` spool (`sink.mjs`). Native
+OpenClaw attempt transitions (`pending -> admitted/refused -> started -> completed`)
+live in a bounded in-memory `Map` (4,096 entries), and deterministic UUID-v4
+`eventId`s (`util.mjs:stableId`) let PostgreSQL deduplicate retries. Duplicate
+native attempts emit a `gateway_tool_audit` denial unless aborted, leaving the
+original running. `tools.ts` ignores plugin-tagged events
+(`pluginId !== undefined`) except Codex Guardian (`pluginId === "codex"`). Human
+`approval.resolved` comes only from private `onApprovalDecision` (requiring
+`sessionId`, skipping `oce-managed-mcp-policy`) or `managed-mcp.ts`
+(`ctx.approvals.request`). Only `observedBy: "runtime"` allows
+`reviewerType: "auto"`.
+
+`tool-content.ts` writes `tool_content.linked` (`arguments` or
+`classifierReason`) directly to `observations.sqlite` with deterministic
+UUID-v4 `eventId`s; ambiguous, duplicate, non-terminal, or filtered
+`classifierReason` candidates emit `reviewStatus: "conflict"`. PostgreSQL
+`eligibleReasonLink` (`packages/occ/src/state/postgres-agent-audit.ts`) requires
+exactly one matching `runtime` `auto` `approval.resolved` and no conflicting
+link on both list (`SELECT_AGENT_AUDIT`) and `/message`
+(`SELECT_LINKED_AUDIT_MESSAGE`) reads. See
+[tool, approval, and send audit](../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
+
+### 10. OpenShell enrolls a Sandbox for network observations
+
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:OpenShellSandboxDriver`,
+`apps/controller/src/http/openshell-runtime-audit.ts`, and
+`apps/controller/src/http/openshell-network-audit.ts`
+
+The Driver enrolls each revision's Sandbox ID in
+`occ.sandbox_runtime_audit_bindings` (`bindSandboxRuntimeAudit` serializes on
+`occ.agents`) and removes it on cleanup. The private receiver requires
+uncompressed `application/x-protobuf` (`415` otherwise), authenticates the
+exporter, enforces rate limits (`429 RATE_LIMITED`) and concurrency `1`
+(`503 receiver_busy`), decodes via a bounded protobuf wire reader
+(`MAX_RECORDS = 101`, 2 MiB), and batch-inserts via `appendSandboxRuntimeAudit`.
+Past 75 % (`openshell_audit_headroom`), OCC returns `503`
+(`AUDIT_HEADROOM_EXCEEDED`). It logs refused batches, unenrolled Sandboxes, and
+loss reports. See [OpenShell audit setup](../guides/topics/openshell-audit.md).
+
+### 11. A receipt owner authorizes a covered send
+
+`packages/occ/src/state/postgres-state.ts:appendReceiptAuthorization` and
+`apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts`
+
+The Repository broker records `repository_send` authorization in the receipt
+transaction. An audit failure blocks issuance. The event links the receipt and
+verified revision. The broker controls dispatch and records the response it observes.
+
+The retired Proxy used `egress_send` receipts. Native Credential Proxy requests
+do not issue those receipts.
 
 ## Debugging and Verification
 
-- The [audit guide](../guides/topics/audit-log.md#read-an-agents-audit-events)
-  describes access and pagination for one Agent. The internal repository list
-  serves State callers.
-- `ScopeViolationError` on append can indicate an Installation mismatch,
-  Namespace mismatch, or reserved persistence metadata. Invalid persisted values
-  or JSON fail the internal list.
-- `tests/integration/postgres-api-request-audit.test.ts`,
-  `postgres-worker-audit.test.ts`, `postgres-agent-audit-read.test.ts`, and
-  `postgres-repository-transactions.test.ts` cover PostgreSQL request, worker,
-  disclosure, grant-revocation, and transaction cases using the
-  [PostgreSQL test setup](../testing/postgresql.md). Presence of tests and this
-  source trace does not prove a deployment passed.
+- See the [audit guide](../guides/topics/audit-log.md#read-an-agents-audit-events)
+  for per-Agent access and pagination. `ScopeViolationError` indicates an
+  Installation/Namespace mismatch or reserved metadata; invalid rows or JSON
+  reject the internal list.
+- Integration suites (`postgres-api-request-audit.test.ts`,
+  `postgres-worker-audit.test.ts`, `postgres-agent-audit-read.test.ts`,
+  `postgres-repository-transactions.test.ts`) cover PostgreSQL audit paths using
+  the [PostgreSQL test setup](../testing/postgresql.md).
 
 ## Related docs
 
@@ -294,6 +363,9 @@ message IDs.
 
 ## Changelog
 
+- 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
+
+- 2026-12-03: Trace tool admission, approvals, linked tool content, single-spool deduplication, OpenShell network enrollment, and send-receipt authorization. (authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f)
 - 2026-12-02 21:00: Trace runtime audit enrollment, embedded/dedicated OpenClaw and Codex reporting, headroom limits, signed replay, HTTP chat turn links, and message disclosure. (authoring-run/9b482bb7-9cf2-48e0-99d5-a644354a3cfe)
 - 2026-11-24 01:02: Describe how shutdown waits for request result audits after a disconnect. (authoring-run/57f5eb0a-0165-4fce-afd2-db468006930b - 04dc50d43cda589166b395f130b01b5a60015c20)
 - 2026-11-22 10:38: Trace how PostgreSQL binds repository methods for read and write transactions. (authoring-run/11295583-8a4b-4157-9cd9-4c7a768ae999 - b766b8ed991110ad86ce9e44adb59215ddb91293)

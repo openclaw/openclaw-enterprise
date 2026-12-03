@@ -25,7 +25,7 @@ export const configurationContributions = [
   },
 ] satisfies readonly ConfigurationContribution[];
 
-export const observations = { namespaces: [] as string[], closed: 0 };
+export const observations = { namespaces: [] as string[], closed: 0, failClose: false };
 
 export function createDriver({
   id,
@@ -88,8 +88,8 @@ export function createDriver({
     },
     close() {
       observations.closed++;
-      if (malformedRaw) {
-        throw new Error("Raw Sandbox close failed.");
+      if (malformedRaw || observations.failClose) {
+        throw new Error("Sandbox close failed.");
       }
     },
   };

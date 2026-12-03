@@ -68,8 +68,11 @@ node scripts/ci/first-agent-smoke.ts images
 node scripts/ci/first-agent-smoke.ts run
 ```
 
-The second command builds images; `run` requires those build results. Do not
-substitute a production cluster for the script's disposable installation.
+The second command builds images and saves the selection in `images.json` in
+the smoke work directory. `run` uses that selection as a whole, including the
+provider image. It reads image settings from the environment only when the file
+is absent. Do not substitute a production cluster for the script's disposable
+installation.
 
 Image build commands have a 40-minute budget. The protected prepared-Git job
 allows 120 minutes for image builds and its installed proof; the ordinary
@@ -85,6 +88,22 @@ isolates host-wide names; changing the directory alone does not.
 | --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `OCC_FIRST_AGENT_SMOKE_DIRECTORY` | `$RUNNER_TEMP/first-agent-smoke`, or `/tmp/first-agent-smoke` | Images, certificates, and Local Setup state.                                                                  |
 | `OCC_FIRST_AGENT_SMOKE_SLOT`      | `0`                                                           | `0`–`31`; selects distinct cluster, registry, and model names, port, and subnet. Also vary development ports. |
+
+### Find the registry after a failed image build
+
+The image command prints a unique owner label before asking Docker to start
+the registry. It also prints the path where Docker writes the container ID.
+If the command fails before it writes `images.json`, use the printed
+`docker ps -a --no-trunc --filter label=...` command on the same Docker daemon.
+A lost create reply can leave a container even when the ID file is empty or missing.
+
+The build step waits for its parallel commands before reporting failure. If a
+client lost its connection, check that the daemon has finished the original
+work. Keep the registry while an installer still needs it. Once it is unused,
+match the unique label to a single container and check the full ID against
+the ID file when available. Remove that container with
+`docker rm --force --volumes <full-container-id>`. If the identities disagree,
+leave the container in place. A later run can reuse the same slot name.
 
 ## Results and limits
 
@@ -224,6 +243,16 @@ ordinary API listener returns HTTP `404` for `/internal/runtime-audit`.
   produces one session, two turns, and distinct linked messages. Two inputs in
   one embedded OpenClaw request omit the message link and return HTTP `404` on
   message lookup.
+- **Tool calls.** Embedded OpenClaw reads a workspace file (`proveEmbeddedFileToolAudit`).
+  The reader already granted both `read_audit` and `read_audit_content` during
+  `embedded-audit` opens the linked `arguments` path without exposing the file
+  contents or user prompt (`403` enforcement for a `read_audit`-only reader is
+  checked in `embedded-audit` for turn messages and in
+  `tests/integration/postgres-agent-audit-read.test.ts` for linked tool content).
+  The event list omits the path and file contents. An admitted read of a missing
+  file reports failure. If PostgreSQL refuses admission, the tool cannot return
+  the file contents. Dedicated Codex reads a public repository. For both tools,
+  match the request, admission and result by turn, call and attempt ID.
 - **Stop and start.** Stopping both Agents revokes their runtime audit grants.
   Starting new revisions records fresh runtime audit events on the new
   revisions, and message lookup for the superseded Codex revision returns HTTP

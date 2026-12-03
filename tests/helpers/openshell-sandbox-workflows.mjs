@@ -7101,6 +7101,7 @@ export function registerProviderLifecycleTest(workflow) {
             ...(workflow === "withdrawal"
               ? { withTokenService: true, withPolicyIssuer: true }
               : {}),
+            ...(workflow === "native" ? { withTokenService: true } : {}),
             ...(demoStatePath === undefined ? {} : { controllerPort: demoConsolePort }),
           }),
         );
@@ -7121,6 +7122,22 @@ export function registerProviderLifecycleTest(workflow) {
           return;
         }
         if (workflow === "native") {
+          const { PostgresPlatformState } =
+            await import("../../packages/occ/src/state/postgres-state.ts");
+          const modelBinding = await new PostgresPlatformState(topology.observerPool).read(
+            async (view) => {
+              const revision = await view.revisions.findRevision(
+                topology.namespaceId,
+                topology.agent.id,
+                topology.revision.id,
+              );
+              return revision?.credentialDeployment?.bindings.find(
+                ({ consumer }) => consumer.kind === "model",
+              );
+            },
+          );
+          assert.equal(modelBinding?.sourceRef.id, topology.agent.harnessAuth.sourceId);
+          assert.equal(modelBinding?.projection.environment, "OPENAI_API_KEY");
           // A native worker exposes held startup failures only until its node enrolls.
           // Confirm Workspace visibility before treating an absent service as withdrawn.
           const nativeGateway = topology.gatewayClient();

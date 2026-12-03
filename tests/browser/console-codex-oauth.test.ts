@@ -1,4 +1,4 @@
-import { submitCreateAgent } from "./console-agents-ui-test-support.ts";
+import { submitCreateAgent, openCreateTab } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -169,7 +169,7 @@ test("An administrator can disconnect a registering OAuth Source but cannot sele
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await page.getByLabel("Authentication method").selectOption("credential_source");
@@ -354,7 +354,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   const requests = apiRequests(page, fixture.origin);
   await page.clock.install();
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Authentication method").selectOption("credential_source");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   assert.equal(await page.getByLabel("API key Secret", { exact: true }).isVisible(), false);
@@ -422,6 +422,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   assert.equal(started.length, 2);
   assert.ok(started[1]);
   assert.deepEqual(started[1].body, { harnessId: "codex" });
+  await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   await page.getByRole("button", { name: "Calendar", exact: true }).click();
   await page.getByRole("button", { name: "Add Calendar", exact: true }).click();
@@ -433,6 +434,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   assert.ok(discovery);
   const discoveryBody = jsonObject(discovery.body);
   assert.equal(jsonObject(discoveryBody.credentialSource).kind, "credential_source");
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name", { exact: true }).fill("OAuth Agent");
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
   await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
@@ -701,7 +703,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   const loginsBeforeReuse = issuer.operations.filter((operation) => operation === "start").length;
   const reuseRequestStart = requests.length;
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await page.getByLabel("Authentication method").selectOption("credential_source");
@@ -854,7 +856,7 @@ for (const savedAgent of [false, true]) {
         : `/console/agents/new?namespace=${namespace.id}`,
     );
     if (!agent) {
-      await page.getByRole("button", { name: "Start without Preset" }).click();
+      await page.locator("#create-agent-form").waitFor();
     }
     await page
       .getByLabel(agent ? "Authentication source" : "Authentication method")
@@ -894,7 +896,7 @@ test("Codex sign-in cannot repeat a start with an unreadable confirmation", asyn
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Authentication method").selectOption("credential_source");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   const start = page.getByRole("button", { name: "Sign in with OAuth", exact: true });
@@ -975,7 +977,7 @@ for (const savedAgent of [false, true]) {
         : `/console/agents/new?namespace=${namespace.id}`,
     );
     if (!agent) {
-      await page.getByRole("button", { name: "Start without Preset" }).click();
+      await page.locator("#create-agent-form").waitFor();
     }
     const methodLabel = agent ? "Authentication source" : "Authentication method";
     await page.getByLabel(methodLabel).selectOption(agent ? "device_login" : "credential_source");
@@ -1369,7 +1371,7 @@ test("a refused device login start on Create Agent names the create grants it ch
   revokeAdministratorGrant(fixture, ["create", "credential_source"]);
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Authentication method").selectOption("credential_source");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   const refused = page.waitForResponse(
@@ -1393,7 +1395,7 @@ test("a member's refused Installation read leaves Sign in offered on Create Agen
     (response) => new URL(response.url()).pathname === "/installation",
   );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Authentication method").selectOption("credential_source");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   assert.equal((await installationRead).status(), 403);

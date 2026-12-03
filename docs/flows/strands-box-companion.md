@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-02"
-last_updated_session: "authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8"
+updated: "2026-12-03"
+last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
 ---
 
 # Run the Strands Box companion
@@ -173,6 +173,18 @@ If delivery was pending or the version changed during the read, the Worker retri
 a stale version on the next pass. Pending delays DNS refresh without retiring the
 revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
 
+A released OAuth Source has no Git delivery version. If custody's renewal push has not reached
+the Pod or was refused, the projection reads `pending` until the Pod's token expires, then fails
+with `CREDENTIAL_SOURCE_VERSION_CHANGED`.
+
+After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
+reads `-refresh` on each rotating token lookup. Git and draft requests share
+per-Source state. After rotation, expiry or a missing or malformed projection
+returns `REAUTH_REQUIRED`. The process rejects previously superseded versions,
+but cannot order unseen versions or revoke cached tokens. Each rotating answer carries
+an `expires_at` at most 30 seconds ahead, never past the token's expiry. Box's next request
+after that asks again and picks up a renewal only if it has reached the Pod.
+
 ## Kubernetes startup convergence
 
 Before you deploy a controller that reports `gateway-state-lock` from
@@ -193,43 +205,43 @@ The [Worker](../../apps/controller/src/worker.ts) defers pending startup, and th
 
 ## Resource adoption and endpoint refresh
 
-Before it creates a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) checks the resource names. For each rendered resource it reads or creates, it matches the returned kind, namespace and name to the request. It also checks the owner, Agent, revision, input hash and deletion state. If a create fails and the object exists, the Driver checks that object too. The input ConfigMap must be immutable, match the rendered files and contain no extra binary data.
+Before creating a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) verifies resource names, kind, namespace, owner, Agent, revision, input hash and deletion state across read or created resources (including existing objects after create conflicts). ConfigMaps must be immutable and match rendered files without extra binary data.
 
-The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts). Its selector, policy types, ingress and static egress must match the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. The Driver replaces stale endpoint rules using the policy UID and `resourceVersion`. It checks the full policy spec returned after a create or patch. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
+The Driver normalizes the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and matches selector, policy types, ingress and static egress to the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. It updates stale endpoint rules using UID and `resourceVersion` and verifies the full returned spec. See [adoption tests](../../tests/conformance/strands-box-adoption.test.ts).
 
-If a Deployment already exists, the Driver checks its metadata, refreshes the policy and checks the exact identity of the diagnostic Service it reads or creates. It does not render the ConfigMap again or compare the full Deployment template. The checks run on separate API responses. Another writer can change resources between checks. A refusal leaves stored mutations and existing workloads in place. Other policies can also grant traffic.
+On existing Deployments, it checks metadata, refreshes network policy and verifies the diagnostic Service without re-rendering the ConfigMap or comparing the full Pod template. Separate API responses mean concurrent writes or extra policies can still apply between checks; refusals preserve existing workloads and stored mutations.
 
 ## Inspect standalone Git routes
 
-Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`
-(dedicated-key mode continues to refuse Git grants). To inspect the Box files
-for a standalone workload without deploying an Agent, run
+Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`. Dedicated-key mode
+refuses Git grants. Admission adds eligible pull request creation only when the
+Agent endpoint `api.github.com:443` is configured. See [GitHub repository
+access](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
+To inspect standalone Box files, run
 [`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
 
 ```sh
 node scripts/render-strands-box-git.ts policy.json delegation.json layout.json
 ```
 
-Use three nonsecret inputs:
+Supply three nonsecret inputs.
 
-- `policy.json` is the saved Strands `SandboxPolicySnapshot` with empty defaults
-  and additions and a canonical `repositoryNetworkPolicy`. API grants are unsupported.
+- `policy.json` supplies the saved Strands `SandboxPolicySnapshot` with empty defaults
+  and additions and canonical `repositoryNetworkPolicy`. API grants are unsupported.
 - `delegation.json` sets `subject` to `"agent"` and supplies the Installation's
-  `repositoryNetworkPolicyCeiling`. The operator must authorize the whole Agent,
-  including its children. The command checks the supplied ceiling locally.
-- `layout.json` sets `name`, `workspace`, `command` (one absolute executable in
-  an array), and the `read`, `write` and `exec` path arrays.
+  `repositoryNetworkPolicyCeiling`, which the command checks locally. Operator
+  authorization covers the Agent and its children.
+- `layout.json` supplies `name`, `workspace`, a `command` array with one absolute
+  executable, and `read`, `write` and `exec` path arrays.
 
-The command prints `box.toml` and `policy.dw` as JSON. It configures only Git
-over HTTPS to `github.com:443`, with a `credsd://github` token for Basic auth.
-It starts no workload, issues no credential and leaves saved revisions unchanged.
-Before launch, verify that workload mounts and links cannot reach the policy
-under `/etc/strands-box`, state under `/run/strands-box`, or the issuer socket.
+The command prints JSON `box.toml` and `policy.dw` for HTTPS Git at
+`github.com:443` using `credsd://github` Basic auth. It starts no workload, issues
+no credential and changes no revision. Verify mounts and links cannot reach
+`/etc/strands-box`, `/run/strands-box` or the issuer socket before launch.
 
-Read and write both use `GET /{owner}/{repo}.git/info/refs`. The query selects
-the Git service, but the Box rule matches the path. Read permits the
-`git-upload-pack` POST. Write adds the `git-receive-pack` POST. Every push to
-that repository uses the same endpoint regardless of which refs it updates.
+Read and write permit `GET /{owner}/{repo}.git/info/refs`. The query selects the
+service. Box matches the path. Read permits POST `git-upload-pack` and write adds
+POST `git-receive-pack` for all refs.
 Configure branch and repository rules at the Git host.
 
 ## Debugging and Verification
@@ -247,12 +259,10 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
 - 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
 - 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)
 - 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)
 - 2026-12-02 14:53: Document the accompanying first-release Git expiry check (authoring-run/6bb8a2c5-444d-4c56-aa0d-b738d8ace8b2 - 648c7aee186fbe7774a599994815e8bb10c00e38)
-- 2026-12-01 06:08: Describe the ownership checks before the Secret and release writes (authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9 - df757447344833435247b8d64dc0dde91cb2ac3c)
-- 2026-12-01 02:35: Trace how the Worker verifies the cached model key before release (authoring-run/a658c926-e1e3-4413-b923-bb31dabaa5ff - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
-- 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)
-- 2026-12-01 00:28: Document standalone Git rendering, discovery and provider ref rules (authoring-run/1ae7df3d-6aeb-43c1-811b-31004738748f - 9d2501a79232db02708dca0ba50a6d4631f5aa67)
-- 2026-11-30 21:29: Organized the companion startup trace, diagrammed listener discovery and linked the configuration and Harness flows (authoring-run/48531768-fa15-4722-a9a0-d22e9da72392 - 599515e2e0b9da76c6aea17a04a8922dec267e5b)
+
+Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).

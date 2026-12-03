@@ -211,6 +211,8 @@ updates only `node_setup_json`. `sandboxCommand` adds workspace links, setup wai
 and account bootstrap. OpenShell caps arguments at 32 KiB each and 256 KiB total.
 Tests target 64 KiB serialized.
 `filesystemPolicy` defaults to read/execute access for `/opt/devtools`.
+`provisionStagedHarness` selects the forwarding supervisor only for OpenClaw
+revisions with a saved direct binding. Detaching a Provider preserves the command.
 `verifyExistingSandbox` compares the full spec; differences require
 [revision recovery](../guides/topics/agent-troubleshoot.md#an-openshell-agent-stops-answering).
 `internal/occdev/kubernetes.go:openShellInstallationConfiguration` omits the
@@ -398,6 +400,9 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 - 2026-12-03 16:36: Link Git withdrawal to the native Credential Proxy implementation. (authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62 - 7ec128c324a6908da0f182cba1022a9318cbd559)
 
 - 2026-12-02 09:37: Enable Harness service routing in the Gateway chart. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
+
+- 2026-12-02 05:36: Explain how a revision selects its staged supervisor. (authoring-run/8394b4c5-f543-4ab6-ae2f-a8d26abd0100 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
+
 - 2026-11-22 10:40: Link the exposure sweep. (authoring-run/88a02f98-14c3-4a30-af11-58217411a763 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
@@ -416,11 +421,5 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 - 2026-11-16 13:30: Trace Gateway reply checks in the operator turn helper. (authoring-run/e9ccbf5f-ad37-4b03-80d1-9af4109c533d - 7a8e52f38b378151c8c08ef1b6dd466ab24834bb)
 
 - 2026-11-14 14:53: Explain workspace lock and retry timing. (authoring-run/e22da2ae-8be7-42d3-876f-6355fa901e9f - 8a15b18175c508fe54672fc12ea0ff5a0847967d)
-
-- 2026-11-11 21:41: Bind controller preload to node identity. (authoring-run/6d4239da-0b3c-4a1d-baaf-cd0d1b4646a6 - 7a2f352a44c42459a3a33c784199a47d11d98e1e)
-
-- 2026-11-11 21:12: Preload Agent Sandbox locally. (authoring-run/6d4239da-0b3c-4a1d-baaf-cd0d1b4646a6 - dfbdd7bfa6ccfba7d3d2e6b28f2770988c0cfc0d)
-
-- 2026-11-11 16:37: Check the managed controller before local Agent deployment. (authoring-run/8dc2b49c-caf2-4594-9d69-06d1826b336e - 98da01c910)
 
 [OpenShell Sandbox provisioning documentation history](openshell-sandbox-provisioning/history.md) preserves the older dated entries.

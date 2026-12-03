@@ -6,6 +6,10 @@ export const click = (text: string): { click: string } => ({ click: text });
 
 export const form: StoryAction[] = [click("Start with default Preset")];
 
+export const tab = (
+  id: "basics" | "configuration" | "plugins" | "channels" | "repositories" | "workspace",
+): StoryAction => ({ selector: `#create-tab-${id}`, click: true });
+
 export const createModelSecret = (value: string): StoryAction[] => [
   { selector: "#provider-credential-secret", value: "__openclaw_create_secret__" },
   { selector: "#create-provider-credential-secret-value", value },

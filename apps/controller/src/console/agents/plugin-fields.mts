@@ -56,6 +56,7 @@ export type PluginFieldCatalog = (
   reloadRequired?: boolean;
   access?: "denied" | "checking" | "deleting";
   canRecheck?: boolean;
+  accountsAvailable?: boolean;
   message?: string;
 };
 
@@ -90,6 +91,7 @@ export interface PluginFieldsOptions {
   renderAccountConnection?: (
     slot: PluginAccountSlot,
     stage: (sourceId: string) => boolean,
+    canStage: () => boolean,
   ) => HTMLElement | null;
   saveHint?: string;
   createApproverField?: (options: ApproverFieldOptions) => ApproverField;
@@ -538,7 +540,7 @@ export function createPluginFields({
   }
 
   function showConfigured(value: boolean) {
-    pendingCatalogTab = null;
+    pendingCatalogTab = !value && pendingCatalogTab ? "available" : null;
     rememberExpandedTools();
     configuredOnly = value;
     search.value = tabState().query;
@@ -1359,6 +1361,9 @@ export function createPluginFields({
     const focusedTool = active?.closest<HTMLElement>("[data-tool]")?.dataset.tool;
     const focusedHeading = active?.matches(".plugin-detail h3");
     const focusedBack = active?.matches(".plugin-back");
+    // Discovery can rename the plugin while its Enable checkbox has focus.
+    const enableSelector = ".plugin-controls > .plugin-toggle > input:enabled";
+    const focusedEnable = !focusRefusal && active?.matches(enableSelector);
     const focusedToolDisclosure = active?.matches(".plugin-tool-row > summary");
     const focusedToolControl = active?.getAttribute("data-tool-control");
     const focusedToolSwitch = focusedToolControl === "switch";
@@ -1600,7 +1605,8 @@ export function createPluginFields({
           const stale =
             typeof current === "string" &&
             selected.driverPolicy?.releaseSha256 !== slot.releaseSha256;
-          const sources = catalog?.access ? [] : slot.sources;
+          const accountsAvailable = !catalog?.access && catalog?.accountsAvailable !== false;
+          const sources = accountsAvailable ? slot.sources : [];
           const boundOnly =
             savedAgent &&
             !stale &&
@@ -1614,19 +1620,23 @@ export function createPluginFields({
           ];
           if (boundOnly) {
             options.push([current, "Current account (Agent access only)", true, false]);
+          } else if (!savedAgent && !accountsAvailable && !stale && typeof current === "string") {
+            options.push([current, current, true, false]);
           }
           if (stale) {
             options.push(["stale", "Release changed — select an account again", true]);
           }
-          const setAccount = (sourceId: string) => {
+          const canStage = () => {
             const active = selections()?.[entry.id];
-            const activeSource = active && boundAccount(active, slot);
-            if (
-              !active?.enabled ||
-              activeSource !== current ||
-              (active.driverPolicy?.releaseSha256 !== undefined &&
-                active.driverPolicy.releaseSha256 !== slot.releaseSha256)
-            ) {
+            return (
+              active?.enabled === true &&
+              boundAccount(active, slot) === current &&
+              (active.driverPolicy?.releaseSha256 === undefined ||
+                active.driverPolicy.releaseSha256 === slot.releaseSha256)
+            );
+          };
+          const setAccount = (sourceId: string) => {
+            if (!canStage()) {
               return false;
             }
             updateSelection(entry.id, (selection) => bindPluginAccount(selection, slot, sourceId));
@@ -1638,11 +1648,13 @@ export function createPluginFields({
               stale ? "stale" : typeof current === "string" ? current : "",
               options,
               setAccount,
-              !catalog?.access,
+              accountsAvailable,
+              undefined,
+              savedAgent ? undefined : "No account selected",
             ),
           );
-          if (!catalog?.access && !stale && renderAccountConnection) {
-            const connection = renderAccountConnection(slot, setAccount);
+          if (accountsAvailable && !stale && renderAccountConnection) {
+            const connection = renderAccountConnection(slot, setAccount, canStage);
             if (connection) {
               details.append(connection);
             }
@@ -1655,7 +1667,7 @@ export function createPluginFields({
                 `This Agent retains access to its bound account.${slot.toolDiscovery ? " It can use that grant to load tools." : ""} You need credential access to select this account for another binding.`,
               ),
             );
-          } else if (!catalog?.access && !sources.length) {
+          } else if (accountsAvailable && !sources.length) {
             const canRecheck = catalog?.canRecheck && slot.toolDiscovery && onRecheckAccess;
             details.append(
               element(
@@ -2202,6 +2214,14 @@ export function createPluginFields({
       }
     } else if ((focusedHeading || focusedBack) && focusedPlugin === tabState().activeId) {
       detail.querySelector<HTMLElement>(focusedBack ? ".plugin-back" : "h3")?.focus();
+    } else if (focusedEnable && focusedPlugin === tabState().activeId) {
+      const control = detail.querySelector<HTMLInputElement>(enableSelector);
+      if (
+        control?.checkVisibility({ visibilityProperty: true }) &&
+        !control.closest("[hidden], [inert]")
+      ) {
+        control.focus();
+      }
     } else if (
       (focused || focusedToolDisclosure || focusedToolControl) &&
       !retainedApprovers?.contains(active)

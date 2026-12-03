@@ -343,7 +343,10 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
         if (
           bindings.length === 0 ||
           bindings.some(
-            ({ consumer }) => consumer.kind !== "plugin" && consumer.kind !== "repository",
+            ({ consumer }) =>
+              consumer.kind !== "plugin" &&
+              consumer.kind !== "repository" &&
+              consumer.kind !== "credential_source",
           )
         ) {
           return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");

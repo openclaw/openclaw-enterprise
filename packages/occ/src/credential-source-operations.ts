@@ -6,6 +6,7 @@ import type {
   OAuthConnectionStatus,
 } from "@openclaw-enterprise/contracts";
 
+import type { DirectTemplateReads } from "./agent-credential-access.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
@@ -22,6 +23,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 export interface RotateCredentialSourceInput {
@@ -41,6 +43,43 @@ interface CredentialSourceDependencies {
     namespaceId: string,
     sourceId: string,
   ) => Promise<CredentialRefreshStatus>;
+  readonly directTemplateCapable: (
+    state: DirectTemplateReads,
+    source: Readonly<CredentialSource>,
+  ) => Promise<boolean>;
+}
+
+/** Read each Template and consent version once for a whole list. */
+function sharedTemplateReads(view: PlatformReadView): DirectTemplateReads {
+  const templates = new Map<
+    string,
+    ReturnType<PlatformReadView["connectionTemplates"]["findConnectionTemplate"]>
+  >();
+  const versions = new Map<
+    string,
+    ReturnType<PlatformReadView["connectionTemplates"]["findOAuthConnectionTemplateVersion"]>
+  >();
+  return {
+    connectionTemplates: {
+      findConnectionTemplate(templateId) {
+        let read = templates.get(templateId);
+        if (read === undefined) {
+          read = view.connectionTemplates.findConnectionTemplate(templateId);
+          templates.set(templateId, read);
+        }
+        return read;
+      },
+      findOAuthConnectionTemplateVersion(templateId, version) {
+        const key = JSON.stringify([templateId, version]);
+        let read = versions.get(key);
+        if (read === undefined) {
+          read = view.connectionTemplates.findOAuthConnectionTemplateVersion(templateId, version);
+          versions.set(key, read);
+        }
+        return read;
+      },
+    },
+  };
 }
 
 function assertRefreshMinted(status: CredentialRefreshStatus): void {
@@ -208,21 +247,28 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
         sources.push(source);
       }
     }
-    return dependencies.transactions.read(async (view) =>
-      Object.freeze(
+    return dependencies.transactions.read(async (view) => {
+      const templateReads = sharedTemplateReads(view);
+      return Object.freeze(
         await Promise.all(
-          sources.map((source) => {
-            if (source.type === "static") {
-              return credentialSourceMetadata(source);
-            }
+          sources.map(async (source) => {
             if (source.type === "github-app-installation") {
               return githubAppCredentialSourceMetadata(source);
             }
-            return oauthCredentialSourceMetadata(view, source);
+            const metadata =
+              source.type === "static"
+                ? credentialSourceMetadata(source)
+                : await oauthCredentialSourceMetadata(view, source);
+            return source.connectionTemplateId === undefined
+              ? metadata
+              : Object.freeze({
+                  ...metadata,
+                  directCapable: await dependencies.directTemplateCapable(templateReads, source),
+                });
           }),
         ),
-      ),
-    );
+      );
+    });
   }
 
   return {

@@ -1,3 +1,4 @@
+import { GIT_SOURCE_GRACE_MS } from "./ports/credential-sources.ts";
 import { driverOperation } from "./driver-operation.ts";
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
@@ -54,7 +55,10 @@ type CreateStaticCredentialSourceInput = Omit<
 
 export type CreateManagedCredentialSourceInput =
   | CreateStaticCredentialSourceInput
-  | Omit<Extract<SourceRegistrationInput, { type: "github-app-installation" }>, "namespaceId">;
+  | Omit<
+      Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
+      "namespaceId" | "deploymentPermissions"
+    >;
 
 export type UpdateManagedCredentialSourceInput =
   | (SourceUpdate & { readonly providerPreset?: string | null })
@@ -169,6 +173,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     input: CreateManagedCredentialSourceInput,
     audit: (resource: CredentialSourceReference, phase?: "registration_started") => AuditEvent,
     acceptGitHubAppSource?: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean,
+    deploymentPermissions?: Readonly<Record<string, string>>,
   ): Promise<Readonly<CredentialSourceMetadata>> {
     dependencies.transactions.requireIndependentMutation("Credential source creation");
     namespaceIdentity(namespaceId);
@@ -241,7 +246,14 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
             secret: input.secret,
             config,
           }
-        : { ...input, namespaceId };
+        : {
+            type: input.type,
+            name: input.name,
+            clientId: input.clientId,
+            repositoryRefs: input.repositoryRefs,
+            namespaceId,
+            ...(deploymentPermissions && { deploymentPermissions }),
+          };
     const created = await driverOperation(
       () =>
         owner.createSource(registration, AbortSignal.timeout(dependencies.tokenServiceTimeoutMs)),
@@ -347,8 +359,12 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     const client = draftState
       ? await draftState.credentialClients.lock(clientId)
       : await dependencies.transactions.read((state) => state.credentialClients.find(clientId));
+    const registration = ownedTokenServiceDriver().githubAppRegistration;
     if (
       client?.kind !== "github-app" ||
+      !registration ||
+      client.appId !== registration.appId ||
+      !client.allowedTokenUrls.includes(registration.tokenUrl) ||
       (appId !== undefined && client.appId !== appId) ||
       (client.namespaceId !== undefined && client.namespaceId !== namespaceId) ||
       client.tokenServiceInstanceId !== currentTokenServiceInstanceId()
@@ -367,6 +383,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       readonly appId: string;
       readonly installationId: string;
       readonly repositoryRefs: readonly string[];
+      readonly permissions: Readonly<Record<string, string>>;
       readonly matches: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean;
     },
   ): Promise<string> {
@@ -392,7 +409,27 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         credentialSourceRef(source),
       );
       if (decision.allowed) {
-        return source.id;
+        // Admission commits the revision in a later transaction. Give it time
+        // to establish the first reference, even when reusing an idle Source.
+        const reserved = await dependencies.transactions.transact(async (state) => {
+          await lockNamespace(state, namespaceId);
+          const current = await state.credentialSources.lockCredentialSource(
+            namespaceId,
+            source.id,
+          );
+          if (current?.state !== "ready") {
+            return false;
+          }
+          await state.credentialSources.deferGitSourceCleanup(
+            namespaceId,
+            source.id,
+            new Date(Date.now() + GIT_SOURCE_GRACE_MS).toISOString(),
+          );
+          return true;
+        });
+        if (reserved) {
+          return source.id;
+        }
       }
     }
     const source = await enrollManagedCredentialSource(
@@ -418,6 +455,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         ...(phase === undefined ? {} : { details: { phase } }),
       }),
       input.matches,
+      input.permissions,
     );
     return source.id;
   }
@@ -828,9 +866,19 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       }
       return;
     }
+    const removed = await retireManagedSource(namespace, source);
+    await dependencies.transactions.transact((state) =>
+      state.audit.append(audit!(removed.map(removedAccessBinding))),
+    );
+  }
+
+  async function retireManagedSource(
+    namespace: Readonly<Namespace>,
+    source: Readonly<CredentialSource>,
+  ) {
     const owner = ownedTokenServiceDriver(source.tokenServiceInstanceId);
     await retireSourceDelivery(namespace, source);
-    const removed = await driverOperation(
+    return driverOperation(
       () =>
         owner.removeSource(
           {
@@ -841,13 +889,82 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         ),
       "TokenService",
     );
-    await dependencies.transactions.transact((state) =>
-      state.audit.append(audit!(removed.map(removedAccessBinding))),
+  }
+
+  /** The same reference check and Driver teardown protect manual and automatic deletion.
+   * A due check is claimed under the admission locks. A failed removal stays deleting
+   * and is retried, including after a process restart. */
+  async function cleanupDeploymentSources() {
+    const instance = currentTokenServiceInstanceId();
+    const now = new Date().toISOString();
+    const next = new Date(Date.now() + 60_000).toISOString();
+    const due = await dependencies.transactions.transact(({ credentialSources }) =>
+      credentialSources.listDueGitSources(instance, now, 8),
     );
+    for (const { namespaceId, id } of due) {
+      const retiring = await dependencies.transactions.transact(async (state) => {
+        const namespace = await state.namespaces.lockNamespace(namespaceId);
+        if (namespace?.status !== "ready") {
+          return;
+        }
+        const store = state.credentialSources;
+        const source = await store.lockCredentialSource(namespaceId, id);
+        if (
+          !isManagedTokenServiceSource(source) ||
+          source.type !== "github-app-installation" ||
+          source.tokenServiceInstanceId !== instance ||
+          !(await store.deferGitSourceCleanup(namespaceId, id, next, now)) ||
+          (await store.findBlockingReference(namespaceId, id))
+        ) {
+          return;
+        }
+        if (
+          source.state !== "deleting" &&
+          !(await store.markCredentialSourceDeleting(namespaceId, id))
+        ) {
+          return;
+        }
+        return { namespace, source };
+      });
+      if (!retiring) {
+        continue;
+      }
+      const audit = {
+        id: `aud_${crypto.randomUUID()}`,
+        installationId: dependencies.installationId,
+        namespaceId,
+        occurredAt: dependencies.clock().toISOString(),
+        kind: "mutation",
+        actorId: "unresolved",
+        actor: { unresolved: true },
+        source: "occ",
+        action: "openclaw.credential_sources.cleanup",
+        resource: credentialSourceRef(retiring.source),
+      } as const;
+      try {
+        const removed = await retireManagedSource(retiring.namespace, retiring.source);
+        await dependencies.transactions.transact(({ audit: log }) =>
+          log.append({
+            ...audit,
+            outcome: "success",
+            details: { removedAccessBindings: removed.map(removedAccessBinding) },
+          }),
+        );
+      } catch {
+        await dependencies.transactions.transact(({ audit: log }) =>
+          log.append({
+            ...audit,
+            outcome: "failure",
+            reasonCode: "CREDENTIAL_SOURCE_CLEANUP_RETRY",
+          }),
+        );
+      }
+    }
   }
 
   return {
     activateTokenServiceInstance,
+    cleanupDeploymentSources,
     currentTokenServiceInstanceId,
     ownedTokenServiceDriver,
     createManagedCredentialSource,

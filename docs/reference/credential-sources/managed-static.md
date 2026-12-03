@@ -198,9 +198,21 @@ Exact GET requires `credential_source:read`; list requires Namespace `read` and 
 
 ## Update a source
 
-Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId` with `credential_source:update`. Supply `secret`, `config`, or both. Omitting `config` preserves the provider preset. Use `config: {}` to remove it. Changing or removing the preset requires an unbound Source and a separate request from credential or lifecycle changes. Combining those changes returns `409 RESOURCE_CONFLICT` before credential custody changes. You can replace a credential while an active Agent revision uses the Source.
+Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId` with `credential_source:update`. Supply `secret`, `config`, or both. Omitting `config` preserves the provider preset. Use `config: {}` to remove it. Changing or removing the preset requires an unbound Source and a separate request from credential or lifecycle changes. Combining those changes returns `409 RESOURCE_CONFLICT` before credential custody changes.
 
-For OCC custody, TokenService commits the replacement and notifies the Credential Proxy. The Proxy updates existing delivery Providers. OpenShell Credential Proxy delivery requires a single-line credential without NUL, CR, or LF characters. If delivery fails, PATCH returns `503 DEPENDENCY_UNAVAILABLE` and the replacement stays in custody while existing delivery copies keep their previous value. For a transient delivery failure, use [manual credential delivery retry](../credential-sources.md#retry-credential-delivery) to deliver it without resending the secret. If the Proxy refused the replacement because of the OpenShell single-line format requirement, retry will keep failing; send `PATCH` with a corrected single-line secret instead.
+**Stock Strands Box** takes a snapshot of the static model key at startup.
+Stop the Agent and verify retirement before updating the Source. Then
+deploy a new revision under the same registration. See
+[managed model key replacement](../../guides/deploy/credential-lifecycle.md#replace-an-occ-tokenservice-managed-model-key).
+
+**OpenShell with OCC custody** can update delivery copies while an Agent runs.
+TokenService commits the replacement before notifying Credential Proxy. If
+delivery fails after commit, PATCH returns `503 DEPENDENCY_UNAVAILABLE`.
+The replacement stays in custody. Some copies may already have it.
+For a transient failure, correct the cause and
+[retry delivery](../credential-sources.md#retry-credential-delivery) without
+resending the secret. OpenShell requires a single line without NUL, CR or LF.
+For an invalid value, send a corrected secret with PATCH.
 
 For OpenShell custody, TokenService updates the Source's Workspace Provider. OpenShell propagates the change to attached Sandboxes. A successful manual push confirms that OCC can read the Provider metadata. Verify delivery by checking the running Sandbox. See the [Source update flow](../../flows/credential-source-lifecycle.md#deliver-source-updates).
 

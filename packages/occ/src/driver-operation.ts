@@ -8,6 +8,12 @@ import {
   TokenServiceSourceInputError,
 } from "./errors.ts";
 
+// Fixed static-update refusals that name only the step to take; any other state conflict text is redacted.
+const SOURCE_STATE_REFUSALS = new Set([
+  "Stop the approved Agent before replacing this static credential.",
+  "Retire the target before replacing its credential.",
+]);
+
 export async function driverOperation<T>(
   operation: () => Promise<T>,
   capability: "Configuration" | "ServiceAccount" | "Compute" | "TokenService" = "Configuration",
@@ -37,7 +43,9 @@ export async function driverOperation<T>(
       }
       if (error instanceof ResourceStateConflictError) {
         throw new ResourceStateConflictError(
-          "The TokenService cannot complete this source operation.",
+          SOURCE_STATE_REFUSALS.has(error.message)
+            ? error.message
+            : "The TokenService cannot complete this source operation.",
         );
       }
       if (error instanceof ResourceConflictError) {

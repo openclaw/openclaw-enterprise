@@ -104,6 +104,7 @@ export type PrepareStagedRepositorySource = (input: {
   | {
       readonly appId: string;
       readonly installationId: string;
+      readonly permissions: Readonly<Record<string, string>>;
       readonly resolveGrants: (
         source: Readonly<GitHubAppInstallationCredentialSource>,
       ) => readonly RepositoryNetworkGrant[] | undefined;

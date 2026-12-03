@@ -181,6 +181,7 @@ export {
 export type {
   OAuthClient,
   GitHubAppClient,
+  GitHubAppRegistration,
   CredentialClient,
   OAuthClientAuthMethod,
 } from "./credential-clients.ts";
@@ -188,6 +189,7 @@ export type { ConnectionSession } from "./connections.ts";
 export { isOAuthScopeToken } from "./connections.ts";
 export type {
   McpAuthorizationMetadata,
+  StandardHttpMethod,
   ConnectionEndpoint,
   StaticKeyDestination,
   ConnectionTemplate,
@@ -199,8 +201,12 @@ export type {
 } from "./connection-templates.ts";
 export {
   ConnectionTemplateValidationError,
+  STANDARD_HTTP_METHODS,
   connectionValuesChanged,
+  isDirectCredentialSourceRequest,
+  isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
+  isStandardHttpMethod,
   normalizeConnectionDestinations,
   normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
@@ -665,7 +671,7 @@ export interface GitHubAppInstallationScope {
 }
 
 export interface GitHubAppInstallationCredentialSource extends TokenServiceCredentialSource {
-  readonly state: "ready" | "deleting";
+  readonly state: CredentialSourceState;
   readonly type: "github-app-installation";
   readonly connectionTemplateId?: never;
   readonly clientId: string;
@@ -729,17 +735,23 @@ export interface CredentialSourceStatus {
   readonly refresh?: CredentialRefreshStatus;
 }
 
+/** Set in list results for a template-associated Source: a direct Agent binding would pass its Template checks. */
+interface DirectCapability {
+  readonly directCapable?: boolean;
+}
+
 export type CredentialSourceMetadata =
-  | (CredentialSourceMetadataBase<StaticCredentialSource> & {
-      readonly connectionTemplateId?: string;
-      readonly config: Readonly<Record<string, string>>;
-    })
+  | (CredentialSourceMetadataBase<StaticCredentialSource> &
+      DirectCapability & {
+        readonly connectionTemplateId?: string;
+        readonly config: Readonly<Record<string, string>>;
+      })
   | (CredentialSourceMetadataBase<OAuthCredentialSource> &
       (
-        | {
+        | (DirectCapability & {
             readonly connectionTemplateId: string;
             readonly consent: OAuthTemplateSourceConsentMetadata;
-          }
+          })
         | {
             readonly connectionTemplateId?: never;
             readonly consent: OAuthBuiltinCodexSourceConsentMetadata;
@@ -782,9 +794,10 @@ export interface CredentialWithdrawalStatus extends CredentialWithdrawal {
   readonly withdrawalInProgress: boolean;
 }
 
-/** A non-model credential source the Agent's Harness may use at its source's endpoints. */
+/** A credential source the Agent may use at its source's endpoints. */
 export interface AgentCredentialSourceBinding {
   readonly sourceId: string;
+  readonly environment?: string;
 }
 
 /** Private admission metadata for a credential Source frozen into a revision. */
@@ -1888,7 +1901,17 @@ export type {
 
 export type JSONSchema = Readonly<Record<string, unknown>>;
 
-export { isAllowedSecretBindingDestination, normalizeSecretBindings } from "./secret-bindings.ts";
+export {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
+  isAllowedDirectCredentialEnvironment,
+  isAllowedSecretBindingDestination,
+  normalizeSecretBindings,
+} from "./secret-bindings.ts";
+export {
+  isOpenClawBlockedEnvironmentVariable,
+  normalizeOpenClawConfigEnvironmentKey,
+} from "./openclaw-host-env-policy.ts";
 
 export * from "./api/common.ts";
 export {
@@ -1899,9 +1922,10 @@ export {
   projectAgentHttpChatAuditDetails,
   projectAgentLifecycleAuditDetails,
   type AgentAuditEntry,
-  isAgentAuditLinkedTurn,
+  isAgentAuditMessageLink,
   AGENT_AUDIT_MESSAGE_BYTES,
   type AgentAuditLinkedTurn,
+  type AgentAuditMessageLink,
   type AgentAuditMessage,
   type AgentAuditPage,
   type AgentAuditQuery,
@@ -2033,6 +2057,7 @@ export type {
 } from "./drivers/token-service/index.ts";
 
 export {
+  ANY_EXECUTABLE,
   credentialHeader,
   injectionRequestMatch,
   intersectCredentialRequests,

@@ -226,6 +226,99 @@ the pinned Codex function-tool envelopes; they do not prove installed execution.
 Run `node --test tests/integration/skipper-release.test.ts` for positive and adverse
 offline checks through the actual aggregate CLI. They do not execute an installed journey.
 
+### Run the manual cold-recovery qualification
+
+Use a disposable Linux amd64 host with Docker, k3d, and the pinned tools and
+checkout image setup from the `skipper-prepared-git-installed` job in the
+[full integration workflow](../../.github/workflows/full-integration-execution.yml).
+Use the synthetic Git and model peers and the normal Codex sandbox. Use an
+operator account that can run the installer, inspect and exec in the test Pods,
+replace the test Harness Pod, and stop and redeploy the test Agent.
+
+Reserve 150 minutes for installation, qualification, and cleanup after the
+images and CLI are ready. The test admits new work for 62 minutes. The case, file
+runner, and owner subprocess have limits of 68, 76, and 80 minutes, respectively.
+
+Start in the clean checkout. Set a fresh private `RUNNER_TEMP`, a fresh positive
+numeric `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT=1`, and `GITHUB_SHA` to the full
+checkout commit. Set `DOCKER_HOST` to the canonical local socket as
+`unix:///absolute/socket/path`. Unset `DOCKER_CONTEXT`, `CI_RUNNER_DEADLINE_MS`,
+`OCC_FIRST_AGENT_SMOKE_DIRECTORY`, and `OCC_FIRST_AGENT_SMOKE_SLOT`. Confirm
+ports 5000, 6443, 3000, and 8443 are free. Record the build-owned registry
+container, port, volume, and image tags as they appear. The builder can create
+resources before it writes an image receipt.
+
+```sh
+go build -trimpath -o bin/occ ./cmd/occ
+image_env="$(mktemp "$RUNNER_TEMP/skipper-prepare-env.XXXXXX")"
+GITHUB_ENV="$image_env" node scripts/ci/first-agent-smoke.ts prepared-git-images
+```
+
+Keep the generated file private. After the build succeeds, require a nonempty
+file and check that none of its setting names is already exported. An exported
+value takes precedence over `--env-file`.
+
+Export `OCC_DEVELOPMENT_K3S_IMAGE` with the digest-pinned value from the
+installed-proof step of the workflow linked above. The cold runner requires
+the installed K3s node to report a digest-bearing image reference.
+
+```sh
+export OCC_DEVELOPMENT_K3S_IMAGE='docker.io/rancher/k3s:v1.35.9-k3s1@sha256:ec9868c6a38d4e8c1869832fb5fd1eb8473c39794a0b44d2b952e7ba911951bc'
+OCC_DEVELOPMENT_PREPARED_GIT_HOST_IP="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')" \
+  node --env-file="$image_env" scripts/qualification/skipper-private-git-fixture.mjs \
+  --cold-recovery -- node scripts/ci/skipper-prepared-git-installed.mjs
+```
+
+After the entire command exits successfully, inspect the private
+`$RUNNER_TEMP/skipper-cold-recovery-result.json`. Require the expected
+`sourceCommit`, the controller, runtime, and repository `imageDigests`, the
+observed digest-bearing `installedNodeImage`, one passing case with zero skips,
+`cleanup: "passed"`, and these four `coldStages[].phase` values in order.
+
+1. `cold-explicit-removal-confirmed-before-deadline`
+2. `cold-worker-replaced-and-original-harness-chat-confirmed`
+3. `cold-original-harness-replacement-observed`
+4. `cold-git-free-successor-confirmed`
+
+#### Reconcile an interrupted cold run
+
+The runner prints the path to its private `cold-install-intent.json` before
+starting the installer. Preserve the intent and last action checkpoint. An
+interrupted run can retain the cluster, registry, model resources, and local
+state. Wait for the original installer, runner, Git, model, and k3d processes to
+settle and confirm the development-state directory lock has no holder.
+
+On the original host, match the recorded checkout and commit, Docker daemon and
+socket device/inode, database, and Kubernetes/k3d/none profile in `state.json`.
+Use the private kubeconfig and the original labels, IDs, and creation times to
+verify the context, cluster nodes, network, and image volume. For model
+resources, match the IDs in `cold-model-owned.json` and the exact
+`modelResourceLabel` from the intent on the recorded Docker daemon. A partial
+receipt can contain only the network ID. If a Docker reply or receipt write was
+interrupted, use the same label to find the resource and verify its identity
+against the original attempt before cleanup. Reconcile the registry separately
+against the recorded build evidence.
+
+**Run teardown only with verified Kubernetes state.** If the recorded directory
+or usable `state.json` is absent, inspect the exact resource identities read-only,
+retain surviving resources, and reconcile with the original owner. With no
+recorded state or explicit profile, `occ dev down` can select Compose.
+
+After ownership and settlement are verified, run once from the recorded checkout.
+Set `state_dir` and `docker_host` to the directory and `DOCKER_HOST` values in the
+intent. Keep `DOCKER_CONTEXT` unset and explicitly select Kubernetes.
+
+```sh
+DOCKER_HOST="$docker_host" OCC_DEVELOPMENT_STATE_DIRECTORY="$state_dir" \
+  OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes \
+  OCC_DEVELOPMENT_SANDBOX_DRIVER=none bin/occ dev down
+```
+
+Remove only the model resources and registry verified as belonging to this run.
+Verify the owned nodes, network, image volume, state directory, and those
+resources are gone and the four ports are free before releasing the host.
+Reconcile an uncertain teardown before taking another action.
+
 ## Verify a model turn and Git on one Agent
 
 Select the [prepared TokenService Git Agent lane](manual-tests.md) for live

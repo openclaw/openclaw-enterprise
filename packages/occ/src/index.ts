@@ -358,7 +358,11 @@ export type {
   RepositorySessionRepository,
   RepositoryStandingApproval,
 } from "./ports/repository-sessions.ts";
-export { PostgresCertificateRejectedError, PostgresPlatformState } from "./state/postgres-state.ts";
+export {
+  appendReceiptAuthorization,
+  PostgresCertificateRejectedError,
+  PostgresPlatformState,
+} from "./state/postgres-state.ts";
 export type {
   GatewayRuntimeAuditGrant,
   PersistedNativeIAMState,

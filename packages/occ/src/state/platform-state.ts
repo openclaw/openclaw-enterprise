@@ -1,3 +1,4 @@
+import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
@@ -54,11 +55,15 @@ import { cancelledDeviceAuthorization } from "../device-authorization.ts";
 import { repositoryRemovalWorkKey } from "../repository-withdrawal.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   isCanonicalRepositoryGrantList,
+  isDirectCredentialSourceRequest,
   assertExecutionAdmission,
   validateConnectionTemplateDestinations,
   MAX_AGENT_CREDENTIAL_SOURCES,
   normalizeAgentNetworkProxy,
+  validRequestPath,
 } from "@openclaw-enterprise/contracts";
 import { memoryEgressSendReceipts } from "./egress-send-receipts.ts";
 import type { StoredSendReceipt } from "../egress-send-receipts.ts";
@@ -519,6 +524,34 @@ export function credentialSourcesMatch(
   if (!explicit.every((sourceId, index) => frozen[index] === sourceId)) {
     return false;
   }
+  const modelSourceId =
+    owner.harnessAuth?.method === "credential_source" ? owner.harnessAuth.sourceId : undefined;
+  const expectedDirect = new Map<string, string>();
+  for (const entry of owner.credentialSources ?? []) {
+    if (entry.environment === undefined) {
+      continue;
+    }
+    if (entry.sourceId === modelSourceId || expectedDirect.has(entry.sourceId)) {
+      return false;
+    }
+    expectedDirect.set(entry.sourceId, entry.environment);
+  }
+  for (const binding of revision.credentialDeployment?.bindings ?? []) {
+    if (binding.consumer.kind !== "credential_source") {
+      continue;
+    }
+    if (
+      binding.sourceRef.namespaceId !== owner.namespaceId ||
+      binding.consumer.sourceId !== binding.sourceRef.id ||
+      expectedDirect.get(binding.consumer.sourceId) !== binding.projection.environment ||
+      !expectedDirect.delete(binding.consumer.sourceId)
+    ) {
+      return false;
+    }
+  }
+  if (expectedDirect.size !== 0) {
+    return false;
+  }
   const bindings = (revision.credentialDeployment?.bindings ?? []).filter(
     (binding) => binding.consumer.kind === "plugin",
   );
@@ -719,6 +752,7 @@ export function validStandaloneCredentialDeployment(
   let modelBindings = 0;
   let repositoryBinding = false;
   const pluginConsumers = new Set<string>();
+  const credentialSourceConsumers = new Set<string>();
   for (const binding of policy.bindings) {
     const snapshot = snapshots.find(({ sourceId }) => sourceId === binding.sourceRef.id);
     if (
@@ -761,6 +795,31 @@ export function validStandaloneCredentialDeployment(
         return false;
       }
       pluginConsumers.add(key);
+    } else if (binding.consumer.kind === "credential_source") {
+      const injection = policy.injectionPolicies.find(
+        ({ bindingRef }) => bindingRef === binding.bindingRef,
+      );
+      if (
+        (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
+        !snapshot.connectionTemplate ||
+        binding.consumer.sourceId !== snapshot.sourceId ||
+        (auth.method === "credential_source" && snapshot.sourceId === auth.sourceId) ||
+        // Shape only: the reserved-name lists follow the OpenClaw pin, so a stored revision
+        // must stay readable after a later pin reserves its name. Admission applies the rule.
+        binding.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(binding.projection.environment) ||
+        credentialSourceConsumers.has(binding.consumer.sourceId) ||
+        !injection ||
+        injection.allowedRequests.length === 0 ||
+        injection.allowedRequests.some(
+          (request) =>
+            !isDirectCredentialSourceRequest(request) ||
+            !validRequestPath(request.requestPolicy?.path ?? "", true),
+        )
+      ) {
+        return false;
+      }
+      credentialSourceConsumers.add(binding.consumer.sourceId);
     } else if (binding.consumer.kind === "repository") {
       repositoryBinding = true;
     } else {
@@ -911,6 +970,7 @@ interface PlatformSnapshot {
   >;
   readonly authenticationStates: Map<string, AuthenticationState>;
   readonly secrets: Map<string, Readonly<Secret>>;
+  readonly gitCleanup: Map<string, number>;
   readonly credentialSources: Map<string, Readonly<CredentialSource>>;
   readonly credentialPolicyReductions: Map<string, CredentialPolicyReductionState>;
   readonly credentialWithdrawals: Map<string, Readonly<StoredCredentialWithdrawal>>;
@@ -1081,6 +1141,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     egressInstallations: copyStoredMap(snapshot.egressInstallations),
     credentialPolicyReductions: new Map(snapshot.credentialPolicyReductions),
     credentialWithdrawals: copyStoredMap(snapshot.credentialWithdrawals),
+    gitCleanup: new Map(snapshot.gitCleanup),
     credentialSources: copyStoredMap(snapshot.credentialSources),
     serviceAccounts: copyStoredMap(snapshot.serviceAccounts),
     agents: copyStoredMap(snapshot.agents),
@@ -1487,9 +1548,7 @@ function assertCredentialSource(source: CredentialSource): void {
           ) &&
           validGitHubAppSourceScope(source.scope))) &&
       typeof source.tokenServiceInstanceId === "string" &&
-      (source.type === "oauth2-refresh-token" ||
-        source.state === "ready" ||
-        source.state === "deleting");
+      (source.type !== "static" || source.state === "ready" || source.state === "deleting");
   if (
     !credentialSourceIdentifier.test(source.id) ||
     !namespaceIdentifier.test(source.namespaceId) ||
@@ -3063,7 +3122,42 @@ function repositories(
           .map(({ namespaceId, id }) => ({ namespaceId, id })),
       ),
     lockCredentialSource: findCredentialSource,
-    createCredentialSource: async (source) => {
+    listDueGitSources: async (instanceId, now, limit) =>
+      [...snapshot.credentialSources.values()]
+        .flatMap((source) => {
+          const { id, namespaceId } = source;
+          if (
+            source.ownerCapability !== "token_service" ||
+            source.type !== "github-app-installation" ||
+            source.tokenServiceInstanceId !== instanceId ||
+            snapshot.namespaces.get(namespaceId)?.status !== "ready"
+          ) {
+            return [];
+          }
+          const due =
+            snapshot.gitCleanup.get(agentKey(namespaceId, id)) ??
+            (source.state === "registering"
+              ? Date.parse(source.createdAt) + GIT_SOURCE_GRACE_MS
+              : Infinity);
+          return due <= Date.parse(now) ? [{ id, namespaceId, due }] : [];
+        })
+        .sort((a, b) => a.due - b.due || a.id.localeCompare(b.id))
+        .slice(0, limit),
+    deferGitSourceCleanup: async (namespaceId, id, next, dueBy) => {
+      const key = agentKey(namespaceId, id);
+      const current = snapshot.credentialSources.get(key);
+      const due =
+        snapshot.gitCleanup.get(key) ??
+        (current?.type === "github-app-installation" && current.state === "registering"
+          ? Date.parse(current.createdAt) + GIT_SOURCE_GRACE_MS
+          : undefined);
+      if (due === undefined || (dueBy && due > Date.parse(dueBy))) {
+        return false;
+      }
+      snapshot.gitCleanup.set(key, Date.parse(next));
+      return true;
+    },
+    createCredentialSource: async (source, deployment = false) => {
       assertInitialized(snapshot);
       assertCredentialSource(source);
       if (source.ownerCapability === "token_service" && source.type === "oauth2-refresh-token") {
@@ -3202,6 +3296,9 @@ function repositories(
         throw new ResourceStateConflictError(CREDENTIAL_SOURCE_NAME_CONFLICT);
       }
       const saved = immutableCopy(source);
+      if (deployment) {
+        snapshot.gitCleanup.set(key, Date.now() + GIT_SOURCE_GRACE_MS);
+      }
       snapshot.credentialSources.set(key, saved);
       return saved;
     },
@@ -3394,6 +3491,7 @@ function repositories(
         );
       }
       const key = agentKey(namespaceId, credentialSourceId);
+      snapshot.gitCleanup.delete(key);
       snapshot.credentialSources.delete(key);
       snapshot.connectionTokenCustody.delete(key);
       deleteResourceAccessBindings("credential_source", credentialSourceId);
@@ -5012,6 +5110,7 @@ export class InMemoryPlatformState implements PlatformStateStore {
     pluginReleases: new Map(),
     authenticationStates: new Map(),
     secrets: new Map(),
+    gitCleanup: new Map(),
     credentialSources: new Map(),
     credentialPolicyReductions: new Map(),
     credentialWithdrawals: new Map(),

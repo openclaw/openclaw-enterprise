@@ -1,16 +1,19 @@
 # Repository credentials
 
-The OpenClaw Control Plane (OCC) saves repository grants with the Agent
-revision. Each binding grants HTTPS access to a named repository under an
-approved profile. See the [operator guide](../guides/repository-credentials.md)
-for setup and [Credential Proxy architecture](../design/credential-proxy-architecture.md) for delivery boundaries.
+OpenClaw Control Plane (OCC) saves HTTPS grants with the Agent revision. Each
+binding names a repository and an approved profile. See [setup](../guides/repository-credentials.md) and
+[credential delivery](../design/credential-proxy-architecture.md).
 
 ## Native OpenShell Git with TokenService
 
-Dedicated Codex uses TokenService and the paired OpenShell Sandbox and native
-Credential Proxy. Agents can share one finite Namespace token. Proxy injects it
-only for each Agent’s admitted operations. See [setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
-and [access levels](repository-credentials/access-levels.md).
+Dedicated Codex and Dedicated OpenClaw (service mode) can share a short-lived
+installation token. The OpenShell Credential Proxy injects it only for each Agent's
+[approved operations](repository-credentials/access-levels.md). See
+[GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent).
+
+With [OpenShell custody](credential-sources/openshell.md#github-app-custody),
+register the App Client in the Agent's Namespace. The Gateway handles
+[renewal](../guides/repository-credentials/openshell-git-renewal.md).
 
 <a id="native-git-from-the-agent-to-github"></a>
 
@@ -95,9 +98,8 @@ For prospective checks, see [repository access across worker replacement](reposi
 
 ### Canonical platform registry
 
-The API, worker and service share the immutable, versioned ConfigMap at
-`configuration.registryPath`. This example grants Namespace `team` one
-repository and one writable ref on one App installation.
+The API, worker and service share an immutable, versioned ConfigMap at
+`configuration.registryPath`. Here Namespace `team` gets one writable ref.
 
 ```json
 {
@@ -125,11 +127,12 @@ repository and one writable ref on one App installation.
 }
 ```
 
-Use platform Namespace IDs and positive decimal App and installation IDs.
-TokenService mode accepts short names for `github-repository` with
-`nativeGit: "v1"`. Other modes require `owner/repo` and numeric repository IDs.
-References, names, and supplied IDs must be unique. Limits are 1,000 repositories,
-128 Namespace policies per repository, and 4,096 policies total.
+Use platform Namespace IDs. All repositories share one numeric App ID and
+installation ID. OCC uses the installation ID to set the Client's token URL.
+Only TokenService with `github-repository` and `nativeGit: "v1"` accepts short
+names. Otherwise supply `owner/repo` and numeric IDs. Keep references, names
+and IDs unique. Limits are 1,000 repositories, 128 Namespace policies per
+repository and 4,096 policies total.
 
 The service checks a grant fingerprint over provider, App, installation, repository,
 duration, Namespace, profiles, push-ref rules, and permissions.
@@ -194,11 +197,12 @@ Keep the App key there and retain the existing approval scope. The development
 
 ## Token Service lifecycle
 
-For native Git with a managed Source, the selected TokenService signs an App
-JWT with the registered Client key, verifies the installation token's exact
-scope and expiry, and updates the Source's private token custody. The API
-schedules renewal and the selected Credential Proxy delivers replacement
-versions. See [issuance and renewal](../flows/credential-source-lifecycle.md#issue-and-renew-a-github-installation-token).
+For native Git, OCC chooses an authorized Source with the same Client,
+installation, repository set and required permissions, or creates one.
+The OCC Driver verifies the returned scope and schedules renewal in the API.
+With OpenShell custody the Gateway signs, mints and renews independently
+using the saved repository IDs, permissions and Workspace Secret.
+See [issuance and renewal](../flows/credential-source-lifecycle.md#issue-and-renew-a-github-installation-token).
 
 Prepared and protected Git use finite repository sessions and keep their own
 Worker custody and recovery state.
