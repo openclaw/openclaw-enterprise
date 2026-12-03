@@ -1,10 +1,6 @@
-import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
 import type { Stats } from "node:fs";
 import { chmod, lstat, mkdir, rm, stat, writeFile } from "node:fs/promises";
-import { request } from "node:https";
-import { basename, isAbsolute, join, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertInsideDirectory } from "../lib/assert-inside-directory.ts";
 import { preloadAgentSandboxController } from "./agent-sandbox.ts";
 import { selectOpenShellCandidate, verifyOpenShellCandidate } from "./openshell-candidate.ts";
@@ -121,62 +117,28 @@ function agentSandboxManifestUrl() {
   return `https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${agentSandboxVersion}/sandbox.yaml`;
 }
 
-function download(url: string, destination: string, redirects = 0): Promise<void> {
-  if (redirects > 5) {
-    throw new Error(`Too many redirects while downloading ${url}.`);
-  }
-  return new Promise((resolve, reject) => {
-    const req = request(url, (res) => {
-      if (
-        res.statusCode !== undefined &&
-        res.statusCode >= 300 &&
-        res.statusCode < 400 &&
-        res.headers.location
-      ) {
-        res.resume();
-        download(new URL(res.headers.location, url).toString(), destination, redirects + 1).then(
-          resolve,
-          reject,
-        );
-        return;
-      }
-      if (res.statusCode !== 200) {
-        res.resume();
-        reject(new Error(`Download failed for ${url}: HTTP ${res.statusCode}`));
-        return;
-      }
-      const file = createWriteStream(destination, { mode: 0o600 });
-      pipeline(res, file).then(resolve, reject);
-    });
-    req.on("error", reject);
-    req.end();
-  });
-}
-
-async function sha256File(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  await pipeline(createReadStream(path), hash);
-  return hash.digest("hex");
-}
-
-async function verifySha256(path: string, expectedSha256: string): Promise<void> {
-  const actual = await sha256File(path);
-  if (actual !== expectedSha256) {
-    throw new Error(
-      `Checksum mismatch for ${basename(path)}: expected ${expectedSha256}, got ${actual}`,
-    );
-  }
-}
+const openShellSourceMaximumBytes = 64 * 1024 * 1024;
+// Pinned kubectl binaries are ~59 MiB and dl.k8s.io can throttle single transfers.
+const kubectlMaximumBytes = 128 * 1024 * 1024;
+const kubectlAttemptTimeoutMs = 300_000;
 
 async function downloadVerified(
   url: string,
   destination: string,
   expectedSha256: string,
 ): Promise<void> {
-  await rm(destination, { force: true });
-  await download(url, destination);
-  await chmod(destination, 0o600);
-  await verifySha256(destination, expectedSha256);
+  await downloadPinnedArtifact({
+    artifact: {
+      name: "kubectl",
+      version: kubectlVersion,
+      url,
+      path: basename(destination),
+      sha256: expectedSha256,
+    },
+    directory: dirname(destination),
+    maxBytes: kubectlMaximumBytes,
+    retry: { attemptTimeoutMs: kubectlAttemptTimeoutMs },
+  });
 }
 
 function normalizeArchitecture(arch: string): string {
@@ -249,7 +211,6 @@ async function acquireOpenShellCharts(execFile: ExecuteFile, helm: string, direc
   const chartPath = join(chartDirectory, openShellChartArchive);
   const workspaceChartPath = join(chartDirectory, openShellWorkspaceChartArchive);
   const sourceDirectory = join(directory, "source");
-  const sourceArchive = join(sourceDirectory, openShellSourceArchive);
   const sourceRoot = join(sourceDirectory, openShellSourceRoot);
   const sourceChart = join(sourceRoot, "deploy", "helm", "openshell");
   const sourceWorkspaceChart = join(sourceRoot, "deploy", "helm", "openshell-workspace");
@@ -258,7 +219,17 @@ async function acquireOpenShellCharts(execFile: ExecuteFile, helm: string, direc
   await rm(sourceRoot, { recursive: true, force: true });
   await rm(chartPath, { force: true });
   await rm(workspaceChartPath, { force: true });
-  await downloadVerified(openShellSourceUrl(), sourceArchive, openShellSourceSha256);
+  const sourceArchive = await downloadPinnedArtifact({
+    artifact: {
+      name: "OpenShell source archive",
+      version: openShellVersion,
+      url: openShellSourceUrl(),
+      path: openShellSourceArchive,
+      sha256: openShellSourceSha256,
+    },
+    directory: sourceDirectory,
+    maxBytes: openShellSourceMaximumBytes,
+  });
   await execFile("tar", [
     "-xzf",
     sourceArchive,

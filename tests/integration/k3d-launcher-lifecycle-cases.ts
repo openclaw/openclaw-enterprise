@@ -4,8 +4,9 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
+import { writeCommand } from "../helpers/fake-commands.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
-import { repositoryRoot, runLauncher } from "./k3d-launcher-fixture.ts";
+import { preparedState, repositoryRoot, runLauncher } from "./k3d-launcher-fixture.ts";
 
 export function registerLauncherLifecycleCases() {
   test("k3d demo runs all teardown even when the state path cannot be removed", async (context) => {
@@ -70,6 +71,100 @@ export function assertActualModelTurn() { throw new Error("unexpected model turn
       staleDemo: true,
     });
     assert.match(output, /test state reset; cluster and images preserved/);
+  });
+
+  test("k3d reset deletes owned auxiliary test namespaces and leaves system namespaces intact", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-reset-ns-");
+    const bin = join(root, "bin");
+    const state = join(root, "state");
+    const deletedLog = join(root, "deleted-namespaces.log");
+    await mkdir(bin);
+    await mkdir(state);
+    await writeFile(join(state, "state.json"), `${JSON.stringify(preparedState())}\n`);
+    await writeFile(
+      join(state, "env"),
+      "OCC_TEST_KUBERNETES_KUBECONFIG=/private/demo/kubeconfig\nOCC_TEST_KUBERNETES_CONTEXT=k3d-demo\n",
+    );
+    await writeFile(join(state, "ready"), "");
+
+    const inventory = [
+      "default",
+      "kube-system",
+      "envoy-gateway-system",
+      "cert-manager",
+      "agent-sandbox-system",
+      "oce-unrelated",
+      "oce-installation-secrets-abc123def456789",
+      "oce-gateways-0123456789abcdef01234567",
+      "oce-token-echo-abcdef12",
+      "oce-untrusted-tls-fedcba98",
+      "oce-ns-1",
+      "oce-production-1",
+      "oce-openshell-1",
+      "openclaw-ci-seccomp-1",
+    ];
+    await writeCommand(
+      bin,
+      "docker",
+      'if [ "$1" = info ]; then exit 0; fi\nif [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi\nexit 1\n',
+    );
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(
+      bin,
+      "kubectl",
+      [
+        'case "$*" in',
+        '  *"get namespaces"*)',
+        `    printf '%s\\n' ${inventory.map((ns) => JSON.stringify(ns)).join(" ")}`,
+        "    exit 0 ;;",
+        '  *"delete namespace "*)',
+        '    while [ "$#" -gt 0 ]; do',
+        '      if [ "$1" = "delete" ] && [ "$2" = "namespace" ]; then',
+        `        printf '%s\\n' "$3" >> ${JSON.stringify(deletedLog)}`,
+        "        exit 0",
+        "      fi",
+        "      shift",
+        "    done",
+        "    exit 1 ;;",
+        "esac",
+        "exit 91",
+        "",
+      ].join("\n"),
+    );
+    await writeCommand(
+      bin,
+      "node",
+      `if [ "$1" = -e ]; then exec '${process.execPath}' "$@"; fi
+if [ "$1" = scripts/ci/reset-k3d-model.ts ]; then exit 0; fi
+exit 92
+`,
+    );
+
+    const result = spawnSync("scripts/k3d", ["reset"], {
+      cwd: repositoryRoot,
+      env: {
+        ...process.env,
+        DOCKER_HOST: "",
+        OCC_K3D_CONTAINER_ENGINE: "",
+        OCC_K3D_PODMAN_SOCKET: "",
+        OCC_K3D_STATE_DIR: state,
+        OPENAI_API_KEY: "",
+        PATH: `${bin}:/usr/bin:/bin`,
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const deleted = (await readFile(deletedLog, "utf8")).trim().split("\n");
+    assert.deepEqual(deleted, [
+      "oce-installation-secrets-abc123def456789",
+      "oce-gateways-0123456789abcdef01234567",
+      "oce-token-echo-abcdef12",
+      "oce-untrusted-tls-fedcba98",
+      "oce-ns-1",
+      "oce-production-1",
+      "oce-openshell-1",
+      "openclaw-ci-seccomp-1",
+    ]);
   });
 
   test("k3d down removes a stale demo marker", async (context) => {
