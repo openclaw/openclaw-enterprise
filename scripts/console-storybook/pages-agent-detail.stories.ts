@@ -328,6 +328,10 @@ export const RepositoryEditor = story("repositoryEditor");
 export const RepositoryCollaborator = story("repositoryCollaborator");
 export const RepositoryCollaboratorSaved = story("repositoryCollaboratorSaved");
 export const RepositoryCollaboratorReadOnly = story("repositoryCollaboratorReadOnly");
+export const StaleGitHubAccountClear = {
+  ...story("staleGitHubAccountClear"),
+  name: "Reload after a stale GitHub account Clear",
+};
 export const RepositoryEditorUpdateDenied = story("repositoryEditorUpdateDenied");
 export const RepositoryEditorNotConfigured = story("repositoryEditorNotConfigured");
 export const RepositoryEditorNotConfiguredMember = story("repositoryEditorNotConfiguredMember");

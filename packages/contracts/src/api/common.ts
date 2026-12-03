@@ -979,7 +979,11 @@ export const ValidateAgentCreateBody = Type.Object(
 
 export const UpdateAgentBody = Type.Object(
   {
-    expectedRepositoryAssignmentVersion: Type.Optional(RepositoryAssignmentVersion),
+    expectedRepositoryAssignmentVersion: Type.Optional({
+      ...RepositoryAssignmentVersion,
+      description:
+        "Required when clearing a saved GitHub account. Copy `data.repositoryAssignmentVersion` from the Agent read. If it is missing or stale, the clear returns HTTP 409. Reread the Agent and review its current assignment before trying again.",
+    }),
     repositoryStandingApproval: Type.Optional(
       Type.Union([
         Type.Object(

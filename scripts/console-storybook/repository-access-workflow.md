@@ -30,6 +30,15 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    **Website** label and Read-only selection. Remove and reselect the repository.
    Check that the selected path remains `acme/site`.
 
+## Reload after a stale Clear
+
+In **Pages / Agent detail / Reload after a stale GitHub account Clear**
+(`pages-agent-detail--stale-git-hub-account-clear`), clear **Assign this account
+to the Agent**, then select **Save repository access**. On the first refusal,
+check that **Reload draft** appears and Save is disabled. Select **Reload draft**
+and check that the current account is shown. This preview simulates the refusal.
+The controller-backed browser test replaces the account after the Save reread.
+
 ## Repository profiles
 
 Open these maintained stories under **Pages / Agent detail**:

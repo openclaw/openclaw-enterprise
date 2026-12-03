@@ -25745,7 +25745,7 @@
                     ]
                   },
                   "expectedRepositoryAssignmentVersion": {
-                    "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                    "description": "Required when clearing a saved GitHub account. Copy `data.repositoryAssignmentVersion` from the Agent read. If it is missing or stale, the clear returns HTTP 409. Reread the Agent and review its current assignment before trying again.",
                     "pattern": "^[a-f0-9]{32}$",
                     "type": "string"
                   },

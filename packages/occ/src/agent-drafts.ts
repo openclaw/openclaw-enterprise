@@ -1124,6 +1124,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         if ((removesAssignment || expected !== undefined) && (!current || expected !== current)) {
           throw new ResourceStateConflictError(
             "The GitHub account assignment changed. Reload the Agent before saving.",
+            [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
           );
         }
       }

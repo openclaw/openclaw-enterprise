@@ -90,6 +90,7 @@ type AgentDetailScenario = {
   configurationChangedElsewhere?: { values: OpenClawConfigurationDocument };
   policyState?: "repositoryPermissions" | "repositoryPermissionsLimited";
   repositoryAccess?: RepositoryAccess;
+  repositoryAssignmentVersion?: string;
   repositoryOptions?: RepositoryOption[];
   repositoryNotConfigured?: true;
   observabilityDenied?: true;
@@ -4447,5 +4448,40 @@ export function createAgentDetailRepositoryScenarios(
       "Reset, remove example/application, and select example/handbook. Save succeeds with inherited Read-only access.",
     ],
   } satisfies AgentDetailScenario;
-  return { repositoryCollaborator, repositoryCollaboratorSaved, repositoryCollaboratorReadOnly };
+  const staleGitHubAccountClear = {
+    ...repositoryEditor,
+    name: "Reload after a stale GitHub account Clear",
+    oauthCatalog: "discovery-agent",
+    repositoryAccess: {
+      defaultProfile: "github-repository",
+      githubAppClientId: "ccr_00000000-0000-4000-8000-000000000008",
+      githubInstallationId: "67890",
+      repositories: [],
+    },
+    repositoryAssignmentVersion: "a".repeat(32),
+    rules: [
+      {
+        path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
+        method: "PATCH",
+        status: 409,
+        code: "RESOURCE_CONFLICT",
+        details: [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
+        once: true,
+      },
+    ],
+    description:
+      "The server refuses an account Clear after another editor replaces the assignment. Reload draft appears after the first Save, so you can review the current account before clearing it.",
+    steps: [
+      "Clear Assign this account to the Agent, then select Save repository access.",
+      "Read the assignment change message. Check that Save is disabled and Reload draft is visible.",
+      "Select Reload draft. Check that the assignment is shown and the pending Clear was discarded.",
+    ],
+    gap: "Simulated API refusal. The controller-backed browser test covers the race and saved assignment.",
+  } satisfies AgentDetailScenario;
+  return {
+    repositoryCollaborator,
+    repositoryCollaboratorSaved,
+    repositoryCollaboratorReadOnly,
+    staleGitHubAccountClear,
+  };
 }

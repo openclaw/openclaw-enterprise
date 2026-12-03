@@ -4601,7 +4601,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               expectedRepositoryAssignmentVersion: priorVersion,
             });
             assert.equal(stale.statusCode, 409, stale.body);
-            assert.equal((await active.request("PATCH", agentPath, clear)).statusCode, 409);
+            const missing = await active.request("PATCH", agentPath, clear);
+            assert.equal(missing.statusCode, 409, missing.body);
+            for (const refused of [stale, missing]) {
+              assert.equal(refused.json().error.code, "RESOURCE_CONFLICT");
+              assert.deepEqual(refused.json().error.details, [
+                { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+              ]);
+            }
             const after = await active.request("GET", agentPath);
             assert.equal(after.statusCode, 200, after.body);
             assert.deepEqual(after.json().data.repositoryAccess, assigned);
