@@ -1,4 +1,8 @@
-import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
+import {
+  bindingUsesHeader,
+  injectionRequestMatch,
+  isNativeStagedRepositoryRevision,
+} from "@openclaw-enterprise/contracts";
 import { admitsRepositoryWorkspace } from "../../sandbox/repository-workspace.ts";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelRouting } from "../../channel/routing.ts";
@@ -1332,14 +1336,14 @@ function stagedCodexPat(revision: Readonly<AgentRevision>, auth: HarnessAuthSnap
     revision.executionAdmission.mode === "standalone" &&
     stagedCodexStaticAuth(revision.harness, auth) &&
     revision.credentialDeployment?.bindings.some(
-      ({ consumer, sourceRef, projection }) =>
+      ({ bindingRef, consumer, sourceRef, projection }) =>
         consumer.kind === "model" &&
         consumer.providerId === "codex" &&
         sourceRef.kind === "credential_source" &&
         sourceRef.namespaceId === revision.namespaceId &&
         sourceRef.id === auth.sourceId &&
         projection.environment === "CODEX_ACCESS_TOKEN" &&
-        projection.presentation === "bearer",
+        bindingUsesHeader(revision.credentialDeployment, bindingRef, "authorization"),
     ) === true
   );
 }
@@ -1382,14 +1386,14 @@ function prepareHarnessAuth(
     if (
       (accountLogin && (harness.id !== "codex" || selected.providerId !== "codex")) ||
       !revision.credentialDeployment?.bindings.some(
-        ({ consumer, sourceRef, projection }) =>
+        ({ bindingRef, consumer, sourceRef, projection }) =>
           consumer.kind === "model" &&
           consumer.providerId === selected.providerId &&
           sourceRef.kind === "credential_source" &&
           sourceRef.namespaceId === revision.namespaceId &&
           sourceRef.id === resolvedAuth.sourceId &&
           projection.environment === environmentName &&
-          projection.presentation === "bearer",
+          bindingUsesHeader(revision.credentialDeployment, bindingRef, "authorization"),
       )
     ) {
       throw new DependencyUnavailableError(
@@ -14606,10 +14610,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           ports: publication.ports,
           requestPolicy: publication.requestPolicy,
         };
-        return injection?.allowedRequests.some(
-          (request) =>
-            isDeepStrictEqual(request, publication) || isDeepStrictEqual(request, agentPublication),
-        );
+        return injection?.allowedRequests.some((rule) => {
+          const request = injectionRequestMatch(rule);
+          return (
+            isDeepStrictEqual(request, publication) || isDeepStrictEqual(request, agentPublication)
+          );
+        });
       });
       nativeConfiguration = repositoryRestSkillConfiguration(
         nativeConfiguration,

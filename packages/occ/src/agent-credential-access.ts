@@ -369,6 +369,11 @@ export function createAgentCredentialAccess({
         "The Plugin Source's original OAuth consent version is unavailable.",
       );
     }
+    if (!consent.configured) {
+      throw new ResourceStateConflictError(
+        "Reconnect the Plugin Source using a configured OAuth Connection Template.",
+      );
+    }
     if (
       current.mode !== consent.mode ||
       current.issuer !== consent.issuer ||

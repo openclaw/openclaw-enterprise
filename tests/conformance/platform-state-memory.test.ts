@@ -127,18 +127,24 @@ test("validStandaloneCredentialDeployment accepts valid credential_source bindin
           bindingRef: "model",
           sourceRef: { kind: "credential_source" as const, namespaceId, id: modelSourceId },
           consumer: { kind: "model" as const, providerId: "openai" },
-          projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+          projection: { environment: "OPENAI_API_KEY" },
         },
         {
           bindingRef: `credential_source:${directSourceId}`,
           sourceRef: { kind: "credential_source" as const, namespaceId, id: directSourceId },
           consumer: { kind: "credential_source" as const, sourceId: directSourceId },
-          projection: { environment: "REST_API_TOKEN", presentation: "bearer" as const },
+          projection: { environment: "REST_API_TOKEN" },
         },
       ],
       injectionPolicies: [
-        { bindingRef: "model", allowedRequests: [modelReq] },
-        { bindingRef: `credential_source:${directSourceId}`, allowedRequests: [directReq] },
+        {
+          bindingRef: "model",
+          allowedRequests: [{ ...modelReq, presentation: { header: "authorization" } }],
+        },
+        {
+          bindingRef: `credential_source:${directSourceId}`,
+          allowedRequests: [{ ...directReq, presentation: { header: "authorization" } }],
+        },
       ],
     },
   };

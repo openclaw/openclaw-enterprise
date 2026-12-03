@@ -954,12 +954,19 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
         bindingRef: "repository",
         sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
         consumer: { kind: "repository" as const },
-        projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+        projection: { environment: "GITHUB_TOKEN" },
       },
     ],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
-      { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload, ghPrCreate] },
+      {
+        bindingRef: "repository",
+        allowedRequests: [
+          { ...gitInfo, presentation: { header: "authorization" } },
+          { ...gitUpload, presentation: { header: "authorization" } },
+          { ...ghPrCreate, presentation: { header: "authorization" } },
+        ],
+      },
     ],
     networkAccessPolicy: {
       allowed: [{ ...route, subject: "agent" as const }, gitInfo, gitUpload, ghPrCreate],
@@ -1159,9 +1166,22 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     [sourceId]: modelVer,
     [repoSourceId]: repoVer,
   };
+  let sourceExpiry = "2026-12-01T01:00:00.000Z";
+  const deadline = Date.parse(sourceExpiry);
+  let now = deadline - 1;
+  let expireAtDispatch = false;
+  t.mock.method(Date, "now", () => now);
   proxy.bindProjectionVerifier(async (source, projected) => ({
     version: currentVersions[source.sourceRef.id] === projected.version ? "current" : "changed",
-    checkSelection: () => undefined,
+    ...(source.sourceRef.id === repoSourceId && projected.version === repoVer
+      ? { expiresAt: sourceExpiry }
+      : {}),
+    checkSelection: () => {
+      if (expireAtDispatch && source.sourceRef.id === repoSourceId) {
+        now = deadline;
+      }
+      return undefined;
+    },
   }));
 
   const { credentialProjections } = await proxy.configureDeployment(context, {
@@ -1180,7 +1200,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
         resolveCredential: async () => ({
           credential: "ghs_initial_github_token_1234",
           version: repoVer,
-          expiresAt: "2026-12-01T01:00:00.000Z",
+          expiresAt: sourceExpiry,
         }),
       },
     ],
@@ -1188,9 +1208,10 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 
   const data = (resources.get("ConfigMap/" + name) as V1ConfigMap).data!;
   const materialSecret = resources.get("Secret/" + name + "-material") as V1Secret;
-  const materialPayload = JSON.parse(
-    Buffer.from(materialSecret.data!["material.json"]!, "base64").toString("utf8"),
-  );
+  const materialPayload: {
+    proofKey: string;
+    deliveries: { sourceId: string; expiresAt?: string }[];
+  } = JSON.parse(Buffer.from(materialSecret.data!["material.json"]!, "base64").toString("utf8"));
   const challenge = "c".repeat(64);
   const report = {
     challenge,
@@ -1206,11 +1227,52 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   await driver.prepareStagedHarness(context, credentialProjections);
+  const releaseKey = "ConfigMap/" + name + "-release";
+  const expired = { code: "CREDENTIAL_ACTIVATION_PENDING" };
+  // Even a matching held receipt cannot authorize a fresh release at or after
+  // the effective deadline, including a clock tick during the final owner check.
+  for (const instant of [deadline, deadline + 1]) {
+    now = instant;
+    await assert.rejects(driver.activateStagedHarness(context), expired);
+    assert.equal(resources.has(releaseKey), false);
+  }
+  now = deadline - 1;
+  expireAtDispatch = true;
+  await assert.rejects(driver.activateStagedHarness(context), expired);
+  assert.equal(resources.has(releaseKey), false);
+  expireAtDispatch = false;
+
+  // A forged later deadline with unchanged version and value is not authority.
+  now = deadline - 1;
+  const materialBytes = materialSecret.data!["material.json"]!;
+  const repo = materialPayload.deliveries.find((entry) => entry.sourceId === repoSourceId);
+  assert.ok(repo);
+  repo.expiresAt = new Date(deadline + 60_000).toISOString();
+  materialSecret.data!["material.json"] = Buffer.from(JSON.stringify(materialPayload)).toString(
+    "base64",
+  );
+  await assert.rejects(driver.activateStagedHarness(context), ResourceStateConflictError);
+  assert.equal(resources.has(releaseKey), false);
+  materialSecret.data!["material.json"] = materialBytes;
+
+  // The valid release was committed just before expiry, but its reply was lost.
+  // The same held launcher can recover that exact release after expiry.
+  const lost = t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+    create(ref);
+    throw new Error("lost release reply");
+  });
+  await assert.rejects(driver.activateStagedHarness(context), /lost release reply/);
+  lost.mock.restore();
+  const release = resources.get(releaseKey);
+  assert.ok(release);
+  now = deadline;
   await driver.activateStagedHarness(context);
+  assert.equal(resources.get(releaseKey), release);
   receipt = { ...report, released: true };
   await driver.activateStagedHarness(context);
 
   // Rotating renewal fails closed if no renewalAuthorizer is bound.
+  sourceExpiry = "2026-12-01T02:00:00.000Z";
   repoVer = randomUUID();
   currentVersions[repoSourceId] = repoVer;
   await assert.rejects(
@@ -1273,7 +1335,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       async () => ({
         credential: "ghs_renewed_github_token_5678",
         version: repoVer,
-        expiresAt: "2026-12-01T02:00:00.000Z",
+        expiresAt: sourceExpiry,
       }),
       context.signal,
     ),
@@ -1307,6 +1369,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
   // Concurrent patch race: both read the same resourceVersion before either writes.
+  sourceExpiry = "2026-12-01T02:30:00.000Z";
   repoVer = randomUUID();
   secondRotatingVer = randomUUID();
   currentVersions[repoSourceId] = repoVer;
@@ -1317,7 +1380,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       async () => ({
         credential: "ghs_renewed_github_token_9012",
         version: repoVer,
-        expiresAt: "2026-12-01T02:30:00.000Z",
+        expiresAt: sourceExpiry,
       }),
       context.signal,
     ),
@@ -1502,12 +1565,18 @@ test("Strands Box staged repository revision skips OpenShell inspectedWorkspace 
           bindingRef: "repository",
           sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
           consumer: { kind: "repository" as const },
-          projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+          projection: { environment: "GITHUB_TOKEN" },
         },
       ],
       injectionPolicies: [
         deployment.injectionPolicies[0]!,
-        { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload] },
+        {
+          bindingRef: "repository",
+          allowedRequests: [
+            { ...gitInfo, presentation: { header: "authorization" } },
+            { ...gitUpload, presentation: { header: "authorization" } },
+          ],
+        },
       ],
     },
     compute: { ...staged.revision.compute },
