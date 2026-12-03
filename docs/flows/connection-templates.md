@@ -32,6 +32,9 @@ graph TD
   Secret -->|Commit receipt and audit| Publish
   Secret -->|Publication fails| Recover["Worker checks the hidden reservation"]
   Recover -->|Failed registration in a deleting Namespace| Teardown["Confirm removal of the original store"]
+  Publish -->|Delete client| Cleanup["Worker removes its private value"]
+  Cleanup -->|Removal fails| Retry["OCC schedules and audits a retry"]
+  Cleanup -->|Removal succeeds| Removed["OCC removes the registration and audits success"]
 ```
 
 ### Consent and token custody
@@ -96,6 +99,10 @@ and audit together. Public listings omit both private references. Rotation and
 retirement use the original object. The bundled OCC Driver derives its address
 from the Client and needs no receipt.
 
+OAuth2 code exchange and refresh read the current secret. The GitHub issuer
+checks the Client's scope against the Source's Namespace before it reads the
+current signing key.
+
 `packages/occ/src/credential-client-cleanup.ts:createCredentialClientCleanup`
 handles unpublished reservations and retired Clients separately. A pending consent,
 Agent repository selection or Source can prevent retirement. After a failed
@@ -113,6 +120,13 @@ out publication and regular cleanup. In
 `packages/occ/src/namespace-lifecycle.ts:reconcileNamespaceLifecycle`, the Driver
 checks for orphans before participant cleanup. OCC releases the reservation only
 after the Driver confirms removal of the original store.
+
+For regular cleanup, OCC records `openclaw.credential_clients.cleanup` in the
+same transaction as the retry or deletion. If the Worker cannot confirm removal,
+OCC schedules a retry after 60 seconds and records `failure`. When OCC deletes
+the registration, it records `success`. The record identifies the Client by
+`credentialClientId`. The actor is unresolved because the hidden registration
+does not identify the requester.
 
 ### 3. Authorize the account in the browser
 
@@ -210,7 +224,11 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 - 2026-12-02 09:27: Use Static Template and `mode: static` for credentials that an operator supplies. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
 
+- 2026-11-26 07:39: Trace cleanup evidence in the Credential Client module. (authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8 - c539b52fcf87521d5d18b5bf7ae513c330a1d07c)
+
 - 2026-11-25 14:46: Point Credential Client administration to its own module. (authoring-run/2ae72e91-8611-461a-b01f-65bf8fc3e7a1 - 407247469c435c400c2bf7af763ec69cfebb6b53)
+
+- 2026-11-24 19:38: Record credential client cleanup and retry outcomes. (authoring-run/12bc1c8a-eaac-4de8-a731-f7638d71ab6b - 0865cc4ce1d9308ad66fbb5877dfb57186457e2e)
 
 - 2026-11-24 11:56: Record the OAuth maintenance interval and on-demand renewal. (authoring-run/12723449-2a3d-4726-9b6e-1901a7a00090 - b49a9c6cface9c77134d4e83674c003138169c68)
 
