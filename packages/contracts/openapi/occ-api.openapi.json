@@ -289,7 +289,7 @@
             "type": "string"
           },
           "installationId": {
-            "description": "Required with live policy. Choose an approved GitHub installation on this Client.",
+            "description": "For Console-managed Git, supply an approved GitHub installation ID. OCC checks the current policy before publishing the Source.",
             "pattern": "^[1-9][0-9]{0,15}$",
             "type": "string"
           },
@@ -299,13 +299,8 @@
             "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
             "type": "string"
           },
-          "policyVersion": {
-            "description": "Required with live policy. Use the version returned with the reviewed repository limits.",
-            "format": "uuid",
-            "type": "string"
-          },
           "repositoryRefs": {
-            "description": "Approved repository references. Use the stable numeric repository IDs with live policy.",
+            "description": "For Console-managed Git, supply the approved numeric repository IDs. For configured Git, supply registry references.",
             "items": {
               "maxLength": 128,
               "minLength": 1,
@@ -13995,7 +13990,7 @@
                                 "type": "string"
                               },
                               "registrationId": {
-                                "description": "Reuse this request ID to find a registration after a lost reply.",
+                                "description": "Generate this ID once per registration. If the reply is lost, look for it in the Client list before retrying.",
                                 "format": "uuid",
                                 "type": "string"
                               }
@@ -14228,7 +14223,7 @@
                       "appId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
                       "installations": {
-                        "description": "Only the reviewed installations. OCC verifies the facts and derives the approved URLs before storing the key.",
+                        "description": "Choose at least one installation from the preview. OCC verifies each choice and derives its token URL before storing the key.",
                         "items": {
                           "additionalProperties": false,
                           "properties": {
@@ -14278,7 +14273,7 @@
                         "writeOnly": true
                       },
                       "registrationId": {
-                        "description": "Reuse this request ID to find a registration after a lost reply.",
+                        "description": "Generate this ID once per registration. If the reply is lost, look for it in the Client list before retrying.",
                         "format": "uuid",
                         "type": "string"
                       }
@@ -14452,7 +14447,7 @@
                               "type": "string"
                             },
                             "registrationId": {
-                              "description": "Reuse this request ID to find a registration after a lost reply.",
+                              "description": "Generate this ID once per registration. If the reply is lost, look for it in the Client list before retrying.",
                               "format": "uuid",
                               "type": "string"
                             }
@@ -15077,12 +15072,12 @@
                           "type": "array"
                         },
                         "version": {
-                          "description": "The current repository policy version. Reload after a conflict.",
+                          "description": "Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository.",
                           "format": "uuid",
                           "type": "string"
                         }
                       },
-                      "required": ["appId", "appName", "installations", "version", "approved"],
+                      "required": ["appId", "version", "approved"],
                       "type": "object"
                     },
                     "meta": {
@@ -15259,7 +15254,7 @@
                     "type": "array"
                   },
                   "version": {
-                    "description": "The current repository policy version. Reload after a conflict.",
+                    "description": "Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository.",
                     "format": "uuid",
                     "type": "string"
                   }
@@ -15435,7 +15430,7 @@
                               "type": "string"
                             },
                             "registrationId": {
-                              "description": "Reuse this request ID to find a registration after a lost reply.",
+                              "description": "Generate this ID once per registration. If the reply is lost, look for it in the Client list before retrying.",
                               "format": "uuid",
                               "type": "string"
                             }
@@ -15748,12 +15743,12 @@
                           "type": "array"
                         },
                         "version": {
-                          "description": "The current repository policy version. Reload after a conflict.",
+                          "description": "Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository.",
                           "format": "uuid",
                           "type": "string"
                         }
                       },
-                      "required": ["version", "installation", "repositories", "limits"],
+                      "required": ["version", "installation", "limits"],
                       "type": "object"
                     },
                     "meta": {
@@ -15907,7 +15902,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "changes": {
-                    "description": "Replace the listed Installation limits and the assignments through this Client and installation. Removing a limit removes every assignment for that repository. Reductions can withdraw deployed access.",
+                    "description": "For each listed repository, set the OCE Installation limit and replace the Namespace assignments for this Client and GitHub account. Removing the limit clears assignments across all Clients. Reductions can withdraw access from deployed Agents.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -15958,7 +15953,7 @@
                     "type": "array"
                   },
                   "version": {
-                    "description": "The current repository policy version. Reload after a conflict.",
+                    "description": "Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository.",
                     "format": "uuid",
                     "type": "string"
                   }
@@ -15990,7 +15985,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "version": {
-                          "description": "The current repository policy version. Reload after a conflict.",
+                          "description": "Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository.",
                           "format": "uuid",
                           "type": "string"
                         }
@@ -16329,7 +16324,7 @@
                               "type": "string"
                             },
                             "registrationId": {
-                              "description": "Reuse this request ID to find a registration after a lost reply.",
+                              "description": "Generate this ID once per registration. If the reply is lost, look for it in the Client list before retrying.",
                               "format": "uuid",
                               "type": "string"
                             }
@@ -19842,7 +19837,7 @@
                               "plugins": { "$ref": "#/components/schemas/def-6" },
                               "repositoryAccess": {
                                 "additionalProperties": false,
-                                "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
+                                "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
                                 "properties": {
                                   "defaultProfile": {
                                     "maxLength": 128,
@@ -19875,8 +19870,9 @@
                                           "type": "string"
                                         },
                                         "repository": {
-                                          "maxLength": 140,
-                                          "minLength": 3,
+                                          "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                          "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                          "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
                                           "type": "string"
                                         },
                                         "repositoryRef": {
@@ -19885,7 +19881,11 @@
                                           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                           "type": "string"
                                         },
-                                        "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                                        "review": {
+                                          "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                          "pattern": "^[a-f0-9]{64}$",
+                                          "type": "string"
+                                        }
                                       },
                                       "required": ["repositoryRef"],
                                       "type": "object"
@@ -20377,7 +20377,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -20406,14 +20406,23 @@
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
                             },
-                            "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
+                            "repository": {
+                              "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                              "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                              "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                              "type": "string"
+                            },
                             "repositoryRef": {
                               "maxLength": 128,
                               "minLength": 1,
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
                             },
-                            "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                            "review": {
+                              "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                              "pattern": "^[a-f0-9]{64}$",
+                              "type": "string"
+                            }
                           },
                           "required": ["repositoryRef"],
                           "type": "object"
@@ -20704,7 +20713,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -20737,8 +20746,9 @@
                                     "type": "string"
                                   },
                                   "repository": {
-                                    "maxLength": 140,
-                                    "minLength": 3,
+                                    "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                    "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                    "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
                                     "type": "string"
                                   },
                                   "repositoryRef": {
@@ -20747,7 +20757,11 @@
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
                                   },
-                                  "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                                  "review": {
+                                    "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                    "pattern": "^[a-f0-9]{64}$",
+                                    "type": "string"
+                                  }
                                 },
                                 "required": ["repositoryRef"],
                                 "type": "object"
@@ -22869,7 +22883,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -22898,14 +22912,23 @@
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
                             },
-                            "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
+                            "repository": {
+                              "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                              "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                              "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                              "type": "string"
+                            },
                             "repositoryRef": {
                               "maxLength": 128,
                               "minLength": 1,
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
                             },
-                            "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                            "review": {
+                              "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                              "pattern": "^[a-f0-9]{64}$",
+                              "type": "string"
+                            }
                           },
                           "required": ["repositoryRef"],
                           "type": "object"
@@ -23847,12 +23870,6 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
-                          "allowedAccess": {
-                            "anyOf": [
-                              { "const": "read", "type": "string" },
-                              { "const": "write", "type": "string" }
-                            ]
-                          },
                           "allowedProfiles": {
                             "items": {
                               "maxLength": 128,
@@ -23874,7 +23891,7 @@
                           },
                           "githubAccess": {
                             "additionalProperties": false,
-                            "description": "Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
+                            "description": "Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
                             "properties": {
                               "access": {
                                 "anyOf": [
@@ -23890,13 +23907,37 @@
                             "required": ["repository", "access"],
                             "type": "object"
                           },
+                          "githubSelection": {
+                            "additionalProperties": false,
+                            "description": "For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label.",
+                            "properties": {
+                              "access": {
+                                "anyOf": [
+                                  { "const": "read", "type": "string" },
+                                  { "const": "write", "type": "string" }
+                                ]
+                              },
+                              "repository": {
+                                "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                                "type": "string"
+                              },
+                              "review": {
+                                "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                "pattern": "^[a-f0-9]{64}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["repository", "access", "review"],
+                            "type": "object"
+                          },
                           "repositoryRef": {
                             "maxLength": 128,
                             "minLength": 1,
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                             "type": "string"
-                          },
-                          "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                          }
                         },
                         "required": ["repositoryRef", "displayName", "allowedProfiles"],
                         "type": "object"
@@ -24779,7 +24820,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -24812,8 +24853,9 @@
                                     "type": "string"
                                   },
                                   "repository": {
-                                    "maxLength": 140,
-                                    "minLength": 3,
+                                    "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                    "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                    "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
                                     "type": "string"
                                   },
                                   "repositoryRef": {
@@ -24822,7 +24864,11 @@
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
                                   },
-                                  "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                                  "review": {
+                                    "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                    "pattern": "^[a-f0-9]{64}$",
+                                    "type": "string"
+                                  }
                                 },
                                 "required": ["repositoryRef"],
                                 "type": "object"
@@ -25239,7 +25285,7 @@
                             "plugins": { "$ref": "#/components/schemas/def-6" },
                             "repositoryAccess": {
                               "additionalProperties": false,
-                              "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
+                              "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
                               "properties": {
                                 "defaultProfile": {
                                   "maxLength": 128,
@@ -25272,8 +25318,9 @@
                                         "type": "string"
                                       },
                                       "repository": {
-                                        "maxLength": 140,
-                                        "minLength": 3,
+                                        "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                        "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                        "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
                                         "type": "string"
                                       },
                                       "repositoryRef": {
@@ -25282,7 +25329,11 @@
                                         "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                         "type": "string"
                                       },
-                                      "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                                      "review": {
+                                        "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                        "pattern": "^[a-f0-9]{64}$",
+                                        "type": "string"
+                                      }
                                     },
                                     "required": ["repositoryRef"],
                                     "type": "object"
@@ -25769,7 +25820,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -25798,14 +25849,23 @@
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
                             },
-                            "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
+                            "repository": {
+                              "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                              "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                              "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                              "type": "string"
+                            },
                             "repositoryRef": {
                               "maxLength": 128,
                               "minLength": 1,
                               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                               "type": "string"
                             },
-                            "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                            "review": {
+                              "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                              "pattern": "^[a-f0-9]{64}$",
+                              "type": "string"
+                            }
                           },
                           "required": ["repositoryRef"],
                           "type": "object"
@@ -26126,7 +26186,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -26159,8 +26219,9 @@
                                     "type": "string"
                                   },
                                   "repository": {
-                                    "maxLength": 140,
-                                    "minLength": 3,
+                                    "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                    "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                    "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
                                     "type": "string"
                                   },
                                   "repositoryRef": {
@@ -26169,7 +26230,11 @@
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
                                   },
-                                  "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                                  "review": {
+                                    "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                    "pattern": "^[a-f0-9]{64}$",
+                                    "type": "string"
+                                  }
                                 },
                                 "required": ["repositoryRef"],
                                 "type": "object"
@@ -37598,12 +37663,6 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
-                          "allowedAccess": {
-                            "anyOf": [
-                              { "const": "read", "type": "string" },
-                              { "const": "write", "type": "string" }
-                            ]
-                          },
                           "allowedProfiles": {
                             "items": {
                               "maxLength": 128,
@@ -37625,7 +37684,7 @@
                           },
                           "githubAccess": {
                             "additionalProperties": false,
-                            "description": "Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
+                            "description": "Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
                             "properties": {
                               "access": {
                                 "anyOf": [
@@ -37641,13 +37700,37 @@
                             "required": ["repository", "access"],
                             "type": "object"
                           },
+                          "githubSelection": {
+                            "additionalProperties": false,
+                            "description": "For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label.",
+                            "properties": {
+                              "access": {
+                                "anyOf": [
+                                  { "const": "read", "type": "string" },
+                                  { "const": "write", "type": "string" }
+                                ]
+                              },
+                              "repository": {
+                                "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
+                                "type": "string"
+                              },
+                              "review": {
+                                "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                "pattern": "^[a-f0-9]{64}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["repository", "access", "review"],
+                            "type": "object"
+                          },
                           "repositoryRef": {
                             "maxLength": 128,
                             "minLength": 1,
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                             "type": "string"
-                          },
-                          "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                          }
                         },
                         "required": ["repositoryRef", "displayName", "allowedProfiles"],
                         "type": "object"
@@ -41520,7 +41603,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -41553,8 +41636,9 @@
                                     "type": "string"
                                   },
                                   "repository": {
-                                    "maxLength": 140,
-                                    "minLength": 3,
+                                    "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                    "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                    "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
                                     "type": "string"
                                   },
                                   "repositoryRef": {
@@ -41563,7 +41647,11 @@
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
                                   },
-                                  "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                                  "review": {
+                                    "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                    "pattern": "^[a-f0-9]{64}$",
+                                    "type": "string"
+                                  }
                                 },
                                 "required": ["repositoryRef"],
                                 "type": "object"
@@ -42277,7 +42365,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -42310,8 +42398,9 @@
                                     "type": "string"
                                   },
                                   "repository": {
-                                    "maxLength": 140,
-                                    "minLength": 3,
+                                    "description": "Canonical lowercase GitHub owner/name without a .git suffix.",
+                                    "not": { "pattern": "\\.git$|\\s", "type": "string" },
+                                    "pattern": "^[a-z0-9][a-z0-9-]{0,38}\\/[a-z0-9][a-z0-9._-]{0,99}$",
                                     "type": "string"
                                   },
                                   "repositoryRef": {
@@ -42320,7 +42409,11 @@
                                     "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
                                     "type": "string"
                                   },
-                                  "review": { "pattern": "^[a-f0-9]{64}$", "type": "string" }
+                                  "review": {
+                                    "description": "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+                                    "pattern": "^[a-f0-9]{64}$",
+                                    "type": "string"
+                                  }
                                 },
                                 "required": ["repositoryRef"],
                                 "type": "object"

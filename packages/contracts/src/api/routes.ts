@@ -740,6 +740,8 @@ export const occApiRoutes = [
     resourceKind: "installation",
     authorizationTarget: "installation",
     summary: "Review GitHub installations for a registered App",
+    description:
+      "OCC checks GitHub and withdraws affected queued or running revisions if it confirms lost access. An outage alone cannot remove a grant. With savedOnly=true, OCC skips GitHub and omits appName and installations. An empty list means GitHub returned no matches.",
     tags: ["Connections"],
     schema: {
       querystring: GitHubSavedQuery,
@@ -773,6 +775,8 @@ export const occApiRoutes = [
     resourceKind: "installation",
     authorizationTarget: "installation",
     summary: "Review available repositories and saved access for a GitHub installation",
+    description:
+      "OCC checks GitHub and withdraws affected queued or running revisions if it confirms lost access. An outage alone cannot remove a grant. With savedOnly=true, OCC skips GitHub and omits repositories. An empty list means GitHub returned no matches.",
     tags: ["Connections"],
     schema: {
       querystring: GitHubSavedQuery,

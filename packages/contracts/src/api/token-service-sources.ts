@@ -4,6 +4,7 @@ import {
   ConnectionTemplateId,
   CredentialClientId,
   CredentialSourceConfig,
+  GitHubNumericId,
   Name,
   RepositoryBindingRequestSchema,
   SecretValue,
@@ -41,26 +42,17 @@ export const RegisterGitHubAppTokenServiceSourceBody = Type.Object(
       ...CredentialClientId,
       description: "OCC registration ID of the GitHub App client.",
     },
-    installationId: Type.Optional(
-      Type.String({
-        pattern: "^[1-9][0-9]{0,15}$",
-        description:
-          "Required with live policy. Choose an approved GitHub installation on this Client.",
-      }),
-    ),
-    policyVersion: Type.Optional(
-      Type.String({
-        format: "uuid",
-        description:
-          "Required with live policy. Use the version returned with the reviewed repository limits.",
-      }),
-    ),
+    installationId: Type.Optional({
+      ...GitHubNumericId,
+      description:
+        "For Console-managed Git, supply an approved GitHub installation ID. OCC checks the current policy before publishing the Source.",
+    }),
     repositoryRefs: Type.Array(RepositoryBindingRequestSchema.properties.repositoryRef, {
       minItems: 1,
       maxItems: 16,
       uniqueItems: true,
       description:
-        "Approved repository references. Use the stable numeric repository IDs with live policy.",
+        "For Console-managed Git, supply the approved numeric repository IDs. For configured Git, supply registry references.",
     }),
   },
   {
