@@ -1376,8 +1376,11 @@ function openHttpChat(stack: KubernetesAccess & Pick<LocalSetup, "api">, agent: 
       },
     );
   }
-  async function respond(prefixInputs: readonly string[] = []) {
-    const { nonce, text } = nextPrompt();
+  async function respond(
+    prefixInputs: readonly string[] = [],
+    prompt: { readonly nonce: string; readonly text: string } = nextPrompt(),
+  ) {
+    const { nonce, text } = prompt;
     const response = await post([...prefixInputs, text], 200);
     const requestId = wireField(response, "requestId");
     assert.ok(typeof requestId === "string" && requestId.length > 0);
@@ -1461,13 +1464,13 @@ export async function checkHttpTurnAudit(
     });
   }
 
-  // The first HTTP request creates the session. The second reuses it.
+  // Send the same prompt twice to prove one session creates two distinct turns and message links.
   const firstTurn = await chat.respond();
   const first = await readTurn(firstTurn.nonce, firstTurn.turnId);
   const sessionId = first.details.sessionId;
   await assertHttpChatAudit(reader, { ...firstTurn, revisionId, messageCount: 1 });
 
-  const secondTurn = await chat.respond();
+  const secondTurn = await chat.respond([], firstTurn);
   const second = await readTurn(secondTurn.nonce, secondTurn.turnId);
   assert.notEqual(first.details.turnId, second.details.turnId);
   assert.equal(second.details.sessionId, sessionId);

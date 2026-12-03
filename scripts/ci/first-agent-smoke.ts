@@ -15,7 +15,7 @@
 // Agents' logs through `occ agent logs`, stops and starts each once, and checks
 // that every reported status matches the cluster and a real model turn.
 import assert from "node:assert/strict";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { appendFile, readFile, realpath, statfs } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -128,7 +128,7 @@ async function smoke() {
   const credentialHashes = Object.fromEntries(
     Object.entries(modelCredentials).map(([label, value]) => [
       label,
-      createHmac("sha256", credentialSalt).update(value).digest("hex"),
+      scryptSync(value, credentialSalt, 32).toString("hex"),
     ]),
   );
   let diagnosticStack: (LocalSetup & Partial<SmokeStack>) | undefined;

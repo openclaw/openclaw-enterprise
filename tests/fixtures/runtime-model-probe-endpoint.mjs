@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:https";
@@ -85,6 +85,8 @@ function readCredentialLabels(value, salt) {
   }
 }
 
+const callerLabelCache = new Map();
+
 function callerLabel(request) {
   if (credentialLabels === undefined) {
     return undefined;
@@ -95,8 +97,15 @@ function callerLabel(request) {
   if (typeof token !== "string") {
     return null;
   }
-  const hash = createHmac("sha256", credentialLabels.salt).update(token).digest("hex");
-  return credentialLabels.labels.get(hash) ?? null;
+  if (callerLabelCache.has(token)) {
+    return callerLabelCache.get(token);
+  }
+  const hash = scryptSync(token, credentialLabels.salt, 32).toString("hex");
+  const label = credentialLabels.labels.get(hash) ?? null;
+  if (callerLabelCache.size < 64) {
+    callerLabelCache.set(token, label);
+  }
+  return label;
 }
 
 function emit(event) {
@@ -112,7 +121,24 @@ function sseResponse(response, events) {
 }
 
 function answerText(request) {
-  const matches = echoPattern === undefined ? [] : request.match(echoPattern);
+  if (echoPattern === undefined) {
+    return "READY";
+  }
+  let source = request;
+  try {
+    const parsed = JSON.parse(request);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      // Ignore top-level metadata such as previous_response_id so an earlier turn's
+      // resp_<nonce> ID cannot shadow the current turn's input nonce.
+      const prompt = parsed.input ?? parsed.messages ?? parsed.response?.input;
+      if (prompt !== undefined) {
+        source = JSON.stringify(prompt);
+      }
+    }
+  } catch {
+    // Non-JSON callers fall back to scanning the raw request payload.
+  }
+  const matches = source.match(echoPattern);
   return matches?.at(-1) ?? "READY";
 }
 
