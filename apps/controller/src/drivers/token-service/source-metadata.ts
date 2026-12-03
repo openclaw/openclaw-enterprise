@@ -2,23 +2,51 @@ import type {
   CredentialSourceReference,
   OAuthCredentialSource,
   SourceRegistrationInput,
+  StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
 import { ScopeViolationError } from "@openclaw-enterprise/occ";
 
+function sourceMetadata(
+  ref: CredentialSourceReference,
+  name: string,
+  tokenServiceInstanceId: string,
+) {
+  return {
+    id: ref.id,
+    namespaceId: ref.namespaceId,
+    name,
+    ownerCapability: "token_service" as const,
+    tokenServiceInstanceId,
+  };
+}
+
+/** Each Driver sets createdAt when it saves the Source, after preparing its credential. */
+export function buildStaticSource(
+  input: Extract<SourceRegistrationInput, { type: "static" }>,
+  ref: CredentialSourceReference,
+  tokenServiceInstanceId: string,
+): Omit<StaticCredentialSource, "createdAt"> {
+  return {
+    ...sourceMetadata(ref, input.name, tokenServiceInstanceId),
+    type: "static",
+    state: "ready",
+    config: input.config,
+    ...(input.connectionTemplateId === undefined
+      ? {}
+      : { connectionTemplateId: input.connectionTemplateId }),
+  };
+}
+
 /** Both TokenService owners record the same consent independently of where they keep the grant. */
-export function oauthSource(
+export function buildOAuthSource(
   input: Extract<SourceRegistrationInput, { type: "oauth2-refresh-token" }>,
   ref: CredentialSourceReference,
   tokenServiceInstanceId: string,
   state: "ready" | "registering",
 ): OAuthCredentialSource {
   const common = {
-    id: ref.id,
-    namespaceId: ref.namespaceId,
-    name: input.name,
+    ...sourceMetadata(ref, input.name, tokenServiceInstanceId),
     type: "oauth2-refresh-token" as const,
-    ownerCapability: "token_service" as const,
-    tokenServiceInstanceId,
     state,
     createdAt: new Date().toISOString(),
   };

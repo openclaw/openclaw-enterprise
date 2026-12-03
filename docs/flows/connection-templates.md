@@ -136,7 +136,7 @@ OCC verifies the person's Namespace permission and selected TokenService, then s
 
 ### 4. Exchange the code and save the account
 
-`packages/occ/src/oauth-consent.ts:completeNamespaceConnection` and `apps/controller/src/drivers/token-service/occ.ts:createSource`
+`packages/occ/src/oauth-consent.ts:completeNamespaceConnection` and `apps/controller/src/drivers/token-service/occ/driver.ts:createSource`
 
 OCC consumes the matching attempt once and checks the person's session and
 authority. It uses the original Template version even after an edit. It compares

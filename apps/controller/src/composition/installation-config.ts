@@ -155,8 +155,8 @@ import {
   isOpenShellGatewayEligible,
   type OpenShellGateway,
 } from "../backends/openshell.ts";
-import { OCCTokenServiceDriver } from "../drivers/token-service/occ.ts";
-import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell.ts";
+import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
+import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 
 import { loadInstallationPresets, type ShadowedDefaultPreset } from "./installation-presets.ts";
 

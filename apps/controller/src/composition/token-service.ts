@@ -32,13 +32,13 @@ import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/open
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
-import { OCCTokenServiceDriver } from "../drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
 import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
 import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
-import { supportsOpenShellRenewal } from "../drivers/token-service/openshell-refresh.ts";
-import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell.ts";
+import { supportsOpenShellRenewal } from "../drivers/token-service/openshell/refresh.ts";
+import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
 import { resolveOpenShellRepositoryBinding } from "./openshell-credential-admission.ts";
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";

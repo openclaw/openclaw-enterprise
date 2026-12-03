@@ -27,7 +27,7 @@ import {
   openShellWorkspaceName,
   ownedOpenShellWorkspace,
   type OpenShellGateway,
-} from "../../backends/openshell.ts";
+} from "../../../backends/openshell.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellProfileCredentialRefresh,
@@ -35,14 +35,14 @@ import type {
   OpenShellProviderRefreshConfig,
   OpenShellProviderResponse,
   OpenShellStoredProviderProfile,
-} from "../sandbox/openshell-gateway-client.ts";
+} from "../../sandbox/openshell-gateway-client.ts";
 
 import {
   checkRenewableProfile,
   nativeRefreshStatus,
   refreshDeclaration,
   requireRefreshSupport,
-} from "./openshell-refresh.ts";
+} from "./refresh.ts";
 
 const namespaceLabel = "openclaw.dev/namespace-id";
 const tokenServiceLabel = "openclaw.dev/token-service";

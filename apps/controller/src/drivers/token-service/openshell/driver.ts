@@ -38,13 +38,13 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import type { OpenShellGateway } from "../../backends/openshell.ts";
-import { BUILTIN_CODEX_OAUTH_PRESET } from "../../backends/token-service/codex-oauth-preset.ts";
+import type { OpenShellGateway } from "../../../backends/openshell.ts";
+import { BUILTIN_CODEX_OAUTH_PRESET } from "../../../backends/token-service/codex-oauth-preset.ts";
 import {
   enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
-} from "./codex-device-authorization.ts";
-import { oauthSource } from "./oauth-source.ts";
+} from "../codex-device-authorization.ts";
+import { buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 import {
   OpenShellProviderStore,
   ownershipConflict,
@@ -52,11 +52,11 @@ import {
   type ProviderEnrollment,
   type ProviderIdentity,
   type StoredProvider,
-} from "./openshell-provider.ts";
-import { oauthRefresh, supportsOpenShellRenewal } from "./openshell-refresh.ts";
-import { OpenShellClientSecrets, isWorkspaceSecretValue } from "./openshell-workspace-secret.ts";
+} from "./provider.ts";
+import { oauthRefresh, supportsOpenShellRenewal } from "./refresh.ts";
+import { OpenShellClientSecrets, isWorkspaceSecretValue } from "./workspace-secret.ts";
 
-export type { OpenShellNativeProvider } from "./openshell-provider.ts";
+export type { OpenShellNativeProvider } from "./provider.ts";
 
 const maxProviderCredentialBytes = 8192;
 
@@ -284,19 +284,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
     validateLifecycle(input.lifecycleConfig);
     const credential = staticCredential(input.secret);
-    const source = {
-      id: ref.id,
-      namespaceId: ref.namespaceId,
-      name: input.name,
-      type: "static",
-      ownerCapability: "token_service",
-      tokenServiceInstanceId: this.options.tokenServiceInstanceId,
-      state: "ready",
-      config: input.config,
-      ...(input.connectionTemplateId === undefined
-        ? {}
-        : { connectionTemplateId: input.connectionTemplateId }),
-    } as const;
+    const source = buildStaticSource(input, ref, this.options.tokenServiceInstanceId);
     return this.options.state.transact((tx) =>
       this.registerSource(tx, { source, credential }, signal),
     );
@@ -363,7 +351,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     input: Extract<SourceRegistrationInput, { type: "oauth2-refresh-token" }>,
     signal: AbortSignal,
   ) {
-    const source = oauthSource(input, ref, this.options.tokenServiceInstanceId, "registering");
+    const source = buildOAuthSource(input, ref, this.options.tokenServiceInstanceId, "registering");
     const registration = await this.registration(source);
     const { grant } = input;
     const refreshFor = async (

@@ -39,30 +39,29 @@ import {
 import type { PlatformReadView, PlatformStateStore } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import type { OAuthAccountTokens } from "../../backends/token-service/oauth-connection.ts";
-
-import { oauthSource } from "./oauth-source.ts";
-import { withoutMutationDeadline } from "../../admission/mutation-deadline.ts";
-import { withComputeAbortSignal } from "../compute/operation-context.ts";
+import { withoutMutationDeadline } from "../../../admission/mutation-deadline.ts";
+import type { OAuthAccountTokens } from "../../../backends/token-service/oauth-connection.ts";
+import { withComputeAbortSignal } from "../../compute/operation-context.ts";
+import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
+import { providerClockSkewMs } from "../../repo/github/access/driver/lifetime.ts";
+import type { GitHubRepositoryRegistry } from "../../repo/github/access/registry.ts";
 import {
   enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
-} from "./codex-device-authorization.ts";
+} from "../codex-device-authorization.ts";
 import {
   createGitHubAppSourceIssuer,
   type GitHubAppIssuerOptions,
   type GitHubAppSourceIssuer,
-} from "./github-app-issuer.ts";
-import { parseGitHubNumericId } from "../repo/github/access/repository-grant.ts";
-import { providerClockSkewMs } from "../repo/github/access/driver/lifetime.ts";
-import type { GitHubRepositoryRegistry } from "../repo/github/access/registry.ts";
+} from "../github-app-issuer.ts";
 import {
   admitGitHubAppSourceScope,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
-} from "./github-app-source.ts";
+} from "../github-app-source.ts";
+import { buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 
 const maxSecretValueBytes: number = Reflect.get(SecretValue, "maxLength");
 const removedCredential = JSON.stringify({ removed: true });
@@ -542,11 +541,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (!isNonEmptyString(input.namespaceId) || !isName(input.name)) {
       throw new ScopeViolationError("The credential source identity is invalid.");
     }
-    const id = `cs_${randomUUID()}`;
     const ref: CredentialSourceReference = {
       kind: "credential_source",
       namespaceId: input.namespaceId,
-      id,
+      id: `cs_${randomUUID()}`,
     };
     if (input.type === "static") {
       checkLifecycle(input.lifecycleConfig);
@@ -556,19 +554,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         if (namespace?.status !== "ready") {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
         }
-        const source: CredentialSource = {
-          id,
-          namespaceId: input.namespaceId,
-          name: input.name,
-          type: "static",
-          ownerCapability: "token_service",
-          tokenServiceInstanceId: this.tokenServiceInstanceId,
-          state: "ready",
-          config: input.config,
+        const source = {
+          ...buildStaticSource(input, ref, this.tokenServiceInstanceId),
           createdAt: new Date().toISOString(),
-          ...(input.connectionTemplateId === undefined
-            ? {}
-            : { connectionTemplateId: input.connectionTemplateId }),
         };
         await credentialSources.createCredentialSource(source);
         await withComputeAbortSignal(signal, () =>
@@ -585,7 +573,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (!oauth) {
       throw new ResourceStateConflictError("OAuth custody is unavailable for this TokenService.");
     }
-    const source = oauthSource(input, ref, this.tokenServiceInstanceId, "ready");
+    const source = buildOAuthSource(input, ref, this.tokenServiceInstanceId, "ready");
     return oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal);
   }
 

@@ -7,7 +7,7 @@ import {
   openShellSourceCredentialEnvironment,
 } from "../../apps/controller/src/backends/openshell.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { supportsOpenShellRenewal } from "../../apps/controller/src/drivers/token-service/openshell-refresh.ts";
+import { supportsOpenShellRenewal } from "../../apps/controller/src/drivers/token-service/openshell/refresh.ts";
 import {
   ActivationPendingError,
   CredentialDeploymentFailedError,

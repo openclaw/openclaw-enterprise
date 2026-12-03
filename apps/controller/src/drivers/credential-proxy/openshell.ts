@@ -53,7 +53,7 @@ import type {
   OpenShellPolicyStatus,
   OpenShellSandboxResponse,
 } from "../sandbox/openshell-gateway-client.ts";
-import type { OpenShellNativeProvider } from "../token-service/openshell.ts";
+import type { OpenShellNativeProvider } from "../token-service/openshell/driver.ts";
 import {
   confirmSandboxAbsent,
   gatewayIdentityRefusal,

@@ -1,119 +1,28 @@
-# How OpenShell stores credentials
+# TokenService Drivers
 
-The [OpenShell TokenService Driver](openshell.ts) uses two resources in each
-Namespace's Workspace. A confidential Client has one
-[Workspace Secret](openshell-workspace-secret.ts) that its accounts can share.
-Each Credential Source has its own **Provider**. For the implementation, see
-[where to change the Driver](#where-to-change-the-driver).
+Both Drivers implement the [TokenService contract](../../../../../packages/contracts/src/drivers/token-service/index.ts).
+Start with the selected Driver to see where it stores credentials and how it
+renews them. Code that depends on one store lives in that Driver's directory.
 
-| OpenClaw Control Plane (OCC) resource | OpenShell storage                                                                          | What changes on rotation                                               |
-| ------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| Confidential OAuth Client             | One Workspace Secret per Client                                                            | OCC replaces the value and keeps the Secret ID and allowed token URLs. |
-| Public OAuth Client                   | No Workspace Secret                                                                        | There is no client secret to rotate.                                   |
-| Static Source, such as an API key     | One Provider and profile per Source                                                        | OCC replaces the credential in that Provider.                          |
-| OAuth account Source                  | One Provider per account, with a refresh grant and a reference to the shared Client Secret | The Gateway renews the account token.                                  |
-| Built-in Codex device login           | One Provider and refresh grant per account, with no registered Client                      | The Gateway renews the account token.                                  |
+| Driver    | Entry point                                  | Responsibility                                                                                                                                                                 |
+| --------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| OCC       | [`occ/driver.ts`](occ/driver.ts)             | Uses OCC's private secret store and renewal services.                                                                                                                          |
+| OpenShell | [`openshell/driver.ts`](openshell/driver.ts) | Coordinates OCC records with Gateway Providers and Workspace Secrets. See the [OpenShell file map and enrollment walkthrough](openshell/README.md#where-to-change-the-driver). |
 
-Template consent in this preview requires a manual Template and a confidential
-Namespace Client. Use OCC TokenService for public Clients and MCP-discovered
-Templates. OCC currently checks that an MCP-discovered token endpoint resolves
-only to public addresses on each token request. The Gateway resolves the host
-independently during renewal, so it cannot apply that check.
+## Shared code
 
-The [Provider profile](../../backends/openshell.ts) leaves endpoints and binaries
-empty. Each Agent deployment specifies which executables may use the credential
-and where they may send it. The Credential Proxy attaches the Provider to the
-Sandbox. The workload receives a placeholder in its environment. The Proxy
-replaces it with the credential on permitted requests.
-OCC never attaches the shared Client Secret to a Sandbox.
+| File                                                             | Responsibility                                                                                                                                        |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`source-metadata.ts`](source-metadata.ts)                       | Builds the nonsecret fields of static and OAuth Sources. Both Drivers record the same Template, consent and scope information for a given enrollment. |
+| [`codex-device-authorization.ts`](codex-device-authorization.ts) | Starts and polls Codex device login. Once the caller rechecks authorization, the selected Driver's `createSource` stores the grant.                   |
+| [`github-app-issuer.ts`](github-app-issuer.ts)                   | Signs GitHub App requests and obtains installation tokens.                                                                                            |
+| [`github-app-source.ts`](github-app-source.ts)                   | Checks repository access for GitHub App Sources and validates stored installation credentials.                                                        |
 
-The workload keeps the same placeholder when the credential value changes.
-OCC sets `stable_placeholder: true` for static credentials.
-[Gateway renewal](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/docs/how-it-works/providers/profiles.mdx#L1000-L1014)
-preserves the placeholder automatically. OpenShell rejects the flag when enabled
-on a credential it renews.
+For example, both Drivers call `buildOAuthSource` after consent. OCC creates
+the Source in `ready`. OpenShell starts in `registering` so it can save the
+Provider identity before enabling independent renewal. Each Driver decides
+when to persist the record and where to keep the tokens.
 
-Detaching a Sandbox keeps the stored credentials. Deleting a Source removes
-its [Provider and profile](openshell-provider.ts). Deleting a confidential
-Client removes its [Workspace Secret](openshell-workspace-secret.ts).
-The [preview guide](../../../../../docs/reference/credential-sources/openshell.md)
-covers access requirements and interrupted deletion.
-
-## Where to change the Driver
-
-The Driver coordinates OCC transactions. Each OpenShell resource has its own
-module. Static keys and OAuth accounts share the Provider module because OAuth
-adds renewal to a Provider. The Client Secret has its own lifetime because
-several Providers can refer to it.
-
-| File                                                             | Responsibility                                                                                                                                                                                                                                                               |
-| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`openshell.ts`](openshell.ts)                                   | Implements the [TokenService Driver contract](../../../../../packages/contracts/src/drivers/token-service/index.ts). Locks OCC records, coordinates enrollment, saves Source identities and notifies the Credential Proxy after rotation. Start here to trace a Driver call. |
-| [`openshell-provider.ts`](openshell-provider.ts)                 | Manages each Source's Provider and profile in the Gateway. Checks ownership, creates and updates credentials, configures renewal, reads status, checks readiness for delivery and removes the Provider and profile together.                                                 |
-| [`openshell-workspace-secret.ts`](openshell-workspace-secret.ts) | Manages the shared Client Secret. Verifies its identity and allowed token URLs, handles registration, rotation and removal, and recovers interrupted writes.                                                                                                                 |
-| [`openshell-refresh.ts`](openshell-refresh.ts)                   | Translates between OCC and OpenShell. Checks which registrations the Gateway can renew, builds refresh inputs, validates the profile declaration and translates Gateway status. These helpers make no Gateway calls.                                                         |
-
-Both the [OCC Driver](occ.ts) and the OpenShell Driver use the same
-[Codex device login](codex-device-authorization.ts) and
-[OAuth Source metadata builder](oauth-source.ts). Each supplies its own
-`createSource` to store the grant.
-
-## How an OAuth account becomes ready
-
-1. In `createSource`, the Driver resolves the Client registration.
-   The Provider profile declares the renewal strategy and the inputs it needs.
-   The Driver saves the Provider identity on a `registering` Source and commits.
-2. In a second transaction, the Driver checks the saved identities again,
-   including the shared Secret when the account uses one. The Provider store
-   calls `ConfigureProviderRefresh` with the refresh token and any Secret
-   reference. The Gateway can now renew independently. If enrollment stops
-   here, OCC already knows which Provider to retire.
-3. [OCC publishes consent](../../../../../packages/occ/src/oauth-consent.ts) and
-   marks the Source `ready` together. A static Source skips renewal and consent
-   and starts in `ready`.
-
-Delivery also checks that the current credential is usable. Even when a failed
-refresh blocks delivery, an operator can inspect status, detach the Provider
-or retire the Source. Each operation still checks ownership.
-
-## What the Gateway reads and writes on renewal
-
-The profile describes a credential. Its refresh strategy tells the Gateway
-how to obtain the next value. For a confidential OAuth Client, the
-[Gateway request](../sandbox/openshell-gateway-client.ts) has three groups of
-inputs and one output key.
-
-| Field                         | Example                                                                                           |
-| ----------------------------- | ------------------------------------------------------------------------------------------------- |
-| `inputs.parameters`           | The public `client_id` and the token endpoint authentication method.                              |
-| `inputs.inlineSecrets`        | The account's `refresh_token`.                                                                    |
-| `inputs.workspaceSecretNames` | The name of the shared Workspace Secret that supplies `client_secret`.                            |
-| `credentialKey`               | The field in this Provider where the Gateway writes the new access token, such as `OCE_SOURCE_…`. |
-
-For device login, Codex reads `CODEX_ACCESS_TOKEN`. At startup the
-[Sandbox launcher](../sandbox/openshell-staged-harness.ts) puts the placeholder
-there and passes the expected Provider key to the
-[Codex bootstrap](../sandbox/openshell.ts). The bootstrap checks that the
-placeholder names that key before starting Codex.
-
-## Why the Driver has two IDs
-
-The Installation selects a Driver by `driverId` (currently `openshell`). OCC
-uses that ID in resource labels. Two Gateways can use the same Driver and
-hold different credentials. OCC therefore persists a separate
-`tokenServiceInstanceId` for the Driver and its backing store. OCC checks this ID before
-using a stored credential. Public Clients have no secret and need no store identity.
-
-## Two accounts sharing a Client
-
-Suppose Alice and Bob connect through the same confidential OAuth Client.
-They share **one Workspace Secret** and have **two Providers**. Each Provider
-holds that account's access token. The Gateway renews each account with its
-own refresh token and a reference to the shared Secret. Rotating the Client
-secret once covers both accounts. Removing Alice's Source removes her Provider
-and leaves Bob's Provider and the Client Secret in place.
-
-## Planned GitHub App support
-
-A Client's Workspace Secret would hold the signing key. OCC would use that key
-to mint a short-lived installation token for each Source's Provider.
+The [Installation wiring](../../composition/token-service.ts) selects the Driver
+and supplies its dependencies. In this preview, only the OCC Driver supports
+GitHub App Sources.
