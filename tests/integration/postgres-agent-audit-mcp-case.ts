@@ -4,7 +4,7 @@ import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
 import type pg from "pg";
 
 import managedMcpPolicyPlugin from "../../deploy/runtime/managed-mcp-policy/index.mjs";
-import { registerManagedMcpAudit } from "../../deploy/runtime/managed-runtime-audit/managed-mcp.mjs";
+import { registerManagedMcpAudit } from "../../deploy/runtime/managed-runtime-audit/managed-mcp.ts";
 import { withPool } from "../helpers/postgres-database.mjs";
 import { createRuntimeAuditHarness, readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";

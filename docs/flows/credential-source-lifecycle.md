@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-02
-last_updated_session: authoring-run/1dff846f-465e-4243-83bb-f357bfc755a9
+updated: 2026-12-03
+last_updated_session: authoring-run/e311de7b-430e-4a8f-9e10-0c0a271d380f
 ---
 
 # Credential source lifecycle flow
@@ -181,7 +181,9 @@ OCC checks permission on the exact Source and dispatches static credential repla
 
 Before each push, TokenService authorizes the recipient Agent's `operate`. Static and OAuth pushes check the pushed Source only, since a lost grant elsewhere is that Source's withdrawal; GitHub App pushes check every active binding. A denial refuses delivery (`iam_authorization_denied`).
 
-With OCC custody, OpenShell Proxy uses trusted Namespace placement. For each Provider, it checks recipients and reads the Provider resource version before resolving the Source. It rechecks recipients before writing against that resource version. Withdrawal can still race with the conditional write after this check. Versioned retries verify receipts for matching copies. Versionless repairs rewrite copies until the Source version changes. Earlier writes stand.
+With OCC custody, OpenShell Proxy uses trusted Namespace placement. It checks each Provider’s recipients and reads its resource version before resolving the Source. It rechecks recipients before writing against that version. Withdrawal can still race with the write.
+
+For a matching Source version, Proxy lists recipients again after resolution and checks active recipients’ authorization and serving receipts without rewriting the Provider. Versionless repairs rewrite copies until the Source version changes. Earlier writes stand.
 
 For rotating OAuth and GitHub tokens, the [Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts) reads the refresh Secret before resolving the token. On conflict it rechecks authority and reads both again.
 
@@ -238,5 +240,7 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 11:04: Recheck active recipients on matching-version retries. (authoring-run/e311de7b-430e-4a8f-9e10-0c0a271d380f - 0df7f022171eb01df60c77b5e5d4492b519cb353)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

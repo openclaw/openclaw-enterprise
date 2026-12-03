@@ -1,17 +1,41 @@
 import { randomUUID } from "node:crypto";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
+import type { RuntimeToolRow, ToolAuditAction, ToolAuditSink } from "./tool-audit-types.ts";
+
+type ManagedToolContext = { runId?: string; toolCallId?: unknown };
+type RuntimeIdentity = {
+  operationalRunInstance?: { runId?: string };
+  delegatedAuthority?: { turnClaim?: { runId: string; sessionId: string } };
+};
+type RequestScope = {
+  client?: { internal?: { agentRuntimeIdentity?: RuntimeIdentity } };
+  context?: { validateAgentRuntimeApprovalAuthority?(identity: RuntimeIdentity): boolean };
+  signal?: AbortSignal;
+};
+type ResolveSession = (turnId: string) => string | undefined;
+type ReviewResult = { id?: unknown; reviewerId?: unknown; decision: string };
+type InvokeResult = { ok: boolean; payload?: { isError?: unknown; content?: unknown } };
+type PolicyDecision = "allow" | "deny" | "require_approval";
 
 // The two OCE plugins load from separate directories and share the Gateway process.
 // Expose only a recorder for the managed policy's own invocation.
 const recorder = Symbol.for("oce.runtime-audit.managed-mcp");
+const registry: typeof globalThis & { [recorder]?: unknown } = globalThis;
 
-function invocationScope(request, resolveSession) {
+function invocationScope(
+  request: RequestScope | undefined,
+  resolveSession: ResolveSession,
+): { turnId?: string; sessionId?: string } {
   // The Gateway sets internal identity on the authenticated client. Neither
   // node.invoke parameters nor a caller's idempotency key establish turn scope.
   const identity = request?.client?.internal?.agentRuntimeIdentity;
   const turnId = identity?.operationalRunInstance?.runId;
-  if (!turnId || request.context?.validateAgentRuntimeApprovalAuthority?.(identity) !== true) {
+  if (
+    !identity ||
+    !turnId ||
+    request?.context?.validateAgentRuntimeApprovalAuthority?.(identity) !== true
+  ) {
     return {};
   }
   const claim = identity.delegatedAuthority?.turnClaim;
@@ -19,11 +43,11 @@ function invocationScope(request, resolveSession) {
   return { turnId, ...(sessionId ? { sessionId } : {}) };
 }
 
-function exactReference(value) {
+function exactReference(value: unknown): value is string {
   return typeof value === "string" && !!value && runtimeAuditReference(value) === value;
 }
 
-function mcpOutcome(result) {
+function mcpOutcome(result: InvokeResult) {
   if (!result.ok) {
     // The policy SDK does not expose whether the transport failed before or after dispatch.
     return "unknown";
@@ -34,8 +58,12 @@ function mcpOutcome(result) {
   return Array.isArray(result.payload?.content) ? "succeeded" : "unknown";
 }
 
-export function registerManagedMcpAudit(sink, resolveSession, getRequestScope) {
-  function begin(toolName, context) {
+export function registerManagedMcpAudit(
+  sink: Pick<ToolAuditSink, "emit" | "requireRecord">,
+  resolveSession: ResolveSession,
+  getRequestScope: () => RequestScope | undefined,
+) {
+  function begin(toolName: string, context: ManagedToolContext | undefined) {
     const request = getRequestScope();
     const scope = invocationScope(request, resolveSession);
     // Only the native policy context can supply a verified tool reference.
@@ -50,12 +78,12 @@ export function registerManagedMcpAudit(sink, resolveSession, getRequestScope) {
       toolName,
       toolCallId: nativeId ?? `local-${randomUUID()}`,
     };
-    const event = (action, details) => ({
+    const event = (action: ToolAuditAction, details?: Record<string, unknown>): RuntimeToolRow => ({
       action: `openclaw.runtime.${action}`,
       ...fields,
       ...details,
     });
-    const save = async (row) => {
+    const save = async (row: RuntimeToolRow) => {
       try {
         await sink.requireRecord(row, request?.signal);
         request?.signal?.throwIfAborted();
@@ -63,9 +91,9 @@ export function registerManagedMcpAudit(sink, resolveSession, getRequestScope) {
         throw new Error("The control plane could not record the managed tool audit event.");
       }
     };
-    let approvalId;
+    let approvalId: string | undefined;
     return {
-      async decide(decision) {
+      async decide(decision: PolicyDecision) {
         const requested = event("tool_call.requested");
         const decided = event("policy.decided", { policy: "managed_mcp_policy", decision });
         if (decision === "deny") {
@@ -76,12 +104,12 @@ export function registerManagedMcpAudit(sink, resolveSession, getRequestScope) {
         await save(requested);
         await save(decided);
       },
-      async review(openReview) {
+      async review<Result extends ReviewResult>(openReview: () => Promise<Result>) {
         // Own one stable reference before opening the native approval dialog.
         // The SDK supplies its internal record ID only after that dialog closes.
         approvalId = randomUUID();
         await save(event("approval.requested", { approvalId, reviewerType: "human" }));
-        let result;
+        let result: Result | undefined;
         try {
           result = await openReview();
         } finally {
@@ -101,7 +129,7 @@ export function registerManagedMcpAudit(sink, resolveSession, getRequestScope) {
         }
         return result;
       },
-      async dispatch(invoke) {
+      async dispatch<Result extends InvokeResult>(invoke: () => Promise<Result>) {
         const attemptId = randomUUID();
         await save(
           event("tool_attempt.admitted", { attemptId, ...(approvalId && { approvalId }) }),
@@ -118,10 +146,10 @@ export function registerManagedMcpAudit(sink, resolveSession, getRequestScope) {
       },
     };
   }
-  globalThis[recorder] = begin;
+  registry[recorder] = begin;
   return () => {
-    if (globalThis[recorder] === begin) {
-      delete globalThis[recorder];
+    if (registry[recorder] === begin) {
+      delete registry[recorder];
     }
   };
 }

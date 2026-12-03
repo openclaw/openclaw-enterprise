@@ -3,8 +3,31 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
+const usage =
+  "Usage: kubectl get deployment <name> -n <namespace> -o json | node deploy/runtime/strands-box/admission/check.mjs [controller-service-account]";
+
+if (process.argv[2] === "-h" || process.argv[2] === "--help") {
+  console.error(usage);
+  process.exit(0);
+}
+if (process.stdin.isTTY) {
+  console.error(
+    "Expected a JSON-encoded rendered Agent Pod or Deployment on stdin (stdin is a TTY).",
+  );
+  console.error(usage);
+  process.exit(1);
+}
+const input = readFileSync(0, "utf8");
+if (input.trim().length === 0) {
+  console.error(
+    "Expected a JSON-encoded rendered Agent Pod or Deployment on stdin (received empty input).",
+  );
+  console.error(usage);
+  process.exit(1);
+}
+
 const controller = process.argv[2] ?? "system:serviceaccount:kube-system:replicaset-controller";
-const resource = JSON.parse(readFileSync(0, "utf8"));
+const resource = JSON.parse(input);
 const template = resource.spec.template ?? resource;
 const approved = {
   apiVersion: "v1",
