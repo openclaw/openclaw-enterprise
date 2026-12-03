@@ -10,96 +10,118 @@ author: stevenlee-oai
 
 ## Decision
 
-Retire the public Namespace Secret resource. Users select or create Credential
-Sources in OCC. Administrators manage Credential Clients through OCC. Agents
-bind Sources. No separate Secret inventory, API, IAM grants or direct Secret
-bindings remain.
+An operator saves an OpenAI key as a Credential Source and selects it for a
+dedicated Agent. The Console shows the Source. With the Kubernetes Secret
+Driver, OCC TokenService stores the key in a Kubernetes Secret.
 
-OCC TokenService still needs storage for the values it owns. The
-[original proposal](20261126-credential-source-consolidation.md#driver-contracts)
-kept a nested `privateSecrets` store. This amendment puts those operations
-on `SecretDriver` and removes the duplicate interface.
+Today, the same operator must create a **public Namespace Secret** to
+authenticate an upstream proxy. “Public” means authorized users can manage
+the Secret separately in the Console and API. They can read its metadata,
+but the value stays private.
 
-**This RFC changes no runtime behavior.** The [current contract](../../packages/contracts/src/drivers/secret/index.ts)
-still serves public Namespace Secrets and has the nested store. Implementation
-follows legacy egress retirement in [#7413](https://github.com/openclaw/openclaw-enterprise/pull/7413).
+**Retire the public Namespace Secret.** Operators can then select Sources
+for both tasks. Administrators still manage Credential Clients through OCC.
 
-## Final Driver contract
+The [original proposal](20261126-credential-source-consolidation.md#driver-contracts)
+kept a separate storage interface for TokenService. Once the public resource
+goes away, TokenService is the only caller. Give it one interface.
+For the OpenAI key, the call changes from `driver.privateSecrets.withValue`
+to `driver.withValue`. The Source, key and storage address stay the same.
 
-OCC TokenService calls five internal operations. Only `withValue` reads a value.
+OpenShell keeps the values in its Providers. Kubernetes Compute still creates
+a separate Kubernetes Secret for each Agent revision that needs Gateway
+credentials. Compute removes that copy after the revision’s Pods stop.
 
-| Operation        | Required behavior                                                                                          |
-| ---------------- | ---------------------------------------------------------------------------------------------------------- |
-| `create`         | Store a new value at the reserved address. Refuse to overwrite an existing value.                          |
-| `withValue`      | Verify ownership and pass the value to the trusted caller.                                                 |
-| `update`         | Replace the owned value.                                                                                   |
-| `compareAndSwap` | Replace the expected current value atomically. A stale OAuth refresh cannot overwrite a newer grant.       |
-| `delete`         | Remove only the owned value. Confirm absence before completing cleanup. An absent value completes a retry. |
+## What changes for users
 
-Keep the Installation's store identity marker and existing addresses.
-TokenService derives each address from the Installation, its TokenService
-instance and the exact Source or Client. Include the owner's Namespace when
-present. Preserve Client purpose and authority. Refuse cleanup if ownership
-is uncertain, including after a lost create response.
-
-OpenShell keeps its Provider material. Compute still stages and retires
-revision copies. Neither needs a public Namespace Secret.
-
-## What must happen before removal
-
-The RFC can land before any caller changes. Remove each obsolete operation
-in the implementation once its last caller switches.
-
-| Remove                                                       | Prerequisite                                                                                                                                                                                                                               |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `readCredentialInput`                                        | [#7413](https://github.com/openclaw/openclaw-enterprise/pull/7413) retires the legacy sender that needs a value and backend version together. Then remove the method, adapter code, registration checks and obsolete conformance fixtures. |
-| Public `withValue` input                                     | [#7486](https://github.com/openclaw/openclaw-enterprise/pull/7486) moves authenticated channel egress to Sources. Then use the top-level callback for internal addresses only.                                                             |
-| `resolve`                                                    | Configuration and Harness admission still verify Kubernetes object identity for direct projection. Move those callers to Sources. Settle the deferred Strands preview inputs before retiring their projection path.                        |
-| Public create, update and delete inputs and creation receipt | Switch remaining callers, settle queued work and retire revisions with old bindings. Keep cleanup available until each original Driver confirms deletion.                                                                                  |
-
-Users recreate legacy credentials as Sources. Do not import old values.
-Keep ordinary Slack user and channel IDs in Configuration. Check redeployment
-before an upgrade stops an affected Agent.
+- Keep existing Sources and Clients.
+- Recreate old Namespace Secret credentials as Sources and update their
+  bindings. OCC does not import old values.
+- Keep Slack user and channel IDs directly in Configuration.
 
 ## Interface changes
 
+<a id="final-driver-contract"></a>
+
 ### Driver contracts
 
-Move Source and Client storage to the five operations above. Remove
-`privateSecrets` and `PrivateSecretStore`. Keep any still-used public forms
-only until their prerequisites are met.
+Remove `privateSecrets` and `PrivateSecretStore` from the
+[current contract](../../packages/contracts/src/drivers/secret/index.ts).
+Keep five internal operations on `SecretDriver`.
+
+| Operation        | What the Driver does                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------------------- |
+| `create`         | Store a value at the reserved address. Refuse to overwrite an existing value.                     |
+| `withValue`      | Pass the value to a trusted server callback.                                                      |
+| `update`         | Replace the value.                                                                                |
+| `compareAndSwap` | Replace only the expected value, atomically. A late OAuth refresh cannot overwrite a newer grant. |
+| `delete`         | Remove the value and confirm absence. A retry succeeds if it is already gone.                     |
+
+Check ownership on every operation. For example, TokenService locates the
+Support team’s key by Installation, TokenService instance, Namespace and
+Source ID. A request for another Namespace cannot access it.
+
+Keep the Installation’s store identity marker and existing addresses.
+For a Client, use its ID and include its Namespace when present. Check the
+Client’s purpose and its OAuth issuer or GitHub App ID.
 
 ### API
 
-Switch Console, provisioning, import and repair callers. Stop new public
-Secret writes and bindings. Retire the legacy inventory, CRUD and permission
-routes, direct bindings and corresponding generated clients.
+Move Console, provisioning, import and repair callers to Sources. Remove the
+Secret inventory, management and permission routes, direct Secret bindings
+and corresponding generated clients.
 
 ### IAM
 
-Remove Secret permissions and grants. Keep exact Source, Client and target
-authorization.
+Remove Secret permissions and grants. Keep authorization for each specific
+Source, Client and target.
 
 ### Database entities
 
-Discard each old public value through its original Driver using the recorded
-backend identity. If deletion is uncertain, retain the record for retry and
-block schema removal. After cleanup, drop public Secret rows, dependent
-references and constraints. Preserve audit history and internal material.
+After [cleanup](#clean-up-old-values), drop public Secret
+records, references and constraints. Preserve audit history and internal values.
+
+## What must happen before removal
+
+The RFC can land now. Implementation follows [#7413](https://github.com/openclaw/openclaw-enterprise/pull/7413).
+Each existing read has a different caller.
+
+- **Remove `readCredentialInput`.** The legacy egress sender needs the value
+  and its backend version together. Once #7413 removes that sender, delete
+  the method, adapter code, registration checks and obsolete conformance cases.
+- **Narrow `withValue`.** OCC uses this callback to read a public Secret for
+  upstream proxy authentication. Once [#7486](https://github.com/openclaw/openclaw-enterprise/pull/7486)
+  moves that caller to Sources, accept only internal TokenService addresses.
+- **Remove `resolve`.** OCC uses it to verify the exact Kubernetes Secret a
+  Pod will reference by name. It returns the reference without the value.
+  Wait until Configuration and Harness callers use Sources and the deferred
+  Strands preview no longer needs this path.
+
+### Clean up old values
+
+1. Switch remaining callers. Stop new public Secret writes and bindings.
+   Before an upgrade stops an Agent, check that it can deploy again. Finish
+   queued work and retire revisions that use old bindings.
+2. Ask each original Driver to delete its old values. Match the backend
+   identity recorded at creation. Never delete a replacement.
+3. If ownership or deletion is uncertain, keep the record for retry and
+   block schema removal. A lost create response alone does not prove ownership.
+4. After confirmed cleanup, remove the public create, update and delete
+   inputs and the backend reference returned by public creation.
 
 ## Simplifications
 
-Once legacy egress and projection retire, TokenService already knows the
-owner and logical credential version. One trusted read suffices. No second
-store or visibility flag is needed.
+TokenService already tracks the credential owner and version. It needs
+only the value, so one read (`withValue`) suffices. The Driver needs no
+visibility flag.
 
 ## Acceptance Criteria
 
-- Reopen existing Source and Client material after restart. Refuse a wrong
-  owner and stale rotation. Retry interrupted cleanup without deleting a
-  replacement. An unconfirmed deletion must block schema removal.
-- Verify Source creation and binding through the Console and API. Exercise
-  Namespace teardown and revision cleanup. Preserve independent delivery copies
-  until their owning component retires them.
-- Verify that only the five internal operations remain. No public Namespace
-  Secret route, grant, stored binding, Driver input or creation receipt remains.
+- **Storage.** Exercise the five operations through TokenService. Reopen
+  Source and Client values after restart. Reject a wrong owner and stale rotation.
+- **User workflow.** Create and bind a Source through the Console and API.
+  Verify that public Secret routes, grants, bindings, Driver inputs and
+  creation results are gone.
+- **Cleanup.** Retire a Namespace and an Agent revision. Retry an interrupted
+  deletion. Check that an unconfirmed deletion blocks schema removal.
+  Replacements and copies still in use must survive.
