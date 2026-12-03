@@ -4015,9 +4015,12 @@ test(
         const maintenanceQueue = new PostgresWorkQueue(pool);
         const boxCompute = box.drivers.computeDriver as KubernetesComputeDriver;
         // The real read still answers while the withdrawal blocks every push.
-        assert.deepEqual(await boxCompute.observeCredentialDeployment(revision, subtest.signal), {
-          state: "ready",
-        });
+        assert.deepEqual(
+          await withWorker(box.drivers, () =>
+            boxCompute.observeCredentialDeployment(revision, subtest.signal),
+          ),
+          { state: "ready" },
+        );
         const maintainBehindWithdrawal = async (
           name: string,
           observe: () => ReturnType<KubernetesComputeDriver["observeCredentialDeployment"]>,
