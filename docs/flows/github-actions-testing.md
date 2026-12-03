@@ -164,12 +164,13 @@ name-based deletion/retry. Observation failures preserve the original error.
 `nodeLogExcerpt` orders streams and retry summaries by UTC timestamp and ASCII
 comparison ([CI guide](../testing/ci.md)).
 
-`scripts/ci/run-tests.ts:runFile` waits up to ten seconds per file for k3d watches’ initial
-bookmarks, bounded by the lane deadline. Files need a second remaining to start.
+`scripts/ci/run-tests.ts:runFile` waits up to ten seconds per file for initial k3d watch
+bookmarks. Tests need one second before the lane deadline.
 `scripts/ci/k3d-diagnostics.ts:projectAgentNamespaceActivity` keeps 40 `agentNamespaces`
-entries, each capped at 200 Pod and 200 Event records per file and cluster. Only namespaces
-seen by that cluster’s managed Pod watch qualify for Events, including concurrent siblings.
-The runner redacts and truncates messages, omits Pod specs and removes raw streams.
+entries, capped at 200 Pod and 200 Event records per file and cluster. Events require
+namespaces seen by that cluster’s managed Pod watch, including concurrent siblings.
+Messages are redacted and truncated. Pod specs are omitted. Failed removal of private
+raw files emits a sanitized warning.
 
 Before Agent Pods exist, `tests/helpers/kubernetes-real.ts:waitForDeploymentAvailable`
 captures Deployment logs and Pod/events, retaining the last eight `containerLogs` records.
