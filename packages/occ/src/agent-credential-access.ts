@@ -50,8 +50,17 @@ import {
 import { iamPolicyOperation, type IAMPolicyOperations } from "./iam-policy-operations.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
+import type { ConnectionTemplateReadRepository } from "./ports/connection-templates.ts";
 
 type AgentOperateSource = SecretReference | CredentialSourceReference;
+
+/** The Template reads that qualify a template-associated Source. */
+export interface DirectTemplateReads {
+  readonly connectionTemplates: Pick<
+    ConnectionTemplateReadRepository,
+    "findConnectionTemplate" | "findOAuthConnectionTemplateVersion"
+  >;
+}
 
 interface DirectDestination {
   readonly host: string;
@@ -439,7 +448,7 @@ export function createAgentCredentialAccess({
 
   /** Shared metadata and consent qualification for template-associated TokenService Sources. */
   async function qualifyAssociatedTemplate(
-    state: PlatformReadView,
+    state: DirectTemplateReads,
     namespaceId: string,
     source: Readonly<CredentialSource>,
     label: string,
@@ -513,6 +522,37 @@ export function createAgentCredentialAccess({
       );
     }
     return { current, consent };
+  }
+
+  /**
+   * Whether the Template checks of a direct binding accept this Source today. A list passes a
+   * view that shares Template reads between its Sources.
+   */
+  async function directTemplateCapable(
+    state: DirectTemplateReads,
+    source: Readonly<StoredCredentialSource>,
+  ): Promise<boolean> {
+    if (!isManagedTokenServiceSource(source) || source.connectionTemplateId === undefined) {
+      return false;
+    }
+    try {
+      const { current } = await qualifyAssociatedTemplate(
+        state,
+        source.namespaceId,
+        source,
+        "direct",
+      );
+      directTemplateDestinations(current);
+      return true;
+    } catch (error) {
+      if (
+        error instanceof ResourceStateConflictError ||
+        error instanceof DependencyUnavailableError
+      ) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   /** Qualify readable Plugin Source metadata without using its credential. */
@@ -898,6 +938,7 @@ export function createAgentCredentialAccess({
     authorizeAgentCredentialSources,
     authorizePluginCredentialSources,
     qualifyPluginCredentialSource,
+    directTemplateCapable,
     savedStagedPluginIds,
     admitCredentialSources,
     ensureAgentOperateGrants,

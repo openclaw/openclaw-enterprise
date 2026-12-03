@@ -136,10 +136,11 @@ Driver; admitted Agents must use a supported
 The OpenShell Backend holds the connection to one OpenShell gateway deployment.
 These paths are the files Helm `backend.openshell.clientSecretName` projects
 (`ca.crt`, `tls.crt`, `tls.key` under `/etc/openclaw/openshell`). The chart
-mounts the mTLS files for the ordinary gateway connection. Supply any bearer
-token file separately. For OpenShell-owned Gateway credentials, use the
+mounts the mTLS files for the ordinary gateway connection. Mount any bearer
+token file or `operatorTls` pair separately. For OpenShell-owned
+Gateway credentials, use the
 [development API and Worker setup](drivers/kubernetes-compute/gateway-credentials.md#configure-both-development-processes).
-The stock production chart cannot select that TokenService owner.
+The stock production chart cannot select OpenShell as TokenService.
 
 ```yaml
 backend:
@@ -186,10 +187,12 @@ Its closed `configuration` accepts:
 - `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
   paths. Use HTTPS and enable operator authentication on the Gateway. Authorized
   OpenShell TokenService callers use this separate mTLS identity to read Provider
-  credentials and reveal Workspace Secrets. Confidential Clients also require
-  [Workspace Secrets and Secret reveal](credential-sources/openshell.md#configure-the-installation).
-  Review [operator access across Workspaces](drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview)
-  before mounting the key. Other RPCs use the configured `auth` identity.
+  credentials. Review [operator access across Workspaces](drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview)
+  before mounting the key. Namespace Client registration requires this identity
+  and Workspace Secrets. Confidential Template OAuth also needs
+  [Secret reveal](credential-sources/openshell.md#configure-the-installation)
+  for code exchange. Configured GitHub Apps can leave reveal disabled.
+  Other RPCs use the configured `auth` identity.
 - `insecureTransport: network-policy`: required when the connection lacks TLS or
   bearer/mTLS authentication, and rejected otherwise. It cannot enable plaintext
   mTLS. It declares that

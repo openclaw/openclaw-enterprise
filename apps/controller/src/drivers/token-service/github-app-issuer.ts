@@ -7,6 +7,7 @@ import {
   parseInstallationTokenResponse,
   validateInstallationTokenResponse,
 } from "../repo/github/access/installation-token-response.ts";
+import type { GitHubRepositoryRegistry } from "../repo/github/access/registry.ts";
 import { githubProviderOrigin } from "../repo/github/access/origin.ts";
 import {
   createRepositorySlugPattern,
@@ -154,7 +155,18 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
     return response.status === 204;
   }
 
+  function installationTokenUrl(installationId: string) {
+    return `${origin}/app/installations/${installationId}/access_tokens`;
+  }
+
   return {
+    installationTokenUrl,
+    registration(registry: GitHubRepositoryRegistry) {
+      return {
+        appId: registry.appId,
+        tokenUrl: installationTokenUrl(registry.githubInstallationId),
+      };
+    },
     async verifySigningKey(appId: string, privateKey: string, signal: AbortSignal): Promise<void> {
       try {
         const reply = await request("GET", "/app", appJwt(appId, privateKey, now()), signal);

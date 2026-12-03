@@ -2354,6 +2354,9 @@ List registered credential clients
 | --- | --- | --- | --- |
 | `data` | `array<object or object>` | Yes | — |
 | `meta` | `object` | Yes | — |
+| `meta.githubAppRegistration` | `object` | No | — |
+| `meta.githubAppRegistration.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `meta.githubAppRegistration.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 No readable resources
@@ -2429,6 +2432,7 @@ Register an OAuth or GitHub App credential client
 | --- | --- | --- | --- |
 | `appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `expectedTokenUrl` | `string (uri)` | No | Reject registration if the configured installation token URL differs from the one reviewed by the caller. |
 | `kind` | `"github-app"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `privateKey` | `string` | Yes | min length: 1; max length: 20000 |

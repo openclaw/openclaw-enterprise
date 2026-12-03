@@ -1673,7 +1673,8 @@ export function createAgentDetailScenarios({
         name: "Connect an account from a saved Plugin slot",
         description:
           "Review the compatible simulated MCP Template, the first eligible OAuth Client selected by default, and its preselected scopes in the same account consent dialog used by Create Agent.",
-        gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, or grant an Agent access.",
+        steps: ["Review the selected Template, eligible OAuth Client, and preselected scopes."],
+        gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, exercise a retry after sign-in, or verify an Agent attachment.",
       },
       pluginAccountConsentMultipleClients: {
         ...accountConsent,
@@ -4322,7 +4323,8 @@ export function createAgentDetailScenarios({
         steps: [
           "Find Open chat in the Agent header and the Agent browser access card.",
           "Choose Refresh access in the card. The check is refused, so Open chat and the card disappear. The Agent stays open.",
-          "Access has now been restored. Choose Refresh in the page header. Open chat and the card return in this tab without opening chat.",
+          "Access is restored. Click Refresh in the page header. Open chat and the card return without opening chat. Leave the pointer in place.",
+          "Click the same spot again. The same version should refresh. Then select Open draft to open its Configuration.",
         ],
       },
       agentDetailLayout: {

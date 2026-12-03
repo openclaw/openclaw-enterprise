@@ -1,13 +1,13 @@
-import {
-  injectionRequestMatch,
-  isNativeStagedRepositoryRevision,
-} from "@openclaw-enterprise/contracts";
+import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
   admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./composition/strands-box-credential-admission.ts";
-import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
+import {
+  admitOpenShellRepositoryCredentials,
+  stagedRepositoryRequestsApproved,
+} from "./composition/openshell-credential-admission.ts";
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
 import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
@@ -27,7 +27,6 @@ import {
 import type {
   CredentialDeploymentContext,
   CredentialProxyDriver,
-  DeploymentRequestMatch,
   LegacyEgressProxyDriver,
 } from "@openclaw-enterprise/contracts";
 import { isDeepStrictEqual } from "node:util";
@@ -1796,12 +1795,12 @@ export class ControllerWorker {
       }
     }
     provisioning.installPluginDrivers(this.pluginDrivers);
-    await installTokenServiceDriver(provisioning, this.tokenServiceDrivers, this.state, {
-      role: "worker",
-    });
-    this.gatewayStartupOwner = this.tokenServiceDrivers?.installation.drivers.token_service
-      ? provisioning.selectedDriver("token_service")
-      : undefined;
+    this.gatewayStartupOwner = await installTokenServiceDriver(
+      provisioning,
+      this.tokenServiceDrivers,
+      this.state,
+      { role: "worker" },
+    );
     this.provisioningController = provisioning;
     const compute = this.compute;
     if (typeof compute.preflight === "function") {
@@ -6983,7 +6982,7 @@ export class ControllerWorker {
         !grants ||
         source?.ownerCapability !== "token_service" ||
         source.type !== "github-app-installation" ||
-        !(owner instanceof OCCTokenServiceDriver)
+        !(owner instanceof OCCTokenServiceDriver || owner instanceof OpenShellTokenServiceDriver)
       ) {
         throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
       }
@@ -7007,28 +7006,7 @@ export class ControllerWorker {
               repositoryInput,
             )
       )?.credentialRequests;
-      const injections = policy.injectionPolicies.filter(
-        ({ bindingRef }) => bindingRef === repositoryBinding.bindingRef,
-      );
-      const frozen = injections[0]?.allowedRequests ?? [];
-      const isGit = ({ host, ports }: DeploymentRequestMatch) =>
-        host.toLowerCase() === "github.com" &&
-        ports.some(({ from, to }) => from <= 443 && 443 <= to);
-      // Newly eligible publication must not change the policy of an existing revision.
-      const isRepositoryRequest = (request: DeploymentRequestMatch) =>
-        isGit(request) || frozen.some((saved) => isDeepStrictEqual(saved, request));
-      const approved = matches?.filter(isRepositoryRequest);
-      const requestedNetwork = frozen.map(injectionRequestMatch);
-      const network = policy.networkAccessPolicy.allowed.filter(
-        (request) =>
-          isGit(request) || requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
-      );
-      if (
-        injections.length !== 1 ||
-        !matches?.some(isGit) ||
-        !isDeepStrictEqual(frozen, approved) ||
-        !isDeepStrictEqual(network, requestedNetwork)
-      ) {
+      if (!stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches)) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }
     }

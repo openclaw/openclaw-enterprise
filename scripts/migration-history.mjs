@@ -214,6 +214,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preSandboxAudit";
   }
   if (count === 112 && completedCount > 112) {
+    return "preGitHubSourceLifecycle";
+  }
+  if (count === 113 && completedCount > 113) {
     return "preUpstreamProxyCredentialSources";
   }
   if (count === completedCount) {
@@ -594,9 +597,9 @@ async function checkMigration0097(client, installedCount, targetCount) {
  * @param {number} installedCount
  * @param {number} targetCount
  */
-async function checkMigration0113(client, installedCount, targetCount) {
-  // Only 0091 through 0112 store upstream proxy Namespace Secret selections.
-  if (installedCount < 91 || installedCount >= 113 || targetCount < 113) {
+async function checkMigration0115(client, installedCount, targetCount) {
+  // These counts cover the schemas that store upstream proxy Namespace Secret selections.
+  if (installedCount < 91 || installedCount >= 114 || targetCount < 114) {
     return;
   }
   const { rows } = await client.query(
@@ -610,7 +613,7 @@ async function checkMigration0113(client, installedCount, targetCount) {
   if (rows[0]?.legacy_proxy_references === true) {
     throw Object.assign(
       new Error(
-        "Migration 0113 is blocked by legacy authenticated Network proxy selections. " +
+        "Migration 0115 is blocked by legacy authenticated Network proxy selections. " +
           "Delete affected Agents and settle their outstanding provisioning work on the current controller before retrying the upgrade.",
       ),
       { code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
@@ -694,7 +697,7 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
-      await checkMigration0113(client, installedCount, migrations.length);
+      await checkMigration0115(client, installedCount, migrations.length);
     }
     if (!checkOnly) {
       if (history === "completed") {

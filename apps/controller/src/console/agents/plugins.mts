@@ -28,6 +28,8 @@ import { type PluginDiscoveryContext, createPluginDiscovery } from "./plugin-dis
 import { pluginImportControl } from "../plugin-import.mjs";
 import {
   pluginConnectionControl,
+  retireChangedPluginConsent,
+  retirePluginConsent,
   type PluginAccountSlot,
   type SlotConnection,
 } from "./plugin-connection.mjs";
@@ -308,16 +310,24 @@ export function renderAgentPlugins(
       };
       discovery.fields.refresh();
     },
+    clearPendingFeedback() {
+      if (connectionNotice?.retry) {
+        connectionNotice = undefined;
+      }
+    },
     unavailable() {
       if (updateDenied || pending || outcomeUnknown || reloadRequired) {
         return "Reload this Agent and check your update access before connecting an account.";
       }
       return undefined;
     },
-    async refreshSlot(slot) {
+    async refreshSlot(slot, isCurrent) {
       const capabilities = (await context.request(
         `${path}/plugins/capabilities`,
       )) as PluginCapabilities;
+      if (!isCurrent()) {
+        return undefined;
+      }
       initialCapabilities = capabilities;
       discovery.fields.setCapabilities(capabilities);
       return capabilities.credentialSlots?.find(
@@ -327,13 +337,15 @@ export function renderAgentPlugins(
           candidate.releaseSha256 === slot.releaseSha256,
       ) as PluginAccountSlot | undefined;
     },
-    async attach(slot, sourceId, stage) {
-      const draft = jsonObjectDiagnostic(input.value);
-      if (
-        !agent.plugins?.[slot.pluginId]?.enabled ||
-        draft.kind !== "valid" ||
-        !sameValue(draft.value[slot.pluginId], agent.plugins[slot.pluginId])
-      ) {
+    async attach(slot, sourceId, stage, isCurrent) {
+      const matchesSavedPlugin = () => {
+        const draft = jsonObjectDiagnostic(input.value);
+        const saved = agent.plugins?.[slot.pluginId];
+        return (
+          saved?.enabled && draft.kind === "valid" && sameValue(draft.value[slot.pluginId], saved)
+        );
+      };
+      const stageForSave = () => {
         connectionNotice = {
           pluginId: slot.pluginId,
           slotId: slot.id,
@@ -343,8 +355,14 @@ export function renderAgentPlugins(
           return "The account was saved, but this plugin selection changed. Choose the account again.";
         }
         return connectionNotice.message;
+      };
+      if (!matchesSavedPlugin()) {
+        return stageForSave();
       }
       const fresh = responseFields(await context.request(path));
+      if (!isCurrent()) {
+        return undefined;
+      }
       const savedPlugins = fresh.plugins;
       if (
         fresh.id !== agent.id ||
@@ -365,6 +383,9 @@ export function renderAgentPlugins(
           selection.driverPolicy.releaseSha256 !== slot.releaseSha256)
       ) {
         return "The account was saved, but the plugin release changed. Reload its plugin selections.";
+      }
+      if (!matchesSavedPlugin()) {
+        return stageForSave();
       }
       const attachedSelection = { ...selection };
       bindPluginAccount(attachedSelection, slot, sourceId);
@@ -417,6 +438,8 @@ export function renderAgentPlugins(
       }
     },
   };
+  // Retire before the picker renders this edit, even if a later edit restores the same account.
+  input.addEventListener("input", () => retireChangedPluginConsent(slotConnection));
   const discovery = createPluginDiscovery({
     context,
     input,
@@ -424,8 +447,8 @@ export function renderAgentPlugins(
     isCheckingCapabilities: () => !updateDenied && !catalogCapabilityChecked,
     catalogPath: `${path}/plugins`,
     requestBody: (body) => body,
-    renderAccountConnection: (slot, stage) =>
-      pluginConnectionControl(context, slot, slotConnection, stage),
+    renderAccountConnection: (slot, stage, canStage) =>
+      pluginConnectionControl(context, slot, slotConnection, stage, canStage),
     canDiscover: () =>
       !updateDenied &&
       (openClawDriver
@@ -653,6 +676,8 @@ export function renderAgentPlugins(
       return;
     }
     const plugins = diagnostic.value;
+    // Save claims the whole plugin plan before its first read. A pending sign-in cannot amend it.
+    retirePluginConsent(slotConnection);
     pending = true;
     saveError.textContent = "";
     feedback.textContent = "Checking saved plugin selections…";

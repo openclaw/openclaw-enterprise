@@ -570,6 +570,8 @@ function createCredentialServices({
     },
     refreshTokenServiceSource: (namespaceId, sourceId) =>
       publicController.refreshTokenServiceSource(namespaceId, sourceId),
+    directTemplateCapable: (state, source) =>
+      agentCredentialAccess.directTemplateCapable(state, source),
   });
   const deviceAuthorization = createDeviceAuthorizationFlow({
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,

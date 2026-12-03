@@ -16,6 +16,7 @@ import type { ControllerOptions } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "./default-users-iam.ts";
 import { createCredentialProxyInstallationConfiguration } from "./installation-driver-configuration.ts";
 import { useInstallationSecretDriver } from "./kubernetes-secret-core.ts";
+import type { startOpenShellGitHubIssuer } from "./openshell-github-app-issuer.ts";
 import { createPostgresAgentApp } from "./postgres-agent-app.mjs";
 import { databaseUrl } from "./postgres-database.mjs";
 import { loadInstallationFile } from "./installation-file.ts";
@@ -29,10 +30,10 @@ interface Options {
   publicOrigin?: string;
   now?: ControllerOptions["now"];
   operatorTls?: true;
+  repeatableRead?: true;
 }
 
-// A second controller can open the same store with its own operator identity.
-export async function connectPostgresOpenShellTokenService(t: TestContext, options: Options) {
+async function prepareController(t: TestContext, options: Options) {
   assert.ok(databaseUrl, "Prepare an owned PostgreSQL database before running this test.");
   const database = new URL(databaseUrl);
   assert.ok(
@@ -67,25 +68,29 @@ export async function connectPostgresOpenShellTokenService(t: TestContext, optio
   assert.ok(proxy);
 
   const authSecret = "openshell-token-service-test-session-secret";
-  const { app, controller, inject, pool, principal, state } = await createPostgresAgentApp(t, {
-    label: "openshell-token-service",
-    authSecret,
-    requestAudit: true,
-    controllerOptions: {
-      iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
-      oauthIssuer: oauthIssuerForTokenService(drivers),
-      credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
-      gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
-      authenticationStateEncryptionSecret: authSecret,
-      ...(options.now && { now: options.now }),
-    },
-    appOptions: {
-      ...(options.publicOrigin && { publicOrigin: options.publicOrigin }),
-      provisionAuthAccount: (
-        ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
-      ) => provision(...args),
-    },
-  });
+  const { app, createApp, controller, inject, pool, principal, state } =
+    await createPostgresAgentApp(t, {
+      label: "openshell-token-service",
+      ...(options.repeatableRead && {
+        poolOptions: { options: "-c default_transaction_isolation=repeatable\\ read" },
+      }),
+      authSecret,
+      requestAudit: true,
+      controllerOptions: {
+        iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
+        oauthIssuer: oauthIssuerForTokenService(drivers),
+        credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
+        gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
+        authenticationStateEncryptionSecret: authSecret,
+        ...(options.now && { now: options.now }),
+      },
+      appOptions: {
+        ...(options.publicOrigin && { publicOrigin: options.publicOrigin }),
+        provisionAuthAccount: (
+          ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
+        ) => provision(...args),
+      },
+    });
   const provision = createPostgresAuthAccountProvisioner({
     state,
     installationId: controller.installation.id,
@@ -96,27 +101,35 @@ export async function connectPostgresOpenShellTokenService(t: TestContext, optio
   controller.registerDriver(drivers.computeDriver);
   controller.registerDriver(proxy);
   controller.selectDriver("credential_proxy_delivery", proxy.id);
-  await installTokenServiceDriver(controller, { ...drivers, secretDriver }, state);
-  const owner = controller.selectedDriver("token_service");
-  assert.ok(owner instanceof OpenShellTokenServiceDriver);
   return {
     app,
     authSecret,
+    createApp,
     controller,
     inject,
     pool,
     principal,
     state,
     backend,
-    owner,
+    proxy,
     occSecretStorage,
     computeId: drivers.computeDriver.id,
-    installation: drivers.installation,
+    drivers: { ...drivers, secretDriver },
   };
 }
 
-export async function createPostgresOpenShellTokenService(t: TestContext, options: Options = {}) {
-  const connection = await connectPostgresOpenShellTokenService(t, options);
+// A second controller can open the same store with its own operator identity.
+export async function connectPostgresOpenShellTokenService(t: TestContext, options: Options) {
+  const { drivers, ...connection } = await prepareController(t, options);
+  await installTokenServiceDriver(connection.controller, drivers, connection.state);
+  return connection;
+}
+
+export async function createPostgresOpenShellTokenService(
+  t: TestContext,
+  options: Options & { startGitHubIssuer?: typeof startOpenShellGitHubIssuer } = {},
+) {
+  const { drivers, ...connection } = await prepareController(t, options);
   const { controller, inject, principal, backend, occSecretStorage } = connection;
   await controller.applyIAMConfiguration();
   const createdNamespace = await inject("POST", "/namespaces", {
@@ -133,8 +146,28 @@ export async function createPostgresOpenShellTokenService(t: TestContext, option
     namespaceId,
   );
 
+  // The GitHub issuer scopes its repository grants to the Namespace we just created.
+  const github = await options.startGitHubIssuer?.(t, namespaceId);
+  await installTokenServiceDriver(
+    controller,
+    {
+      ...drivers,
+      ...(github && {
+        repositoryRegistry: github.registry,
+        installation: {
+          ...drivers.installation,
+          repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
+        },
+      }),
+    },
+    connection.state,
+    github ? { githubAppIssuerOptions: github.issuerOptions } : {},
+  );
+  const owner = controller.selectedDriver("token_service");
+  assert.ok(owner instanceof OpenShellTokenServiceDriver);
+
   // Inspect native writes independently of the application's credentials and transport.
-  const definition = connection.installation.backend.find(({ type }) => type === "openshell");
+  const definition = drivers.installation.backend.find(({ type }) => type === "openshell");
   assert.ok(definition?.type === "openshell");
   const verification = createOpenShellBackend({
     ...definition,
@@ -142,7 +175,7 @@ export async function createPostgresOpenShellTokenService(t: TestContext, option
   });
   t.after(() => verification.client.close());
   const verifier = verification.client.credentialClientForNamespace(workspace);
-  return { ...connection, namespaceId, workspace, workspaceId, client, verifier };
+  return { ...connection, namespaceId, workspace, workspaceId, client, verifier, owner, github };
 }
 
 export async function checkWorkspaceMembership(

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-11-19 23:19"
-last_updated_session: "authoring-run/b428bcb4-c4a3-4e68-b09d-cb10d3b8fc60"
+updated: "2026-12-03 18:27"
+last_updated_session: "authoring-run/10bb176f-6233-426b-b957-bf2ac24232fd"
 ---
 
 # CI resource preparation
@@ -97,9 +97,9 @@ index/manifest/config digests and loaded image. Docker image IDs can equal confi
 alternate sources and import fallback, and sets aliases. Startup skips Buildx;
 packaging/source builds retain it. Envoy and seccomp stay separate.
 
-First Agent Smoke's `prepareRuntimeArtifactLayout` verifies compressed and
-uncompressed layer digests; Buildx builds its trust layer from the verified
-platform manifest digest.
+`prepareRuntimeArtifactLayout` verifies compressed/uncompressed layer digests.
+Buildx builds [First Agent Smoke's](../../testing/ci/first-agent-smoke.md#execution)
+trust layer from the verified platform manifest digest.
 
 `scripts/ci/prepare-command.ts:execFile` drains both output streams. Cluster
 creation uses the cleanup supervisor to hold the process group for signal forwarding.
@@ -283,6 +283,8 @@ See [lane verification](../../testing/ci/run-lanes.md).
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-03 18:27: Link selection. (authoring-run/10bb176f-6233-426b-b957-bf2ac24232fd - d15276cbe49c96cec687f9f02068a5ec947c3ebb)
 
 - 2026-11-19 23:19: Stop queued logging pulls after failure. (authoring-run/b428bcb4-c4a3-4e68-b09d-cb10d3b8fc60 - d271eef41c4169a072750dca326fd4a00d19da00)
 
