@@ -2046,7 +2046,8 @@ test(
   "Upstream proxy Source migration refuses a legacy authenticated selection without changing it",
   requiresHistoryPostgres,
   async (context) => {
-    const { agentDefaults, secretRef } = await import("./postgres-agent-provisioning-setup.ts");
+    const { agentDefaults, requestId, secretRef } =
+      await import("./postgres-agent-provisioning-setup.ts");
     const fixture = await migrationHistoryFixture();
     const proxyUrl = "https://proxy.example:8443";
 
@@ -2121,7 +2122,7 @@ test(
           [
             workId,
             namespaceId,
-            randomUUID(),
+            requestId(),
             "0".repeat(64),
             {
               name: "Queued Agent",
