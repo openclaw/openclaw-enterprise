@@ -70,7 +70,7 @@ store separate network and injection policies. [Source status](../reference/cred
 
 `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent
 `manage_policy` and SandboxPolicy `update` and locks Namespace and Agent.
-Protected (`mode: "protected"`) and repository-bound standalone revisions refuse nonempty additions (`409 SANDBOX_POLICY_PROTECTED_EXECUTION`) and live apply. Standalone nonrepository revisions remain editable and live-applicable; OpenShell preserves staged credential routes, takes their port from exact additions as deploy does, and refuses other overlaps. Protected dedicated Codex admits the Sandbox-approved
+Protected (`mode: "protected"`) and repository-bound standalone revisions refuse nonempty additions (`409 SANDBOX_POLICY_PROTECTED_EXECUTION`) and live apply. Standalone nonrepository revisions remain editable and live-applicable; OpenShell preserves staged credential routes, strips their port from exact additions like deploy, and refuses other overlaps. Protected dedicated Codex admits the Sandbox-approved
 [artifact subset](../reference/drivers/openshell-sandbox.md#protected-codex-artifact-rules).
 `checkedProtectedCodexArtifactPolicy` verifies its purpose, keys, Driver,
 version and empty additions before credential provisioning. Unreadable scoped revisions report `protectedExecution: null`.
