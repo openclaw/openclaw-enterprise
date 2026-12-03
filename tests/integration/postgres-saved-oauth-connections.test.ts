@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import {
+  competingRenewals,
+  manualCallbacks,
+  manualTokenUrls,
+  mcpTokenUrls,
+  renewalRetry,
+} from "./oauth-endpoint-cases.ts";
 import { betterAuthIssuer } from "../../apps/controller/src/auth/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
@@ -31,12 +38,11 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { installDeviceTokenService } from "../helpers/device-token-service.ts";
+import { consentFixture, publicOrigin } from "../helpers/oauth-consent.ts";
 import { controlledOAuthIssuer, oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 const issuer = process.env.OCC_TEST_KEYCLOAK_ISSUER;
 const secretsFile = process.env.OCC_TEST_KEYCLOAK_SECRETS_FILE;
-const publicOrigin = "https://occ-connections.test";
 const redirectUri = `${publicOrigin}/oauth/callback`;
 
 async function consentRedirect(authorizationUrl: string, password: string) {
@@ -56,7 +62,10 @@ async function consentRedirect(authorizationUrl: string, password: string) {
   });
   assert.equal(accepted.status, 302);
   const callback = new URL(accepted.headers.get("location")!);
-  assert.equal(callback.origin + callback.pathname, redirectUri);
+  assert.equal(
+    callback.origin + callback.pathname,
+    new URL(authorizationUrl).searchParams.get("redirect_uri"),
+  );
   return callback.pathname + callback.search;
 }
 
@@ -86,28 +95,10 @@ test(
   requiresPostgres,
   async (t) => {
     const controlled = await controlledOAuthIssuer(t);
-    const localIssuer = controlled.issuer;
-    const tokenUrl = controlled.tokenUrl;
-    const destinations = [{ host: "api.scope.test", port: 443, path: "/resource" }];
-    const secrets = {
-      ...createTestSecretDriver({ id: "scope-pg-secret" }),
-      capability: "secret" as const,
-    };
-    const { app, adminAccount, controller, state, principal, inject, pool } =
-      await createPostgresAgentApp(t, {
-        label: "scope-grant",
-        authSecret: "scope-grant-test-auth-secret-minimum-32-bytes",
-        secretDriver: secrets,
-        appOptions: { publicOrigin },
-        controllerOptions: { oauthIssuer: controlled.operations },
-      });
+    const { issuer: localIssuer, tokenUrl } = controlled;
     const deliveries: { version: string; due: boolean }[] = [];
-    await installDeviceTokenService(
-      controller,
-      state,
-      secrets,
-      "scope-token-service",
-      async (ref, version) => {
+    const f = await consentFixture(t, controlled.operations, {
+      async notifyRenewed(ref, version) {
         const custody = await state.read(({ oauthCredentials }) =>
           oauthCredentials.findTokenCustody(ref.namespaceId, ref.sourceId),
         );
@@ -117,146 +108,87 @@ test(
           throw new CredentialDeliveryFailedError();
         }
       },
-    );
-    const namespace = await inject("POST", "/namespaces", { name: `Scopes ${randomUUID()}` });
-    assert.equal(namespace.statusCode, 201, namespace.body);
-    const namespaceId = namespace.json().data.id;
-    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
-    const forged = await inject("POST", "/connection-templates", {
-      mode: "manual",
-      namespaceId,
-      displayName: "Forged issuer endpoint",
-      issuer: localIssuer,
-      authorizationUrl: controlled.authorizationUrl,
-      tokenUrl: `${localIssuer}/forged-token`,
-      destinations,
-      scopes: ["read"],
     });
-    assert.equal(forged.statusCode, 400, forged.body);
-    assert.equal(
-      controlled.requests.length,
-      0,
-      "approval never sends a code or credential to the forged endpoint",
-    );
-    const templateInput = {
+    const { inject, namespaceId, connections, sources } = f;
+    const { app, adminAccount, pool, state } = f.context;
+    const destinations = [{ host: "api.scope.test", port: 443, path: "/resource" }];
+    const settings = {
       mode: "manual",
-      namespaceId,
-      displayName: "Issuer scope grant",
       issuer: localIssuer,
       authorizationUrl: controlled.authorizationUrl,
-      tokenUrl,
       destinations,
-      scopes: ["read"],
     };
-    for (const capabilities of [
-      { grant_types_supported: ["refresh_token"] },
-      { code_challenge_methods_supported: ["plain"] },
-    ]) {
-      controlled.setMetadataCapabilities(capabilities);
-      const incompatible = await inject("POST", "/connection-templates", templateInput);
-      assert.equal(incompatible.statusCode, 400, incompatible.body);
-    }
-    controlled.setMetadataCapabilities({});
-    const template = await inject("POST", "/connection-templates", templateInput);
-    assert.equal(template.statusCode, 201, template.body);
+    const template = await f.save({ ...settings, displayName: "Issuer scope grant", tokenUrl });
+    const unlisted = await f.save({
+      ...settings,
+      displayName: "Unlisted endpoint",
+      tokenUrl: localIssuer + "/forged-token",
+    });
     const selectedSecret = randomUUID();
-    const client = await inject("POST", "/credential-clients", {
-      kind: "oauth2",
-      namespaceId,
-      issuer: localIssuer,
-      displayName: "Scope client",
-      clientId: "scope-client",
-      tokenEndpointAuthMethod: "client_secret_basic",
-      clientSecret: selectedSecret,
-    });
-    assert.equal(client.statusCode, 201, client.body);
-    const clientId = client.json().data.id;
-    const second = await inject("POST", "/credential-clients", {
-      kind: "oauth2",
-      namespaceId,
-      issuer: localIssuer,
-      displayName: "Second scope client",
-      clientId: "scope-client-2",
-      tokenEndpointAuthMethod: "none",
-    });
-    assert.equal(second.statusCode, 201, second.body);
-    const incompatible = await inject("POST", "/credential-clients", {
-      kind: "oauth2",
-      namespaceId,
-      issuer: "https://other.oauth.test",
-      displayName: "Other issuer",
-      clientId: "scope-other",
-      tokenEndpointAuthMethod: "none",
-    });
-    assert.equal(incompatible.statusCode, 201, incompatible.body);
-    const eligibility = await inject(
-      "GET",
-      `/namespaces/${namespaceId}/connections/oauth-clients?connectionTemplateId=${template.json().data.id}`,
-    );
-    assert.equal(eligibility.statusCode, 200, eligibility.body);
+    const client = await f.register(localIssuer, [tokenUrl], selectedSecret);
+    const clientId = client.id;
+    const second = await f.register(localIssuer, [tokenUrl]);
+    const incompatible = await f.register("https://other.oauth.test", [tokenUrl]);
+
+    const eligible = await f.eligibleClients(template.id);
     assert.deepEqual(
-      eligibility
-        .json()
-        .data.map((value: { id: string }) => value.id)
-        .sort(),
-      [clientId, second.json().data.id].sort(),
+      eligible.map((value: { id: string }) => value.id).sort(),
+      [clientId, second.id].sort(),
     );
     assert.ok(
-      eligibility
-        .json()
-        .data.every((value: Record<string, unknown>) => !("tokenServiceInstanceId" in value)),
+      eligible.every((value: Record<string, unknown>) => !("tokenServiceInstanceId" in value)),
     );
-    const missingSelection = await inject("POST", `/namespaces/${namespaceId}/connections`, {
-      connectionTemplateId: template.json().data.id,
+    assert.deepEqual(await f.eligibleClients(unlisted.id), []);
+    const missingSelection = await inject("POST", connections, {
+      connectionTemplateId: template.id,
     });
     assert.equal(missingSelection.statusCode, 400);
-    const wrongIssuer = await inject("POST", `/namespaces/${namespaceId}/connections`, {
-      connectionTemplateId: template.json().data.id,
-      oauthClientId: incompatible.json().data.id,
-    });
-    assert.notEqual(wrongIssuer.statusCode, 201);
-    const stale = await inject("POST", `/namespaces/${namespaceId}/connections`, {
-      connectionTemplateId: template.json().data.id,
-      oauthClientId: clientId,
-    });
-    assert.equal(stale.statusCode, 201, stale.body);
-    const staleState = new URL(stale.json().data.authorizationUrl).searchParams.get("state");
-    assert.ok(staleState);
-    const secretRead = t.mock.method(secrets.privateSecrets, "withValue");
-    const readsBefore = secretRead.mock.calls.length;
-    controlled.setMetadataTokenUrl(`${localIssuer}/changed-token`);
-    const refusedCallback = await inject(
-      "GET",
-      `/oauth/callback?${new URLSearchParams({ state: staleState, code: "unspent-code", iss: localIssuer })}`,
-    );
-    controlled.setMetadataTokenUrl(undefined);
-    assert.match(String(refusedCallback.headers.location), /connection=failed/);
-    assert.equal(
-      secretRead.mock.calls.length,
-      readsBefore,
-      "revalidation fails before opening the Client secret",
-    );
-    assert.equal(controlled.requests.length, 0, "revalidation fails before sending the code");
-    secretRead.mock.restore();
-    const started = await inject("POST", `/namespaces/${namespaceId}/connections`, {
-      connectionTemplateId: template.json().data.id,
-      oauthClientId: clientId,
-    });
-    assert.equal(started.statusCode, 201, started.body);
+    const secretRead = t.mock.method(f.secrets.privateSecrets, "withValue");
+    for (const [connectionTemplateId, oauthClientId] of [
+      [template.id, incompatible.id],
+      [unlisted.id, clientId],
+    ]) {
+      const refused = await inject("POST", connections, { connectionTemplateId, oauthClientId });
+      assert.equal(refused.statusCode, 409, refused.body);
+    }
+
+    const callbackUri = template.current.redirectUri;
+    const callbackPath = new URL(callbackUri).pathname;
     const secondAdmin = await accountSession(app, adminAccount.email, adminAccount.password);
-    const stateValue = new URL(started.json().data.authorizationUrl).searchParams.get("state");
+    const wrongHost = await secondAdmin(
+      "GET",
+      callbackPath + "?state=invalid&code=unspent",
+      undefined,
+      app,
+      { host: "other.example.test" },
+    );
+    assert.match(String(wrongHost.headers.location), /reason=callback_mismatch/, wrongHost.body);
+    for (const [path, iss, reason] of [
+      ["/oauth/callback", localIssuer, "callback_mismatch"],
+      [new URL(unlisted.current.redirectUri).pathname, localIssuer, "callback_mismatch"],
+      [callbackPath, "https://other.oauth.test", "issuer_mismatch"],
+    ] as const) {
+      const denied = await f.start(template, clientId);
+      denied.pathname = path;
+      assert.equal((await f.complete(denied, iss)).get("reason"), reason);
+    }
+    assert.equal(secretRead.mock.calls.length, 0);
+    assert.equal(controlled.requests.length, 0);
+    secretRead.mock.restore();
+
+    const callback = await f.start(template, clientId);
+    const stateValue = callback.searchParams.get("state");
     assert.ok(stateValue);
     let grantType: string | null = null;
     let refreshCalls = 0;
     let refreshScopes = "read issuer.default";
     const exchangeReached = Promise.withResolvers<void>();
     const resumeExchange = Promise.withResolvers<void>();
-    t.after(() => resumeExchange.resolve());
     // Fastify, IAM, TokenService custody, PostgreSQL and the HTTPS transport are real.
     controlled.setTokenHandler(async ({ authorization, parameters: body }) => {
       if (
         authorization !==
-        "Basic " + Buffer.from(`scope-client:${selectedSecret}`).toString("base64")
+        "Basic " + Buffer.from(`${client.clientId}:${selectedSecret}`).toString("base64")
       ) {
         return Response.json({ error: "invalid_client" }, { status: 401 });
       }
@@ -264,9 +196,7 @@ test(
       if (grantType === "authorization_code") {
         exchangeReached.resolve();
         await resumeExchange.promise;
-        // Once the code has been consumed, storing its grant must not depend on another
-        // issuer metadata request. The next issuer operation will revalidate independently.
-        controlled.setMetadataTokenUrl(`${localIssuer}/changed-token`);
+        assert.equal(body.get("redirect_uri"), callbackUri);
       }
       if (grantType === "refresh_token") {
         refreshCalls++;
@@ -279,41 +209,30 @@ test(
         scope: grantType === "authorization_code" ? "read issuer.default" : refreshScopes,
       });
     });
-    const callbackPromise = inject(
-      "GET",
-      `/oauth/callback?${new URLSearchParams({ state: stateValue, code: "controlled-code", iss: localIssuer })}`,
-    );
-    await Promise.race([
-      exchangeReached.promise,
-      callbackPromise.then((reply) => {
-        throw new Error(
-          `Callback returned before exchange: ${reply.statusCode} ${reply.headers.location ?? ""}`,
-        );
-      }),
-    ]);
-    // Consumption is one-time, while the same pending row still protects the selected Client through exchange.
-    const held = await pool.query(
-      "SELECT oauth_client_id, oauth_consumed_at IS NOT NULL AS consumed FROM occ.authentication_states WHERE id=$1",
-      [createHash("sha256").update(stateValue).digest("hex")],
-    );
-    assert.deepEqual(held.rows, [{ oauth_client_id: clientId, consumed: true }]);
-    const inUse = await secondAdmin("DELETE", `/credential-clients/${clientId}`);
-    assert.equal(inUse.statusCode, 409, inUse.body);
-    resumeExchange.resolve();
-    const callback = await callbackPromise;
-    controlled.setMetadataTokenUrl(undefined);
-    assert.match(String(callback.headers.location), /connection=connected/);
+    const callbackPromise = f.connect(callback);
+    try {
+      await Promise.race([
+        exchangeReached.promise,
+        callbackPromise.then(() => assert.fail("Callback returned before exchange")),
+      ]);
+      // Consuming state must still protect the selected Client until exchange finishes.
+      const held = await pool.query(
+        "SELECT oauth_client_id, oauth_consumed_at IS NOT NULL AS consumed FROM occ.authentication_states WHERE id=$1",
+        [createHash("sha256").update(stateValue).digest("hex")],
+      );
+      assert.deepEqual(held.rows, [{ oauth_client_id: clientId, consumed: true }]);
+      const inUse = await secondAdmin("DELETE", `/credential-clients/${clientId}`);
+      assert.equal(inUse.statusCode, 409, inUse.body);
+    } finally {
+      resumeExchange.resolve();
+    }
+    const sourceId = await callbackPromise;
     assert.equal(grantType, "authorization_code");
-    const sources = `/namespaces/${namespaceId}/credential-sources`;
     const listed = await inject("GET", sources);
     assert.equal(listed.statusCode, 200, listed.body);
-    const source = listed
-      .json()
-      .data.find(
-        (entry: { connectionTemplateId?: string }) =>
-          entry.connectionTemplateId === template.json().data.id,
-      );
+    const source = listed.json().data.find((entry: { id: string }) => entry.id === sourceId);
     assert.ok(source);
+    assert.equal(source.connectionTemplateId, template.id);
     assert.equal(source.consent.oauthClientId, clientId);
     assert.deepEqual(source.consent.requestedScopes, ["read"]);
     assert.deepEqual(source.consent.grantedScopes, ["read", "issuer.default"]);
@@ -326,34 +245,20 @@ test(
       oauth_requested_scopes: ["read"],
       oauth_granted_scopes: ["read", "issuer.default"],
     });
-    const rotate = () => inject("POST", `${sources}/${source.id}/rotate`);
-    const refreshSecretReads = t.mock.method(secrets.privateSecrets, "withValue");
-    const clientSecretReads = () =>
-      refreshSecretReads.mock.calls.filter((call) => call.arguments[0].id.includes(clientId))
-        .length;
-    const clientReadsBefore = clientSecretReads();
-    const requestsBefore = controlled.requests.length;
-    controlled.setMetadataTokenUrl(`${localIssuer}/changed-token`);
-    const rejectedRefresh = await rotate();
-    controlled.setMetadataTokenUrl(undefined);
-    assert.equal(rejectedRefresh.statusCode, 503, rejectedRefresh.body);
-    assert.equal(clientSecretReads(), clientReadsBefore, "refusal does not open the Client secret");
-    assert.equal(controlled.requests.length, requestsBefore, "refusal does not send the grant");
-    refreshSecretReads.mock.restore();
     const schedule = () =>
       state.read(({ oauthCredentials }) =>
         oauthCredentials.findTokenCustody(namespaceId, source.id),
       );
     // A manual renewal leaves a fresh schedule out of the Worker's scan until delivery fails.
     assert.equal((await schedule())?.due, false);
-    const failedDelivery = await rotate();
+    const failedDelivery = await f.renew(sourceId);
     assert.equal(failedDelivery.statusCode, 503, failedDelivery.body);
     assert.match(failedDelivery.json().error.message, /source was updated/);
     assert.equal(deliveries.length, 1);
     assert.equal(deliveries[0]?.due, false);
     assert.equal((await schedule())?.due, true);
     // Retry enters the same owner with the committed grant and the old scheduled version.
-    const failedRetry = await rotate();
+    const failedRetry = await f.renew(sourceId);
     assert.equal(failedRetry.statusCode, 503, failedRetry.body);
     assert.match(failedRetry.json().error.message, /already held by the source/);
     const failedRetryId = failedRetry.headers["x-request-id"];
@@ -367,7 +272,7 @@ test(
     assert.deepEqual(retryAudit.rows, [
       { outcome: "failure", reason: "CREDENTIAL_DELIVERY_FAILED" },
     ]);
-    const retried = await rotate();
+    const retried = await f.renew(sourceId);
     assert.equal(retried.statusCode, 200, retried.body);
     assert.equal(refreshCalls, 1, "redeliver without a second rotating issuer exchange");
     assert.equal(deliveries.length, 3);
@@ -376,7 +281,7 @@ test(
     assert.equal((await schedule())?.due, false);
 
     refreshScopes = "read issuer.default later.addition";
-    const refreshed = await rotate();
+    const refreshed = await f.renew(sourceId);
     assert.equal(refreshed.statusCode, 503, refreshed.body);
     assert.equal(refreshed.json().error.code, "DEPENDENCY_UNAVAILABLE");
     assert.equal(grantType, "refresh_token");
@@ -391,19 +296,39 @@ test(
       ),
       { code: "55000" },
     );
-    const retired = await inject("DELETE", `${sources}/${source.id}`);
-    assert.equal(retired.statusCode, 204, retired.body);
-    const removedTemplate = await inject(
-      "DELETE",
-      `/connection-templates/${template.json().data.id}`,
+    assert.deepEqual(
+      controlled.discoveryRequests,
+      [],
+      "manual consent and refresh never contact discovery",
     );
-    assert.equal(removedTemplate.statusCode, 204, removedTemplate.body);
-    for (const id of [clientId, second.json().data.id, incompatible.json().data.id]) {
-      const removed = await inject("DELETE", `/credential-clients/${id}`);
-      assert.equal(removed.statusCode, 204, removed.body);
-    }
-    await controller.cleanupCredentialClients();
+    await f.cleanup();
   },
+);
+
+test(
+  "manual consent and renewal use the configured HTTPS endpoints",
+  requiresPostgres,
+  manualTokenUrls,
+);
+test(
+  "OAuth renewal retries before dispatch and requires new consent after a lost response",
+  requiresPostgres,
+  renewalRetry,
+);
+test(
+  "competing OAuth renewals send one refresh POST even when the issuer returns HTTP 421",
+  requiresPostgres,
+  competingRenewals,
+);
+test(
+  "manual consent pins the callback and checks the issuer on success and provider errors",
+  requiresPostgres,
+  manualCallbacks,
+);
+test(
+  "MCP verifies issuer metadata at consent and renews only at the original allowed endpoint",
+  requiresPostgres,
+  mcpTokenUrls,
 );
 
 test(
@@ -428,15 +353,6 @@ test(
     const keycloakOperations = oauthIssuerWithTransport({
       resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
       async fetchMetadata(value, request) {
-        if (String(value) === `${secondIssuer}/.well-known/oauth-authorization-server`) {
-          return Response.json({
-            issuer: secondIssuer,
-            authorization_endpoint: secondIssuer + "/authorize",
-            token_endpoint: secondIssuer + "/token",
-            response_types_supported: ["code"],
-            token_endpoint_auth_methods_supported: ["none"],
-          });
-        }
         const { dispatcher: _dispatcher, ...mapped } = request as RequestInit & {
           dispatcher?: unknown;
         };
@@ -445,30 +361,6 @@ test(
     });
     const clientId = `oce-saved-${randomUUID()}`;
     const clientSecret = randomUUID();
-    await keycloakRealmAdmin(issuer, secrets.admin, "POST", "/clients", {
-      clientId,
-      secret: clientSecret,
-      enabled: true,
-      publicClient: false,
-      standardFlowEnabled: true,
-      defaultClientScopes: [],
-      directAccessGrantsEnabled: false,
-      redirectUris: [redirectUri],
-      attributes: {
-        "pkce.code.challenge.method": "S256",
-        "exclude.issuer.from.auth.response": "true",
-        "access.token.lifespan": "90",
-      },
-    });
-    t.after(async () => {
-      const [client] = keycloakRealmRows(
-        await keycloakRealmAdmin(issuer, secrets.admin, "GET", `/clients?clientId=${clientId}`),
-      );
-      if (client) {
-        await keycloakRealmAdmin(issuer, secrets.admin, "DELETE", `/clients/${client.id}`);
-      }
-    });
-
     // The API and Token Service use the fixture Secret store. Keycloak authenticates the
     // registration and issues actual tokens without OpenShell or a Credential Refresh Driver.
     const secretDriver = {
@@ -490,6 +382,8 @@ test(
           discoverMcpAuthorization: async (discoveredUrl: string) => ({
             serverUrl: discoveredUrl,
             resource: discoveredResource,
+            authorizationResponseIssParameterSupported:
+              advertised.authorization_response_iss_parameter_supported === true,
             issuers: [issuer],
             issuer,
             authorizationUrl: `${issuer}/protocol/openid-connect/auth`,
@@ -586,6 +480,29 @@ test(
       revocationUrl: `${issuer}/protocol/openid-connect/revoke`,
     });
     assert.equal(template.statusCode, 201, template.body);
+    await keycloakRealmAdmin(issuer, secrets.admin, "POST", "/clients", {
+      clientId,
+      secret: clientSecret,
+      enabled: true,
+      publicClient: false,
+      standardFlowEnabled: true,
+      defaultClientScopes: [],
+      directAccessGrantsEnabled: false,
+      redirectUris: [template.json().data.current.redirectUri, redirectUri],
+      attributes: {
+        "pkce.code.challenge.method": "S256",
+        "access.token.lifespan": "90",
+      },
+    });
+    t.after(async () => {
+      const [client] = keycloakRealmRows(
+        await keycloakRealmAdmin(issuer, secrets.admin, "GET", `/clients?clientId=${clientId}`),
+      );
+      if (client) {
+        await keycloakRealmAdmin(issuer, secrets.admin, "DELETE", `/clients/${client.id}`);
+      }
+    });
+
     const manualTemplateId = template.json().data.id;
     const listsManualTemplate = async (path: string) => {
       const result = await inject("GET", path);
@@ -606,6 +523,7 @@ test(
       displayName: "Saved accounts",
       clientId,
       clientSecret,
+      allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "client_secret_basic",
     });
     assert.equal(registered.statusCode, 201, registered.body);
@@ -632,7 +550,8 @@ test(
     assert.ok(manualState);
     const deniedManual = await inject(
       "GET",
-      `/oauth/callback?${new URLSearchParams({ state: manualState, error: "access_denied" })}`,
+      new URL(template.json().data.current.redirectUri).pathname +
+        `?${new URLSearchParams({ state: manualState, error: "access_denied" })}`,
     );
     assert.match(String(deniedManual.headers.location), /reason=consent_denied/);
     assert.deepEqual((await inject("GET", sources)).json().data, []);
@@ -819,9 +738,9 @@ test(
     );
     assert.equal(updated.statusCode, 200, updated.body);
     assert.deepEqual(updated.json().data.current.destinations, widened);
-    const approved = (await owner("GET", `${sources}/${defaultsId}`)).json().data;
-    assert.deepEqual(approved.consent, defaultConsent);
-    assert.ok(approved.consent.version < updated.json().data.current.version);
+    const originalSource = (await owner("GET", `${sources}/${defaultsId}`)).json().data;
+    assert.deepEqual(originalSource.consent, defaultConsent);
+    assert.ok(originalSource.consent.version < updated.json().data.current.version);
     const templatePath = "/connection-templates/" + defaultSource.connectionTemplateId;
     // The provider grant remains refreshable through its original consent even if the current issuer changes.
     const incompatible = await inject("PATCH", templatePath, {
@@ -900,8 +819,8 @@ test(
     // The same user in a second browser cannot spend the first browser's state or code.
     const { callback, stateId } = await begin();
 
-    // Only Keycloak can start a flow. The built-in Google template still has no OAuth client.
-    assert.equal(new URL(callback, publicOrigin).searchParams.has("iss"), false);
+    // The configured Keycloak Client returns its issuer on both callback paths.
+    assert.equal(new URL(callback, publicOrigin).searchParams.get("iss"), issuer);
     const stolen = await secondSession("GET", callback);
     assert.match(String(stolen.headers.location), /reason=unknown_session/);
     // The code was issued while A was current. Keycloak now rejects A, so redeeming it proves
@@ -1170,6 +1089,7 @@ test(
       displayName: "Future consent",
       clientId: clientId + "-future",
       clientSecret: randomUUID(),
+      allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "client_secret_basic",
     });
     assert.equal(futureRegistration.statusCode, 201, futureRegistration.body);
@@ -1422,6 +1342,7 @@ test(
       issuer: secondIssuer,
       displayName: "Second server public registration",
       clientId: randomUUID(),
+      allowedTokenUrls: [secondIssuer + "/token"],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(secondClient.statusCode, 201, secondClient.body);
@@ -1439,11 +1360,16 @@ test(
       manualConfig,
     );
     assert.equal(switchIssuer.statusCode, 200, switchIssuer.body);
-    const ambiguous = await owner("GET", pending.callback);
-    assert.match(String(ambiguous.headers.location), /reason=issuer_required/);
+    // A code sent to another server's callback must fail even with valid state and issuer.
+    const swapped =
+      new URL(secondTemplate.json().data.current.redirectUri).pathname +
+      new URL(pending.callback, publicOrigin).search;
+    const refusedRoute = await owner("GET", swapped);
+    assert.match(String(refusedRoute.headers.location), /reason=callback_mismatch/);
     const cancelSecond = await inject(
       "GET",
-      `/oauth/callback?${new URLSearchParams({ state: secondState, error: "access_denied", iss: secondIssuer })}`,
+      new URL(secondTemplate.json().data.current.redirectUri).pathname +
+        `?${new URLSearchParams({ state: secondState, error: "access_denied", iss: secondIssuer })}`,
     );
     assert.match(String(cancelSecond.headers.location), /reason=consent_denied/);
     assert.equal(
@@ -1490,7 +1416,7 @@ test(
         grant_type: "authorization_code",
         code: new URL(waiting.callback, publicOrigin).searchParams.get("code")!,
         code_verifier: verifier,
-        redirect_uri: redirectUri,
+        redirect_uri: mcp.json().data.current.redirectUri,
       }),
       signal: t.signal,
     });

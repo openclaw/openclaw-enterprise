@@ -36,6 +36,15 @@ Legacy sessions for multiple selected repositories remain finite.
 
 A TokenService Git Source can cover several repositories in one Namespace. Deploy can reuse it when the caller can operate the Source and it matches the exact selected repositories. The revision records only the Agent's approved repositories and access levels. Token renewal preserves those grants until withdrawal.
 
+Migration 0105 can narrow the permissions saved on a TokenService GitHub App Source.
+OCE can still deploy a new Agent with a token issued before the upgrade. That token
+keeps its original permissions until it expires or GitHub revokes it.
+
+If the new Agent needs a token with the narrower permissions, ask an operator who
+can read and update every matching Source to [rotate each one](../credential-sources.md#request-renewal).
+Confirm each renewal succeeds before you deploy. Your Source list can omit Sources
+you have permission to use but cannot read.
+
 The other profiles do not accept a custom registry `permissions` map. Their
 effective permissions and supported operations depend on the selected delivery,
 as described below. `git-full` does not mean unrestricted GitHub administration.

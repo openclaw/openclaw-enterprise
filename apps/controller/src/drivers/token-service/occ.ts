@@ -154,6 +154,15 @@ function sourceMaintenanceResult(
   };
 }
 
+type ProjectedCredential = { version: string; credential: string };
+type SourceProjectionCheck =
+  | {
+      version: "current" | "changed";
+      expiresAt?: string;
+      gitDelivery?: { version: string; pending: boolean };
+    }
+  | { conflict: string };
+
 type StaticUpdateGuard = (
   ref: CredentialSourceReference,
   agents: PlatformReadView["agents"],
@@ -268,6 +277,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     const { id, kind, namespaceId, tokenServiceInstanceId } = client;
     const scope = namespaceId === undefined ? "installation" : "namespace";
     if (
+      client.registrationRef !== undefined ||
+      client.backendRef !== undefined ||
       tokenServiceInstanceId !== this.tokenServiceInstanceId ||
       !isNonEmptyString(id) ||
       (namespaceId !== undefined && !isNonEmptyString(namespaceId)) ||
@@ -607,7 +618,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     let source: OAuthCredentialSource;
     if (input.consent.kind === "connection_template") {
       if (!input.connectionTemplateId) {
-        throw new ScopeViolationError("The OAuth Source requires its approved Template.");
+        throw new ScopeViolationError("The OAuth Source requires its Connection Template.");
       }
       source = {
         ...common,
@@ -724,9 +735,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   /** Confirm a projected Source (static or GitHub App) without returning credential bytes. */
   async verifySourceProjection(
     source: TokenServiceSourceInstance,
-    projected: { version: string; credential: string },
+    projected: ProjectedCredential,
     signal: AbortSignal,
-  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+  ): Promise<SourceProjectionCheck> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const found = this.ownedSource(
@@ -748,16 +759,20 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       }
       return withComputeAbortSignal(signal, () =>
         this.store.withValue(this.storageRef(ref), async (value) => {
-          const { credential, version } = decodeGitHubAppSourceCredential(value);
+          const { credential, version, expiresAt, deliveryPending } =
+            decodeGitHubAppSourceCredential(value);
           if (projected.version !== version) {
-            return { version: "changed" as const };
+            return {
+              version: "changed" as const,
+              gitDelivery: { version, pending: deliveryPending === true },
+            };
           }
           const actual = Buffer.from(credential);
           const candidate = Buffer.from(projected.credential);
           if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
             return { conflict: "The projected GitHub credential does not match its Source." };
           }
-          return { version: "current" as const };
+          return { version: "current" as const, expiresAt };
         }),
       );
     }
@@ -767,7 +782,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   /** Confirm an immutable projection without returning credential material to its observer. */
   async verifyStaticProjection(
     source: TokenServiceSourceInstance,
-    projected: { version: string; credential: string },
+    projected: ProjectedCredential,
     signal: AbortSignal,
   ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
     signal.throwIfAborted();

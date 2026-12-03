@@ -25,7 +25,7 @@ export function oauthDeleteButton(
     let effect = "This permanently removes the client registration from OCE.";
     if (kind === "connection template") {
       effect = "This permanently deletes the template and its saved versions.";
-      if ("current" in item && item.current.mode !== "static_bearer") {
+      if ("current" in item && item.current.mode !== "static") {
         effect += " Its registered OAuth clients stay available.";
       }
     }

@@ -12,11 +12,12 @@ import {
   type V1ConfigMap,
   type V1Deployment,
   type V1Pod,
+  type V1PodTemplateSpec,
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
 import type { AgentRevision } from "../../packages/contracts/src/index.ts";
-import { sha256Hex } from "../../packages/utils/src/index.ts";
+import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
 import {
   createDedicatedDeployEnrollmentFixture,
   createDedicatedDeployKubernetesFixture,
@@ -28,9 +29,20 @@ import type { useInstallationSecretDriver } from "../helpers/kubernetes-secret-c
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
 import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { callbackGate } from "../helpers/wait-for.ts";
 
 type InstalledRuntime = NonNullable<Awaited<ReturnType<typeof loadInstallationFile>>>;
 type SecretCore = ReturnType<typeof useInstallationSecretDriver>["core"];
+
+function matchLabels(labelSelector?: string) {
+  const requirements = (labelSelector ? labelSelector.split(",") : []).map((term) => {
+    assert.match(term, /^[\w./-]+=[\w.-]*$/u, "expected a label equality");
+    const [key, value] = term.split("=");
+    return [key!, value!] as const;
+  });
+  return (labels: unknown) =>
+    requirements.every(([key, value]) => asRecord(labels)?.[key] === value);
+}
 
 async function generateBoxPeerTls(
   t: TestContext,
@@ -82,6 +94,7 @@ async function startStagedBoxReadinessListener(
   options: {
     tls: { key: Buffer; cert: string };
     revisionId: string;
+    modelSourceId: string;
     harnessName: string;
     kubernetesNamespace: string;
     challenge: string;
@@ -123,7 +136,8 @@ async function startStagedBoxReadinessListener(
         proofKey: string;
         deliveries: Array<{ sourceId: string; version: string; value: string }>;
       };
-      const delivery = parsed.deliveries[0]!;
+      const delivery = parsed.deliveries.find(({ sourceId }) => sourceId === options.modelSourceId);
+      assert.ok(delivery);
       const materialProof = createHmac("sha256", Buffer.from(parsed.proofKey, "hex"))
         .update(challenge)
         .update(delivery.value)
@@ -136,7 +150,9 @@ async function startStagedBoxReadinessListener(
             challenge,
             materialProof,
             released,
-            versions: { [delivery.sourceId]: delivery.version },
+            versions: Object.fromEntries(
+              parsed.deliveries.map(({ sourceId, version }) => [sourceId, version]),
+            ),
             policyHash: sha256Hex(config.data["policy.dw"]!),
             configHash: sha256Hex(config.data["box.toml"]!),
           },
@@ -161,6 +177,7 @@ export async function attachStagedBoxKubernetesHarness(
     placedNamespace: { id: string; name: string; status: "ready"; createdAt: string };
     agentId: string;
     revision: Readonly<AgentRevision>;
+    retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
     core: SecretCore;
   },
 ) {
@@ -205,6 +222,12 @@ export async function attachStagedBoxKubernetesHarness(
       clock: undefined,
     },
     (save) => {
+      if (options.retainedObjects) {
+        for (const object of options.retainedObjects.values()) {
+          save(object);
+        }
+        return;
+      }
       save({
         apiVersion: "v1",
         kind: "Namespace",
@@ -215,14 +238,16 @@ export async function attachStagedBoxKubernetesHarness(
         { namespaceId },
         { name: kubernetesNamespace, plane: "control" },
       )) {
-        save(policy);
+        save({ ...policy, metadata: { ...policy.metadata } });
       }
     },
   );
 
   const pods: V1Pod[] = [];
+  let orphan: { listedUid?: string; removed: ReturnType<typeof callbackGate<void>> } | undefined;
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
+  let releaseCreates = 0;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     async read(ref: KubernetesObject) {
       const stored = transport.objects.get(objectKey(ref));
@@ -238,6 +263,9 @@ export async function attachStagedBoxKubernetesHarness(
       return deserializeStoredObject(stored);
     },
     async create(ref: KubernetesObject) {
+      if (ref.kind === "ConfigMap" && ref.metadata?.name === `${harnessName}-release`) {
+        releaseCreates++;
+      }
       const key = objectKey(ref);
       assert.equal(transport.objects.has(key), false, `duplicate ${key}`);
       const serialized =
@@ -326,27 +354,56 @@ export async function attachStagedBoxKubernetesHarness(
       return deserializeStoredObject(created);
     },
     patch: transport.clients.objects.patch,
-    async list(_apiVersion: string, kind: string) {
-      if (kind === "Pod") {
-        return { items: structuredClone(pods) };
+    async list(...args: Parameters<KubernetesObjectApi["list"]>) {
+      const [, kind, namespace, , , , fieldSelector, labelSelector] = args;
+      assert.ok(!fieldSelector, "unsupported field selector");
+      const matches = matchLabels(labelSelector);
+      const pod = kind === "Pod" && !labelSelector ? pods[0]?.metadata : undefined;
+      if (orphan && pod?.deletionTimestamp && pod.namespace === namespace) {
+        // Return the orphan on the first list. Hold only a retry while the test inspects Stop.
+        if (orphan.listedUid) {
+          await orphan.removed.reached();
+        } else {
+          assert.ok(pod.uid);
+          orphan.listedUid = pod.uid;
+        }
       }
+      const items = kind === "Pod" ? pods : [...transport.objects.values()];
       return {
-        items: [...transport.objects.values()]
-          .filter((item) => item.kind === kind)
+        items: items
+          .filter((item) => {
+            return (
+              item.kind === kind &&
+              (namespace === undefined || item.metadata?.namespace === namespace) &&
+              matches(item.metadata?.labels)
+            );
+          })
           .map((item) => structuredClone(item)),
       };
     },
     async delete(ref: KubernetesObject) {
       transport.objects.delete(objectKey(ref));
       if (ref.kind === "Deployment" && ref.metadata?.name === harnessName) {
-        pods.length = 0;
+        if (orphan) {
+          const pod = pods[0]!.metadata!;
+          assert.equal(pod.uid, podUid);
+          pod.deletionTimestamp = new Date();
+          pod.labels = {};
+        } else {
+          pods.length = 0;
+        }
       }
     },
   });
 
+  const model = revision.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "model",
+  );
+  assert.ok(model);
   const readinessPort = await startStagedBoxReadinessListener(t, {
     tls,
     revisionId: revision.id,
+    modelSourceId: model.sourceRef.id,
     harnessName,
     kubernetesNamespace,
     challenge: "a".repeat(64),
@@ -354,11 +411,63 @@ export async function attachStagedBoxKubernetesHarness(
     core,
   });
 
+  // Keep the first start even if a later nudge or replacement fixes a missing binding.
+  let firstGatewayStart: (() => "pod-spec" | { atStart: unknown; current: unknown }) | undefined;
+  function startGateway(template: V1PodTemplateSpec) {
+    const gateway = template.spec?.containers.find(({ name }) => name === "gateway");
+    assert.ok(gateway);
+    const env = (key: string) => gateway.env?.find(({ name }) => name === key)?.value;
+    const path = env("OPENCLAW_WORKSPACE_NODE_PATH");
+    nodeState.gatewayWorkspaceNodeId = undefined;
+    if (!path) {
+      firstGatewayStart ??= () => "pod-spec";
+      return;
+    }
+
+    assert.equal(env("OPENCLAW_AGENT_REVISION_ID"), revision.id);
+    assert.equal(env("OPENCLAW_WORKSPACE_NODE_ID"), undefined);
+    // Follow the actual read-only projection. A detached ConfigMap cannot supply the node.
+    const labels = template.metadata?.labels;
+    assert.equal(labels?.["openclaw.dev/agent"], agentId);
+    assert.equal(labels?.["openclaw.dev/revision"], revision.id);
+    const mount = gateway.volumeMounts?.find(({ mountPath }) => path.startsWith(`${mountPath}/`));
+    assert.ok(mount?.readOnly && !mount.subPath && !mount.subPathExpr);
+    const source = template.spec?.volumes?.find(({ name }) => name === mount.name)?.configMap;
+    const item = source?.items?.find((entry) => join(mount.mountPath, entry.path) === path);
+    assert.ok(source?.name && item);
+    const key = transport.key("ConfigMap", source.name);
+    const readBinding = () => {
+      const map = transport.objects.get(key) as V1ConfigMap | undefined;
+      if (!map) {
+        assert.equal(source.optional, true, "Gateway must start before first pairing");
+        return undefined;
+      }
+      assert.equal(map.metadata?.labels?.["openclaw.dev/namespace"], namespaceId);
+      assert.equal(map.metadata?.labels?.["openclaw.dev/agent"], agentId);
+      const document = map.data?.[item.key];
+      return document === undefined ? undefined : JSON.parse(document);
+    };
+    const binding = readBinding();
+    firstGatewayStart ??= () => ({ atStart: binding, current: readBinding() });
+    const record = asRecord(binding);
+    if (record?.revisionId === revision.id && nodeState.gatewayAppliesBinding) {
+      nodeState.gatewayWorkspaceNodeId = record.deviceId;
+    }
+  }
+
   type DeploymentWrite = NonNullable<typeof transport.clients.apps.createNamespacedDeployment>;
   const wrapGatewayWrite =
     (fn: DeploymentWrite): DeploymentWrite =>
     async (request, opts) => {
-      const written = await fn(request, opts);
+      const starts = transport.templates.length;
+      const pending = fn(request, opts);
+      // The transport records the template synchronously. Capture the mount before
+      // yielding, while a concurrent ConfigMap write cannot change what started.
+      const start = transport.templates[starts];
+      if (start?.name === gatewayName) {
+        startGateway(start.template as V1PodTemplateSpec);
+      }
+      const written = await pending;
       if (request.body.metadata.name === gatewayName) {
         transport.markReady(gatewayName);
       }
@@ -380,13 +489,32 @@ export async function attachStagedBoxKubernetesHarness(
             );
           },
           async listNamespacedPod(request: { labelSelector?: string; namespace: string }) {
-            if (request.labelSelector?.includes("openclaw.dev/workload-role=gateway")) {
-              return transport.clients.core.listNamespacedPod!({
-                ...request,
-                labelSelector: request.labelSelector,
-              });
+            const matches = matchLabels(request.labelSelector);
+            const selected = pods.filter(
+              (pod) =>
+                pod.metadata?.namespace === request.namespace && matches(pod.metadata?.labels),
+            );
+            const gateway = transport.objects.get(
+              transport.key("Deployment", gatewayName, request.namespace),
+            ) as V1Deployment | undefined;
+            const labels = gateway?.spec?.template?.metadata?.labels;
+            if (!gateway || !matches(labels)) {
+              return { items: structuredClone(selected) };
             }
-            return { items: structuredClone(pods) };
+            // The shared transport builds Gateway status but echoes the selector as labels.
+            const { items } = await transport.clients.core.listNamespacedPod!({
+              namespace: request.namespace,
+              labelSelector: "openclaw.dev/workload-role=gateway",
+            });
+            return {
+              items: [
+                ...structuredClone(selected),
+                ...items.map((pod) => ({
+                  ...pod,
+                  metadata: { ...pod.metadata, labels: structuredClone(labels) },
+                })),
+              ],
+            };
           },
         },
         apps: {
@@ -431,6 +559,23 @@ export async function attachStagedBoxKubernetesHarness(
   return {
     harnessName,
     podUid,
+    holdPodOnDelete() {
+      const removed = callbackGate("the orphaned Box Pod to disappear");
+      orphan = { removed };
+      return {
+        listedUid: () => orphan?.listedUid,
+        release() {
+          if (pods[0]?.metadata?.uid === podUid) {
+            pods.length = 0;
+          }
+          orphan = undefined;
+          removed.resolve();
+        },
+      };
+    },
+    retainedObjects: transport.objects,
+    releaseCreates: () => releaseCreates,
+    firstGatewayStart: () => firstGatewayStart?.(),
     getObject: <T extends KubernetesObject>(kind: string, name: string) =>
       transport.objects.get(transport.key(kind, name)) as T | undefined,
     hasObject: (kind: string, name: string) => transport.objects.has(transport.key(kind, name)),

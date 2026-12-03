@@ -726,15 +726,19 @@ export function createAgentDetailScenarios({
         deployed: true,
         revisionHistory: 8,
         revisionPageSize: 3,
-        // Each older page takes 1.5 s, so its loading state can be seen.
-        rules: [{ suffix: "/revisions", queryParam: "cursor", delayMs: 1500 }],
+        // Leave time to return to the picker and highlight a version before the page arrives.
+        rules: [{ suffix: "/revisions", queryParam: "cursor", delayMs: 5000 }],
         description:
           "The version picker loads history one page at a time, newest first. Browsing does not deploy or roll back.",
         steps: [
           "Open Viewing version and check Draft, v8, v7, and v6. Selected for service identifies the service target.",
-          "Choose Load older versions. During the 1.5-second read the button keeps focus and ignores repeat activation.",
+          "Choose Load older versions. During the five-second read the button keeps focus and ignores repeat activation.",
           "When v5, v4, and v3 load, the button keeps focus. Load the final page; focus returns to Viewing version without changing the viewed version.",
           "Choose v6, then Open draft. Neither action changes the version selected for service.",
+          "Reload the story on Draft. Press Enter on Load older versions. During the five-second read, press Shift+Tab to return to Viewing version, then Alt+ArrowDown and ArrowDown to highlight v8.",
+          "Wait for v5, v4, and v3 to load. The menu stays open with v8 highlighted, and Configuration still shows Draft.",
+          "Press ArrowUp to highlight Draft, then Escape to close the menu without changing the viewed version.",
+          "Reset the story and highlight v8 again while the older versions load. Once they appear, press Enter to view v8.",
         ],
         gap: "The fixture uses three versions per page; the API default is 50.",
       },
@@ -1610,7 +1614,7 @@ export function createAgentDetailScenarios({
         name: "No eligible OAuth Client for a Plugin Template",
         rules: [{ suffix: "/connections/oauth-clients", method: "GET", data: [] }],
         description:
-          "The selected Template has no compatible Client. The dialog explains the missing registration and cannot start consent.",
+          "The selected Template has no compatible Client. An Installation administrator can open the Template to copy its callback URL and register a Client.",
         gap: "Client eligibility is simulated; this does not prove Namespace authorization or TokenService custody.",
       },
       pluginAccountConsentClientsLoading: {
@@ -1688,8 +1692,8 @@ export function createAgentDetailScenarios({
           click("Connect account"),
         ],
         description:
-          "An Installation administrator sees the unverified Google starter and can edit it instead of creating a duplicate. Consent remains unavailable until a verified version and eligible client exist.",
-        gap: "Template verification and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
+          "An Installation administrator can review and save the existing Google starter. Sign-in needs a saved template and an eligible client.",
+        gap: "Template and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
       },
       slackMcpSavedToolsUnavailable: {
         ...slackMcpBase,

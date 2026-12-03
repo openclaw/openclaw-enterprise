@@ -129,24 +129,21 @@ function agentOperateSources(
   return referenced.values();
 }
 
-export type StaticBearerTemplateVersion = Extract<
-  ConnectionTemplateVersion,
-  { mode: "static_bearer" }
->;
+export type StaticTemplateVersion = Extract<ConnectionTemplateVersion, { mode: "static" }>;
 
-export async function qualifyStaticBearerModelTemplate(
+export async function qualifyStaticModelTemplate(
   state: PlatformReadView,
   namespaceId: string,
   templateId: string,
-): Promise<StaticBearerTemplateVersion> {
+): Promise<StaticTemplateVersion> {
   const template = await state.connectionTemplates.findConnectionTemplate(templateId);
   if (
     !template ||
     (template.namespaceId !== undefined && template.namespaceId !== namespaceId) ||
-    template.current.mode !== "static_bearer"
+    template.current.mode !== "static"
   ) {
     throw new ResourceStateConflictError(
-      "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
+      "The Harness credential source requires an approved Static Template in this Namespace.",
     );
   }
   return template.current;
@@ -234,7 +231,7 @@ export function createAgentCredentialAccess({
           );
         }
         if (source.type === "static" && source.connectionTemplateId !== undefined) {
-          await qualifyStaticBearerModelTemplate(state, namespaceId, source.connectionTemplateId);
+          await qualifyStaticModelTemplate(state, namespaceId, source.connectionTemplateId);
         }
       } else {
         if (source.ownerCapability !== "credential_proxy" || source.egress === undefined) {
@@ -320,15 +317,15 @@ export function createAgentCredentialAccess({
     }
     const current = template.current;
     if (source.type === "static") {
-      if (current.mode !== "static_bearer") {
+      if (current.mode !== "static") {
         throw new ResourceStateConflictError(
-          "The static Plugin Source requires a static bearer Connection Template.",
+          "The static Plugin Source requires a Static Template.",
         );
       }
       return current;
     }
     if (
-      current.mode === "static_bearer" ||
+      current.mode === "static" ||
       source.type !== "oauth2-refresh-token" ||
       source.consent.kind !== "connection_template" ||
       source.consent.revocationRequestedBy !== undefined ||
@@ -348,6 +345,11 @@ export function createAgentCredentialAccess({
     if (!consent) {
       throw new ResourceStateConflictError(
         "The Plugin Source's original OAuth consent version is unavailable.",
+      );
+    }
+    if (!consent.configured) {
+      throw new ResourceStateConflictError(
+        "Reconnect the Plugin Source using a configured OAuth Connection Template.",
       );
     }
     if (
@@ -417,7 +419,7 @@ export function createAgentCredentialAccess({
     releases?: Readonly<Record<string, InspectedPluginPackage>>,
     modelTemplate?: {
       readonly sourceId: string;
-      readonly version: StaticBearerTemplateVersion;
+      readonly version: StaticTemplateVersion;
     },
   ) {
     const explicit = agent.credentialSources ?? [];

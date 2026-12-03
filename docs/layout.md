@@ -87,6 +87,11 @@ such as `drivers/compute/index.ts` or `drivers/iam/index.ts`, containing that
 Driver's interface, request, context, and result types. The root `index.ts` retains
 shared resource definitions and the public package exports.
 
+`credential-clients.ts` defines Client registrations, `connection-templates.ts`
+defines Template versions, and `connections.ts` defines consent sessions. Their
+counterparts under `api/` define the HTTP schemas and share OAuth URL and scope
+schemas from `api/oauth.ts`.
+
 Within `packages/occ/src/`, `index.ts` defines the package exports and
 `controller.ts` implements the public controller methods. `controller-composition.ts`
 assembles the operations and shared services for one controller. `ports/` owns
@@ -144,6 +149,7 @@ The quickstart’s shared operator-session helpers, Agent onboarding, cluster in
 | `deploy/helm/openclaw-execution/`                        | Execution-cluster access roles and authenticated Harness routing infrastructure.                 |
 | `deploy/helm/openclaw-plugin-request-guard/`             | Shared OpenShell request middleware for managed plugins in an execution cluster.                 |
 | `deploy/runtime/`, `deploy/logging/`, `deploy/examples/` | Runtime packaging, logging configuration, and deployment examples.                               |
+| `deploy/runtime/managed-runtime-audit/`                  | OCE Gateway plugin that sends runtime observations to the private audit listener.                |
 | `deploy/presets/`                                        | Installable Agent Preset requests; see [standard Codex](guides/topics/standard-codex-preset.md). |
 | `Dockerfile`, `compose*.yaml`                            | Controller image and local stack definitions or overlays.                                        |
 | `migrations/`, `drizzle.config.ts`                       | Database migrations and Drizzle tooling configuration.                                           |

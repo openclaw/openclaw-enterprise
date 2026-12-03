@@ -2,9 +2,15 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { ConnectionTemplate } from "../../packages/contracts/src/index.ts";
-import { ResourceConflictError } from "../../packages/occ/src/index.ts";
+import {
+  DependencyUnavailableError,
+  PostgresCommitOutcomeUnknownError,
+  type PostgresPlatformState,
+  ResourceConflictError,
+} from "../../packages/occ/src/index.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
+import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
@@ -17,46 +23,14 @@ import {
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
-import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
+import { fixtureOAuthIssuer, oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 const issuer = "https://accounts.example.test";
 const tokenUrl = issuer + "/token";
 const options = {
   label: "connection-templates",
   authSecret: "connection-templates-test-session-secret",
-  controllerOptions: {
-    oauthIssuer: oauthIssuerWithTransport({
-      resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
-      async fetchMetadata(value) {
-        const url = new URL(String(value));
-        if (url.origin === issuer) {
-          return Response.json({
-            issuer,
-            authorization_endpoint: issuer + "/authorize",
-            token_endpoint: tokenUrl,
-            revocation_endpoint: issuer + "/revoke",
-            response_types_supported: ["code"],
-            token_endpoint_auth_methods_supported: [
-              "none",
-              "client_secret_basic",
-              "client_secret_post",
-            ],
-          });
-        }
-        if (url.origin === "https://accounts.google.com") {
-          return Response.json({
-            issuer: url.origin,
-            authorization_endpoint: url.origin + "/o/oauth2/v2/auth",
-            token_endpoint: "https://oauth2.googleapis.com/token",
-            revocation_endpoint: "https://oauth2.googleapis.com/revoke",
-            response_types_supported: ["code"],
-            token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
-          });
-        }
-        return new Response(null, { status: 404 });
-      },
-    }),
-  },
+  appOptions: { publicOrigin: "https://console.oce.localhost" },
 };
 const clientStoreIdentity = randomUUID();
 const clientInput = (namespaceId?: string) => ({
@@ -65,6 +39,7 @@ const clientInput = (namespaceId?: string) => ({
   issuer,
   displayName: "Example OAuth application",
   clientId: randomUUID(),
+  allowedTokenUrls: [tokenUrl],
   tokenEndpointAuthMethod: "client_secret_basic" as const,
   clientSecret: randomUUID(),
 });
@@ -141,7 +116,13 @@ test(
       { method: "GET", host: "api.example.test", port: 443, path: "/v1/**" },
       { method: "POST", host: "api.example.test", port: 443, path: "/v1/**" },
     ];
-    const settings = { mode: "static_bearer", destinations };
+    const settings = { mode: "static", destinations };
+    const invalid = await inject("POST", "/connection-templates", {
+      displayName: "Static with OAuth settings",
+      ...settings,
+      useSharedCallback: false,
+    });
+    assert.equal(invalid.statusCode, 400, invalid.body);
     // The administrator configures whole request rows. Reordering, casing, and duplicate rows
     // cannot change the canonical policy or erase the distinction between HTTP methods.
     const installed = await inject("POST", "/connection-templates", {
@@ -156,7 +137,7 @@ test(
     });
     assert.equal(installed.statusCode, 201, installed.body);
     const shared = installed.json().data;
-    assert.equal(shared.current.mode, "static_bearer");
+    assert.equal(shared.current.mode, "static");
     assert.equal(shared.current.version, 1);
     assert.deepEqual(shared.current.destinations, destinations);
     const scoped = await inject("POST", "/connection-templates", {
@@ -228,6 +209,14 @@ test(
     }
 
     const path = `/connection-templates/${shared.id}`;
+    const oldMode = { mode: "static_bearer", destinations };
+    const oldCreate = await inject("POST", "/connection-templates", {
+      displayName: "Obsolete template mode",
+      ...oldMode,
+    });
+    assert.equal(oldCreate.statusCode, 400, oldCreate.body);
+    const oldUpdate = await inject("PATCH", path, oldMode);
+    assert.equal(oldUpdate.statusCode, 400, oldUpdate.body);
     const read = await inject("GET", path);
     assert.equal(read.statusCode, 200, read.body);
     assert.deepEqual(read.json().data.current.destinations, destinations);
@@ -254,6 +243,10 @@ test(
     assert.equal(changed.statusCode, 200, changed.body);
     assert.equal(changed.json().data.current.version, 2);
     assert.deepEqual(changed.json().data.current.destinations, next);
+    const saved = await inject("GET", path);
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.equal(saved.json().data.current.mode, "static");
+    assert.deepEqual(saved.json().data.current.destinations, next);
     // An older saved version remains unchanged after the current configuration advances.
     const history = await pool.query(
       "SELECT version, destinations FROM occ.static_key_template_versions WHERE template_id=$1 ORDER BY version",
@@ -317,7 +310,7 @@ test(
   "the Installation starts with an editable Google OAuth template and preserves saved destination versions",
   requiresPostgres,
   async (t) => {
-    const { inject, state, pool } = await createPostgresAgentApp(t, options);
+    const { inject, controller, principal, state, pool } = await createPostgresAgentApp(t, options);
     const list = await inject("GET", "/connection-templates");
     assert.equal(list.statusCode, 200, list.body);
     const templates: ConnectionTemplate[] = list.json().data;
@@ -329,6 +322,9 @@ test(
     assert.ok(seed);
     const version = seed.current;
     assert.equal(version.mode, "manual");
+    assert.equal(version.configured, false);
+    assert.equal(version.useSharedCallback, false);
+    assert.equal(version.redirectUri, undefined);
     assert.equal(version.issuer, "https://accounts.google.com");
     assert.equal("oauthClientId" in version, false);
     assert.deepEqual(version.scopes, []);
@@ -350,6 +346,29 @@ test(
     // Run the destructive version checks on a Namespace copy so this database stays reusable.
     const ns = await inject("POST", "/namespaces", { name: "Google API test " + randomUUID() });
     assert.equal(ns.statusCode, 201, ns.body);
+    const namespaceId = ns.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    await installClientOwner(controller, state);
+    const matching = await inject("POST", "/credential-clients", {
+      kind: "oauth2",
+      issuer: version.issuer,
+      clientId: randomUUID(),
+      displayName: "Starter client",
+      allowedTokenUrls: [version.tokenUrl],
+      tokenEndpointAuthMethod: "none",
+    });
+    assert.equal(matching.statusCode, 201, matching.body);
+    const connections = "/namespaces/" + namespaceId + "/connections";
+    const choices = await inject(
+      "GET",
+      connections + "/oauth-clients?connectionTemplateId=" + seed.id,
+    );
+    assert.deepEqual(choices.json().data, []);
+    const denied = await inject("POST", connections, {
+      connectionTemplateId: seed.id,
+      oauthClientId: matching.json().data.id,
+    });
+    assert.notEqual(denied.statusCode, 201);
     const google = {
       displayName: "Google Workspace account",
       mode: version.mode,
@@ -368,6 +387,26 @@ test(
     assert.equal(created.statusCode, 201, created.body);
     const template = created.json().data;
     const url = "/connection-templates/" + template.id;
+    assert.equal(template.current.configured, true);
+    assert.ok(template.current.redirectUri);
+
+    // A second controller reads the same saved version without a public callback origin.
+    const withoutOrigin = await createPostgresAgentApp(t, { ...options, appOptions: {} });
+    const saved = await withoutOrigin.inject("GET", url);
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.equal(saved.json().data.current.configured, true);
+    assert.equal(saved.json().data.current.redirectUri, undefined);
+    const unavailable = await withoutOrigin.inject("POST", connections, {
+      connectionTemplateId: template.id,
+      oauthClientId: matching.json().data.id,
+    });
+    assert.equal(unavailable.statusCode, 503, unavailable.body);
+    assert.match(unavailable.json().error.message, /public OAuth callback origin/);
+    assert.equal(
+      (await inject("DELETE", "/credential-clients/" + matching.json().data.id)).statusCode,
+      204,
+    );
+
     // The admin can keep two paths on a shared host and approve a separate host/port pair.
     const expected = [
       { host: "api.example.test", port: 443, path: "/**" },
@@ -413,21 +452,179 @@ test(
 );
 
 test(
+  "manual callbacks identify the exact issuer and endpoints across immutable versions",
+  requiresPostgres,
+  async (t) => {
+    const { inject, pool } = await createPostgresAgentApp(t, options);
+    const team = {
+      ...manual,
+      issuer: "https://login.example.org",
+      authorizationUrl: "https://login.example.org/authorize",
+      tokenUrl: "https://tokens.example.org/team-a/token",
+    };
+    const created = await inject("POST", "/connection-templates", team);
+    assert.equal(created.statusCode, 201, created.body);
+    const { id, current } = created.json().data;
+    const prefix = options.appOptions.publicOrigin + "/oauth/callback/";
+    assert.equal(current.redirectUri, prefix + "Xhul5EOFX0P5wrIuAh8-IA");
+    assert.equal(current.configured, true);
+    assert.equal(current.useSharedCallback, false);
+    const update = async (changes: Partial<typeof team>) => {
+      const result = await inject("PATCH", "/connection-templates/" + id, { ...team, ...changes });
+      assert.equal(result.statusCode, 200, result.body);
+      return result.json().data.current.redirectUri;
+    };
+    assert.equal(await update({ scopes: ["different"] }), current.redirectUri);
+    assert.notEqual(await update({ issuer: team.issuer + "/tenant" }), current.redirectUri);
+    assert.notEqual(
+      await update({ authorizationUrl: team.authorizationUrl + "?tenant=B" }),
+      current.redirectUri,
+    );
+    assert.equal(
+      await update({ tokenUrl: "https://tokens.example.org/team-b/token" }),
+      prefix + "9d3NAqq5rXwEuASGauSxYA",
+    );
+
+    // Force an otherwise impractical digest collision at the persistence boundary.
+    await assert.rejects(
+      pool.query(
+        `INSERT INTO occ.oauth_connection_template_versions
+       (template_id,version,issuer,mode,authorization_url,token_url,scopes,authorization_parameters,destinations,created_at,callback_path)
+       SELECT template_id,6,issuer,mode,authorization_url,token_url||'/other',scopes,authorization_parameters,destinations,now(),callback_path
+       FROM occ.oauth_connection_template_versions WHERE template_id=$1 AND version=1`,
+        [id],
+      ),
+      { code: "23505", constraint: "oauth_template_callback_collision" },
+    );
+    assert.equal(await update({}), current.redirectUri);
+  },
+);
+
+// Simulate a Driver that reserves a Source before finishing external enrollment.
+// Retirement can claim the reservation in a separate transaction during that gap.
+function reserveOAuthAccount(
+  state: PostgresPlatformState,
+  instanceId: string,
+  id: string,
+  retire: boolean,
+): OCCTokenServiceDriver["createSource"] {
+  return async (input) => {
+    assert.ok(input.type === "oauth2-refresh-token" && input.connectionTemplateId);
+    const { namespaceId, name, type, connectionTemplateId, grant } = input;
+    const pending = await state.transact(({ credentialSources }) =>
+      credentialSources.createCredentialSource({
+        id,
+        namespaceId,
+        name,
+        type,
+        connectionTemplateId,
+        ownerCapability: "token_service",
+        tokenServiceInstanceId: instanceId,
+        state: "registering",
+        createdAt: new Date().toISOString(),
+        consent: {
+          ...input.consent,
+          requestedScopes: grant.requestedScopes,
+          grantedScopes: grant.grantedScopes,
+        },
+      }),
+    );
+    assert.ok(pending.ownerCapability === "token_service");
+    if (retire) {
+      await state.transact(({ credentialSources }) =>
+        credentialSources.markCredentialSourceDeleting(namespaceId, id),
+      );
+    }
+    return pending;
+  };
+}
+
+test(
+  "OAuth consent publishes a reserved Source with owner access and audit unless retirement has started",
+  requiresPostgres,
+  async (t) => {
+    const oauthIssuer = fixtureOAuthIssuer(manual, ["client_secret_basic"], async () =>
+      Response.json({
+        access_token: randomUUID(),
+        refresh_token: randomUUID(),
+        token_type: "Bearer",
+        expires_in: 3600,
+      }),
+    );
+    const { controller, state, principal, inject, pool } = await createPostgresAgentApp(t, {
+      ...options,
+      requestAudit: true,
+      controllerOptions: { oauthIssuer },
+    });
+    const { owner, instanceId } = await installClientOwner(controller, state);
+    const namespace = await inject("POST", "/namespaces", { name: `Consent ${randomUUID()}` });
+    assert.equal(namespace.statusCode, 201, namespace.body);
+    const namespaceId: string = namespace.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const connectionTemplateId = await createManualDraft(inject, namespaceId);
+    const client = await inject("POST", "/credential-clients", clientInput(namespaceId));
+    assert.equal(client.statusCode, 201, client.body);
+    const oauthClientId: string = client.json().data.id;
+
+    for (const retire of [false, true]) {
+      const id = `cs_${randomUUID()}`;
+      t.mock.method(owner, "createSource", reserveOAuthAccount(state, instanceId, id, retire), {
+        times: 1,
+      });
+      const start = await inject("POST", `/namespaces/${namespaceId}/connections`, {
+        connectionTemplateId,
+        oauthClientId,
+      });
+      assert.equal(start.statusCode, 201, start.body);
+      const params = new URL(start.json().data.authorizationUrl).searchParams;
+      const callback = new URL(params.get("redirect_uri")!);
+      callback.search = new URLSearchParams({
+        state: params.get("state")!,
+        code: randomUUID(),
+      }).toString();
+      const result = await inject("GET", callback.pathname + callback.search);
+      assert.equal(result.statusCode, 303, result.body);
+      const redirect = new URL(String(result.headers.location), options.appOptions.publicOrigin);
+      assert.equal(redirect.searchParams.get("connection"), retire ? "failed" : "connected");
+      assert.equal(redirect.searchParams.get("sourceId"), retire ? null : id);
+
+      const saved = await pool.query(
+        `SELECT state,
+           EXISTS (SELECT 1 FROM occ.iam_access_bindings
+             WHERE resource_id=$1 AND identity_subject_id=$2) AS owned,
+           EXISTS (SELECT 1 FROM occ.audit_events WHERE resource_id=$1
+             AND action='openclaw.namespaces.connections.complete' AND outcome='success') AS audited
+         FROM occ.credential_sources WHERE id=$1`,
+        [id, principal.id],
+      );
+      assert.deepEqual(saved.rows, [
+        { state: retire ? "deleting" : "ready", owned: !retire, audited: !retire },
+      ]);
+      await state.transact(({ credentialSources }) =>
+        credentialSources.deleteCredentialSource(namespaceId, id),
+      );
+    }
+    assert.equal((await inject("DELETE", `/credential-clients/${oauthClientId}`)).statusCode, 204);
+  },
+);
+
+test(
   "an administrator registers independent OAuth clients and Namespace consent discovers compatible choices",
   requiresPostgres,
   async (t) => {
     const { app, controller, inject, pool, state } = await createPostgresAgentApp(t, options);
-    const { core, driver } = await installClientOwner(controller, state);
+    const { core, driver, owner } = await installClientOwner(controller, state);
     const namespace = await inject("POST", "/namespaces", { name: `Client scope ${randomUUID()}` });
     const peer = await inject("POST", "/namespaces", { name: `Client peer ${randomUUID()}` });
     assert.equal(namespace.statusCode, 201, namespace.body);
     assert.equal(peer.statusCode, 201, peer.body);
     const namespaceId = namespace.json().data.id;
-    // A configured authorization URL cannot override the Template's approved audience or state.
+    // A configured authorization URL cannot override the Template's configured audience or state.
     for (const fields of [
       { authorizationUrl: issuer + "/authorize?resource=unapproved" },
       { issuer: "https://[broken" },
       { authorizationParameters: { state: "custom" } },
+      { useSharedCallback: "true" },
     ]) {
       const refused = await inject("POST", "/connection-templates", { ...manual, ...fields });
       assert.equal(refused.statusCode, 400, refused.body);
@@ -452,6 +649,28 @@ test(
       payload: input,
     });
     assert.equal(denied.statusCode, 403, denied.body);
+    for (const allowedTokenUrls of [
+      undefined,
+      [],
+      [tokenUrl, tokenUrl],
+      [issuer],
+      ["http://tokens.test/token"],
+      [tokenUrl + "#"],
+      [
+        syntheticCredentialUrl({
+          username: "user",
+          password: "pass",
+          host: "tokens.test",
+          pathname: "/token",
+        }),
+      ],
+      ["https://*.test/token"],
+      [issuer + "/other/../token"],
+    ]) {
+      const result = await inject("POST", "/credential-clients", { ...input, allowedTokenUrls });
+      assert.equal(result.statusCode, 400, result.body);
+    }
+    const register = t.mock.method(owner, "registerClientSecret");
     const invalid = await inject("POST", "/credential-clients", {
       ...input,
       tokenEndpointAuthMethod: "private_key_jwt",
@@ -462,6 +681,26 @@ test(
     assert.equal(created.statusCode, 201, created.body);
     const global = created.json().data;
     assert.equal(global.issuer, issuer);
+    const edited = await inject("POST", "/credential-clients/" + global.id + "/rotate", {
+      kind: "oauth2",
+      clientSecret: randomUUID(),
+      allowedTokenUrls: [issuer + "/other"],
+    });
+    assert.equal(edited.statusCode, 400, edited.body);
+    await assert.rejects(
+      pool.query("UPDATE occ.oauth_clients SET allowed_token_urls=$1 WHERE id=$2", [
+        [issuer + "/other"],
+        global.id,
+      ]),
+      { code: "42501" },
+    );
+    assert.deepEqual(global.allowedTokenUrls, [tokenUrl]);
+    assert.partialDeepStrictEqual(register.mock.calls[0]?.arguments[0], {
+      id: global.id,
+      kind: "oauth2",
+      issuer,
+      allowedTokenUrls: [tokenUrl],
+    });
     assert.equal("tokenUrl" in global, false);
     assert.equal("revocationUrl" in global, false);
     assert.equal(created.body.includes(input.clientSecret), false);
@@ -499,14 +738,17 @@ test(
     assert.deepEqual(await eligible(namespaceId), [global.id, scoped.json().data.id].sort());
     assert.deepEqual(await eligible(peer.json().data.id), [global.id]);
     assert.equal((await inject("GET", `/namespaces/${namespaceId}/secrets`)).json().data.length, 0);
+    const beforePublic = register.mock.calls.length;
     const pub = await inject("POST", "/credential-clients", {
       kind: "oauth2",
       issuer,
       displayName: "Public client",
       clientId: randomUUID(),
+      allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(pub.statusCode, 201, pub.body);
+    assert.equal(register.mock.calls.length, beforePublic);
     assert.equal(
       await controller.withOAuthClientSecret(pub.json().data, async (value) => value),
       undefined,
@@ -544,6 +786,215 @@ test(
     );
     await controller.cleanupCredentialClients();
     assert.equal(core.secrets.size, 0);
+  },
+);
+
+function reservedClient(namespaceId: string, tokenServiceInstanceId: string) {
+  return {
+    id: `ccr_${randomUUID()}`,
+    kind: "oauth2" as const,
+    namespaceId,
+    displayName: "External Client reference",
+    allowedTokenUrls: [tokenUrl],
+    issuer,
+    clientId: randomUUID(),
+    tokenEndpointAuthMethod: "client_secret_basic" as const,
+    createdAt: new Date().toISOString(),
+    tokenServiceInstanceId,
+    registrationRef: { storeId: randomUUID() },
+  };
+}
+
+test(
+  "PostgreSQL publishes a private Client receipt atomically and retains it through retirement",
+  requiresPostgres,
+  async (t) => {
+    const { controller, inject, pool, state, principal } = await createPostgresAgentApp(t, options);
+    const { instanceId } = await installClientOwner(controller, state);
+    const namespace = await inject("POST", "/namespaces", {
+      name: `Client receipt ${randomUUID()}`,
+    });
+    assert.equal(namespace.statusCode, 201, namespace.body);
+    const namespaceId: string = namespace.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const templateId = await createManualDraft(inject);
+    const client = reservedClient(namespaceId, instanceId);
+    const backendRef = { objectId: randomUUID() };
+
+    // Exercise the external custody storage boundary without creating a remote secret.
+    await state.transact((unit) =>
+      unit.credentialClients.create(client, new Date(Date.now() + 300_000).toISOString()),
+    );
+    await state.transact((unit) => unit.credentialClients.publish(client.id, backendRef));
+    // A lost response can run this failure handler after publication committed.
+    await state.transact((unit) => unit.credentialClients.failRegistration(client.id, "unknown"));
+    assert.deepEqual(
+      (await state.read((view) => view.credentialClients.find(client.id)))?.backendRef,
+      backendRef,
+    );
+    for (const path of [
+      "/credential-clients",
+      `/namespaces/${namespaceId}/connections/oauth-clients?connectionTemplateId=${templateId}`,
+    ]) {
+      const response = await inject("GET", path);
+      assert.equal(response.statusCode, 200, response.body);
+      const listed = response.json().data.find((row: { id: string }) => row.id === client.id);
+      assert.ok(listed);
+      assert.equal("registrationRef" in listed, false);
+      assert.equal("backendRef" in listed, false);
+      assert.equal("tokenServiceInstanceId" in listed, false);
+    }
+    await assert.rejects(
+      pool.query("UPDATE occ.oauth_clients SET backend_ref=$2 WHERE id=$1", [
+        client.id,
+        { objectId: randomUUID() },
+      ]),
+      { code: "55000" },
+    );
+    assert.equal((await inject("DELETE", `/credential-clients/${client.id}`)).statusCode, 204);
+    // A hidden, previously published Client must never qualify for orphan takeover.
+    assert.equal((await inject("DELETE", `/namespaces/${namespaceId}`)).statusCode, 409);
+    await state.transact(async (unit) => {
+      const retired = await unit.credentialClients.lockForCleanup(client.id);
+      assert.equal(retired?.published, true);
+      assert.deepEqual(retired?.client.backendRef, backendRef);
+      assert.equal(await unit.credentialClients.delete(client.id), true);
+    });
+  },
+);
+
+test(
+  "Namespace teardown can claim a failed registration but cannot bypass ownership confirmation",
+  requiresPostgres,
+  async (t) => {
+    const { controller, inject, pool, state, principal } = await createPostgresAgentApp(t, options);
+    const { instanceId } = await installClientOwner(controller, state);
+    const namespace = await inject("POST", "/namespaces", {
+      name: `Client recovery ${randomUUID()}`,
+    });
+    assert.equal(namespace.statusCode, 201, namespace.body);
+    const namespaceId: string = namespace.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const path = `/namespaces/${namespaceId}`;
+    const client = reservedClient(namespaceId, instanceId);
+    await state.transact((unit) => unit.credentialClients.create(client, new Date().toISOString()));
+
+    // The registration still owns its row even when its deadline has passed. A
+    // concurrent deletion must leave it alone. Abort publication after saving the receipt.
+    await assert.rejects(
+      state.transact(async ({ credentialClients }) => {
+        await credentialClients.publish(client.id, { objectId: randomUUID() });
+        assert.equal((await inject("DELETE", path)).statusCode, 409);
+        throw new Error("Abort publication");
+      }),
+      /Abort publication/,
+    );
+    assert.equal(await state.read((view) => view.credentialClients.find(client.id)), undefined);
+
+    // The selected stable-address Driver cannot recover this store. A failed cleanup
+    // keeps the hidden reservation and reports only safe operator identifiers.
+    const warnings = await controller.cleanupCredentialClients();
+    assert.deepEqual(
+      warnings.find((warning) => warning.credentialClientId === client.id),
+      {
+        credentialClientId: client.id,
+        namespaceId,
+        reasonCode: "store_unavailable",
+      },
+    );
+    // An observed orphan remains hidden. Its identity must survive a failed
+    // delete, another Worker and a later handoff to Namespace teardown.
+    const backendRef = { objectId: randomUUID() };
+    await state.transact((unit) => unit.credentialClients.recordOrphan(client.id, backendRef));
+    await state.transact((unit) => unit.credentialClients.failRegistration(client.id, "no_write"));
+    assert.equal(await state.read((view) => view.credentialClients.find(client.id)), undefined);
+    await assert.rejects(
+      pool.query("UPDATE occ.oauth_clients SET backend_ref=NULL WHERE id=$1", [client.id]),
+      { code: "55000" },
+    );
+    const deleting = await inject("DELETE", path);
+    assert.equal(deleting.statusCode, 202, deleting.body);
+    await pool.query("UPDATE occ.oauth_clients SET cleanup_after=now() WHERE id=$1", [client.id]);
+    assert.equal(
+      (await state.read((view) => view.credentialClients.listCleanups(100))).includes(client.id),
+      false,
+    );
+    await assert.rejects(
+      pool.query(
+        "UPDATE occ.oauth_clients SET registration_state='published',cleanup_after=NULL,backend_ref=$2 WHERE id=$1",
+        [client.id, { objectId: randomUUID() }],
+      ),
+      { code: "55000" },
+    );
+
+    // The original store is unavailable. A retry must retain the reservation.
+    await assert.rejects(
+      controller.handleNamespaceLifecycle(principal.id, namespaceId, "deleted"),
+      DependencyUnavailableError,
+    );
+    assert.equal((await inject("GET", path)).json().data.status, "deleting");
+    await state.transact(async ({ credentialClients }) => {
+      const handedOff = await credentialClients.lockNamespaceCleanups(namespaceId);
+      assert.deepEqual(handedOff, [{ ...client, backendRef }]);
+      // No external object exists in this storage-only case.
+      assert.equal(await credentialClients.delete(client.id), true);
+    });
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "deleted");
+    assert.equal((await inject("GET", path)).statusCode, 404);
+  },
+);
+
+test(
+  "losing the first reservation commit response permits retry without a private write",
+  requiresPostgres,
+  async (t) => {
+    assert.ok(databaseUrl);
+    const proxy = await commitAckProxy(databaseUrl);
+    t.after(() => proxy.close());
+    const { controller, inject, principal, state } = await createPostgresAgentApp(t, {
+      ...options,
+      transportDatabaseUrl: proxy.url,
+    });
+    const { core } = await installClientOwner(controller, state);
+    const input = clientInput();
+    // Arm inside the reservation transaction. PostgreSQL commits the row before
+    // the proxy drops the acknowledgement and closes the connection.
+    await assert.rejects(
+      controller.createCredentialClient(principal.id, input, undefined, async () => proxy.arm()),
+      PostgresCommitOutcomeUnknownError,
+    );
+    assert.equal(proxy.observedCommit, true);
+    assert.equal(core.calls.createNamespacedSecret, 0);
+    const retry = await inject("POST", "/credential-clients", input);
+    assert.equal(retry.statusCode, 201, retry.body);
+    assert.equal(core.calls.createNamespacedSecret, 1);
+  },
+);
+
+test(
+  "an interrupted registration releases its reservation if the private write never started",
+  requiresPostgres,
+  async (t) => {
+    const { controller, inject, pool, principal, state } = await createPostgresAgentApp(t, options);
+    const { core } = await installClientOwner(controller, state);
+    const input = clientInput();
+    // Reject the second session check, after reservation commit and before dispatch.
+    const checkSession = async () => {
+      const reserved = await pool.query("SELECT id FROM occ.oauth_clients WHERE client_id=$1", [
+        input.clientId,
+      ]);
+      if (reserved.rowCount === 1) {
+        throw new ResourceConflictError("The request session ended.");
+      }
+    };
+    await assert.rejects(
+      controller.createCredentialClient(principal.id, input, undefined, checkSession),
+      /The request session ended/,
+    );
+    assert.equal(core.calls.createNamespacedSecret, 0);
+    const retry = await inject("POST", "/credential-clients", input);
+    assert.equal(retry.statusCode, 201, retry.body);
+    assert.equal(core.calls.createNamespacedSecret, 1);
   },
 );
 
@@ -701,6 +1152,33 @@ test(
     core.failureCodes.deleteNamespacedSecret.push(403);
     await controller.cleanupCredentialClients();
     assert.equal(core.secrets.size, 1);
+    const cleanupAudit = async () =>
+      (
+        await pool.query(
+          `SELECT actor_id, resource_kind, resource_id, outcome,
+                  details - '__occAuditMetadata' AS details,
+                  details->'__occAuditMetadata'->'actor' AS actor,
+                  details->'__occAuditMetadata'->>'source' AS source,
+                  details->'__occAuditMetadata'->>'reasonCode' AS reason_code
+           FROM occ.audit_events WHERE action = 'openclaw.credential_clients.cleanup'
+             AND details->>'credentialClientId' = $1 ORDER BY occurred_at, id`,
+          [client.id],
+        )
+      ).rows;
+    const cleanupEvidence = {
+      actor_id: "unresolved",
+      resource_kind: "installation",
+      resource_id: controller.installation.id,
+      details: { credentialClientId: client.id },
+      actor: { unresolved: true },
+      source: "occ",
+    };
+    const retry = {
+      ...cleanupEvidence,
+      outcome: "failure",
+      reason_code: "CREDENTIAL_CLIENT_CLEANUP_RETRY",
+    };
+    assert.deepEqual(await cleanupAudit(), [retry]);
     const hidden = await inject("GET", "/credential-clients");
     assert.equal(hidden.statusCode, 200, hidden.body);
     assert.ok(!hidden.json().data.some((row: { id: string }) => row.id === client.id));
@@ -711,6 +1189,11 @@ test(
     assert.equal(due.rowCount, 1);
     await controller.cleanupCredentialClients();
     assert.equal(core.secrets.size, 0);
+    await controller.cleanupCredentialClients();
+    assert.deepEqual(await cleanupAudit(), [
+      retry,
+      { ...cleanupEvidence, outcome: "success", reason_code: null },
+    ]);
   },
 );
 
@@ -791,6 +1274,15 @@ test(
       return remaining.rowCount === 0 ? true : undefined;
     });
     assert.equal(core.secrets.size, 2);
+    const cleanup = await pool.query(
+      `SELECT actor_id, outcome, details->'__occAuditMetadata'->>'requestId' AS request_id
+       FROM occ.audit_events WHERE action = 'openclaw.credential_clients.cleanup'
+         AND details->>'credentialClientId' = $1`,
+      [expired.rows[0].id],
+    );
+    assert.deepEqual(cleanup.rows, [
+      { actor_id: "unresolved", outcome: "success", request_id: null },
+    ]);
     assert.equal(
       await recovered.withOAuthClientSecret(
         original.json().data,
@@ -803,13 +1295,18 @@ test(
 );
 
 test(
-  "MCP discovery selects one advertised issuer and saves only the administrator's approved scopes",
+  "MCP discovery selects one advertised issuer and saves the scopes the administrator chose",
   requiresPostgres,
   async (t) => {
     const serverUrl = "https://mcp.example.test/mcp";
     const resource = "https://mcp.example.test";
     const second = "https://second.example.test";
     const metadataUrl = resource + "/metadata";
+    const endpoints = {
+      authorization_endpoint: issuer + "/authorize",
+      token_endpoint: issuer + "/token?tenant=acme",
+    };
+    let advertised = endpoints;
     const fetched: string[] = [];
     const transport = {
       resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
@@ -834,8 +1331,7 @@ test(
         assert.equal(url, issuer + "/.well-known/oauth-authorization-server");
         return Response.json({
           issuer,
-          authorization_endpoint: issuer + "/authorize",
-          token_endpoint: issuer + "/token?tenant=acme",
+          ...advertised,
           response_types_supported: ["code"],
           scopes_supported: ["messages.read", "messages.write"],
           token_endpoint_auth_methods_supported: ["none"],
@@ -859,12 +1355,33 @@ test(
       issuer: "https://wrong.example.test",
     });
     assert.equal(choice.statusCode, 400, choice.body);
+
+    // Reject unusable endpoints during discovery without echoing provider input.
+    for (const [override, path] of [
+      [{ token_endpoint: issuer + ":443/token?tenant=untrusted" }, "/tokenUrl"],
+      [{ authorization_endpoint: issuer + "?prompt=untrusted" }, "/authorizationUrl"],
+      [{ authorization_endpoint: issuer + "/authorize?state=untrusted" }, "/authorizationUrl"],
+    ] as const) {
+      advertised = { ...endpoints, ...override };
+      const invalid = await inject("POST", "/connection-templates/discover", { serverUrl, issuer });
+      assert.equal(invalid.statusCode, 400);
+      assert.deepEqual(invalid.json().error.details, [{ path, code: "INVALID_VALUE" }]);
+      assert.doesNotMatch(invalid.body, /untrusted/);
+    }
+    advertised = endpoints;
+
     const config = { mode: "mcp_discovery", displayName: "Team messaging", serverUrl, issuer };
     assert.equal(
       (await inject("POST", "/connection-templates", { ...config, scopes: ["unadvertised"] }))
         .statusCode,
       400,
     );
+    const override = await inject("POST", "/connection-templates", {
+      ...config,
+      scopes: ["messages.read"],
+      useSharedCallback: true,
+    });
+    assert.equal(override.statusCode, 400, override.body);
     const beforeSave = fetched.length;
     const result = await inject("POST", "/connection-templates", {
       ...config,
@@ -886,6 +1403,8 @@ test(
     assert.deepEqual(unrestricted.json().data.current.scopes, []);
     assert.deepEqual(unrestricted.json().data.current.observed.requestedScopes, ["messages.read"]);
     const { current } = result.json().data;
+    assert.equal(current.configured, true);
+    assert.equal(current.useSharedCallback, false);
     assert.deepEqual(current.scopes, ["messages.read"]);
     assert.deepEqual(current.observed.resourceScopes, ["messages.read", "messages.write"]);
     assert.deepEqual(current.destinations, [{ host: "mcp.example.test", port: 443, path: "/mcp" }]);

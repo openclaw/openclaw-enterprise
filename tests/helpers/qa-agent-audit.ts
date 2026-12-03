@@ -9,10 +9,18 @@ export async function assertLinkedAgentAudit({
   readPage,
 }: {
   auditPath: string;
-  readRequestId: string;
+  readRequestId: string | undefined;
   deployRequestId: string | undefined;
   readPage: (path: string) => Promise<AgentAuditPage>;
 }): Promise<void> {
+  assert.ok(
+    typeof readRequestId === "string" && readRequestId.trim().length > 0,
+    "the Agent read must return its request ID",
+  );
+  assert.ok(
+    typeof deployRequestId === "string" && deployRequestId.trim().length > 0,
+    "the deployment must return its request ID",
+  );
   // Each page discloses audit data. Reuse events already read before requesting more.
   const first = await readPage(auditPath);
   const events = [...first.events];
@@ -42,23 +50,32 @@ export async function assertLinkedAgentAudit({
 
   assert.ok(
     await findEvent(
-      (entry) => entry.operationId === "getAgent" && entry.requestId === readRequestId,
+      (entry) =>
+        entry.event === "api_request" &&
+        entry.operationId === "getAgent" &&
+        entry.outcome === "success" &&
+        entry.requestId === readRequestId,
     ),
     "the successful Agent read must have an audit record",
   );
   // Use the request ID returned by the original deployment and match the successful attempt.
-  assert.ok(deployRequestId, "the deployment must return its request ID");
   const queued = await findEvent(
     (entry) => entry.event === "work_queued" && entry.requestId === deployRequestId,
   );
-  assert.ok(queued?.workId, "the deployment must have a queue record");
+  assert.ok(
+    queued?.event === "work_queued" && queued.workId,
+    "the deployment must have a queue record",
+  );
   const result = await findEvent(
     (entry) =>
       entry.event === "work_result" &&
       entry.workId === queued.workId &&
       entry.workState === "succeeded",
   );
-  assert.ok(result?.attemptId, "the deployment must have a successful worker result");
+  assert.ok(
+    result?.event === "work_result" && result.attemptId,
+    "the deployment must have a successful worker result",
+  );
   assert.ok(
     await findEvent(
       (entry) =>

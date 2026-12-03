@@ -17,6 +17,8 @@ import { isDeepStrictEqual } from "node:util";
 import {
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
+  injectionRequestMatch,
+  validateInjectionRules,
   inferenceKeyDestination,
   isSourceProviderPresetId,
   modelProviderRequestApproved,
@@ -33,6 +35,8 @@ import {
   type ConnectionTemplateVersion,
   type CredentialProxyDriver,
   type CredentialInjectionPolicy,
+  type CredentialInjectionRule,
+  type CredentialPresentation,
   type CredentialSource,
   type DeploymentCredentialBinding,
   type DeploymentPolicy,
@@ -92,9 +96,9 @@ import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { ControllerWorkRecorder } from "./controller-work-recorder.ts";
 import {
-  qualifyStaticBearerModelTemplate,
+  qualifyStaticModelTemplate,
   type AgentCredentialAccess,
-  type StaticBearerTemplateVersion,
+  type StaticTemplateVersion,
 } from "./agent-credential-access.ts";
 import {
   runtimeCredentialOperation,
@@ -141,7 +145,7 @@ export interface FirstDeploymentGuard {
     { readonly prepared: PreparedDeploymentChannels } | { readonly error: unknown };
 }
 
-/** Input for resolving a model credential profile from a built-in preset or static Bearer template. */
+/** Input for resolving a model credential profile from a built-in preset or Static Template. */
 export type ModelCredentialPresetInput = (
   | { readonly presetId: string; readonly template?: undefined }
   | { readonly template: StaticKeyTemplateValues; readonly presetId?: undefined }
@@ -154,15 +158,16 @@ export type ModelCredentialPresetInput = (
 export interface ModelCredentialPreset {
   readonly providerId: string;
   readonly provider?: Pick<ModelProviderSettings, "baseUrl" | "protocol">;
-  readonly destinations: StaticKeyTemplateValues["destinations"];
+  readonly destinations: readonly (StaticKeyTemplateValues["destinations"][number] & {
+    readonly presentation: CredentialPresentation;
+  })[];
+  /** Required only when a hosted Plugin sends requests on this model account. */
+  readonly hostedAccountPresentation?: CredentialPresentation;
   /** Qualified native executables when the preset limits the consumer identity. */
   readonly binaries?: readonly string[];
   /** Stock executable for Harnesses that also support an explicitly granted custom runtime. */
   readonly defaultBinary?: string;
-  readonly projection: Extract<
-    DeploymentCredentialBinding,
-    { readonly consumer: { readonly kind: "model" } }
-  >["projection"];
+  readonly projection: DeploymentCredentialBinding["projection"];
 }
 
 /** Installation approval for one model request by every process of this Agent. */
@@ -176,8 +181,8 @@ export type AgentModelGrant = (input: {
 type ModelCredentialAuthority =
   | { readonly kind: "preset"; readonly presetId: SourceProviderPresetId | "builtin_codex" }
   | {
-      readonly kind: "static_bearer_template";
-      readonly template: StaticBearerTemplateVersion;
+      readonly kind: "static_template";
+      readonly template: StaticTemplateVersion;
     };
 
 interface PreparedModelCredentialDeployment {
@@ -314,10 +319,14 @@ function frozenModelRouteMatches(
     if (authority.kind === "preset") {
       return true;
     }
+    const [destination] = preset.destinations;
+    if (preset.destinations.length !== 1 || !destination) {
+      return false;
+    }
+    const { presentation: _presentation, ...target } = destination;
     return (
       modelProviderRequestApproved(provider, authority.template) &&
-      preset.destinations.length === 1 &&
-      isDeepStrictEqual(preset.destinations[0], approved)
+      isDeepStrictEqual(target, approved)
     );
   } catch {
     return false;
@@ -376,12 +385,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   ): Promise<ModelCredentialAuthority> {
     if (source.type === "static") {
       if (source.connectionTemplateId !== undefined) {
-        const template = await qualifyStaticBearerModelTemplate(
+        const template = await qualifyStaticModelTemplate(
           state,
           agent.namespaceId,
           source.connectionTemplateId,
         );
-        return { kind: "static_bearer_template", template };
+        return { kind: "static_template", template };
       }
       const presetId = source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
       if (isSourceProviderPresetId(presetId)) {
@@ -420,7 +429,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }
     if (preset === undefined) {
       throw new ResourceStateConflictError(
-        authority.kind === "static_bearer_template"
+        authority.kind === "static_template"
           ? "The selected model route is not approved by the Harness credential source's Connection Template."
           : "The selected model has no matching approved source preset and explicit inference route.",
       );
@@ -446,7 +455,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const fixedCodexModel = isFixedCodexModel(authority);
     const presetBinaries = preset.binaries ?? (preset.defaultBinary ? [preset.defaultBinary] : []);
     const automaticNetwork: DeploymentRequestMatch[] = [];
-    const requests: DeploymentRequestMatch[] = preset.destinations.map((destination) => {
+    const requests: CredentialInjectionRule[] = preset.destinations.map((destination) => {
       const route = {
         host: destination.host,
         ports: [{ from: destination.port, to: destination.port }],
@@ -463,7 +472,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           );
         }
         automaticNetwork.push(agentGrant);
-        return agentGrant;
+        return { ...agentGrant, presentation: destination.presentation };
       }
       const destinationGrants = networkGrants.filter((grant) =>
         sandboxNetworkGrantsWithinCeiling([{ ...route, binary: grant.binary }], [grant]),
@@ -500,7 +509,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       if (usePresetNetwork) {
         automaticNetwork.push(request);
       }
-      return request;
+      return { ...request, presentation: destination.presentation };
     });
     if (preset.binaries !== undefined && new Set(requests.map(({ binary }) => binary)).size !== 1) {
       throw new ResourceStateConflictError(
@@ -513,6 +522,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       if (
         !accountRoute ||
+        !preset.hostedAccountPresentation ||
         !validRequestPath(path, false) ||
         (method !== "GET" && method !== "POST")
       ) {
@@ -520,11 +530,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           "The Plugin needs an exact request on an admitted Harness account origin.",
         );
       }
-      const request = { ...accountRoute, requestPolicy: { type: "http", method, path } } as const;
+      const request = {
+        ...injectionRequestMatch(accountRoute),
+        requestPolicy: { type: "http", method, path },
+      } as const;
       if (!sandboxNetworkGrantsWithinCeiling([request], networkGrants)) {
         automaticNetwork.push(request);
       }
-      requests.push(request);
+      requests.push({ ...request, presentation: preset.hostedAccountPresentation });
     }
     const binding: DeploymentCredentialBinding = {
       bindingRef: "model",
@@ -561,7 +574,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     additions: readonly SandboxNetworkGrant[],
     repository?: {
       readonly source: Readonly<GitHubAppInstallationCredentialSource>;
-      readonly credentialRequests: readonly DeploymentRequestMatch[];
+      readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
     },
   ): NonNullable<AgentRevision["credentialDeployment"]> {
@@ -603,18 +616,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       if (description.networkRequirements.some(({ toolId }) => !roles.has(toolId))) {
         throw new ResourceStateConflictError("The Plugin network requirement has no consumer.");
       }
-      const credentialRequirements = new Set(
-        Object.values(description.credentials).flatMap((accounts) =>
-          Object.values(accounts).flatMap(({ networkRequirementIds }) => networkRequirementIds),
-        ),
-      );
-      network.push(
-        ...description.networkRequirements
-          .filter(
-            ({ id, toolId }) => !credentialRequirements.has(id) && roles.get(toolId) === "harness",
-          )
-          .map(({ match }) => match),
-      );
+      const credentialRequirements = new Set<string>();
+      const credentialNetwork: DeploymentRequestMatch[] = [];
       for (const [requirement, accounts] of Object.entries(description.credentials)) {
         for (const [connection, account] of Object.entries(accounts)) {
           if (environments.has(account.projection.environment)) {
@@ -628,7 +631,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             account,
             templates.get(account.sourceRef.id),
           );
-          network.push(...allowedRequests);
+          for (const request of account.requests) {
+            credentialRequirements.add(request.networkRequirementId);
+          }
+          credentialNetwork.push(...allowedRequests.map(injectionRequestMatch));
           const bindingRef = JSON.stringify(["plugin", pluginId, requirement, connection]);
           bindings.push({
             bindingRef,
@@ -639,7 +645,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           injections.push({ bindingRef, allowedRequests });
         }
       }
+      network.push(
+        ...description.networkRequirements
+          .filter(
+            ({ id, toolId }) => !credentialRequirements.has(id) && roles.get(toolId) === "harness",
+          )
+          .map(({ match }) => match),
+      );
+      network.push(...credentialNetwork);
     }
+    const repositoryNetwork = repository?.credentialRequests.map(injectionRequestMatch) ?? [];
     if (repository) {
       if (environments.has("GITHUB_TOKEN")) {
         throw new ResourceStateConflictError(
@@ -650,12 +665,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         bindingRef: "repository",
         sourceRef: credentialSourceRef(repository.source),
         consumer: { kind: "repository" },
-        projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
+        projection: { environment: "GITHUB_TOKEN" },
       });
       injections.push({ bindingRef: "repository", allowedRequests: repository.credentialRequests });
       if (wholeAgent) {
         network.push(...repository.publicNetworkRequests);
-        agentCeiling.push(...repository.credentialRequests, ...repository.publicNetworkRequests);
+        agentCeiling.push(...repositoryNetwork, ...repository.publicNetworkRequests);
       } else {
         network.push(
           ...repository.publicNetworkRequests.filter((request) =>
@@ -664,15 +679,25 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
     }
-    const allowedNetwork = wholeAgent
-      ? dedupeMatches(repository ? [...network, ...repository.credentialRequests] : network)
-      : repository
-        ? [...network, ...repository.credentialRequests]
-        : network;
+    const grants = [...network, ...repositoryNetwork];
+    const allowedNetwork = wholeAgent ? dedupeMatches(grants) : grants;
     const policy: DeploymentPolicy = {
       networkAccessPolicy: { allowed: allowedNetwork },
       bindings,
-      injectionPolicies: injections,
+      injectionPolicies: injections.map(({ bindingRef, allowedRequests }) => {
+        if (!allowedRequests.length || validateInjectionRules(allowedRequests, "").length) {
+          throw new ResourceStateConflictError(
+            "The credential requires approved requests with unambiguous HTTP headers.",
+          );
+        }
+        return {
+          bindingRef,
+          allowedRequests: allowedRequests.map((rule) => ({
+            ...rule,
+            presentation: { header: rule.presentation.header.toLowerCase() },
+          })),
+        };
+      }),
     };
     let supported = false;
     try {
@@ -1352,7 +1377,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
       const modelTemplate =
-        modelSource && modelAuthority?.kind === "static_bearer_template"
+        modelSource && modelAuthority?.kind === "static_template"
           ? { sourceId: modelSource.id, version: modelAuthority.template }
           : undefined;
       const admittedSources = await dependencies.credentialAccess.admitCredentialSources(

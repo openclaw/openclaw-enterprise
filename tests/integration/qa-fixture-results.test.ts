@@ -4,7 +4,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import type { AgentAuditEntry, AgentAuditPage } from "@openclaw-enterprise/contracts";
+import {
+  AGENT_AUDIT_PROJECTION_VERSION,
+  type AgentAuditEntry,
+  type AgentAuditPage,
+} from "../../packages/contracts/src/index.ts";
 import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -170,72 +174,79 @@ test("Agent audit links a deployment across pages without reading past the evide
   const workId = `work_${"a".repeat(64)}`;
   const attemptId = `aud_${uuid(2)}`;
   const page = (events: AgentAuditPage["events"], nextCursor: string | null): AgentAuditPage => ({
-    projectionVersion: 1,
+    projectionVersion: AGENT_AUDIT_PROJECTION_VERSION,
     window: { start: "2025-12-31T00:00:01.000Z", end: "2026-01-01T00:00:01.000Z" },
     events,
     nextCursor,
   });
-  const event = (
-    n: number,
-    entry: Omit<AgentAuditEntry, "id" | "occurredAt" | "outcome">,
-  ): AgentAuditEntry => ({
+  const event = (n: number): Pick<AgentAuditEntry, "id" | "occurredAt" | "outcome"> => ({
     id: `aud_${uuid(n)}`,
     occurredAt: `2026-01-01T00:00:00.00000${n}Z`,
     outcome: "success",
-    ...entry,
   });
-  const read = event(4, {
-    event: "api_request",
-    operationId: "getAgent",
-    requestId: readRequestId,
-  });
-  const claim = event(2, { event: "work_claimed", workId, attemptId, workState: "claimed" });
-  const queue = event(1, {
+  const unlinked: AgentAuditEntry = { ...event(4), event: "api_request", operationId: "getAgent" };
+  const read = { ...unlinked, requestId: readRequestId };
+  const claim: AgentAuditEntry = {
+    ...event(2),
+    event: "work_claimed",
+    workId,
+    attemptId,
+    workState: "claimed",
+  };
+  const queue: AgentAuditEntry = {
+    ...event(1),
     event: "work_queued",
     workId,
     requestId: deployRequestId,
     workState: "queued",
-  });
+  };
   const second = `${auditPath}&cursor=older`;
   const calls: string[] = [];
-  const check = (resultAttempt: string) => {
-    const result = event(3, {
+  const audit = (readEntry: AgentAuditEntry, resultAttempt = attemptId) => {
+    const result: AgentAuditEntry = {
+      ...event(3),
       event: "work_result",
       workId,
       attemptId: resultAttempt,
       workState: "succeeded",
-    });
-    return assertLinkedAgentAudit({
+    };
+    return {
       auditPath,
       readRequestId,
       deployRequestId,
-      async readPage(path) {
+      async readPage(path: string) {
         calls.push(path);
         if (path === auditPath) {
-          return page([read, result], "older");
+          return page([readEntry, result], "older");
         }
         if (path === second) {
           return page([claim, queue], "oldest");
         }
         assert.equal(path, `${auditPath}&cursor=oldest`);
-        return page(
-          [
-            event(0, {
-              event: "api_request",
-              operationId: "getAgent",
-              requestId: `req_${uuid(6)}`,
-            }),
-          ],
-          null,
-        );
+        return page([{ ...read, ...event(0), requestId: `req_${uuid(6)}` }], null);
       },
-    });
+    };
   };
 
-  await check(attemptId);
+  // A JavaScript caller and an audit event can both lack a request ID.
+  await assert.rejects(
+    assertLinkedAgentAudit({ ...audit(unlinked), readRequestId: undefined }),
+    /the Agent read must return its request ID/,
+  );
+  await assert.rejects(
+    assertLinkedAgentAudit({ ...audit(read), deployRequestId: "" }),
+    /the deployment must return its request ID/,
+  );
+  assert.deepEqual(calls, []);
+
+  await assertLinkedAgentAudit(audit(read));
   assert.deepEqual(calls, [auditPath, second]);
   await assert.rejects(
-    check(`aud_${uuid(5)}`),
+    assertLinkedAgentAudit(audit({ ...read, outcome: "denied" })),
+    /the successful Agent read must have an audit record/,
+  );
+  await assert.rejects(
+    assertLinkedAgentAudit(audit(read, `aud_${uuid(5)}`)),
     /the result must refer to the claim for this deployment/,
   );
 });
