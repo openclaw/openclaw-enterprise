@@ -248,10 +248,11 @@ test(
       [linear]: { enabled: true },
       "codex-plugin:slack@openai-curated-remote": { enabled: false },
     });
-    // The Installation permits both architectures. This revision admits exactly one consumer.
+    // The model routes name no Codex executable, so the credential-free artifact rule keeps
+    // both declared architectures.
     assert.deepEqual(linked.sandboxPolicy?.defaults[artifactRule.name], {
       name: artifactRule.name,
-      binaries: [{ path: OPEN_SHELL_CODEX_BINARIES[0] }],
+      binaries: artifactRule.binaries,
       endpoints: [
         {
           host: artifactRule.endpoints[0]!.host,

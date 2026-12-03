@@ -1841,15 +1841,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       const policyScope = {
         repositoryCredentials: repositoryCredentials !== undefined,
+        // Model routes no longer name a Codex executable, so a hosted plugin keeps the
+        // Installation's credential-free artifact rules for each declared Codex executable.
         ...(dedicatedCodex &&
           !protectedExecution &&
-          (fixedPat || !hasEnabledPlugin) && {
-            pluginArtifactConsumer: hostedAccountRequests?.length
-              ? (credentialDeployment?.injectionPolicies.find(
-                  ({ bindingRef }) => bindingRef === "model",
-                )?.allowedRequests[0]?.binary ?? null)
-              : null,
-          }),
+          (fixedPat || !hasEnabledPlugin) &&
+          !hostedAccountRequests?.length && { pluginArtifactConsumer: null }),
       };
       const sandboxSnapshot = await dependencies.sandboxPolicy.admitDeploymentSnapshot(
         policy,
