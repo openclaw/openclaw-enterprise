@@ -7110,6 +7110,60 @@ export class KubernetesComputeDriver implements ComputeDriver {
     });
   }
 
+  async observeCredentialDeployment(revision: Readonly<AgentRevision>, signal: AbortSignal) {
+    if (
+      revision.compute.id !== this.id ||
+      revision.compute.implementation !== this.implementation
+    ) {
+      throw new Error("Refusing to observe another Compute Driver's AgentRevision.");
+    }
+    return withComputeAbortSignal(signal, async () => {
+      const { name, external } = await this.resolveNamespace(revision.namespaceId);
+      const observed = await this.getNamespace(name);
+      if (observed === undefined) {
+        return undefined;
+      }
+      this.verifyNamespaceOwnership(observed, { namespaceId: revision.namespaceId }, external);
+      const sourceNamespace =
+        this.options.executionCluster === undefined
+          ? name
+          : await this.controlNamespace(revision.namespaceId);
+      return (await this.retainedBoxDeploymentStatus(revision, name, sourceNamespace)).status;
+    });
+  }
+
+  /** Read-only: the retained Box target and the paired Proxy's status of its delivered material. */
+  private async retainedBoxDeploymentStatus(
+    revision: AgentRevision,
+    namespace: KubernetesNamespaceAddress,
+    sourceNamespace: KubernetesNamespaceAddress,
+  ) {
+    const { StrandsBoxSandboxDriver } = await import("../../sandbox/strands-box/driver.ts");
+    const sandbox = this.sandboxDriverForRevision(revision);
+    if (!revision.credentialDeployment || !(sandbox instanceof StrandsBoxSandboxDriver)) {
+      throw new DependencyUnavailableError(
+        "This staged Sandbox cannot maintain a retained execution.",
+      );
+    }
+    const sandboxId = await this.credentialDeploymentTarget(revision, sourceNamespace);
+    if (!sandboxId) {
+      throw new DependencyUnavailableError("The retained Box target is missing.");
+    }
+    const expected = retainedBoxDeployment(revision, sandboxId);
+    const retained = {
+      ...(await this.sandboxNamespaceContext(
+        this.sandboxNamespaceForRevision(revision, namespace),
+        namespace,
+      )),
+      revision,
+    };
+    const status = await this.credentialDeploymentProxyDriver!.getDeploymentStatus(
+      retained,
+      expected,
+    );
+    return { sandbox, expected, retained, status };
+  }
+
   /** Verify the retained Compute-owned runtime through readbacks alone. */
   private async observePreparedNativeRuntime(
     revision: Readonly<AgentRevision>,
@@ -7373,35 +7427,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (revision.credentialDeployment && context?.existingHarnessOnly) {
       // The published Box must already be serving. Do not run ordinary
       // reconciliation, which can recreate inputs, pin a Pod or issue a release.
-      const { StrandsBoxSandboxDriver } = await import("../../sandbox/strands-box/driver.ts");
-      if (!(sandboxDriver instanceof StrandsBoxSandboxDriver)) {
-        throw new DependencyUnavailableError(
-          "This staged Sandbox cannot maintain a retained execution.",
-        );
-      }
-      const sandboxId = await this.credentialDeploymentTarget(revision, sourceNamespace);
-      if (!sandboxId) {
-        throw new DependencyUnavailableError("The retained Box target is missing.");
-      }
-      const expected = retainedBoxDeployment(revision, sandboxId);
-      const retained = {
-        ...(await this.sandboxNamespaceContext(
-          this.sandboxNamespaceForRevision(revision, namespace),
-          namespace,
-        )),
+      const { sandbox, expected, retained, status } = await this.retainedBoxDeploymentStatus(
         revision,
-      };
-      const status = await this.credentialDeploymentProxyDriver!.getDeploymentStatus(
-        retained,
-        expected,
+        namespace,
+        sourceNamespace,
       );
       if (status.state === "failed") {
         throw new CredentialDeploymentFailedError(status.code);
       }
-      if (
-        status.state !== "ready" ||
-        !(await sandboxDriver.maintainStagedHarness(retained, expected))
-      ) {
+      if (status.state !== "ready" || !(await sandbox.maintainStagedHarness(retained, expected))) {
         return result;
       }
       const owner = { namespaceId: revision.namespaceId, agentId: revision.agentId };

@@ -756,6 +756,9 @@ class CredentialDeploymentAuthorizationError extends Error {
   }
 }
 
+/** A pending withdrawal of one staged Source blocks this revision's credential deployment. */
+class PendingCredentialWithdrawalError extends DependencyUnavailableError {}
+
 type RevisionTransition =
   | { readonly kind: "attempt-recorded" }
   | { readonly kind: "active-revision-changed" }
@@ -2660,9 +2663,25 @@ export class ControllerWorker {
         context.existingHarnessOnly &&
         revision.credentialDeployment.driver.implementation === "strands-box"
       ) {
-        await this.withClaimHeartbeat(claim, (signal) =>
-          this.authorizedCredentialDeployment(claim, revision, signal),
-        );
+        await this.withClaimHeartbeat(claim, async (signal) => {
+          try {
+            await this.authorizedCredentialDeployment(claim, revision, signal);
+          } catch (error) {
+            // Box drops a withdrawn binding only at Stop. Meanwhile, read whether a rotating
+            // token in the Pod expired without a newer delivery; that fails the revision as
+            // the unblocked pass would. Nothing is refreshed, delivered or released here.
+            if (error instanceof PendingCredentialWithdrawalError) {
+              const status = await this.compute
+                .observeCredentialDeployment?.(revision, signal)
+                .catch(() => undefined);
+              signal.throwIfAborted();
+              if (status?.state === "failed") {
+                throw new CredentialDeploymentFailedError(status.code);
+              }
+            }
+            throw error;
+          }
+        });
       }
       prepared = {
         ...prepared,
@@ -6808,6 +6827,9 @@ export class ControllerWorker {
           consumer.kind === "credential_source")
       ) {
         continue;
+      }
+      if (withdrawal?.state === "pending") {
+        throw new PendingCredentialWithdrawalError("The staged source is unavailable or withdrawn.");
       }
       if (
         withdrawal !== undefined ||

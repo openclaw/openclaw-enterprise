@@ -7,6 +7,7 @@ import type { ConfigurationValidationOptions } from "../configuration/index.ts";
 import type { CredentialAttachmentStatus } from "../credential-gateway/index.ts";
 import type {
   CredentialDeploymentConfiguration,
+  CredentialDeploymentReadiness,
   CredentialProjection,
 } from "../../credential-deployment.ts";
 import type {
@@ -292,6 +293,14 @@ export interface ComputeDriver extends Driver {
     revision: Readonly<AgentRevision>,
     signal: AbortSignal,
   ): Promise<SandboxHarnessObservation>;
+  /**
+   * Read only the paired Credential Proxy's status of a retained staged deployment. Never
+   * configure, refresh, release or authorize it. Undefined when its Namespace is absent.
+   */
+  observeCredentialDeployment?(
+    revision: Readonly<AgentRevision>,
+    signal: AbortSignal,
+  ): Promise<CredentialDeploymentReadiness | undefined>;
   /** Admission capability check, not release authority. Missing support fails closed. */
   validateExecutionAdmission?(
     revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment">,

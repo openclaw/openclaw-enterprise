@@ -3320,6 +3320,61 @@ test(
           assert.equal(pending.state, "pending");
           assert.equal(pending.lastReason, "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT");
           assert.equal(pending.completedAt, undefined);
+          // Maintenance stays blocked by the pending withdrawal and never reaches Compute
+          // preparation. It only reads the retained delivery, which fails the revision once a
+          // rotating token in the Pod expired without a newer delivery.
+          const maintainWhilePending = async (
+            status: { state: "ready" | "pending" } | { state: "failed"; code: string },
+            label: string,
+          ) => {
+            const compute = box.drivers.computeDriver;
+            const observe = t.mock.method(compute, "observeCredentialDeployment", async () => status);
+            const prepare = t.mock.method(compute, "prepareRevision");
+            const maintenanceKey = `agent_revision:${revision.id}:maintenance:withdrawal-${label}`;
+            try {
+              await queue.enqueue({
+                idempotencyKey: maintenanceKey,
+                namespaceId,
+                agentId: approved.id,
+                revisionId: revision.id,
+                actorId: principal.id,
+              });
+              const work = await waitFor(`maintenance with a ${label} delivery`, async () => {
+                const found = await queue.findWork(maintenanceKey);
+                return found?.reasonCode !== undefined && found.state !== "claimed"
+                  ? found
+                  : undefined;
+              });
+              assert.deepEqual(
+                observe.mock.calls.map(({ arguments: [observed] }) => observed.id),
+                [revision.id],
+              );
+              assert.equal(prepare.mock.callCount(), 0);
+              return work;
+            } finally {
+              observe.mock.restore();
+              prepare.mock.restore();
+            }
+          };
+          // Static material only, or an unexpired rotating token: today's retry.
+          for (const [label, status] of [
+            ["static", { state: "ready" }],
+            ["unexpired", { state: "pending" }],
+          ] as const) {
+            const work = await maintainWhilePending(status, label);
+            assert.equal(work.reasonCode, "DEPENDENCY_UNAVAILABLE");
+            assert.notEqual(work.state, "failed");
+            const agent = await state.read((view) =>
+              view.agents.findAgent(namespaceId, approved.id),
+            );
+            assert.equal(agent?.activeRevisionId, revision.id);
+          }
+          const expired = await maintainWhilePending(
+            { state: "failed", code: "CREDENTIAL_SOURCE_VERSION_CHANGED" },
+            "expired",
+          );
+          assert.equal(expired.state, "failed");
+          assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
           await request("POST", `${approvedPath}/stop`, undefined, 202, box.app);
           await waitUntil(
             "Box withdrawal closed by confirmed Stop",
