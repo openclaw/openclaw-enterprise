@@ -3353,53 +3353,7 @@ test("Plugin details refresh preserves the user's current keyboard focus", async
       requested.resolve();
       return released.promise;
     });
-    await login(page, fixture, "/console");
-    // Sign-in reloads the page after its session check, and that reload closes every open
-    // dialog in the document: mount the component once the Agents page has settled.
-    await page.locator(settledView).waitFor();
-    // Exercise the served Console component with a held synthetic catalog update.
-    await page.evaluate(async () => {
-      const modulePath = "/console/agents/plugin-fields.mjs";
-      const module: unknown = await import(modulePath);
-      function isPluginFieldsModule(
-        value: unknown,
-      ): value is Pick<
-        typeof import("../../apps/controller/src/console/agents/plugin-fields.mjs"),
-        "createPluginFields"
-      > {
-        return (
-          typeof value === "object" &&
-          value !== null &&
-          "createPluginFields" in value &&
-          typeof value.createPluginFields === "function"
-        );
-      }
-      if (!isPluginFieldsModule(module)) {
-        throw new Error("Expected createPluginFields from " + modulePath);
-      }
-      const { createPluginFields } = module;
-      const alpha = { id: "alpha", name: "Alpha", remoteId: "alpha", tools: null };
-      const beta = { id: "beta", name: "Beta", tools: [] };
-      const catalog: PluginFieldCatalog = {
-        status: "ready",
-        canLoad: true,
-        entries: [alpha, beta],
-      };
-      const input = globalThis.document.createElement("textarea");
-      input.id = "plugin-focus-selections";
-      input.value = "{}";
-      const fields = createPluginFields({
-        input,
-        catalog,
-        async onLoadTools() {
-          await globalThis.waitForPluginDetails();
-          fields.setCatalog({ ...catalog, entries: [{ ...alpha, tools: [] }, beta] });
-        },
-      });
-      globalThis.document.body.append(fields.section);
-    });
-    await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+    const dialog = await openPluginRedrawDialog(page, fixture, "held");
     const alpha = dialog.getByRole("button", { name: "Alpha", exact: true });
     const beta = dialog.getByRole("button", { name: "Beta", exact: true });
     const search = dialog.getByLabel("Search plugins");
@@ -3421,17 +3375,11 @@ test("Plugin details refresh preserves the user's current keyboard focus", async
   }
 });
 
-// Each redraw (tool details arriving, for one) used to rewrite the dialog's status lines with the
-// same words, so screen readers could announce "Page 1 · 2 plugins" again (finding 1890). Live
-// regions change only when their text does.
-test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const { page } = await newPage(t, fixture, { browser });
+async function openPluginRedrawDialog(page: Page, fixture: Fixture, details: "held" | "paged") {
   await login(page, fixture, "/console");
-  // As above: the dialog opens only after sign-in's reload of the page.
+  // The sign-in reload closes open dialogs. Mount the served editor once the page settles.
   await page.locator(settledView).waitFor();
-  await page.evaluate(async () => {
+  await page.evaluate(async (mode) => {
     const modulePath = "/console/agents/plugin-fields.mjs";
     const module: unknown = await import(modulePath);
     function isPluginFieldsModule(
@@ -3451,33 +3399,51 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
       throw new Error("Expected createPluginFields from " + modulePath);
     }
     const { createPluginFields } = module;
+    const paged = mode === "paged";
     const alpha = { id: "alpha", name: "Alpha", remoteId: "alpha", tools: null };
-    const beta = { id: "beta", name: "Beta", available: false, tools: [] };
+    const beta = { id: "beta", name: "Beta", ...(paged ? { available: false } : {}), tools: [] };
     const catalog: PluginFieldCatalog = {
       status: "ready",
       canLoad: true,
       entries: [alpha, beta],
-      setup: { message: "Connect plugin accounts before deployment.", links: [] },
+      ...(paged
+        ? { setup: { message: "Connect plugin accounts before deployment.", links: [] } }
+        : {}),
     };
+    const withTools = () => ({ ...catalog, entries: [{ ...alpha, tools: [] }, beta] });
     const input = globalThis.document.createElement("textarea");
-    input.id = "plugin-live-selections";
+    input.id = paged ? "plugin-live-selections" : "plugin-focus-selections";
     input.value = "{}";
     const fields = createPluginFields({
       input,
       catalog,
       async onLoadTools() {
-        fields.setCatalog({ ...catalog, entries: [{ ...alpha, tools: [] }, beta] });
+        if (!paged) {
+          await globalThis.waitForPluginDetails();
+        }
+        fields.setCatalog(withTools());
       },
     });
-    // Shows the second catalog page with the given Plugin selections JSON.
-    globalThis.showPluginPage2 = (selections = "{}") => {
-      input.value = selections;
-      fields.setCatalog({ ...catalog, pageNumber: 2, entries: [{ ...alpha, tools: [] }, beta] });
-    };
+    if (paged) {
+      globalThis.showPluginPage2 = (selections = "{}") => {
+        input.value = selections;
+        fields.setCatalog({ ...withTools(), pageNumber: 2 });
+      };
+    }
     globalThis.document.body.append(fields.section);
-  });
+  }, details);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  return page.getByRole("dialog", { name: "Configure plugins" });
+}
+
+// Each redraw (tool details arriving, for one) used to rewrite the dialog's status lines with the
+// same words, so screen readers could announce "Page 1 · 2 plugins" again (finding 1890). Live
+// regions change only when their text does.
+test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const { page } = await newPage(t, fixture, { browser });
+  const dialog = await openPluginRedrawDialog(page, fixture, "paged");
   await dialog.getByText("Page 1 · 2 plugins", { exact: true }).waitFor();
   // Every text change inside the dialog's live regions, as region text after the change.
   await dialog.evaluate((node) => {
