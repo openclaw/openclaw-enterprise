@@ -14,6 +14,7 @@ import {
   openShellRepositorySourceCeiling,
   prepareOpenShellRepositorySource,
   resolveOpenShellRepositoryBinding,
+  stagedRepositoryRequestsApproved,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
@@ -5107,6 +5108,7 @@ test("OpenShell supports direct credential_source coexistence with repository, l
     requestPolicy: { type: "http", method: "GET", path: "/user" },
   };
   const authorization = { header: "authorization" as const };
+  const gitRules = repoRequests.map((item) => ({ ...item, presentation: authorization }));
   const directRule = { ...directRequest, presentation: authorization };
   const baselineRule = {
     name: "baseline",
@@ -5142,13 +5144,51 @@ test("OpenShell supports direct credential_source coexistence with repository, l
           injection,
           {
             bindingRef: repository.bindingRef,
-            allowedRequests: repoRequests.map((item) => ({ ...item, presentation: authorization })),
+            allowedRequests: gitRules,
           },
           { bindingRef: directBinding.bindingRef, allowedRequests: [directRule] },
         ],
       },
     },
   };
+
+  // A direct Source can also use github.com itself. Git revalidation must distinguish
+  // its exact request from an extra network grant or a route into the repository.
+  const policy = context.revision.credentialDeployment!;
+  const approved = (candidate: typeof policy, rules = gitRules) =>
+    stagedRepositoryRequestsApproved(candidate, repository.bindingRef, rules);
+  const withDirectPath = (path: string) => {
+    const route: DeploymentRequestMatch = {
+      ...directRequest,
+      host: "github.com",
+      requestPolicy: { type: "http", method: "GET", path },
+    };
+    return {
+      ...policy,
+      networkAccessPolicy: { allowed: [request, ...repoRequests, metadata, route] },
+      injectionPolicies: policy.injectionPolicies.map((entry) =>
+        entry.bindingRef === directBinding.bindingRef
+          ? { ...entry, allowedRequests: [{ ...route, presentation: authorization }] }
+          : entry,
+      ),
+    };
+  };
+  const disjoint = withDirectPath("/user");
+  assert.equal(approved(disjoint), true);
+  assert.equal(approved(withDirectPath("/fixture/write.git/**")), false, "overlaps Git");
+  assert.equal(
+    approved({ ...disjoint, injectionPolicies: policy.injectionPolicies }),
+    false,
+    "unbound route",
+  );
+  assert.equal(
+    approved(
+      disjoint,
+      gitRules.filter(({ host }) => host === "github.com"),
+    ),
+    false,
+    "lost PR access",
+  );
 
   // openShellRepositoryDeploymentPolicy allows api.github.com:443 addition replaced by directBinding,
   // including when active routes only retain repository (after directBinding withdrawal), while

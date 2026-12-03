@@ -34,6 +34,7 @@ import {
 import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import {
   compileOpenShellCredentialPolicy,
+  openShellCredentialPathsOverlap,
   openShellHostedPluginMethodLimits,
 } from "../drivers/sandbox/openshell/credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
@@ -370,18 +371,53 @@ export function stagedRepositoryRequestsApproved(
 ): boolean {
   const injections = policy.injectionPolicies.filter((entry) => entry.bindingRef === bindingRef);
   const frozen = injections[0]?.allowedRequests ?? [];
-  const isGit = ({ host, ports }: DeploymentRequestMatch) =>
+  const targetsGitHost = ({ host, ports }: DeploymentRequestMatch) =>
     host.toLowerCase() === "github.com" && ports.some(({ from, to }) => from <= 443 && 443 <= to);
-  if (injections.length !== 1 || !matches?.some(isGit)) {
+  if (injections.length !== 1 || !matches?.some(targetsGitHost)) {
     return false;
   }
   const approved = matches.filter(
-    (request) => isGit(request) || frozen.some((saved) => isDeepStrictEqual(saved, request)),
+    (request) =>
+      targetsGitHost(request) || frozen.some((saved) => isDeepStrictEqual(saved, request)),
   );
+  if (!isDeepStrictEqual(frozen, approved)) {
+    return false;
+  }
+
+  // A direct Source may share github.com with Git. Exclude only its exact
+  // requests, and only when their paths are disjoint from every Git route.
+  const directBindings = new Set(
+    policy.bindings
+      .filter(({ consumer }) => consumer.kind === "credential_source")
+      .map(({ bindingRef }) => bindingRef),
+  );
+  const direct = policy.injectionPolicies
+    .filter(({ bindingRef }) => directBindings.has(bindingRef))
+    .flatMap(({ allowedRequests }) =>
+      allowedRequests.filter(targetsGitHost).map(injectionRequestMatch),
+    );
+  const git = frozen.filter(targetsGitHost);
+  for (const { requestPolicy, ports } of direct) {
+    if (
+      requestPolicy?.type !== "http" ||
+      ports.length !== 1 ||
+      ports[0]?.from !== 443 ||
+      ports[0].to !== 443 ||
+      git.some(
+        (rule) =>
+          !rule.requestPolicy ||
+          openShellCredentialPathsOverlap(requestPolicy.path, rule.requestPolicy.path),
+      )
+    ) {
+      return false;
+    }
+  }
+
   const requestedNetwork = frozen.map(injectionRequestMatch);
   const network = policy.networkAccessPolicy.allowed.filter(
     (request) =>
-      isGit(request) || requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
+      (targetsGitHost(request) && !direct.some((saved) => isDeepStrictEqual(saved, request))) ||
+      requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
   );
-  return isDeepStrictEqual(frozen, approved) && isDeepStrictEqual(network, requestedNetwork);
+  return isDeepStrictEqual(network, requestedNetwork);
 }
