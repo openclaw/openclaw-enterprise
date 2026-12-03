@@ -698,6 +698,48 @@ test("Choosing Available while checking the catalog keeps the first page", async
   assert.equal(await available.getAttribute("aria-pressed"), "true");
 });
 
+test("The first click opens Configured when the catalog arrives during the press", async (t) => {
+  const { page, dialog, catalogUrl, releaseCapabilities } = await openPendingCatalog(
+    t,
+    "curated",
+    "codex-plugin:linear@openai-curated-remote",
+  );
+  const url = new URL(catalogUrl);
+  const requests = apiRequests(page, url.origin);
+  const firstPage = await holdRequests(t, page, catalogUrl, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
+  const available = dialog.getByRole("button", { name: "Available plugins", exact: true });
+  assert.equal(await configured.getAttribute("aria-pressed"), "true");
+  await available.click();
+  await releaseCapabilities();
+  assert.equal((await firstPage.requested)?.status(), 200);
+
+  // Keep the pointer still while the first page appears under the user's press.
+  await configured.hover();
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, catalogUrl, async () => firstPage.release());
+    await dialog.getByRole("button", { name: "Slack", exact: true }).waitFor();
+    assert.equal(await available.getAttribute("aria-pressed"), "true", "wait for release");
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await configured.getAttribute("aria-pressed"), "true", "one click opens Configured");
+  assert.ok(await dialog.getByRole("searchbox", { name: "Filter configured plugins" }).isVisible());
+  await settlePageRequests(page);
+  assert.deepEqual(
+    requests
+      .filter(({ method }) => /^(POST|PUT|PATCH|DELETE)$/.test(method))
+      .map(({ method, path }) => [method, path]),
+    [["POST", url.pathname]],
+    "one catalog request and no writes",
+  );
+});
+
 test("Returning to Available does not restart a canceled first page", async (t) => {
   const { page, dialog, catalogUrl, releaseCapabilities, catalogQueries } =
     await openPendingCatalog(t, "curated");

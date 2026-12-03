@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
 updated: 2026-12-03
-last_updated_session: authoring-run/2843eebf-3600-483e-b02d-b052743946d5
+last_updated_session: authoring-run/493cf719-7364-4c30-b161-70f7d266defa
 ---
 
 # Console Agent editing and runtime requests
@@ -149,20 +149,19 @@ Configuration and channel edits require Configuration `update` and bound Secret 
 Channels can replace bindings if all denied Secrets have Slack token names.
 Read-only drafts say so and omit the checklist without `deploy`.
 
-**Plugins** (`agents/plugin-fields.mts:createPluginFields`) reports access failures
-immediately. Unsupported-policy warnings and JSON guidance wait for the catalog check.
+**Plugins** (`agents/plugin-fields.mts:createPluginFields`) reports access failures immediately.
+Unsupported-policy warnings and JSON guidance await discovery. **Access and credential setup**
+shows general guidance until Driver instructions arrive. The tabs stay put.
 
-The picker can switch to **Available** automatically. Choosing **Available** preserves
-a pending first page. **Configured** cancels it. Searches wait for discovery. Closing
-keeps the query even if discovery prefetches an unfiltered page. **Configured** keeps
-filters and open plugins across reopening and name updates. When names arrive, focus
-stays on **Enable plugin** or **Back to plugins**.
+**Available** can open automatically. Choosing it preserves the pending first page.
+**Configured** cancels it. Searches await discovery. Closing retains queries despite
+unfiltered prefetch. **Configured** preserves filters and open plugins across reopening
+and renames. Focus stays on **Enable plugin** or **Back to plugins** during renames.
 
-`agents/plugins.mts:savePlugins` rereads without locking. Changes to the Agent,
-Namespace, Configuration, selections or approvers block PATCH. Only a response
-confirming identity and submitted settings clears the draft. The page reflects
-intervening stops and deployments. **Reload plugin selections** discards edits and
-rereads without PATCH. Success restores saved settings. Failure reopens the draft page.
+`agents/plugins.mts:savePlugins` rereads without locking. Agent, Namespace, Configuration,
+selection or approver changes block PATCH. Only confirmed identity and submitted settings
+clear the draft. Intervening stops and deployments remain visible. **Reload plugin selections**
+discards edits and rereads without PATCH, restoring saved settings or reopening the draft on failure.
 The Plugin Driver validates selections before deployment [snapshots saved settings](../agent-plugins.md).
 
 **Repositories** uses `createRepositoryFields` with exact-Agent discovery and
@@ -329,6 +328,8 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 11:19: Stabilize plugin tabs. (authoring-run/493cf719-7364-4c30-b161-70f7d266defa - d8bb4f0d32a1c0fa289387f732c8937ae5edb08b)
 
 - 2026-12-03 09:57: Keep focus on the saved plugin checkbox when its name loads. (authoring-run/2843eebf-3600-483e-b02d-b052743946d5 - 15ce5c6f7227f1926d85cb358372ef2f9fd0e706)
 
