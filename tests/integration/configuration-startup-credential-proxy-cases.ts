@@ -276,7 +276,7 @@ export function registerStartupCredentialProxyCases({
   settled,
 }: StartupCredentialProxyFixtures): void {
   test("OpenShell TokenService loads Source-backed GitHub access with its paired Proxy in development", async (t) => {
-    const registryPath = await fixture(t, {
+    const registry = {
       version: 1,
       backendId: "github",
       providerInstanceId: "github-com",
@@ -298,7 +298,8 @@ export function registerStartupCredentialProxyCases({
           ],
         },
       ],
-    });
+    };
+    const registryPath = await fixture(t, { ...registry, repositories: [] });
     await chmod(registryPath, 0o600);
     const base = createCredentialProxyInstallationConfiguration();
     const { configuration, iam, compute, secret, sandbox } = base.drivers;
@@ -330,9 +331,24 @@ export function registerStartupCredentialProxyCases({
       repository: { id: github.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
       repositoryNetworkPolicyCeiling: [{ repository: "project", access: "read" }],
     };
-    const path = await fixture(t, installation);
+    const path = await fixture(t, { ...installation, repositoryNetworkPolicyCeiling: undefined });
     const load = (mode: StartupMode) =>
       loadInstallationConfiguration({ mode, environment: { OCC_CONFIG_PATH: path } });
+
+    // A configured App can accept a key before any repository is available to the Namespace.
+    const empty = await load("development");
+    assert.equal(empty?.repositoryRegistry?.githubInstallationId, "67890");
+    assert.deepEqual(
+      await empty?.repositoryAdmission?.policy.listOptions({ namespaceId: "ns_repository" }),
+      { options: [] },
+    );
+
+    await writeFile(path, JSON.stringify(installation));
+    const nameOnly = registry.repositories.map((entry) => ({ ...entry, repositoryId: undefined }));
+    await writeFile(registryPath, JSON.stringify({ ...registry, repositories: nameOnly }));
+    await assert.rejects(load("development"), /numeric repositoryId/);
+
+    await writeFile(registryPath, JSON.stringify(registry));
     const loaded = await load("development");
     assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repositoryId, "123");
     assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "example/project");

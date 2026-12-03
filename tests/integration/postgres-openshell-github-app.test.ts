@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
+import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -27,11 +28,10 @@ const options = {
   timeout: 120_000,
 };
 
-async function createFixture(t: TestContext, database: { repeatableRead?: true } = {}) {
+async function createFixture(t: TestContext, startGitHubIssuer = startOpenShellGitHubIssuer) {
   const fixture = await createPostgresOpenShellTokenService(t, {
-    ...database,
     operatorTls: true,
-    startGitHubIssuer: startOpenShellGitHubIssuer,
+    startGitHubIssuer,
   });
   const { github, client, verifier } = fixture;
   assert.ok(github);
@@ -55,14 +55,20 @@ function appInput({ github, namespaceId }: Fixture) {
 async function registerApp(t: TestContext, fixture: Fixture) {
   const { client, inject, namespaceId, verifier, workspace } = fixture;
   const input = appInput(fixture);
+  const endpoint = `${fixture.github.issuerOptions.apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`;
+  const catalog = await inject("GET", "/credential-clients");
+  const registration = catalog.json().meta.githubAppRegistration;
+  assert.deepEqual(registration, { appId: fixtureAppId, tokenUrl: endpoint });
   const creation = t.mock.method(client, "createSecret");
-  const registered = await inject("POST", "/credential-clients", input);
+  const registered = await inject("POST", "/credential-clients", {
+    ...input,
+    expectedTokenUrl: registration.tokenUrl,
+  });
   creation.mock.restore();
   assert.equal(registered.statusCode, 201, "Register the verified App signing key");
   assert.ok(!registered.body.includes("PRIVATE KEY") && !registered.body.includes("backendRef"));
   const secret = await creation.mock.calls[0]?.result;
   assert.ok(secret);
-  const endpoint = `${fixture.github.issuerOptions.apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`;
   assert.deepEqual(registered.json().data.allowedTokenUrls, [endpoint]);
   assert.deepEqual(secret.allowedEndpoints, [endpoint]);
   // A PEM includes line breaks. Check the exact stored bytes without printing the key on failure.
@@ -267,6 +273,35 @@ test(
 );
 
 test(
+  "OpenShell registers a GitHub App before the Namespace has repository access",
+  options,
+  async (t) => {
+    const fixture = await createFixture(t, async (t, namespaceId) => {
+      const issuer = await startOpenShellGitHubIssuer(t, namespaceId);
+      return {
+        ...issuer,
+        registry: validateGitHubRepositoryRegistry({ ...issuer.registry, repositories: [] }),
+      };
+    });
+    const { inject, client, workspace, github: issuer, controller } = fixture;
+    const { clientPath, base, selected } = await registerApp(t, fixture);
+
+    // Neither an unlisted repository nor an empty selection can authorize an installation token.
+    for (const repositoryRefs of [["selected"], []]) {
+      const denied = await inject("POST", base, { ...selected, repositoryRefs });
+      assert.equal(denied.statusCode, 400, denied.body);
+    }
+    assert.deepEqual(await client.listProviders(workspace, t.signal), []);
+    assert.deepEqual(
+      issuer.github.trace.map(({ method, target }) => `${method} ${target}`),
+      ["GET /app"],
+    );
+    assert.equal((await inject("DELETE", clientPath)).statusCode, 204);
+    await controller.cleanupCredentialClients();
+  },
+);
+
+test(
   "GitHub registration pins the configured installation through rotation and registry changes",
   options,
   async (t) => {
@@ -277,8 +312,6 @@ test(
     const origin = github.issuerOptions.apiOrigin;
     const tokenUrl = `${origin}/app/installations/${fixtureInstallationId}/access_tokens`;
     const other = origin + "/app/installations/9999999/access_tokens";
-    const catalog = await inject("GET", "/credential-clients");
-    assert.deepEqual(catalog.json().meta.githubAppRegistration, { appId: fixtureAppId, tokenUrl });
     const before = github.github.trace.length;
     assert.equal(
       (await inject("POST", "/credential-clients", { ...app, allowedTokenUrls: [other] }))

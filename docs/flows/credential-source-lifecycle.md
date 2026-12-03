@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-03
-last_updated_session: authoring-run/5e3164d1-7ff9-4777-8588-081cd3fa72bc
+last_updated_session: authoring-run/f53865e8-8afd-45ed-9d35-7c6504394e4d
 ---
 
 # Credential source lifecycle flow
@@ -178,14 +178,19 @@ Delivery failure leaves committed material in custody. PATCH audits the update a
 
 #### Issue and renew a GitHub installation token
 
+[Client registration](../../packages/occ/src/credential-client-administration.ts)
+pins the registry's installation token URL. Key rotation preserves it.
+The [registry](../../apps/controller/src/drivers/repo/github/access/registry.ts)
+accepts `repositories: []` so an administrator can register the Client first.
+Without `installationAccess`, this configuration offers no repositories and
+authorizes no new GitHub App Source.
+
 At deployment OCC checks the Namespace registry, Installation ceiling and
 Agent grants. It reuses an authorized Source only for the same TokenService,
 Client, App, installation, repository set and token permissions. Read-only
 deployments request read access. Mixed selections need one permission map
 across all repositories. Each Sandbox enforces its revision's individual routes.
 
-[Client registration](../../packages/occ/src/credential-client-administration.ts)
-pins the registry's installation token URL. Key rotation preserves it.
 The selected TokenService issues and renews tokens.
 
 - The [OCC Driver](../../apps/controller/src/drivers/token-service/occ/driver.ts)
@@ -241,6 +246,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 10:48: Explain Client registration before repository selection. (authoring-run/f53865e8-8afd-45ed-9d35-7c6504394e4d - 6cf4e275a255a92f477b3277d00f6d157855929e)
 
 - 2026-12-03 08:56: Trace the approved installation token URL from the repository registry to Client registration. (authoring-run/5e3164d1-7ff9-4777-8588-081cd3fa72bc - 1ad5d6d7c27efdd73a3bfee3a1d0a6c6d6b9fb29)
 
