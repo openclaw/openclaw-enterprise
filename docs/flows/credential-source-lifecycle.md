@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016
+last_updated_session: authoring-run/938629ca-2175-425e-a4a7-3acc3850eabe
 ---
 
 # Credential source lifecycle flow
@@ -67,17 +67,24 @@ For a confidential OpenShell Client, [`OpenShellClientSecrets.prepare`](../../ap
 
 When the owner supports renewal, [consent](connection-templates.md#3-authorize-the-account-in-the-browser) creates a Source. TokenService stores the grant. [Source metadata](../reference/credential-sources.md#read-and-list-sources) retains the original Template version and Client. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if that version lacks configuration.
 
+A TokenService Driver can return an OAuth Source in `registering` while it waits
+for OCC to finish enrollment. In `packages/occ/src/oauth-consent.ts:publishOAuthSource`,
+OCC changes that Source to `ready` in the same transaction that records consent
+and applies any creator binding. Browser consent grants the owner access to
+that exact Source. Device login uses the configured creator role, if any.
+Before publication, OCC rechecks the caller's session and permissions. A failed
+transaction leaves the Source unavailable. An administrator can retire it.
+
 #### Device authorization and configuration
 
 `packages/occ/src/device-authorization-flow.ts:createDeviceAuthorizationFlow`
 
-OCC binds the private login session to the actor, Namespace, optional Agent,
-and selected TokenService instance. Before polling the provider, OCC claims the
-session in PostgreSQL. Before grant exchange, OCC rechecks Agent and Source
-creation permissions, session version, expiry, and TokenService ownership.
-TokenService exchanges the grant and saves the Source. Cancelling a pending
-login creates no Source. Closing a completed session leaves the authorized
-Source available.
+OCC binds the login to the actor, Namespace, optional Agent and TokenService
+instance. It claims the session in PostgreSQL before polling. After exchange,
+the Driver calls OCC to check Agent and Source permissions, session version,
+expiry and TokenService ownership before storing the Source. A login that expires
+during enrollment cannot publish a registering Source. Closing a completed
+session leaves the authorized Source available.
 
 GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-github-installation-token).
 
@@ -202,6 +209,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 10:14: Explain when browser consent and device login can publish a pending OAuth Source. (authoring-run/938629ca-2175-425e-a4a7-3acc3850eabe - ab10c3b0dd281525c2c198d978246d9fc94eed81)
 
 - 2026-12-02 10:01: Trace Workspace Secret registration and recovery separately from OAuth enrollment. (authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016 - 2061d9d86fcebc07a56e31a4e4073f6de1c69764)
 
