@@ -82,6 +82,7 @@ export function validRepositoryAccess(value: unknown): value is RepositoryAccess
   const hasClient =
     value !== null && typeof value === "object" && Object.hasOwn(value, "githubAppClientId");
   const live = hasClient && Object.hasOwn(value, "githubInstallationId");
+  const assigned = live && Object.hasOwn(value, "assignmentVersion");
   const numericId = /^[1-9][0-9]{0,15}$/;
   if (
     !exactObject(value, [
@@ -89,7 +90,11 @@ export function validRepositoryAccess(value: unknown): value is RepositoryAccess
       "repositories",
       ...(hasClient ? ["githubAppClientId"] : []),
       ...(live ? ["githubInstallationId"] : []),
+      ...(assigned ? ["assignmentVersion"] : []),
     ]) ||
+    (assigned &&
+      (typeof value.assignmentVersion !== "string" ||
+        !/^[a-f0-9]{32}$/.test(value.assignmentVersion))) ||
     (live &&
       (typeof value.githubInstallationId !== "string" ||
         !numericId.test(value.githubInstallationId))) ||

@@ -10,6 +10,8 @@ With [Console-managed GitHub access](../../guides/repository-credentials.md#assi
 an Installation administrator assigns the Client and GitHub account first.
 An Agent editor can then choose repositories within the Namespace assignments.
 If a name or permission changes, refresh and review the selection before deployment.
+Clearing an assigned account checks the version you last read. If someone saves a
+new assignment or repository choice, reload the draft before clearing it.
 
 Leave repositories unselected for a model-only Agent, including when a Git
 Credential Proxy is configured. Selected repositories require approved access

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   describePluginBindings,
   selectedPluginBindings,
@@ -230,6 +231,7 @@ export interface ValidateAgentCreateInput {
 }
 
 export interface UpdateAgentInput {
+  readonly expectedRepositoryAssignmentVersion?: string;
   readonly repositoryStandingApproval?: RepositoryStandingApprovalChange;
   readonly namespaceId: string;
   readonly agentId: string;
@@ -244,6 +246,23 @@ export interface UpdateAgentInput {
   readonly plugins?: PluginDesiredState;
   readonly pluginApprovers?: PluginApprovers | null;
   readonly repositoryAccess?: RepositoryAccess;
+}
+
+function versionRepositoryAssignment(
+  access: RepositoryAccess | undefined,
+  previous?: RepositoryAccess,
+): RepositoryAccess | undefined {
+  if (!access?.githubInstallationId) {
+    return access;
+  }
+  const { assignmentVersion, ...previousAccess } = previous ?? {};
+  return {
+    ...access,
+    assignmentVersion:
+      assignmentVersion && isDeepStrictEqual(previousAccess, access)
+        ? assignmentVersion
+        : crypto.randomUUID().replaceAll("-", ""),
+  };
 }
 
 export async function refuseTakenAgentName(
@@ -618,6 +637,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         savedConfiguration,
       );
 
+      const assignmentAccess = versionRepositoryAssignment(repositoryAccess);
       const agent = await state.agents.createAgent({
         id: agentId,
         namespaceId: namespace.id,
@@ -636,7 +656,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           ? { pluginDriver: pluginOwner(driver) }
           : {}),
         ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
-        ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
+        ...(assignmentAccess === undefined ? {} : { repositoryAccess: assignmentAccess }),
         servicePrincipalId: `service-agent-${agentId}`,
         desiredRuntimeState: "stopped",
         status: "active",
@@ -1089,6 +1109,16 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           agent.repositoryAccess,
           review,
         );
+        const removesAssignment =
+          agent.repositoryAccess?.githubInstallationId !== undefined &&
+          repositoryAccess.githubInstallationId === undefined;
+        const expected = input.expectedRepositoryAssignmentVersion;
+        const current = agent.repositoryAccess?.assignmentVersion;
+        if ((removesAssignment || expected !== undefined) && (!current || expected !== current)) {
+          throw new ResourceStateConflictError(
+            "The GitHub account assignment changed. Reload the Agent before saving.",
+          );
+        }
       }
       // The pair as it will be stored. A pending workspace setup is delivered by the first
       // deployment, so it is checked against the Configuration this update names. A completed
@@ -1136,7 +1166,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         input.backendId === undefined ? undefined : backendId,
         plugins,
         pluginApprovers,
-        repositoryAccess,
+        versionRepositoryAssignment(repositoryAccess, agent.repositoryAccess),
         requestedSources,
         gatewayManagedMode,
         plugins === undefined
