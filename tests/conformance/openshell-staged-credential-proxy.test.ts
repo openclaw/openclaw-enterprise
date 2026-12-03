@@ -222,6 +222,7 @@ async function fixture(
     policyStatus: undefined as Wire | undefined,
     providerStatus: undefined as Wire | undefined,
     statusReads: [] as Wire[],
+    readyStatuses: [] as Wire[],
     createMode: "normal" as "normal" | "stale-winner",
     updateReadiness: "converge" as "converge" | "cancel-pending" | "stale-ready",
     abortOnPending: undefined as (() => void) | undefined,
@@ -549,6 +550,9 @@ async function fixture(
           return undefined;
         }
         const received = structuredClone(status);
+        if (received.state === "PROVIDER_READINESS_STATE_READY") {
+          state.readyStatuses.push(received);
+        }
         if (received.state === "PROVIDER_READINESS_STATE_PENDING") {
           if (state.updateReadiness === "converge") {
             // The Gateway first reports PENDING; the controlled supervisor then installs v2.
@@ -1754,8 +1758,7 @@ async function fixtureWithTwoProviderCopies(t: TestContext) {
   const primary = f.state.provider!;
   const environment = "ALTERNATE_API_KEY";
   const name = openShellProjectedCredentialProviderName(binding.sourceRef.id, environment);
-  // Represent a retained unattached copy in the Gateway inventory. No Agent admission is
-  // implied for this copy, and only the attached Provider receives a serving receipt.
+  // Start with a retained, unattached copy in the Gateway inventory.
   await f.client.importProviderProfile(
     namespace.name,
     {
@@ -1794,6 +1797,11 @@ async function fixtureWithTwoProviderCopies(t: TestContext) {
   return { f, primary, environment, name };
 }
 
+function providerWrite({ provider: value }: Wire) {
+  const provider = record(value);
+  return [record(provider.metadata).name, provider.credentials, provider.config];
+}
+
 test("OpenShell Source retry updates each owned copy in workspace inventory", async (t) => {
   const { f, primary, environment, name } = await fixtureWithTwoProviderCopies(t);
   f.setResolvedCredential("synthetic-material-v2", "source-v2");
@@ -1804,20 +1812,14 @@ test("OpenShell Source retry updates each owned copy in workspace inventory", as
   // An Agent's explicit delivery retry does not name a saved version and can repair every copy.
   await f.notify();
   for (const updates of [f.state.updates.slice(0, 2), f.state.updates.slice(2)]) {
-    assert.deepEqual(
-      updates.map(({ provider: value }) => {
-        const provider = record(value);
-        return [record(provider.metadata).name, provider.credentials, provider.config];
-      }),
+    assert.deepEqual(updates.map(providerWrite), [
       [
-        [
-          primary.metadata.name,
-          { OPENAI_API_KEY: "synthetic-material-v2" },
-          { oce_source_version: "source-v2" },
-        ],
-        [name, { [environment]: "synthetic-material-v2" }, { oce_source_version: "source-v2" }],
+        primary.metadata.name,
+        { OPENAI_API_KEY: "synthetic-material-v2" },
+        { oce_source_version: "source-v2" },
       ],
-    );
+      [name, { [environment]: "synthetic-material-v2" }, { oce_source_version: "source-v2" }],
+    ]);
   }
   const retryStatusReads = f.state.statusReads.slice(observedUpdates);
   assert.ok(retryStatusReads.length > 0);
@@ -1840,32 +1842,90 @@ async function fixtureWithConcurrentRotation(
   // Rotate after the first write, before the caller reads the next Provider.
   const getProvider = f.client.getProvider.bind(f.client);
   let rotated = false;
+  let newerDelivered = false;
   t.mock.method(f.client, "getProvider", async (...args: Parameters<typeof getProvider>) => {
     if (args[1] === name && !rotated) {
       assert.equal(primary.config.oce_source_version, "source-v2");
+      assert.equal(f.state.providerStatus?.state, "PROVIDER_READINESS_STATE_READY");
       rotated = true;
       f.setResolvedCredential("synthetic-material-v3", "source-v3");
       if (notification === "delivered") {
         await f.notify("source-v3");
+        newerDelivered = true;
       }
     }
     return getProvider(...args);
   });
-  return copies;
+  return { ...copies, newerDelivered: () => newerDelivered };
 }
 
 test("an older OpenShell Source push cannot roll back a newer delivery to the next Provider", async (t) => {
   for (const version of ["source-v2", undefined]) {
-    await t.test(version ? "versioned notification" : "versionless repair", async (t) => {
-      const { f, primary, environment, name } = await fixtureWithConcurrentRotation(t, "delivered");
-      await assert.rejects(f.notify(version), OpenShellCredentialDeliveryRefusedError);
-      assert.equal(primary.config.oce_source_version, "source-v3");
-      assert.equal(f.state.additionalProviders.get(name)!.config.oce_source_version, "source-v3");
-      assert.equal(f.state.updates.length, 3);
-      assert.deepEqual(record(f.state.updates.at(-1)!.provider).credentials, {
-        [environment]: "synthetic-material-v3",
+    const mode = version ? "versioned notification" : "versionless repair";
+    for (const attachment of ["attached", "unattached"]) {
+      await t.test(`${mode}, ${attachment} second copy`, async (t) => {
+        const copies = await fixtureWithConcurrentRotation(t, "delivered");
+        const { f, primary, environment, name } = copies;
+        const alternate = f.state.additionalProviders.get(name)!;
+        if (attachment === "attached") {
+          // Both projections serve the same Sandbox, each with its own Provider identity.
+          f.sandbox.spec.providers.push(name);
+          const status = structuredClone(f.state.providerStatus!);
+          const receipt = record(status.receipt);
+          const id = randomUUID();
+          Object.assign(receipt, { provider: name, receipt_id: id, mutation_id: id });
+          record(status.operation).operation_id = id;
+          Object.assign(record(receipt.desired), {
+            provider_id: alternate.metadata.id,
+            provider_resource_version: alternate.metadata.resource_version,
+          });
+          f.state.additionalProviderStatuses.set(name, status);
+        }
+
+        await assert.rejects(f.notify(version), OpenShellCredentialDeliveryRefusedError);
+        assert.ok(
+          copies.newerDelivered(),
+          "The newer notification must succeed before the older one is refused",
+        );
+        for (const provider of [primary, alternate]) {
+          const copy = await f.client.getProvider(namespace.name, provider.metadata.name, t.signal);
+          assert.equal(copy?.config.oce_source_version, "source-v3");
+        }
+        assert.deepEqual(f.state.updates.map(providerWrite), [
+          [
+            primary.metadata.name,
+            { OPENAI_API_KEY: "synthetic-material-v2" },
+            { oce_source_version: "source-v2" },
+          ],
+          [
+            primary.metadata.name,
+            { OPENAI_API_KEY: "synthetic-material-v3" },
+            { oce_source_version: "source-v3" },
+          ],
+          [name, { [environment]: "synthetic-material-v3" }, { oce_source_version: "source-v3" }],
+        ]);
+
+        // The first PENDING poll advances the fixture. Only a subsequent READY response
+        // proves the caller actually observed the serving receipt for this update.
+        if (attachment === "attached") {
+          const expected = record(f.state.additionalProviderStatuses.get(name)!.receipt);
+          const status = f.state.readyStatuses.find(
+            (candidate) => record(candidate.receipt).receipt_id === expected.receipt_id,
+          );
+          assert.ok(status);
+          const receipt = record(status.receipt);
+          const desired = record(receipt.desired);
+          assert.equal(receipt.kind, "PROVIDER_MUTATION_KIND_UPDATE");
+          assert.equal(receipt.provider, name);
+          assert.equal(desired.provider_id, alternate.metadata.id);
+          assert.equal(desired.provider_resource_version, alternate.metadata.resource_version);
+          const observed = record(status.observed);
+          assert.equal(observed.provider_env_revision, desired.provider_env_revision);
+        } else {
+          assert.ok(f.state.statusReads.every((read) => read.provider !== name));
+        }
       });
-    });
+    }
   }
 });
 
