@@ -1296,36 +1296,6 @@ async function composeInstallationConfiguration(
   );
   const sshCompute = computePackage === undefined && computeSelection.id === "compute-ssh";
   const kubernetesCompute = computePackage === undefined && !sshCompute;
-  const strandsBoxAgentGrants =
-    sandboxSelection?.id === "strands-box-sandbox" && sandboxSelection.package === undefined
-      ? asRecord(asRecord(sandboxSelection.configuration)?.kubernetes)?.stockLauncher
-      : undefined;
-  const strandsBoxRepositoryStaged =
-    asRecord(
-      Array.isArray(asRecord(strandsBoxAgentGrants)?.agentGrants)
-        ? (asRecord(strandsBoxAgentGrants)?.agentGrants as unknown[])[0]
-        : undefined,
-    )?.allowRepositoryAccess === true;
-  const repositoryDeliveryMode = selectGitHubRepositoryDelivery(repositoryConfiguration, {
-    externalProxy: packageProxyId !== undefined,
-    bundledProxy: proxySelection !== undefined,
-    sandbox: sandboxSelection !== undefined,
-    bundledSandbox: sandboxSelection !== undefined && sandboxSelection.package === undefined,
-    openShellBackend: openShellBackend !== undefined,
-    kubernetes: kubernetesCompute,
-    stagedTokenService:
-      asRecord(drivers.token_service)?.id === "occ" &&
-      kubernetesCompute &&
-      sandboxSelection !== undefined &&
-      sandboxSelection.package === undefined &&
-      options.createSandboxDriver === undefined &&
-      ((openShellBackend !== undefined && sandboxSelection.id !== "strands-box-sandbox") ||
-        strandsBoxRepositoryStaged),
-  });
-  const repositoryNetworkPolicyCeiling = loadRepositoryNetworkPolicyCeiling(
-    configuration.repositoryNetworkPolicyCeiling,
-    repositoryDeliveryMode === "token-service",
-  );
   if (sshCompute && sandboxSelection !== undefined) {
     throw new Error(
       "drivers.sandbox is unsupported with compute-ssh; it requires the bundled Kubernetes Compute Driver.",
@@ -1397,9 +1367,35 @@ async function composeInstallationConfiguration(
       throw new Error("drivers.token_service.id must select occ, or openshell in development.");
     }
   }
+  const selectsOccTokenService =
+    tokenServiceSelection?.implementation === OCCTokenServiceDriver.implementation;
+  const selectsOpenShellTokenService =
+    tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
+  const stagedOpenShellGit =
+    bundledSandboxPackage !== undefined &&
+    openShellBackend !== undefined &&
+    (selectsOccTokenService || selectsOpenShellTokenService);
+  const stagedStrandsBoxGit =
+    selectsOccTokenService && launcher?.agentGrants?.[0]?.allowRepositoryAccess === true;
+  const repositoryDeliveryMode = selectGitHubRepositoryDelivery(repositoryConfiguration, {
+    externalProxy: packageProxyId !== undefined,
+    bundledProxy: proxySelection !== undefined,
+    sandbox: sandbox !== undefined,
+    bundledSandbox: sandbox !== undefined && sandboxPackage === undefined,
+    openShellBackend: openShellBackend !== undefined,
+    kubernetes: kubernetesCompute,
+    stagedTokenService:
+      kubernetesCompute &&
+      options.createSandboxDriver === undefined &&
+      (stagedOpenShellGit || stagedStrandsBoxGit),
+  });
+  const repositoryNetworkPolicyCeiling = loadRepositoryNetworkPolicyCeiling(
+    configuration.repositoryNetworkPolicyCeiling,
+    repositoryDeliveryMode === "token-service",
+  );
   if (
     launcher?.agentGrants &&
-    (tokenServiceSelection?.implementation !== OCCTokenServiceDriver.implementation ||
+    (!selectsOccTokenService ||
       options.createSandboxDriver ||
       sandboxNetworkPolicyCeiling?.length ||
       (!launcher.agentGrants[0]?.allowRepositoryAccess && repositoryNetworkPolicyCeiling?.length))
@@ -1885,8 +1881,6 @@ async function composeInstallationConfiguration(
       capabilities: { sandbox: sandboxDriver, credential_proxy_delivery: deliveryProxy },
     });
   }
-  const selectsOpenShellTokenService =
-    tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
   if (
     openShellBackend?.drivers.token_service !==
     (selectsOpenShellTokenService ? tokenServiceSelection?.id : undefined)

@@ -18,8 +18,12 @@ with OpenShell custody remains unverified.
 
 ## Before you start
 
-- Use matching controller, runtime, CLI, and Helm artifacts.
-  [Configure managed credential delivery](../integrations/drivers.md#configure-managed-credential-delivery).
+- Use matching controller, runtime, CLI, and Helm artifacts. For OCC custody,
+  [configure managed credential delivery](../integrations/drivers.md#configure-managed-credential-delivery).
+  For the OpenShell development preview, follow the
+  [Workspace setup](../../reference/credential-sources/openshell.md#configure-the-installation)
+  and keep OpenShell selected as TokenService. In both cases the Sandbox
+  supplies the Credential Proxy. Leave `drivers.credential_proxy` unset.
 - Use a dedicated Codex Agent draft in a ready Namespace. Set up the
   [managed model Source](../deploy/deploy-first-agent.md#1-select-or-register-the-model-credential)
   before deploying. Save repository policy before the first deployment.
@@ -46,9 +50,7 @@ registry ConfigMap. Set the Backend's `registryPath` to
 
 As Installation administrator, open **Credentials → Credential clients → Register
 client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
-you can also choose **Installation-wide**. For the OpenShell development preview,
-first configure [Workspace custody](../../reference/credential-sources/openshell.md#github-app-custody)
-and the separate `operatorTls` identity. Enter the App ID and select its PEM signing
+you can also choose **Installation-wide**. Enter the App ID and select its PEM signing
 key. TokenService verifies the key and keeps it private. Use **Rotate GitHub App
 key** on the same Client to replace it later. Existing installation tokens keep
 their own expiry.

@@ -20,6 +20,9 @@ and Plugin limits.
 
 ## Configure the Installation
 
+Run the API and Worker in development mode. The stock Helm chart sets
+`NODE_ENV=production`, which rejects the OpenShell TokenService selection.
+
 1. Select the bundled Kubernetes Compute, OpenShell Sandbox and OpenShell
    Credential Proxy. Set `drivers.token_service` to
    `{ id: openshell, configuration: {} }`. Add `token_service: openshell`

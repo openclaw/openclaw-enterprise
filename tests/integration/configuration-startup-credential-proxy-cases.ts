@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, rename, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import {
   type EgressAuthorityConfiguration,
   type InstallationFieldDetail,
 } from "../../apps/controller/src/composition/installation-fields.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
 import { openShellRepositoryConfiguration } from "../../apps/controller/src/drivers/egress-proxy/openshell-configuration.ts";
 import { formatStartupConfigurationFailure } from "../../apps/controller/src/startup-failure.ts";
 import type { validateSelectedBackendDrivers as validateBackendSelection } from "../../packages/occ/src/index.ts";
@@ -274,6 +275,81 @@ export function registerStartupCredentialProxyCases({
   productionServer,
   settled,
 }: StartupCredentialProxyFixtures): void {
+  test("OpenShell TokenService loads Source-backed GitHub access with its paired Proxy in development", async (t) => {
+    // Only Source-backed delivery accepts a short repository name without a GitHub ID.
+    const registryPath = await fixture(t, {
+      version: 1,
+      backendId: "github",
+      providerInstanceId: "github-com",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 900,
+      repositories: [
+        {
+          repositoryRef: "project",
+          repository: "project",
+          namespaces: [
+            {
+              namespaceId: "ns_repository",
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: { contents: "read", metadata: "read" },
+            },
+          ],
+        },
+      ],
+    });
+    await chmod(registryPath, 0o600);
+    const base = createCredentialProxyInstallationConfiguration();
+    const { configuration, iam, compute, secret, sandbox } = base.drivers;
+    const gateway = {
+      ...base.backend[0],
+      configuration: {
+        ...base.backend[0].configuration,
+        operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
+      },
+      drivers: { sandbox: sandbox.id, token_service: "openshell" },
+    };
+    const github = {
+      id: "github",
+      type: "github",
+      configuration: { registryPath },
+      drivers: { repo: "repository-credentials" },
+    };
+    const installation = {
+      occ: base.occ,
+      drivers: {
+        configuration,
+        iam,
+        compute,
+        secret,
+        sandbox,
+        token_service: { id: "openshell", configuration: {} },
+      },
+      backend: [gateway, github],
+      repository: { id: github.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
+      repositoryNetworkPolicyCeiling: [{ repository: "project", access: "read" }],
+    };
+    const path = await fixture(t, installation);
+    const load = (mode: StartupMode) =>
+      loadInstallationConfiguration({ mode, environment: { OCC_CONFIG_PATH: path } });
+    const loaded = await load("development");
+    assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "project");
+    assert.ok(loaded?.openShellTokenServiceBackend?.client.hasOperatorCredentials);
+    const proxy = loaded.credentialDeliveryRegistration?.require("credential_proxy_delivery");
+    assert.ok(proxy instanceof OpenShellCredentialProxyDriver && proxy.nativeSourceOwner);
+
+    await assert.rejects(load("production"), /openshell in development/);
+    await writeFile(
+      path,
+      JSON.stringify({
+        ...installation,
+        backend: [{ ...gateway, drivers: { sandbox: sandbox.id } }, github],
+      }),
+    );
+    await assert.rejects(load("development"), /token_service member must match/);
+  });
+
   test("API startup closes its installed registration when composition cannot start", async (t) => {
     const id = "api-startup-protected-fixture";
     const { directory } = await protectedDriverPackage(t, id);
