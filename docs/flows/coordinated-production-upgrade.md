@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-03
-last_updated_session: authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b
+last_updated_session: authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1
 ---
 
 # Production image upgrade flow
@@ -105,7 +105,9 @@ UID-bound cleanup. Unknown creates retain evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
 and live mappings. Invalid inputs or unwritable evidence yield `Cannot compare upgrade YAML`.
-Projections allow Slack directory proxy, curated Codex PluginDriver selection
+For plan, new apply and preflight, `validate_candidate_inputs` rejects `slackProxy`
+and `api.channelDirectoryProxyUrl` in baseline or candidate values before dispatch.
+Installation projections allow curated Codex PluginDriver selection
 and one registration wrapper. Baseline excludes absent `agentNativeAdmin.sharedCookieDomain`. Immutable
 switches require string keys.
 
@@ -369,6 +371,8 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)
+
 - 2026-12-03 08:24: History warnings. (authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
 
 - 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
@@ -436,11 +440,5 @@ requires no Agents or Secrets.
 - 2026-11-19 09:57: Trace the Helm release store guard. (authoring-run/d4ce1b5c-3a22-44f3-b1ad-40e8a771c331 - 2455e61e32e8f97a6dfb505608a665e2eca59f20)
 
 - 2026-11-19 09:47: Trace profile TLS checks. (authoring-run/2a1d437b-87cc-4839-a06a-12b3d255450f - 2455e61e32e8f97a6dfb505608a665e2eca59f20)
-
-- 2026-11-19 05:13: Trace upgrade approval, trust, and evidence. (authoring-run/def34421-d123-4fd1-bde1-e8d966d6bcad - 8bc5fe2fc916765024493c981308179a04a0e716)
-
-- 2026-11-18 19:45: Tighten the upgrade trace. (authoring-run/9b947cd8-0275-4e7f-ac7f-5dce4b0f8965 - aed2f7edd530ab336bbd6cb8c7389b24cb83e397)
-
-- 2026-11-18 19:27: Trace migration-only compatibility checks through the Helm hook and Job journal. (authoring-run/7ae70bae-f8ac-425d-abbf-7039b71997b7 - 71334bb9b104662870798a29814e7171e8905baf)
 
 [History](coordinated-production-upgrade/history.md)
