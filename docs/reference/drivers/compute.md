@@ -63,6 +63,7 @@ kind: reference/driver
   - [`retireExpiredRepositoryAccess`](#method-retire-expired-repository-access)
   - [`rejectedExecutionWithdrawal`](#method-rejected-execution-withdrawal)
   - [`observeRevision`](#method-observe-revision)
+  - [`observeCredentialDeployment`](#method-observe-credential-deployment)
   - [`getRuntimeImages`](#method-get-runtime-images)
   - [`discoverHarnessModels`](#method-discover-harness-models)
   - [`diagnoseAgentDeployment`](#method-diagnose-agent-deployment)
@@ -145,6 +146,7 @@ For exports, `ComputeRevisionContext.gatewayStartupCredentials` supplies Worker-
 | <a id="method-retire-expired-repository-access"></a>`retireExpiredRepositoryAccess`                                  | Optional    | For expiry or committed standing/finite withdrawal, report `withdrawn` only after verifying revoked Git and the same independently authorized, ready inference runtime; otherwise `pending` or `retire-runtime`. Without this method, expiry retires the runtime except for `policyReductionVersion: 2` egress plans, which use policy reduction.         |
 | <a id="method-rejected-execution-withdrawal"></a>`rejectedExecutionWithdrawal`                                       | Optional    | After release is refused, select a callback to withdraw a previously admitted grant. The worker runs it under the active revision's claim. With no callback, the refusal stands.                                                                                                                                                                          |
 | <a id="method-observe-revision"></a>`observeRevision`                                                                | Optional    | Read Harness state for an unverified repository execution. Failure yields `unknown`. This cannot establish Git execution identity.                                                                                                                                                                                                                        |
+| <a id="method-observe-credential-deployment"></a>`observeCredentialDeployment`                                       | Optional    | Read only the paired Credential Proxy status of a retained deployment, or `undefined` without its Namespace. Behind a pending withdrawal, the worker fails the revision on `failed`.                                                                                                                                                                      |
 | <a id="method-get-runtime-images"></a>`getRuntimeImages`                                                             | Optional    | Report revision-owned containers, excluding separate Sandbox Driver workloads. Return full lowercase 40-character Git SHAs for known commits and `null` for unknown image IDs or commits; never infer commits from tags. OCC returns entries without validation. Without a selected revision it reports `undeployed`; without this method, `unsupported`. |
 | <a id="method-discover-harness-models"></a>`discoverHarnessModels`                                                   | Optional    | Accept `authMethod`, `provider`, and `apiKey`. Return native model IDs and names. Never persist the credential. If discovery is unavailable, enter the model ID manually.                                                                                                                                                                                 |
 | <a id="method-diagnose-agent-deployment"></a>`diagnoseAgentDeployment`                                               | Optional    | Return current checks for one revision. Without support, OCC reports dependency unavailable.                                                                                                                                                                                                                                                              |
@@ -344,8 +346,7 @@ Select Compute under `drivers.compute` in Installation startup YAML. Restart API
 
 See [selection and validation](selection.md#configuration-definitions-and-discovery)
 and the [implementation references](#implementations). Docker uses development
-environment settings instead. Agent Configuration and Harness bindings are
-separate inputs saved with each revision.
+environment settings instead.
 
 ## Limits
 
@@ -365,7 +366,7 @@ for topology, deletion support, and private gateway access.
 
 ## Implementations
 
-- [Docker ComputeDriver](docker-compute.md) runs the local development stack. It rejects current Harness authentication bindings for new Agent deployments.
+- [Docker ComputeDriver](docker-compute.md) runs the local development stack.
 - [Kubernetes ComputeDriver](kubernetes-compute.md) supports embedded and dedicated workloads.
 - [SSH ComputeDriver](ssh-compute.md) runs embedded OpenClaw on Linux hosts with operator-managed model authentication.
 
