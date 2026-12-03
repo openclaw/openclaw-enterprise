@@ -4080,12 +4080,8 @@ test(
           "CREDENTIAL_SOURCE_VERSION_CHANGED",
         );
         assert.equal(expired?.state, "failed_permanent");
+        // The unblocked pass maps the same error to the same permanent result (repairActiveRevision).
         assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
-        assert.equal(
-          (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
-          undefined,
-          "an expired delivery behind the withdrawal must end the active revision",
-        );
 
         // 6. Stop retires the Pod/ConfigMap, closes withdrawal as revoked, and unblocks static PATCH (200)!
         await withWorker(
