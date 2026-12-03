@@ -1441,6 +1441,8 @@ test("populated return observations bind Kubernetes times to the initializer and
     "",
     `{"service":"occ-api","event":"listening"}\n`,
     `${line}\n${line}\n`,
+    `{"service":"occ-api","service":"other","event":"listening"}\n${line}\n`,
+    `${line}\n{"service":"occ-api","event":"listening","event":"other"}\n`,
     line.replace('"startupMs":189', '"startupMs":200,"startupMs":189'),
     `${line}\n{"event":`,
     `${line}\n`.padEnd(byteLimit, "\n"),

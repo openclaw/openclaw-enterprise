@@ -1202,12 +1202,12 @@ function parseApiStartup(log: string) {
     let entry: Record<string, unknown> | undefined;
     try {
       entry = asRecord(protectedJSON<unknown>(line));
-      if (entry?.service !== "occ-api" || entry.event !== "listening") {
-        continue;
-      }
       // Pino writes compact JSON. A duplicate key disappears on a round trip through JSON.parse.
       if (JSON.stringify(entry) !== line.trim()) {
         return undefined;
+      }
+      if (entry?.service !== "occ-api" || entry.event !== "listening") {
+        continue;
       }
     } catch {
       return undefined;
