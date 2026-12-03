@@ -185,8 +185,10 @@ with ready API and worker Deployments and `Programmed=True` on the Gateway.
 
 Run this after the Agent deployment reports `succeeded`. The OAuth proxy
 protects a public Route to one Agent Gateway. After OpenShift OAuth checks `get`
-on the exact Gateway Service, a loopback Envoy proxy strips browser credentials
-and supplies the Gateway's trusted identity.
+on the exact Gateway Service, a loopback Envoy proxy strips browser credentials,
+sets `x-real-ip` from the rightmost non-loopback `X-Forwarded-For` hop, and
+supplies `x-occ-identity: occ-workspace-files` and
+`x-openclaw-scopes: operator.admin`.
 
 Use the Agent identifiers from the Agent procedure and discover the images,
 hostname, and Service check:

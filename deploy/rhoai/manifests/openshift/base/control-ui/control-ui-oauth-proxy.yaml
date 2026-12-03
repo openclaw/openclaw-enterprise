@@ -34,8 +34,10 @@ data:
                           routes:
                             - match: { prefix: "/" }
                               route: { cluster: gateway, timeout: 0s }
-                              # Remove client-supplied identity, proxy, and
-                              # client-IP headers before the gateway.
+                              # Drop client-supplied identity and proxy headers.
+                              # Keep the rebuilt x-real-ip that the Lua filter sets
+                              # from the rightmost non-loopback forwarded hop.
+                              # Route header removal runs after that filter.
                               request_headers_to_remove:
                                 - authorization
                                 - cookie
@@ -46,7 +48,6 @@ data:
                                 - x-occ-role
                                 - x-occ-session-key
                                 - x-openclaw-scopes
-                                - x-real-ip
                                 - cf-access-authenticated-user-email
                                 - cf-access-jwt-assertion
                                 - tailscale-funnel-request
@@ -56,7 +57,31 @@ data:
                               request_headers_to_add:
                                 - header: { key: x-occ-identity, value: occ-workspace-files }
                                   append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                                - header: { key: x-openclaw-scopes, value: operator.admin }
+                                  append_action: OVERWRITE_IF_EXISTS_OR_ADD
                     http_filters:
+                      - name: envoy.filters.http.lua
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                          default_source_code:
+                            inline_string: |
+                              function envoy_on_request(handle)
+                                local xff = handle:headers():get("x-forwarded-for")
+                                local chosen = nil
+                                if xff ~= nil then
+                                  for hop in string.gmatch(xff, "[^,%s]+") do
+                                    local ip = string.match(hop, "^(%d+%.%d+%.%d+%.%d+):%d+$") or hop
+                                    if ip ~= "127.0.0.1" and ip ~= "::1" then
+                                      chosen = ip
+                                    end
+                                  end
+                                end
+                                if chosen ~= nil then
+                                  handle:headers():replace("x-real-ip", chosen)
+                                else
+                                  handle:headers():remove("x-real-ip")
+                                end
+                              end
                       - name: envoy.filters.http.router
                         typed_config:
                           "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
