@@ -62,7 +62,13 @@ test(
     assert.deepEqual(choices.json().data, []);
     const direct = await inject("POST", path, { connectionTemplateId, oauthClientId });
     assert.equal(direct.statusCode, 409, direct.body);
-    assert.match(direct.body, /correct the connection template/);
+    assert.match(direct.body, /selected TokenService cannot renew OAuth grants/);
+    const unknown = await inject("POST", path, {
+      connectionTemplateId,
+      oauthClientId: `ccr_${randomUUID()}`,
+    });
+    assert.equal(unknown.statusCode, 409, unknown.body);
+    assert.match(unknown.body, /correct the connection template/);
     // A pending consent would block Client removal.
     assert.equal((await inject("DELETE", "/credential-clients/" + oauthClientId)).statusCode, 204);
     assert.deepEqual(await controller.cleanupCredentialClients(), []);
@@ -232,6 +238,50 @@ test(
     await client.deleteSecret(workspace, foreign.name, t.signal);
     await pool.query("UPDATE occ.oauth_clients SET cleanup_after=now() WHERE id=$1", [id]);
     assert.deepEqual(await controller.cleanupCredentialClients(), []);
+  },
+);
+
+test(
+  "OpenShell retires a Client during Workspace deletion and finishes after a lost reply",
+  options,
+  async (t) => {
+    const { inject, controller, principal, pool, namespaceId, workspace, client } =
+      await createPostgresOpenShellTokenService(t, { operatorTls: true });
+    assert.ok(client instanceof GrpcOpenShellGatewayClient);
+    const registered = await inject("POST", "/credential-clients", registration(namespaceId));
+    assert.equal(registered.statusCode, 201, registered.body);
+    const id: string = registered.json().data.id;
+    const path = "/credential-clients/" + id;
+
+    // OpenShell marks the Workspace terminating before it reports the remaining Secret.
+    await assert.rejects(client.deleteWorkspace(workspace, t.signal), { code: 9 });
+    const rotation = await inject("POST", path + "/rotate", {
+      kind: "oauth2",
+      clientSecret: randomUUID(),
+    });
+    assert.equal(rotation.statusCode, 409);
+    assert.equal((await inject("DELETE", path)).statusCode, 204);
+
+    // Lose the reply after the real delete. The Workspace can disappear before the Worker retries.
+    const remove = client.deleteSecret.bind(client);
+    const lost = t.mock.method(
+      client,
+      "deleteSecret",
+      async (...args: Parameters<typeof remove>) => {
+        await remove(...args);
+        throw new Error("Lost Secret deletion response");
+      },
+    );
+    assert.deepEqual(await controller.cleanupCredentialClients(), [
+      { credentialClientId: id, namespaceId, reasonCode: "store_unavailable" },
+    ]);
+    lost.mock.restore();
+    await client.deleteWorkspace(workspace, t.signal);
+    assert.equal(await client.getWorkspace(workspace, t.signal), undefined);
+
+    await pool.query("UPDATE occ.oauth_clients SET cleanup_after=now() WHERE id=$1", [id]);
+    assert.deepEqual(await controller.cleanupCredentialClients(), []);
+    await controller.deleteNamespace(principal.id, namespaceId);
   },
 );
 
