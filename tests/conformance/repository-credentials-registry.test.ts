@@ -6,16 +6,21 @@ import { join } from "node:path";
 import type { AgentRevision, RepositoryRevisionState } from "@openclaw-enterprise/contracts";
 import { controlledProtectedDriver } from "../fixtures/prepared-repository-git.mjs";
 import {
+  allowsGitHubRepositoryNetworkGrant,
   resolveGitHubRepositoryBinding,
   resolveGitHubStandingApprovalScope,
   createGitHubRepositoryDeliveryResolver,
   validateGitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  admitGitHubAppSourceScope,
+  isGitHubAppSourceScopeCurrent,
+} from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
 import { loadGitHubRepositoryRegistry } from "../../apps/controller/src/composition/repository-credentials/registry.ts";
 import { repositoryApprovalFingerprint } from "../../packages/occ/src/repository-approval.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { completeSandboxRevision } from "../integration/sandbox-driver-revision-fixture.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 interface NamespaceInput {
   namespaceId: string;
@@ -25,6 +30,7 @@ interface NamespaceInput {
   pullRequestBase?: string;
   draftPullLimit?: string | number | boolean | null;
   permissions?: Record<string, string>;
+  nativeGit?: "v1";
   allowStandingApproval?: true;
   token?: string;
 }
@@ -76,6 +82,97 @@ function registryInput(): RegistryInput {
     ],
   };
 }
+
+test("Git network grants require the canonical repository and exact Namespace contents rights", () => {
+  const input = registryInput();
+  input.repositories[0].namespaces[0] = {
+    namespaceId: "namespace-a",
+    profiles: ["github-repository"],
+    permissions: { metadata: "read", contents: "write" },
+  };
+  input.repositories[0].namespaces.push({
+    namespaceId: "namespace-c",
+    profiles: ["github-repository"],
+    permissions: { metadata: "read", issues: "write" },
+  });
+  const registry = validateGitHubRepositoryRegistry({
+    ...input,
+    installationAccess: {
+      repositoryRef: "all-repositories",
+      namespaces: [{ namespaceId: "namespace-d", accessMode: "installation" }],
+    },
+  });
+  const permits = (
+    namespaceId: string,
+    access: "read" | "write",
+    repository = "example/application",
+  ) => allowsGitHubRepositoryNetworkGrant(registry, { namespaceId, grant: { repository, access } });
+
+  assert.equal(permits("namespace-a", "read"), true);
+  assert.equal(permits("namespace-a", "write"), true);
+  assert.equal(permits("namespace-b", "read"), true);
+  assert.equal(permits("namespace-b", "write"), false);
+  assert.equal(permits("namespace-c", "read"), false, "issues access does not authorize Git");
+  assert.equal(permits("namespace-d", "read"), false, "installation access is a separate grant");
+  assert.equal(permits("namespace-a", "read", "other/application"), false);
+  assert.equal(permits("namespace-a", "read", "application"), false, "a ref is not an owner/name");
+  assert.equal(permits("namespace-a", "read", "Example/Application"), false);
+});
+
+test("native API limits are strict, canonical and bound to credential authority", () => {
+  const input = registryInput();
+  const bind = (options: Record<string, unknown>) => {
+    input.repositories[0].namespaces[0] = {
+      namespaceId: "namespace-a",
+      profiles: ["github-repository"],
+      nativeGit: "v1",
+      permissions: { metadata: "read", contents: "write", issues: "write" },
+      ...options,
+    };
+    return resolveGitHubRepositoryBinding(validateGitHubRepositoryRegistry(input), {
+      namespaceId: "namespace-a",
+      repositoryRef: "application",
+    }).grant.grantId;
+  };
+  const enabled = bind({});
+  const limited = (apiLimits: unknown) => bind({ apiLimits });
+  assert.notEqual(enabled, limited({ issues: "read" }));
+  assert.notEqual(enabled, limited({ issues: "write" }));
+  assert.notEqual(enabled, limited({ default: "none" }));
+  const gitOnly = { permissions: { metadata: "read", contents: "write" } };
+  assert.notEqual(bind(gitOnly), bind({ ...gitOnly, apiLimits: { default: "none" } }));
+  assert.equal(
+    limited({ default: "none", issues: "read", pull_requests: "write" }),
+    limited({ pull_requests: "write", issues: "read", default: "none" }),
+  );
+  for (const malformed of [
+    null,
+    [],
+    {},
+    { default: "read" },
+    { default: "write" },
+    { default: null },
+    { issues: "create" },
+    { issues: null },
+    { pull_requests: true },
+    { pull_requests: ["read"] },
+    { issues: "none", pulls: "read" },
+    { allow: ["issues:read"] },
+    { deny: [] },
+  ]) {
+    assert.throws(() => limited(malformed), /invalid-repository-registry/);
+  }
+  for (const invalid of [
+    { apiActions: { deny: [] } },
+    { scopedRest: "v1" },
+    { scopedRest: "v2" },
+    { scopedRest: true },
+    { createIssues: false },
+    { nativeGit: undefined, apiLimits: { issues: "read" } },
+  ]) {
+    assert.throws(() => bind(invalid), /invalid-repository-registry/);
+  }
+});
 
 test("canonical registry fingerprints bind exact authority and the selected Namespace policy", async (t) => {
   const input = registryInput();
@@ -187,8 +284,20 @@ test("Git-only registry policy binds its transport and exact ref before opening 
   policy.transport = "git-only";
   const scopedGrant = grant();
   assert.notEqual(scopedGrant, legacyGrant, "legacy client-only ref policy is not the same grant");
+  const permits = (access: "read" | "write") =>
+    allowsGitHubRepositoryNetworkGrant(registry(), {
+      namespaceId: "namespace-a",
+      grant: { repository: "example/application", access },
+    });
+  assert.equal(permits("read"), true);
+  assert.equal(
+    permits("write"),
+    false,
+    "the network policy cannot narrow push to the approved ref",
+  );
   policy.pushRefAllowlist = [];
   assert.notEqual(grant(), scopedGrant, "ref authorization is bound to the grant");
+  assert.equal(permits("write"), false, "an empty ref allowlist denies all pushes");
   delete policy.pushRefAllowlist;
   assert.throws(
     registry,
@@ -297,6 +406,9 @@ test("registry refuses ambiguous repositories, wildcard policy, unsupported prof
     },
     "unsafe installation ID": (value) => {
       value.githubInstallationId = "9007199254740992";
+    },
+    "missing repository ID outside TokenService delivery": (value) => {
+      Reflect.deleteProperty(value.repositories[0], "repositoryId");
     },
     "zero repository ID": (value) => {
       value.repositories[0].repositoryId = "0";
@@ -506,6 +618,21 @@ test("selected repository standing approval binds permissions and rechecks deliv
     repositories: [{ repositoryId: "34567", repository: "example/application" }],
     permissions: scope.apiPermissions,
   });
+  const enabled = structuredClone(input);
+  const enabledPolicy = enabled.repositories[0].namespaces[0];
+  delete enabledPolicy.allowStandingApproval;
+  enabledPolicy.nativeGit = "v1";
+  const optedIn = validateGitHubRepositoryRegistry(enabled);
+  assert.equal(resolveGitHubStandingApprovalScope(optedIn, scopeInput), undefined);
+  assert.throws(
+    () => createGitHubRepositoryDeliveryResolver(optedIn)(deliveryRevision(finiteState)),
+    /selected-repository-grant-changed/,
+  );
+  assert.notEqual(
+    resolveGitHubRepositoryBinding(optedIn, request).grant.grantId,
+    binding.grant.grantId,
+  );
+
   const reordered = structuredClone(input);
   reordered.repositories[0].namespaces[0].permissions = {
     contents: "write",
@@ -568,5 +695,174 @@ test("selected repository standing approval binds permissions and rechecks deliv
       ),
     /Standing repository policy/,
     "standing approval never authorizes multiple bindings",
+  );
+});
+
+test("TokenService GitHub App Source scope drops unreachable permissions and tracks PR creation eligibility", () => {
+  const buildRegistry = (
+    repos: readonly {
+      repositoryRef: string;
+      repositoryId: string;
+      repository: string;
+      permissions: Record<string, string>;
+      apiLimits?: {
+        default?: "none";
+        issues?: "none" | "read" | "write";
+        pull_requests?: "none" | "read" | "write";
+      };
+      nativeGit?: "v1";
+    }[],
+  ) =>
+    validateGitHubRepositoryRegistry({
+      ...registryInput(),
+      repositories: repos.map(
+        ({ repositoryRef, repositoryId, repository, permissions, apiLimits, nativeGit }) => ({
+          repositoryRef,
+          repositoryId,
+          repository,
+          namespaces: [
+            {
+              namespaceId: "namespace-a",
+              profiles: ["github-repository"],
+              ...(nativeGit && { nativeGit }),
+              permissions,
+              ...(apiLimits && { apiLimits }),
+            },
+          ],
+        }),
+      ),
+    });
+
+  const broad = {
+    metadata: "read",
+    contents: "write",
+    issues: "write",
+    pull_requests: "write",
+    actions: "write",
+    workflows: "write",
+  };
+  const registry = buildRegistry([
+    {
+      repositoryRef: "writable",
+      repositoryId: "34567",
+      repository: "example/writable",
+      permissions: broad,
+      nativeGit: "v1",
+    },
+    {
+      repositoryRef: "pr-limited",
+      repositoryId: "34568",
+      repository: "example/pr-limited",
+      permissions: broad,
+      apiLimits: { pull_requests: "read" },
+      nativeGit: "v1",
+    },
+  ]);
+
+  // Reachable staged policy keeps contents, approved workflows: write (with Git write), and pull_requests: write; issues/actions are dropped.
+  const writableScope = admitGitHubAppSourceScope(
+    { namespaceId: "namespace-a", repositoryRefs: ["writable"] },
+    registry,
+  );
+  assert.deepEqual(writableScope.permissions, {
+    contents: "write",
+    metadata: "read",
+    pull_requests: "write",
+    workflows: "write",
+  });
+
+  // When every selected repository withholds PR creation, pull_requests is omitted while approved workflows: write stays with Git write.
+  const limitedOnlyScope = admitGitHubAppSourceScope(
+    { namespaceId: "namespace-a", repositoryRefs: ["pr-limited"] },
+    registry,
+  );
+  assert.deepEqual(limitedOnlyScope.permissions, {
+    contents: "write",
+    metadata: "read",
+    workflows: "write",
+  });
+
+  // A shared Source spanning one PR-capable repo and one PR-limited repo retains pull_requests: write and workflows: write without issues.
+  const sharedScope = admitGitHubAppSourceScope(
+    { namespaceId: "namespace-a", repositoryRefs: ["writable", "pr-limited"] },
+    registry,
+  );
+  assert.deepEqual(sharedScope.permissions, {
+    contents: "write",
+    metadata: "read",
+    pull_requests: "write",
+    workflows: "write",
+  });
+
+  // Read-only contents cannot push workflows or admit PR creation, so both are omitted even if listed in the registry.
+  const readOnlyRegistry = buildRegistry([
+    {
+      repositoryRef: "readonly",
+      repositoryId: "34569",
+      repository: "example/readonly",
+      permissions: {
+        metadata: "read",
+        contents: "read",
+        issues: "read",
+        pull_requests: "write",
+        workflows: "write",
+      },
+      nativeGit: "v1",
+    },
+  ]);
+  assert.deepEqual(
+    admitGitHubAppSourceScope(
+      { namespaceId: "namespace-a", repositoryRefs: ["readonly"] },
+      readOnlyRegistry,
+    ).permissions,
+    {
+      contents: "read",
+      metadata: "read",
+    },
+  );
+
+  // Current-scope revalidation accepts the narrowed Source and rejects stale Sources with unreachable permissions.
+  const verifiedSource = (permissions: Readonly<Record<string, string>>) => ({
+    id: "cs_00000000-0000-4000-8000-000000000001",
+    namespaceId: "namespace-a",
+    name: "Shared GitHub",
+    type: "github-app-installation" as const,
+    clientId: "cli_00000000-0000-4000-8000-000000000001",
+    ownerCapability: "token_service" as const,
+    tokenServiceInstanceId: "ts-instance",
+    state: "ready" as const,
+    scope: {
+      appId: registry.appId,
+      installationId: registry.githubInstallationId,
+      repositories: [{ repositoryId: "34567", repository: "example/writable" }],
+      permissions,
+    },
+    createdAt: "2026-11-30T00:00:00.000Z",
+  });
+  const ceiling = [{ repository: "example/writable", access: "write" as const }];
+  assert.equal(
+    isGitHubAppSourceScopeCurrent(verifiedSource(writableScope.permissions), registry, ceiling),
+    true,
+  );
+  assert.equal(isGitHubAppSourceScopeCurrent(verifiedSource(broad), registry, ceiling), false);
+
+  // Tightening Namespace apiLimits invalidates an existing PR-write Source.
+  const restrictedRegistry = buildRegistry([
+    {
+      repositoryRef: "writable",
+      repositoryId: "34567",
+      repository: "example/writable",
+      permissions: broad,
+      apiLimits: { default: "none" },
+      nativeGit: "v1",
+    },
+  ]);
+  assert.equal(
+    isGitHubAppSourceScopeCurrent(
+      verifiedSource(writableScope.permissions),
+      restrictedRegistry,
+      ceiling,
+    ),
+    false,
   );
 });

@@ -23,15 +23,12 @@ import {
 import {
   createDevelopmentComputeDriver,
   registerAndSelectDrivers,
-} from "../helpers/development.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+} from "../helpers/development.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { authorizedPrincipal } from "../helpers/development-iam-state.ts";
-import {
-  createBackendWorkerDrivers,
-  databaseUrl,
-  ensureInstallation,
-  requiresPostgres,
-} from "../helpers/postgres-backend-state.mjs";
+import { createBackendWorkerDrivers } from "../helpers/postgres-backend-runtime.mjs";
+import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
+import { ensureInstallation } from "../helpers/postgres-backend-state.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
 type WorkRow = {

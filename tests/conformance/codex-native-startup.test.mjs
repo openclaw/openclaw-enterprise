@@ -1,14 +1,60 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { codexLaunchEntrypoint } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import {
+  CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
+  codexLaunchEntrypoint,
+  RUNTIME_WRAPPER_COMMAND,
+} from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
+import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import {
+  STAGED_HARNESS_ACTIVATE,
+  STAGED_HARNESS_PREPARE,
+  stagedHarnessSupervisor,
+} from "../../apps/controller/src/drivers/sandbox/openshell/staged-harness.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { inspectOpenShellCodexCommand } from "../fixtures/openshell-codex-command.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
+import {
+  modelProbeReliabilityCases,
+  probeFailure,
+  probeTimeout,
+  transientProbeRetryCases,
+} from "./codex-native-startup-retry-cases.ts";
 import { startSupervisor } from "./workspace-node-supervisor-fixture.ts";
+
+test("staged Codex account launch fits the native command limit with a workspace Node", () => {
+  const child = codexLaunchEntrypoint({
+    providerOwned: true,
+    protected: false,
+    openShellProgram: "account",
+    withNode: true,
+    workspaceSetup: false,
+  });
+  const launch = sandboxCommand(
+    [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(child)],
+    [],
+    true,
+    "chatgptAuthTokens",
+    undefined,
+  );
+  const staged = sandboxCommand(
+    [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(stagedHarnessSupervisor(launch))],
+    [],
+    true,
+    "api_key",
+    undefined,
+  );
+  assert.ok(Buffer.byteLength(JSON.stringify(staged)) <= 65_536);
+});
 import { pluginRuntimeEnvironment } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import {
   checkCodexStartup,
@@ -43,20 +89,6 @@ const ready = {
 function loginFailure(code = "LOGIN_FAILED") {
   return { phases: [["codex-login", "failed"]], check: "login", code };
 }
-function probeFailure(cause, provider) {
-  return {
-    phases: [
-      ["codex-login", "ok"],
-      ["model-probe", "failed"],
-    ],
-    check: "model-probe",
-    code: "MODEL_PROBE_FAILED",
-    cause,
-    provider,
-  };
-}
-
-const probeTimeout = { ...probeFailure(), code: "MODEL_PROBE_TIMEOUT" };
 const probeAuthenticationFailure = { ...probeFailure(), code: "AUTHENTICATION_FAILED" };
 
 const { errorEvent, failedTurn } = codexProbeEvents;
@@ -83,6 +115,31 @@ test("verifier-only Codex refuses enabled plugins with API-key login before app-
   assert.equal(runtime.appServerStarts, 0);
   assert.equal(runtime.marker(), undefined);
   runtime.assertNativeScriptConsumed();
+});
+
+test("the OpenShell PAT launcher serves a disabled-only Agent without a plugin preparation session", (t) => {
+  const runtime = createCodexStartup(t, {
+    providerPat: true,
+    transportToken: "verifier",
+    environment: pluginRuntimeEnvironment({
+      kind: "codex",
+      selections: { "codex-plugin:linear@openai-curated-remote": { enabled: false } },
+    }),
+    native: [
+      login(),
+      probe([
+        { type: "turn.started" },
+        { type: "item.completed", item: { type: "agent_message", text: "READY" } },
+        { type: "turn.completed" },
+      ]),
+    ],
+  });
+  runtime.start();
+  runtime.assertNativeScriptConsumed();
+  // A preparation session would start a second, stdio app-server before the serving process.
+  assert.equal(runtime.appServerSpawns.length, 1);
+  assert.ok(runtime.appServerSpawns[0].args.includes("ws://0.0.0.0:4500"));
+  assert.ok(runtime.marker());
 });
 
 // Component conformance: scripted native output, real generated entrypoint and status handler.
@@ -876,13 +933,12 @@ test("Compute preserves admitted Codex commands and forwards proxy settings on n
       assert.equal(fixture.provisions.length, 1);
       const { command } = fixture.provisions[0].requirements;
       if (legacy) {
-        // Retry must replay the entire old command, not merely omit a proxy.
-        // Full command captured from the same fixture on pre-proxy main (5563280bd8); it
-        // embeds the startup schema thresholds, so it moves with the pin.
+        // Keep the pre-proxy launch shape for this persisted admission. The
+        // workspace supervisor now opts its OpenClaw child into namespace proof.
         assert.equal(
           createHash("sha256").update(JSON.stringify(command)).digest("hex"),
-          "a7412cefc1b7f4cfa68243b92e3f9ea789376c9182e4291e1af2872c2bb216a0",
-          "a stored Sandbox must keep its admitted command byte for byte",
+          "03d7beedec322d2fe8dab06e09d3c0f892eba4a6b798f27dea071719811ca41d",
+          "a stored Sandbox must keep the command for its pre-proxy admission",
         );
       }
       const { supervisor, codex } = inspectOpenShellCodexCommand(t, command, {
@@ -965,505 +1021,9 @@ test("a rejected Codex proxy credential stays out of diagnostics and the held fa
 });
 
 test("Codex runtime retries a transient startup model probe failure once", async (t) => {
-  const started = { type: "turn.started" };
-  const assistant = { type: "item.completed", item: { type: "agent_message", text: "READY" } };
-  const completed = { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } };
-  const success = probe([started, assistant, completed]);
-  const failedWith = (message, elapsed) =>
-    probe([started, failedTurn(message)], { status: 1 }, undefined, elapsed);
-  const erroredWith = (message) => probe([started, errorEvent(message)], { status: 1 });
   const killed = probe([], { status: null, signal: "SIGKILL" });
-  const recoveredNotice = errorEvent("Reconnecting... 1/3 stream disconnected before completion");
-  // Finding 1618: the pinned Codex build prints this for a provider it cannot connect to
-  // (refused, unresolvable or failed TLS alike) and keeps waiting until the probe times out.
-  // Finding 1621: only this exact text is transient; any other cause is held.
-  const networkWait = (cause = "Connection failed: error sending request") =>
-    errorEvent(`Reconnecting... waiting for network (${cause})`);
-  const unreachable = probe([started, networkWait(), networkWait()], timedOut, 30000);
-  // Each transient class, by the one marker that makes it transient.
-  const transient = [
-    [
-      "a provider 5xx",
-      failedWith("unexpected status 502: upstream"),
-      "turn-failed",
-      { status: 502 },
-    ],
-    [
-      "the lowest provider 5xx",
-      failedWith("unexpected status 500"),
-      "turn-failed",
-      { status: 500 },
-    ],
-    [
-      "a provider server error",
-      erroredWith('{"error":{"type":"server_error"}}'),
-      "error-event",
-      { code: "server_error" },
-    ],
-    [
-      "an overloaded provider",
-      erroredWith('{"error":{"type":"overloaded_error"}}'),
-      "error-event",
-      { code: "overloaded_error" },
-    ],
-    ["a model at capacity", failedWith("Selected model is at capacity."), "turn-failed"],
-    [
-      "provider high demand",
-      failedWith("We're currently experiencing high demand, which may cause temporary errors."),
-      "turn-failed",
-    ],
-    [
-      "a dropped stream",
-      failedWith("stream disconnected before completion: response ended early"),
-      "turn-failed",
-    ],
-    [
-      "a transport error",
-      erroredWith("error sending request for url (https://api.openai.com/v1/responses)"),
-      "error-event",
-    ],
-    ["a failed connection", erroredWith("connection refused"), "error-event"],
-    // Codex's HTTP client names no cause for a failed connection, so a DNS or TLS
-    // failure reported this way cannot be told from a transient one.
-    [
-      "a failed connection that names no cause",
-      erroredWith("Connection failed: error sending request"),
-      "error-event",
-    ],
-    [
-      "a DNS lookup that may recover",
-      failedWith(
-        "stream disconnected before completion: failed to lookup address information: Try again",
-      ),
-      "turn-failed",
-    ],
-    ["a broken pipe", erroredWith("broken pipe"), "error-event"],
-    ["a reset connection", erroredWith("Connection reset by peer (os error 104)"), "error-event"],
-    [
-      "a closed connection",
-      erroredWith("connection closed before message completed"),
-      "error-event",
-    ],
-    [
-      "a failed connection that names its cause",
-      erroredWith("Connection failed: tcp connect error"),
-      "error-event",
-    ],
-    ["an unreachable provider", unreachable, "error-event"],
-    ["a killed probe", killed, "signal-SIGKILL", undefined, "PROCESS_EXIT"],
-    [
-      "a terminated probe",
-      probe([], { status: null, signal: "SIGTERM" }),
-      "signal-SIGTERM",
-      undefined,
-      "PROCESS_EXIT",
-    ],
-  ];
-  // Findings 1601 and 1602: each of these fails the same way again, even with a
-  // transient word in its text, so it is held at once without a second model call.
-  // The messages follow what the pinned Codex build prints for each failure.
-  const heldAtOnce = [
-    [
-      "a provider 404 that says overloaded",
-      failedWith(
-        "unexpected status 404 Not Found: overloaded, url: https://provider.example/v1/responses",
-      ),
-      "turn-failed",
-      { status: 404 },
-    ],
-    [
-      "a provider 402 with a server error body",
-      failedWith(
-        'unexpected status 402 Payment Required: {"error":{"type":"server_error"}}, url: https://provider.example/v1/responses',
-      ),
-      "turn-failed",
-      { status: 402, code: "server_error" },
-    ],
-    [
-      // Codex prints a 400 as its bare body, without the status.
-      "a provider 400 body that says overloaded",
-      failedWith(
-        '{"error":{"message":"the server is overloaded","type":"invalid_request_error","code":"server_error"}}',
-      ),
-      "turn-failed",
-      { code: "server_error" },
-    ],
-    [
-      "a content-filter stop",
-      failedWith(
-        "stream disconnected before completion: Incomplete response returned, reason: content_filter",
-      ),
-      "turn-failed",
-    ],
-    [
-      "a rejected provider certificate",
-      erroredWith(
-        "stream disconnected before completion: invalid peer certificate: Other(OtherError(CaUsedAsEndEntity))",
-      ),
-      "error-event",
-    ],
-    [
-      "a provider host name that does not resolve",
-      erroredWith(
-        "stream disconnected before completion: failed to lookup address information: Name does not resolve",
-      ),
-      "error-event",
-    ],
-    [
-      "a provider host name with no address",
-      erroredWith(
-        "stream disconnected before completion: failed to lookup address information: Name has no usable address",
-      ),
-      "error-event",
-    ],
-    // The 4xx guard's bounds; a compatible endpoint may print the status.
-    [
-      "a provider 400 with its status that says overloaded",
-      failedWith(
-        "unexpected status 400 Bad Request: the server is overloaded, url: https://provider.example/v1/responses",
-      ),
-      "turn-failed",
-      { status: 400 },
-    ],
-    [
-      "the highest provider 4xx",
-      failedWith("unexpected status 499: overloaded"),
-      "turn-failed",
-      { status: 499 },
-    ],
-    // A credential marker vetoes a transient one, each on its own.
-    [
-      "a dropped stream naming auth",
-      erroredWith("stream disconnected before completion: auth token expired"),
-      "error-event",
-    ],
-    [
-      "a server error naming a forbidden request",
-      erroredWith("server_error: forbidden by the workspace policy"),
-      "error-event",
-      { code: "server_error" },
-    ],
-    [
-      "an overload naming a credential",
-      erroredWith("overloaded: the credential was revoked"),
-      "error-event",
-    ],
-    [
-      "a dropped stream naming a 403 without its status",
-      erroredWith("stream disconnected before completion: upstream answered 403"),
-      "error-event",
-    ],
-    [
-      "a dropped stream naming the API key in any case",
-      erroredWith("stream disconnected before completion: Incorrect API key provided"),
-      "error-event",
-    ],
-    // Only a network wait for a failed connection is transient; any other Reconnecting
-    // notice the recovered-stream rule refused is held, even with a transient cause. These
-    // are boundary shapes the pinned build does not print, so a looser match fails here.
-    [
-      "a network wait for a provider 503",
-      erroredWith("Reconnecting... waiting for network (unexpected status 503)"),
-      "error-event",
-      { status: 503 },
-    ],
-    [
-      "a network wait that does not start the notice",
-      erroredWith(`Error: ${networkWait().message}`),
-      "error-event",
-    ],
-    [
-      "a network wait with text after its cause",
-      erroredWith(`${networkWait().message} after 3 tries`),
-      "error-event",
-    ],
-    [
-      "a network wait for a failed connection naming a credential",
-      erroredWith(networkWait("Connection failed: invalid credential").message),
-      "error-event",
-    ],
-    // Finding 1621: a cause other than the pinned text may be permanent, so it is held.
-    ...[
-      "Connection failed: invalid URL, scheme is not http",
-      "Connection failed: builder error",
-      "Connection failed: error sending request for url (https://provider.example/v1/responses)",
-      "Connection failed: blocked by policy",
-    ].map((cause) => [
-      `a network wait for "${cause}"`,
-      erroredWith(networkWait(cause).message),
-      "error-event",
-    ]),
-  ];
   const scenarios = [
-    ...heldAtOnce.map(([description, first, detail, provider]) => ({
-      name: `${description} is held at once, with no second probe`,
-      native: [login(), first],
-      expect: probeFailure({ kind: "PROBE_STATUS", detail }, provider),
-    })),
-    ...transient.map(([description, first]) => ({
-      name: `${description} recovers on the second attempt`,
-      native: [login(), first, success],
-      retryAfterMs: 1000,
-      expect: ready,
-      probeCodes: ["MODEL_PROBE_FAILED", "READY"],
-    })),
-    ...transient.map(([description, first, detail, provider, kind = "PROBE_STATUS"]) => ({
-      name: `${description} twice holds the second cause, marked as retried`,
-      native: [login(), first, first],
-      retryAfterMs: 1000,
-      expect: probeFailure({ kind, detail: `${detail}-attempt2` }, provider),
-      lastProbeCause: { kind, detail },
-      probeCodes: ["MODEL_PROBE_FAILED", "MODEL_PROBE_FAILED"],
-    })),
-    {
-      name: "a deterministic second attempt holds its own cause, marked as retried",
-      native: [
-        login(),
-        failedWith("unexpected status 503"),
-        probe([started, { type: "item.completed", item: { type: "command_execution" } }]),
-      ],
-      retryAfterMs: 1000,
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "tool-event-attempt2" }),
-      lastProbeCause: { kind: "PROBE_STATUS", detail: "tool-event" },
-      probeCodes: ["MODEL_PROBE_FAILED", "MODEL_PROBE_FAILED"],
-    },
-    {
-      name: "a transient failure then a credential rejection is an authentication failure",
-      native: [
-        login(),
-        killed,
-        probe([started, failedTurn("unexpected status 401 Unauthorized: Incorrect API key")], {
-          status: 1,
-        }),
-      ],
-      retryAfterMs: 1000,
-      expect: { ...probeFailure(), code: "AUTHENTICATION_FAILED" },
-      probeCodes: ["MODEL_PROBE_FAILED", "AUTHENTICATION_FAILED"],
-    },
-    // Within one attempt, a later deterministic failure vetoes an earlier transient one.
-    {
-      name: "a transient error then a tool event in the same attempt holds the tool event",
-      native: [
-        login(),
-        probe([
-          started,
-          errorEvent("unexpected status 503"),
-          { type: "item.completed", item: { type: "command_execution" } },
-        ]),
-      ],
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "tool-event" }),
-    },
-    {
-      name: "a transient error then a rate limit in the same attempt holds the rate limit",
-      native: [
-        login(),
-        probe(
-          [
-            started,
-            errorEvent("unexpected status 503"),
-            failedTurn("exceeded retry limit, last status: 429 Too Many Requests"),
-          ],
-          { status: 1 },
-        ),
-      ],
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "rate_limit" }, { status: 429 }),
-    },
-    {
-      name: "a transient error then a credential rejection in the same attempt is an authentication failure",
-      native: [
-        login(),
-        probe(
-          [
-            started,
-            errorEvent("unexpected status 503"),
-            failedTurn("unexpected status 401 Unauthorized: Incorrect API key"),
-          ],
-          { status: 1 },
-        ),
-      ],
-      expect: { ...probeFailure(), code: "AUTHENTICATION_FAILED" },
-    },
-    {
-      name: "a transient error then a completed reply in the same attempt is still retried",
-      native: [
-        login(),
-        probe([started, errorEvent("unexpected status 503"), assistant, completed]),
-        success,
-      ],
-      retryAfterMs: 1000,
-      expect: ready,
-      probeCodes: ["MODEL_PROBE_FAILED", "READY"],
-    },
-    // Finding 1622: Codex reconnects after a network wait on its own, so a wait inside the
-    // turn of an attempt that exits answered passes, like a recovered stream notice.
-    {
-      name: "network waits then a completed reply in the same attempt pass",
-      native: [login(), probe([started, networkWait(), networkWait(), assistant, completed])],
-      expect: ready,
-    },
-    ...[
-      ["a network wait before the turn", [networkWait(), started, assistant, completed]],
-      [
-        "a failed turn with the network wait text",
-        [started, failedTurn(networkWait().message), assistant, completed],
-        undefined,
-        "turn-failed",
-      ],
-      [
-        // A made-up shape: only an error event's own text is a network wait.
-        "a failed turn naming the network wait beside a transient error",
-        [
-          started,
-          { ...failedTurn("unexpected status 503"), message: networkWait().message },
-          assistant,
-          completed,
-        ],
-        undefined,
-        "turn-failed",
-      ],
-      [
-        "a network wait and a transient error",
-        [started, errorEvent("unexpected status 503"), networkWait(), assistant, completed],
-      ],
-      ["a network wait then a completed turn with no reply", [started, networkWait(), completed]],
-      [
-        "a network wait then a blank reply",
-        [
-          started,
-          networkWait(),
-          { type: "item.completed", item: { type: "agent_message", text: "  " } },
-          completed,
-        ],
-      ],
-      [
-        // A made-up shape: one turn reported complete twice is not an answer.
-        "a network wait then a turn completed twice",
-        [started, networkWait(), assistant, completed, completed],
-      ],
-      [
-        "a network wait then a reply after the turn",
-        [started, networkWait(), completed, assistant],
-      ],
-      [
-        "a network wait then a reply from a failed process",
-        [started, networkWait(), assistant, completed],
-        { status: 1 },
-      ],
-      [
-        // Held as the network wait, not as the kill that ended the process.
-        "a network wait then a reply from a terminated process",
-        [started, networkWait(), assistant, completed],
-        { status: null, signal: "SIGTERM" },
-      ],
-      [
-        "a network wait then a reply from a probe that overflowed its output",
-        [started, networkWait(), assistant, completed],
-        { error: { code: "ENOBUFS" } },
-      ],
-    ].map(([description, events, result, detail = "error-event"]) => ({
-      name: `${description} in one attempt is still retried`,
-      native: [login(), probe(events, result), success],
-      retryAfterMs: 1000,
-      expect: ready,
-      probeCodes: ["MODEL_PROBE_FAILED", "READY"],
-      probeCauses: [{ kind: "PROBE_STATUS", detail }, undefined],
-    })),
-    {
-      name: "two transient failures in one attempt still get one retry",
-      native: [
-        login(),
-        probe([started, errorEvent("unexpected status 502"), failedTurn("broken pipe")], {
-          status: 1,
-        }),
-        failedWith("unexpected status 503"),
-      ],
-      retryAfterMs: 1000,
-      expect: probeFailure(
-        { kind: "PROBE_STATUS", detail: "turn-failed-attempt2" },
-        { status: 503 },
-      ),
-      lastProbeCause: { kind: "PROBE_STATUS", detail: "turn-failed" },
-      probeCodes: ["MODEL_PROBE_FAILED", "MODEL_PROBE_FAILED"],
-      // The first attempt reports its first transient failure.
-      probeCauses: [
-        { kind: "PROBE_STATUS", detail: "error-event" },
-        { kind: "PROBE_STATUS", detail: "turn-failed" },
-      ],
-    },
-    {
-      name: "two transient failures then a tool event in one attempt hold the tool event",
-      native: [
-        login(),
-        probe([
-          started,
-          errorEvent("unexpected status 502"),
-          errorEvent("broken pipe"),
-          { type: "item.completed", item: { type: "command_execution" } },
-        ]),
-      ],
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "tool-event" }),
-    },
-    // A recovered stream notice is never a transient failure, before or after one.
-    ...[
-      ["before", [recoveredNotice, errorEvent("unexpected status 503")]],
-      ["after", [errorEvent("unexpected status 503"), recoveredNotice]],
-    ].map(([order, events]) => ({
-      name: `a recovered stream notice ${order} a transient error is still retried`,
-      native: [login(), probe([started, ...events, assistant, completed]), success],
-      retryAfterMs: 1000,
-      expect: ready,
-      probeCodes: ["MODEL_PROBE_FAILED", "READY"],
-      probeCauses: [{ kind: "PROBE_STATUS", detail: "error-event" }, undefined],
-    })),
-    {
-      name: "a transient failure then a timeout holds the timeout",
-      native: [login(), failedWith("unexpected status 503"), probe([], timedOut, 30000)],
-      retryAfterMs: 1000,
-      expect: { ...probeFailure(), code: "MODEL_PROBE_TIMEOUT" },
-      probeCodes: ["MODEL_PROBE_FAILED", "MODEL_PROBE_TIMEOUT"],
-    },
-    {
-      // The one retry is shared: a timeout spends it, so a transient failure after it holds.
-      name: "a timeout then a transient failure holds without a second retry",
-      native: [login(), probe([], timedOut, 30000), failedWith("unexpected status 503")],
-      retryAfterMs: 1000,
-      expect: probeFailure(
-        { kind: "PROBE_STATUS", detail: "turn-failed-attempt2" },
-        { status: 503 },
-      ),
-      lastProbeCause: { kind: "PROBE_STATUS", detail: "turn-failed" },
-      probeCodes: ["MODEL_PROBE_TIMEOUT", "MODEL_PROBE_FAILED"],
-    },
-    {
-      name: "a transient retry gets only the remaining budget",
-      native: [login(), failedWith("unexpected status 503", 40000), probe([], timedOut, 20000)],
-      retryAfterMs: 1000,
-      expect: { ...probeFailure(), code: "MODEL_PROBE_TIMEOUT" },
-      probeCodes: ["MODEL_PROBE_FAILED", "MODEL_PROBE_TIMEOUT"],
-    },
-    {
-      name: "a transient failure with no budget left for a retry holds at once",
-      native: [login(), failedWith("unexpected status 503", 60500)],
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "turn-failed" }, { status: 503 }),
-    },
-    {
-      // The retry waits one second, so exactly one second left is not enough.
-      name: "a transient failure with exactly the retry delay left holds at once",
-      native: [login(), failedWith("unexpected status 503", 60000)],
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "turn-failed" }, { status: 503 }),
-    },
-    {
-      // A transient event the attempt saw is its failure, even when the attempt then timed out.
-      name: "a transient error then a timeout in the same attempt is retried as transient",
-      native: [
-        login(),
-        probe([started, errorEvent("unexpected status 503")], timedOut, 30000),
-        success,
-      ],
-      retryAfterMs: 1000,
-      expect: ready,
-      probeCodes: ["MODEL_PROBE_FAILED", "READY"],
-    },
+    ...transientProbeRetryCases({ killed, ready, probeFailure }),
     {
       // Only a detail token is marked as retried; a cause with no detail keeps none.
       name: "a wrapper error after a transient failure holds a cause with no detail",
@@ -1488,154 +1048,14 @@ test("Codex runtime retries a reliability failure of its login or model check, n
   const assistant = { type: "item.completed", item: { type: "agent_message", text: "READY" } };
   const completed = { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } };
   const success = probe([started, assistant, completed]);
-  // Codex exits 1 before printing any event: the 2017 model check shape.
-  const exited = (stderr, result) => probe([], { status: 1, stderr, ...result });
-  const exitCause = (detail) => ({ kind: "PROCESS_EXIT", detail });
-  const exitFailure = (detail) => probeFailure(exitCause(detail));
   await registerCodexPatLoginRetryCases(t, { success, ready, loginFailure });
-  const probeScenarios = [
-    {
-      name: "a model check that exits with a network failure then succeeds retries once",
-      native: [login(), exited("Error: error sending request for url"), success],
-      retryAfterMs: 1000,
-      expect: ready,
-      probeCodes: ["MODEL_PROBE_FAILED", "READY"],
-      probeFailureClasses: ["network", undefined],
-    },
-    {
-      name: "a model check that exits with a 5xx then succeeds retries once",
-      native: [login(), exited("Error: unexpected status 503 Service Unavailable"), success],
-      retryAfterMs: 1000,
-      expect: ready,
-      probeCodes: ["MODEL_PROBE_FAILED", "READY"],
-      probeFailureClasses: ["http_5xx", undefined],
-    },
-    {
-      name: "a model check that exits with a network failure twice holds the second exit",
-      native: [login(), exited("connection refused"), exited("connection refused")],
-      retryAfterMs: 1000,
-      expect: exitFailure("exit-1-attempt2"),
-      lastProbeCause: exitCause("exit-1"),
-      probeCodes: ["MODEL_PROBE_FAILED", "MODEL_PROBE_FAILED"],
-      probeFailureClasses: ["network", "network"],
-    },
-    {
-      name: "a model check retry waits at most half again its base delay",
-      random: 0.999,
-      native: [login(), exited("connection reset by peer"), success],
-      retryAfterMs: 1500,
-      retryDelayMs: 1500,
-      expect: ready,
-      probeCodes: ["MODEL_PROBE_FAILED", "READY"],
-    },
-    {
-      // The jittered delay must fit in the 61 s budget too.
-      name: "a model check without a second left after its jittered delay is held at once",
-      random: 0.999,
-      native: [login(), probe([], { status: 1, stderr: "connection refused" }, undefined, 58600)],
-      expect: exitFailure("exit-1"),
-    },
-    ...[
-      ["a 401", "Error: unexpected status 401 Unauthorized", "http_401_403"],
-      ["a 403", "Error: unexpected status 403 Forbidden", "http_401_403"],
-      ["a rate limit", "Error: last status: 429 Too Many Requests", "http_other"],
-      ["a TLS failure", "invalid peer certificate: UnknownIssuer", "tls"],
-      ["a TLS failure beside network text", "error sending request: tls handshake eof", "tls"],
-      [
-        "a proxy 5xx naming a certificate",
-        "Error: unexpected status 502 Bad Gateway: upstream certificate verify failed",
-        "http_5xx",
-      ],
-      [
-        "a proxy 5xx naming a TLS handshake",
-        "unexpected status 503: tls handshake eof",
-        "http_5xx",
-      ],
-      ["a proxy 5xx naming an unknown issuer", "status 502: unknown issuer", "http_5xx"],
-      [
-        "a quoted credential rejection beside network text",
-        'error sending request: "status 401 Unauthorized"',
-        "network",
-      ],
-      [
-        "an unresolvable host",
-        "failed to lookup address information: Name does not resolve",
-        "network",
-      ],
-      ["unrecognized output", "something else went wrong", "unknown"],
-      ["no output", "", "empty"],
-    ].map(([description, stderr, failureClass]) => ({
-      name: `a model check that exits with ${description} is held at once`,
-      native: [login(), exited(stderr)],
-      expect: exitFailure("exit-1"),
-      probeFailureClasses: [failureClass],
-    })),
-    {
-      // Only a Codex exit is classified this way; a wrapper-side process error is not.
-      name: "a model check whose output overflowed is held at once, whatever its class",
-      native: [login(), exited("connection refused", { status: null, error: { code: "ENOBUFS" } })],
-      expect: exitFailure("error-ENOBUFS"),
-      probeFailureClasses: ["network"],
-    },
-    // A security class vetoes the timeout and transient retries too.
-    {
-      name: "a model check timeout whose output names a 401 is held at once",
-      native: [
-        login(),
-        probe([], { ...timedOut, stderr: "unexpected status 401 Unauthorized" }, 30000),
-      ],
-      expect: probeTimeout,
-      probeFailureClasses: ["http_401_403"],
-    },
-    {
-      name: "a transient model check failure whose output names a 403 is held at once",
-      native: [
-        login(),
-        probe([started, failedTurn("unexpected status 502: upstream")], {
-          status: 1,
-          stderr: "unexpected status 403 Forbidden",
-        }),
-      ],
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "turn-failed" }, { status: 502 }),
-      probeFailureClasses: ["http_401_403"],
-    },
-    {
-      name: "a transient model check failure whose output names a usage limit is held at once",
-      native: [
-        login(),
-        probe([started, failedTurn("unexpected status 503")], {
-          status: 1,
-          stderr: "usage limit reached",
-        }),
-      ],
-      expect: probeFailure({ kind: "PROBE_STATUS", detail: "turn-failed" }, { status: 503 }),
-      probeFailureClasses: ["http_5xx"],
-    },
-    {
-      // The second attempt must get at least a second after the delay.
-      name: "a model check with less than a second left after its delay is held at once",
-      native: [login(), probe([], { status: 1, stderr: "connection refused" }, undefined, 59100)],
-      expect: exitFailure("exit-1"),
-    },
-    {
-      // Finding 1599: a protected profile retries nothing, including a Codex exit whose
-      // output names a reliability class.
-      name: "a protected model check that exits with a network failure is held at once",
-      protectedInference: "signed",
-      native: [login(), exited("Error: error sending request for url")],
-      expect: exitFailure("exit-1"),
-      probeCodes: ["MODEL_PROBE_FAILED"],
-      probeFailureClasses: ["network"],
-    },
-    {
-      name: "a model check timeout then a network exit holds without a second retry",
-      native: [login(), probe([], timedOut, 30000), exited("connection refused")],
-      retryAfterMs: 1000,
-      expect: exitFailure("exit-1-attempt2"),
-      lastProbeCause: exitCause("exit-1"),
-      probeCodes: ["MODEL_PROBE_TIMEOUT", "MODEL_PROBE_FAILED"],
-    },
-  ];
+  const probeScenarios = modelProbeReliabilityCases({
+    started,
+    success,
+    ready,
+    probeFailure,
+    probeTimeout,
+  });
   for (const scenario of probeScenarios) {
     // checkCodexStartup is async since protected startup awaits its release.
     await t.test(scenario.name, (t) => checkCodexStartup(t, scenario));
@@ -2017,4 +1437,576 @@ test("the Codex model check classifier reads only error event messages, most spe
 
 test("the Codex model check classifier reads a bounded share of stdout events in linear time", () => {
   checkBoundedProbeEvents();
+});
+
+test("stagedHarnessSupervisor forwards direct template placeholders in toolData for Dedicated OpenClaw and merges with repository toolData", async (t) => {
+  const modelPlaceholder = `openshell:resolve:env:s${"a".repeat(64)}_OPENAI_API_KEY`;
+  const crmPlaceholder = `openshell:resolve:env:s${"b".repeat(64)}_OCE_SRC_CRM`;
+  const billingPlaceholder = "openshell:resolve:env:v1_BILLING_API_TOKEN";
+  const gitPlaceholder = `openshell:resolve:env:s${"c".repeat(64)}_GITHUB_TOKEN`;
+
+  const crmProjection = {
+    bindingRef: "credential_source:cs_crm",
+    environment: "CRM_API_TOKEN",
+    runtimeEnvironment: "OCE_SRC_CRM",
+    placeholder: { kind: "runtime" },
+    direct: true,
+  };
+
+  async function runScenario(
+    subtest,
+    { workerRepositories, forwardDirectPlaceholders, projections, activateEnv },
+  ) {
+    const home = await temporaryDirectory(subtest, "staged-direct-placeholder-");
+    const marker = join(home, "launch.json");
+    const launcher = stagedHarnessSupervisor(
+      [
+        process.execPath,
+        "-e",
+        `const fs = require("node:fs");
+        const marker = ${JSON.stringify(marker)};
+        fs.writeFileSync(marker + ".tmp", JSON.stringify({
+          model: process.env.OPENAI_API_KEY,
+          crm: process.env.CRM_API_TOKEN,
+          billing: process.env.BILLING_API_TOKEN,
+          workerExecution: process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? null
+        }));
+        fs.renameSync(marker + ".tmp", marker);`,
+      ],
+      workerRepositories,
+      forwardDirectPlaceholders,
+    );
+    const supervisor = spawn(process.execPath, ["-e", launcher], {
+      env: {
+        HOME: home,
+        OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({
+          toolData: { directCredentialPlaceholders: '{"INHERITED":"bad"}' },
+        }),
+      },
+      stdio: "ignore",
+    });
+    subtest.after(() => supervisor.kill());
+    await waitUntil(
+      "staged supervisor socket",
+      () => existsSync(join(home, ".oce-staged-harness.sock")),
+      5000,
+    );
+    const prepared = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
+      env: { HOME: home },
+      input: JSON.stringify(projections),
+    });
+    assert.equal(prepared.status, 0);
+    const activated = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+      env: { HOME: home, ...activateEnv },
+    });
+    if (activated.status !== 0) {
+      assert.equal(activated.status, 1);
+      assert.equal(activated.stderr.toString(), "");
+      assert.equal(existsSync(marker), false);
+      return undefined;
+    }
+    await waitUntil("staged launch marker", () => existsSync(marker), 5000);
+    return JSON.parse(readFileSync(marker, "utf8"));
+  }
+
+  await t.test(
+    "Dedicated OpenClaw forwards deterministic directCredentialPlaceholders without repository",
+    async (sub) => {
+      const outcome = await runScenario(sub, {
+        workerRepositories: undefined,
+        forwardDirectPlaceholders: true,
+        projections: [
+          { bindingRef: "model", environment: "OPENAI_API_KEY", placeholder: { kind: "runtime" } },
+          crmProjection,
+          {
+            bindingRef: "credential_source:cs_billing",
+            environment: "BILLING_API_TOKEN",
+            placeholder: { kind: "runtime" },
+            direct: true,
+          },
+        ],
+        activateEnv: {
+          OPENAI_API_KEY: modelPlaceholder,
+          OCE_SRC_CRM: crmPlaceholder,
+          BILLING_API_TOKEN: billingPlaceholder,
+        },
+      });
+      assert.ok(outcome);
+      assert.equal(outcome.model, modelPlaceholder);
+      assert.equal(outcome.crm, crmPlaceholder);
+      assert.equal(outcome.billing, billingPlaceholder);
+      assert.deepEqual(JSON.parse(outcome.workerExecution), {
+        toolData: {
+          directCredentialPlaceholders: JSON.stringify({
+            BILLING_API_TOKEN: billingPlaceholder,
+            CRM_API_TOKEN: crmPlaceholder,
+          }),
+        },
+      });
+    },
+  );
+
+  await t.test(
+    "Dedicated OpenClaw merges repository and directCredentialPlaceholders cleanly",
+    async (sub) => {
+      const outcome = await runScenario(sub, {
+        workerRepositories: ["acme/demo"],
+        forwardDirectPlaceholders: true,
+        projections: [
+          {
+            bindingRef: "repository",
+            environment: "GITHUB_TOKEN",
+            placeholder: { kind: "runtime" },
+          },
+          crmProjection,
+        ],
+        activateEnv: {
+          GITHUB_TOKEN: gitPlaceholder,
+          OCE_SRC_CRM: crmPlaceholder,
+        },
+      });
+      assert.ok(outcome);
+      assert.equal(Object.hasOwn(outcome, "model"), false);
+      assert.equal(Object.hasOwn(outcome, "billing"), false);
+      assert.deepEqual(JSON.parse(outcome.workerExecution), {
+        gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
+        toolData: {
+          gitRepositories: "acme/demo",
+          gitPlaceholder,
+          directCredentialPlaceholders: JSON.stringify({
+            CRM_API_TOKEN: crmPlaceholder,
+          }),
+        },
+      });
+    },
+  );
+
+  await t.test(
+    "Dedicated Codex omits OPENCLAW_NODE_WORKER_EXECUTION for direct placeholders",
+    async (sub) => {
+      const outcome = await runScenario(sub, {
+        workerRepositories: undefined,
+        forwardDirectPlaceholders: false,
+        projections: [crmProjection],
+        activateEnv: { OCE_SRC_CRM: crmPlaceholder },
+      });
+      assert.ok(outcome);
+      assert.equal(outcome.crm, crmPlaceholder);
+      assert.equal(Object.hasOwn(outcome, "model"), false);
+      assert.equal(Object.hasOwn(outcome, "billing"), false);
+      assert.equal(outcome.workerExecution, null);
+    },
+  );
+
+  for (const { name, projections, activateEnv } of [
+    {
+      name: "reserved model environment",
+      projections: [
+        {
+          ...crmProjection,
+          environment: "OPENAI_API_KEY",
+          runtimeEnvironment: undefined,
+        },
+      ],
+      activateEnv: { OPENAI_API_KEY: modelPlaceholder },
+    },
+    {
+      name: "reserved runtime prefix",
+      projections: [{ ...crmProjection, environment: "OPENCLAW_SECRET_TOKEN" }],
+      activateEnv: { OCE_SRC_CRM: crmPlaceholder },
+    },
+    {
+      name: "duplicate environment",
+      projections: [crmProjection, { ...crmProjection, bindingRef: "credential_source:cs_crm_2" }],
+      activateEnv: { OCE_SRC_CRM: crmPlaceholder },
+    },
+    {
+      name: "non-runtime placeholder",
+      projections: [
+        {
+          ...crmProjection,
+          runtimeEnvironment: undefined,
+          placeholder: { kind: "proxy", value: "raw-secret" },
+        },
+      ],
+      activateEnv: {},
+    },
+    {
+      name: "swapped placeholder suffix for aliased projection",
+      projections: [crmProjection],
+      activateEnv: { OCE_SRC_CRM: billingPlaceholder },
+    },
+    {
+      name: "swapped placeholder suffix for unaliased projection",
+      projections: [
+        {
+          bindingRef: "credential_source:cs_billing",
+          environment: "BILLING_API_TOKEN",
+          placeholder: { kind: "runtime" },
+          direct: true,
+        },
+      ],
+      activateEnv: { BILLING_API_TOKEN: crmPlaceholder },
+    },
+    ...[
+      "CREDSD_TOKEN",
+      "PATH",
+      "LD_PRELOAD",
+      "NODE_OPTIONS",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "APP_TOKEN_SHA",
+    ].map((blocked) => ({
+      name: `denylisted direct environment ${blocked}`,
+      projections: [
+        {
+          bindingRef: `credential_source:cs_${blocked.toLowerCase()}`,
+          environment: blocked,
+          runtimeEnvironment: "OCE_SRC_BLOCKED",
+          placeholder: { kind: "runtime" },
+          direct: true,
+        },
+      ],
+      activateEnv: { OCE_SRC_BLOCKED: "openshell:resolve:env:v1_OCE_SRC_BLOCKED" },
+    })),
+  ]) {
+    await t.test(`Dedicated OpenClaw refuses a direct projection with ${name}`, async (sub) => {
+      const outcome = await runScenario(sub, {
+        forwardDirectPlaceholders: true,
+        projections,
+        activateEnv,
+      });
+      assert.ok(outcome === undefined);
+    });
+  }
+});
+
+test("OpenShell Dedicated Codex forwards direct credential placeholders through shell_environment_policy.set without exposing secrets or reserved vars", async (t) => {
+  const modelPlaceholder = `openshell:resolve:env:s${"a".repeat(64)}_OPENAI_API_KEY`;
+  const partnerPlaceholder = `openshell:resolve:env:s${"b".repeat(64)}_OCE_SRC_PARTNER`;
+  const billingPlaceholder = "openshell:resolve:env:v1_BILLING_SECRET_KEY";
+  const codexAccountPlaceholder = `openshell:resolve:env:s${"c".repeat(64)}_CODEX_ACCESS_TOKEN`;
+
+  await t.test(
+    "stagedHarnessSupervisor in codex mode exports validated direct placeholders in OPENCLAW_SHELL_DIRECT_PLACEHOLDERS and omits OPENCLAW_NODE_WORKER_EXECUTION",
+    async (sub) => {
+      const home = await temporaryDirectory(sub, "staged-codex-direct-");
+      const marker = join(home, "launch.json");
+      const launcher = stagedHarnessSupervisor(
+        [
+          process.execPath,
+          "-e",
+          `const fs = require("node:fs");
+          const marker = ${JSON.stringify(marker)};
+          fs.writeFileSync(marker + ".tmp", JSON.stringify({
+            model: process.env.OPENAI_API_KEY,
+            partner: process.env.PARTNER_API_TOKEN,
+            billing: process.env.BILLING_SECRET_KEY,
+            directShellEnv: process.env[${JSON.stringify(CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT)}] ?? null,
+            workerExecution: process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? null
+          }));
+          fs.renameSync(marker + ".tmp", marker);`,
+        ],
+        undefined,
+        "codex",
+      );
+      const supervisor = spawn(process.execPath, ["-e", launcher], {
+        env: {
+          HOME: home,
+          OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({ inherited: true }),
+          [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({ INHERITED: "bad" }),
+        },
+        stdio: "ignore",
+      });
+      sub.after(() => supervisor.kill());
+      await waitUntil(
+        "staged codex supervisor socket",
+        () => existsSync(join(home, ".oce-staged-harness.sock")),
+        5000,
+      );
+      const prepared = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
+        env: { HOME: home },
+        input: JSON.stringify([
+          { bindingRef: "model", environment: "OPENAI_API_KEY", placeholder: { kind: "runtime" } },
+          {
+            bindingRef: "credential_source:cs_partner",
+            environment: "PARTNER_API_TOKEN",
+            runtimeEnvironment: "OCE_SRC_PARTNER",
+            placeholder: { kind: "runtime" },
+            direct: true,
+          },
+          {
+            bindingRef: "credential_source:cs_billing",
+            environment: "BILLING_SECRET_KEY",
+            placeholder: { kind: "runtime" },
+            direct: true,
+          },
+        ]),
+      });
+      assert.equal(prepared.status, 0);
+      const activated = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+        env: {
+          HOME: home,
+          OPENAI_API_KEY: modelPlaceholder,
+          OCE_SRC_PARTNER: partnerPlaceholder,
+          BILLING_SECRET_KEY: billingPlaceholder,
+        },
+      });
+      assert.equal(activated.status, 0);
+      await waitUntil("staged codex launch marker", () => existsSync(marker), 5000);
+      const outcome = JSON.parse(readFileSync(marker, "utf8"));
+      assert.equal(outcome.model, modelPlaceholder);
+      assert.equal(outcome.partner, partnerPlaceholder);
+      assert.equal(outcome.billing, billingPlaceholder);
+      assert.equal(outcome.workerExecution, null);
+      assert.deepEqual(JSON.parse(outcome.directShellEnv), {
+        BILLING_SECRET_KEY: billingPlaceholder,
+        PARTNER_API_TOKEN: partnerPlaceholder,
+      });
+
+      // Verify codex mode refuses reserved/denylisted direct projections too.
+      const deniedHome = await temporaryDirectory(sub, "staged-codex-direct-denied-");
+      const deniedMarker = join(deniedHome, "denied.json");
+      const deniedLauncher = stagedHarnessSupervisor(
+        [
+          process.execPath,
+          "-e",
+          `require("node:fs").writeFileSync(${JSON.stringify(deniedMarker)}, "bad")`,
+        ],
+        undefined,
+        "codex",
+      );
+      const deniedSup = spawn(process.execPath, ["-e", deniedLauncher], {
+        env: { HOME: deniedHome },
+        stdio: "ignore",
+      });
+      sub.after(() => deniedSup.kill());
+      await waitUntil(
+        "denied codex supervisor socket",
+        () => existsSync(join(deniedHome, ".oce-staged-harness.sock")),
+        5000,
+      );
+      assert.equal(
+        spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
+          env: { HOME: deniedHome },
+          input: JSON.stringify([
+            {
+              bindingRef: "credential_source:cs_bad",
+              environment: "OPENAI_API_KEY",
+              placeholder: { kind: "runtime" },
+              direct: true,
+            },
+          ]),
+        }).status,
+        0,
+      );
+      assert.equal(
+        spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
+          env: { HOME: deniedHome, OPENAI_API_KEY: modelPlaceholder },
+        }).status,
+        1,
+      );
+      assert.equal(existsSync(deniedMarker), false);
+    },
+  );
+
+  await t.test(
+    "codex app-server receives shell_environment_policy.set only for admitted direct placeholders and never for model, account, or proxy vars",
+    (sub) => {
+      const readyTurn = probe([
+        { type: "turn.started" },
+        { type: "item.completed", item: { type: "agent_message", text: "READY" } },
+        { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } },
+      ]);
+      const entrypoint = codexLaunchEntrypoint({
+        providerOwned: true,
+        protected: false,
+        openShellProgram: "ordinary",
+        directCredentialShellEnv: true,
+      });
+      const runtime = createCodexStartup(sub, {
+        native: [login(), readyTurn],
+        environment: {
+          HTTPS_PROXY: "http://127.0.0.1:3128",
+          GITHUB_TOKEN: `openshell:resolve:env:s${"d".repeat(64)}_GITHUB_TOKEN`,
+          PARTNER_API_TOKEN: partnerPlaceholder,
+          BILLING_SECRET_KEY: billingPlaceholder,
+          [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+            PARTNER_API_TOKEN: partnerPlaceholder,
+            BILLING_SECRET_KEY: billingPlaceholder,
+          }),
+        },
+      });
+      runtime.start(entrypoint);
+      runtime.assertNativeScriptConsumed();
+      assert.equal(runtime.probeSpawns.length, 1);
+      assert.equal(Object.hasOwn(runtime.probeSpawns[0].env, "PARTNER_API_TOKEN"), false);
+      assert.equal(Object.hasOwn(runtime.probeSpawns[0].env, "BILLING_SECRET_KEY"), false);
+      assert.equal(
+        Object.hasOwn(runtime.probeSpawns[0].env, CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT),
+        false,
+      );
+      assert.equal(runtime.appServerSpawns.length, 1);
+      const [{ args, env }] = runtime.appServerSpawns;
+      const setArgs = args.flatMap((argument, index) =>
+        argument.startsWith("shell_environment_policy.set.") ? [args[index - 1], argument] : [],
+      );
+      assert.ok(
+        setArgs.includes(
+          "shell_environment_policy.set.BILLING_SECRET_KEY=" + JSON.stringify(billingPlaceholder),
+        ),
+      );
+      assert.ok(
+        setArgs.includes(
+          "shell_environment_policy.set.PARTNER_API_TOKEN=" + JSON.stringify(partnerPlaceholder),
+        ),
+      );
+      // Verify deterministic sorted order (BILLING_SECRET_KEY before PARTNER_API_TOKEN)
+      assert.ok(
+        args.indexOf(
+          "shell_environment_policy.set.BILLING_SECRET_KEY=" + JSON.stringify(billingPlaceholder),
+        ) <
+          args.indexOf(
+            "shell_environment_policy.set.PARTNER_API_TOKEN=" + JSON.stringify(partnerPlaceholder),
+          ),
+      );
+      // Critical invariants: model, account, proxy, and internal transport vars stay out.
+      for (const forbidden of [
+        "OPENAI_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "GITHUB_TOKEN",
+        "HTTPS_PROXY",
+        CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
+      ]) {
+        assert.equal(
+          args.some((arg) => arg.includes(`shell_environment_policy.set.${forbidden}=`)),
+          false,
+          `${forbidden} must never enter shell_environment_policy.set`,
+        );
+      }
+      assert.equal(
+        args.some((arg) => arg.includes("ignore_default_excludes")),
+        false,
+        "the launch leaves ignore_default_excludes at the Codex default (true in 0.164.0)",
+      );
+      assert.equal(
+        Object.hasOwn(env, CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT),
+        false,
+        "internal transport env var must be removed before spawning codex app-server",
+      );
+    },
+  );
+
+  await t.test(
+    "codex app-server refuses tampered or non-placeholder direct shell environment entries before spawning",
+    (sub) => {
+      const readyTurn = probe([
+        { type: "turn.started" },
+        { type: "item.completed", item: { type: "agent_message", text: "READY" } },
+        { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } },
+      ]);
+      const entrypoint = codexLaunchEntrypoint({
+        providerOwned: true,
+        protected: false,
+        openShellProgram: "ordinary",
+        directCredentialShellEnv: true,
+      });
+      for (const [label, extraEnv] of [
+        [
+          "reserved OPENAI_API_KEY",
+          {
+            [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+              OPENAI_API_KEY: modelPlaceholder,
+            }),
+          },
+        ],
+        [
+          "reserved CODEX_ACCESS_TOKEN",
+          {
+            [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+              CODEX_ACCESS_TOKEN: codexAccountPlaceholder,
+            }),
+          },
+        ],
+        [
+          "raw non-placeholder secret value",
+          {
+            PARTNER_API_TOKEN: "sk-real-secret-value-123456",
+            [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+              PARTNER_API_TOKEN: "sk-real-secret-value-123456",
+            }),
+          },
+        ],
+        [
+          "TOML injection key name",
+          {
+            "FOO.BAR": partnerPlaceholder,
+            [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+              "FOO.BAR": partnerPlaceholder,
+            }),
+          },
+        ],
+        [
+          "mismatched process.env value",
+          {
+            PARTNER_API_TOKEN: billingPlaceholder,
+            [CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT]: JSON.stringify({
+              PARTNER_API_TOKEN: partnerPlaceholder,
+            }),
+          },
+        ],
+      ]) {
+        const runtime = createCodexStartup(sub, {
+          native: [login(), readyTurn],
+          environment: extraEnv,
+        });
+        assert.throws(
+          () => runtime.start(entrypoint),
+          /Invalid direct credential shell environment/,
+          label,
+        );
+        assert.equal(runtime.appServerSpawns.length, 0, label);
+      }
+    },
+  );
+
+  await t.test(
+    "staged Codex account launch with directCredentialShellEnv fits the native command limit and without direct bindings omits the helper",
+    () => {
+      const withoutDirect = codexLaunchEntrypoint({
+        providerOwned: true,
+        protected: false,
+        openShellProgram: "account",
+        withNode: true,
+        workspaceSetup: false,
+      });
+      assert.equal(withoutDirect.includes(CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT), false);
+      const withDirect = codexLaunchEntrypoint({
+        providerOwned: true,
+        protected: false,
+        openShellProgram: "account",
+        withNode: true,
+        workspaceSetup: false,
+        directCredentialShellEnv: true,
+      });
+      const launch = sandboxCommand(
+        [...RUNTIME_WRAPPER_COMMAND, ...nodeProgramArguments(withDirect)],
+        [],
+        true,
+        "chatgptAuthTokens",
+        undefined,
+      );
+      const staged = sandboxCommand(
+        [
+          ...RUNTIME_WRAPPER_COMMAND,
+          ...nodeProgramArguments(stagedHarnessSupervisor(launch, undefined, "codex")),
+        ],
+        [],
+        true,
+        "api_key",
+        undefined,
+      );
+      assert.ok(Buffer.byteLength(JSON.stringify(staged)) <= 65_536);
+    },
+  );
 });

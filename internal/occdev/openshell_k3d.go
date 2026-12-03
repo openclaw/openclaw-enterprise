@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"os"
@@ -160,7 +161,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	} else if err := validateKeyOutput(state.KeyPath); err != nil {
 		return err
 	}
-	required := []string{"k3d", "kubectl", "helm"}
+	required := []string{"k3d", "kubectl", "helm", "python3", "yq", "git"}
 	if sandboxDriver == "none" {
 		required = append(required, "node")
 	}
@@ -168,6 +169,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		if _, err := exec.LookPath(name); err != nil {
 			return fmt.Errorf("%s is required on PATH", name)
 		}
+	}
+	if err := r.checkYQV4(ctx); err != nil {
+		return err
 	}
 	if err := r.selectImageEngine(ctx, r.setting("OCC_DEVELOPMENT_CONTAINER_ENGINE", "auto")); err != nil {
 		return err
@@ -236,6 +240,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		if clusterCreationFailed {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cluster creation failed; verify and retry recorded cleanup"))
 		}
+		if clusterAttempted && cleanupErr == nil {
+			cleanupErr = r.verifyK3dClusterImageVolumeAbsent(cleanupCtx, state)
+		}
 		if cleanupErr == nil {
 			cleanupErr = os.RemoveAll(directory)
 		}
@@ -296,7 +303,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	}()
 
 	var runtimeImage string
-	if sandboxDriver == "none" {
+	selectedRuntime := r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != ""
+	verifyCodexSandbox := sandboxDriver == "none" && r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access"
+	if verifyCodexSandbox && !selectedRuntime {
 		runtimeImage, err = r.importRuntime(ctx, state)
 		if err != nil {
 			return err
@@ -305,19 +314,35 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 
 	// Nothing below needs the controller, PostgreSQL or repository images until
 	// the network check, so import them while the Codex sandbox check and the
-	// routing controller rollouts wait on the cluster. OpenShell's runtime follows
-	// PostgreSQL/repository imports in the same sibling, so builds stay serial. The
-	// network check needs only the controller image and runs in this overlap
-	// too; the platform install below still waits for it.
+	// routing controller rollouts wait on the cluster. A selected runtime image
+	// is never built, so Sandbox Driver none imports it in the Codex branch
+	// alongside those images; source builds stay serial (before this overlap when
+	// the Codex check needs the runtime image, and after PostgreSQL/repository
+	// imports when it does not). The network check needs only the controller
+	// image and runs in this overlap too; the platform install below still waits
+	// for it.
 	var codexSeccompProfile, routingPodCIDR string
 	var controllerImage, postgresImage, repositoryImage string
 	var assets *openShellDevelopmentAssets
 	err = r.concurrently(ctx, func(ctx context.Context, r *runner) error {
 		var err error
 		if sandboxDriver == "none" {
-			codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, runtimeImage, timeoutSeconds)
+			codexRuntimeImage := ""
+			if verifyCodexSandbox {
+				if selectedRuntime {
+					runtimeImage, err = r.importRuntime(ctx, state)
+					if err != nil {
+						return err
+					}
+				}
+				codexRuntimeImage = runtimeImage
+			}
+			codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, codexRuntimeImage, timeoutSeconds)
 			if err != nil {
-				return err
+				if ctx.Err() != nil {
+					return err
+				}
+				return startupError("codex-sandbox-preparation", err)
 			}
 		}
 		// Dedicated Harnesses, including OpenShell-owned Codex, require private
@@ -354,11 +379,13 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 					return fmt.Errorf("import the development repository service image: %w", err)
 				}
 			}
-			if sandboxDriver == "openshell" {
+			if sandboxDriver == "openshell" || (sandboxDriver == "none" && !verifyCodexSandbox) {
 				runtimeImage, err = r.importRuntime(ctx, state)
 				if err != nil {
 					return err
 				}
+			}
+			if sandboxDriver == "openshell" {
 				// Large image imports finish before the smaller OpenShell assets, so
 				// image GC cannot evict them. Prepare the controller/CRDs and images
 				// while probes finish; platform trust and credentials still wait below
@@ -482,6 +509,9 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 		if err != nil {
 			return err
 		}
+	}
+	if err := r.setDefaultOpenShellModelCeiling(ctx, state); err != nil {
+		return err
 	}
 	if err := writeInstallation(state, inputs.runtimeImage, inputs.openShell, openShellGatewayAddress, inputs.codexSeccompProfile, statusProxySource); err != nil {
 		return err
@@ -619,9 +649,15 @@ func (r *runner) importDevelopmentController(ctx context.Context, state *develop
 			return "", fmt.Errorf("the checkout must have a full Git commit revision")
 		}
 		base := r.setting("OCC_DEVELOPMENT_NODE_BASE_IMAGE", developmentNodeBase)
+		args := []string{"build", "--target", "runtime", "--build-arg", "NODE_BASE_IMAGE=" + base,
+			"--build-arg", "OCC_BUILD_REVISION=" + revision, "--label", "org.opencontainers.image.revision=" + revision}
+		args, err = r.appendBuildCAArgs(args)
+		if err != nil {
+			return "", err
+		}
+		args = append(args, "--tag", image, ".")
 		// Keep the engine as the runner's direct child for cancellation and timing.
-		if err := r.run(ctx, r.engine, "build", "--target", "runtime", "--build-arg", "NODE_BASE_IMAGE="+base,
-			"--build-arg", "OCC_BUILD_REVISION="+revision, "--label", "org.opencontainers.image.revision="+revision, "--tag", image, "."); err != nil {
+		if err := r.run(ctx, r.engine, args...); err != nil {
 			return "", err
 		}
 	}
@@ -630,7 +666,11 @@ func (r *runner) importDevelopmentController(ctx context.Context, state *develop
 
 func (r *runner) importDevelopmentPostgres(ctx context.Context, state *developmentState) (string, error) {
 	image := r.setting("OCC_DEVELOPMENT_POSTGRES_IMAGE", developmentPostgres)
-	if _, err := r.output(ctx, r.engine, "image", "inspect", image); err != nil {
+	if _, _, ok := r.imageRegistry.source(image); ok {
+		if err := r.requireSelectedDevelopmentImage(ctx, "PostgreSQL", image); err != nil {
+			return "", err
+		}
+	} else if _, err := r.output(ctx, r.engine, "image", "inspect", image); err != nil {
 		if err := r.run(ctx, r.engine, "pull", image); err != nil {
 			return "", err
 		}
@@ -771,12 +811,18 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		return err
 	}
 	postgresIP, err := r.output(ctx, "kubectl", "-n", namespace, "get", "pod", "postgres-0", "-o", "jsonpath={.status.podIP}")
-	if err != nil || len(postgresIP) == 0 {
+	if err != nil {
 		return fmt.Errorf("resolve PostgreSQL Pod IP: %w", err)
 	}
+	if len(postgresIP) == 0 {
+		return fmt.Errorf("resolve PostgreSQL Pod IP: empty address")
+	}
 	clusterIP, err := r.output(ctx, "kubectl", "-n", "default", "get", "endpoints", "kubernetes", "-o", "jsonpath={.subsets[0].addresses[0].ip}")
-	if err != nil || len(clusterIP) == 0 {
+	if err != nil {
 		return fmt.Errorf("resolve Kubernetes API endpoint IP: %w", err)
+	}
+	if len(clusterIP) == 0 {
+		return fmt.Errorf("resolve Kubernetes API endpoint IP: empty address")
 	}
 	clusterPortData, err := r.output(ctx, "kubectl", "-n", "default", "get", "endpoints", "kubernetes", "-o", "jsonpath={.subsets[0].ports[0].port}")
 	if err != nil {
@@ -788,6 +834,13 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	}
 	if err := r.applyDevelopmentRestartEgress(ctx, state, string(clusterIP), clusterPort); err != nil {
 		return err
+	}
+	channelEgress := map[string]any{"enabled": false}
+	if routing {
+		channelEgress, err = r.prepareDevelopmentChannelEgress(ctx, state)
+		if err != nil {
+			return err
+		}
 	}
 	installationData, err := os.ReadFile(filepath.Join(state.directory, "installation.yaml"))
 	if err != nil {
@@ -812,6 +865,7 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		"api":            map[string]any{"clients": []any{map[string]any{"namespace": namespace, "podLabels": map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client"}}}},
 		"resources":      resources,
 		"gatewayRouting": map[string]any{"enabled": routing},
+		"channelEgress":  channelEgress,
 	}
 	if state.authenticatedOpenShell() {
 		values["backend"] = map[string]any{"openshell": map[string]string{"clientSecretName": "openshell-client-tls"}}
@@ -858,6 +912,11 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	valuesPath := filepath.Join(state.directory, "helm-values.json")
 	if err := exclusiveWrite(valuesPath, valuesData, 0600); err != nil {
 		return err
+	}
+	if routing {
+		if err := r.run(ctx, "python3", "scripts/setup-channel-egress", "check", "--kubeconfig", filepath.Join(state.directory, "kubeconfig"), "--context", "k3d-"+state.Cluster, "--namespace", namespace, "--values", valuesPath, "--timeout-seconds", strconv.Itoa(int(timeout.Seconds()))); err != nil {
+			return err
+		}
 	}
 	if err := r.helmUpgrade(ctx, state, valuesPath, timeout, "--install"); err != nil {
 		return err
@@ -1162,6 +1221,38 @@ func (r *runner) waitKubernetesAPI(ctx context.Context, url string, timeout time
 		response.Body.Close()
 		return response.StatusCode >= 200 && response.StatusCode < 300, nil
 	})
+}
+
+func (r *runner) checkYQV4(ctx context.Context) error {
+	cmd := r.command(ctx, "yq", "-o=json", ".")
+	cmd.Stdin = strings.NewReader("{}\n")
+	cmd.Stderr = io.Discard
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "{}" {
+		return fmt.Errorf("yq v4 (supporting -o=json) is required on PATH")
+	}
+	return nil
+}
+
+// verifyK3dClusterImageVolumeAbsent checks that k3d's labeled image volume is
+// absent before rollback removes the state directory, matching occ dev down.
+func (r *runner) verifyK3dClusterImageVolumeAbsent(ctx context.Context, state *developmentState) error {
+	imageVolume := "k3d-" + state.Cluster + "-images"
+	volumes, err := r.output(ctx, r.engine, "volume", "ls", "--filter", "label=k3d.cluster="+state.Cluster, "--format", "{{.Name}}")
+	if err != nil {
+		return fmt.Errorf("cannot confirm k3d image volume absence for %s: %w; "+
+			"check access to the recorded %s endpoint %s; retry occ dev down with the same Kubernetes settings and state directory",
+			imageVolume, err, r.engine, state.DockerHost)
+	}
+	for _, volume := range strings.Fields(string(volumes)) {
+		if volume == imageVolume {
+			return fmt.Errorf("k3d image volume %s remains; "+
+				"select the recorded %s endpoint %s, verify label k3d.cluster=%s and that the volume is unused before removing it there; "+
+				"retry occ dev down with the same Kubernetes settings and state directory",
+				imageVolume, r.engine, state.DockerHost, state.Cluster)
+		}
+	}
+	return nil
 }
 
 func (r *runner) copyAndVerifyKubernetesKey(ctx context.Context, state *developmentState, controllerImage, url string, timeout time.Duration) (string, *occclient.Client, error) {

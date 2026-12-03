@@ -8,12 +8,12 @@ import test from "node:test";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { ActivationFailedError } from "../../packages/occ/src/errors.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { observeOpenShellPermissionRefusal } from "../helpers/openshell-permission-diagnostic.ts";
-import { temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
+import { temporaryDirectorySync } from "../helpers/temporary-directory.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 
 const controllerRequire = createRequire(
@@ -343,7 +343,8 @@ async function fixture(t: TestContext, options: Options = {}) {
   };
   const driver = new OpenShellSandboxDriver(
     {
-      gateway: { workspaceMode: "operator" },
+      integrationMode: "legacy",
+      gateway: {},
       kubernetes: {
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
@@ -415,6 +416,7 @@ async function fixture(t: TestContext, options: Options = {}) {
           image: "runtime@sha256:" + "a".repeat(64),
           command: ["codex", "app-server"],
           workspaceMounts: [],
+          retainedDirectories: [],
           environment: [{ name: "APP_SERVER_PORT", value: "8080" }],
           files: [],
           credentialAttachments: [],

@@ -347,6 +347,25 @@ export function validatePresetTemplate(template: unknown): PresetDraftTemplate {
   return template;
 }
 
+function checkCredentialSources(value: unknown, path: string): void {
+  if (value === undefined) {
+    return;
+  }
+  if (!array(value) || value.length > 64) {
+    fail(path, "must be a list of at most 64 credential source bindings.");
+  }
+  value.forEach((entry, index) => {
+    const entryPath = `${path}[${index}]`;
+    closedObject(entry, ["sourceId", "environment"], entryPath);
+    if (typeof entry.sourceId !== "string" || entry.sourceId.trim().length === 0) {
+      fail(`${entryPath}.sourceId`, "must be a non-empty string.");
+    }
+    if (Object.hasOwn(entry, "environment") && typeof entry.environment !== "string") {
+      fail(`${entryPath}.environment`, "must be a string.");
+    }
+  });
+}
+
 function checkTemplate(template: unknown): asserts template is PresetDraftTemplate {
   checkJson(template);
   checkSize(template);
@@ -364,14 +383,15 @@ function checkTemplate(template: unknown): asserts template is PresetDraftTempla
         "executionMode",
         "backendId",
         "harnessAuth",
+        "credentialSources",
         "plugins",
         "pluginApprovers",
         "repositoryAccess",
-        "repositoryBindings",
         "initialWorkspaceFiles",
       ],
       "agent",
     );
+    checkCredentialSources(template.agent.credentialSources, "agent.credentialSources");
     validateRepositorySettings(template.agent, true);
     checkInitialWorkspaceFiles(template.agent.initialWorkspaceFiles, "agent.initialWorkspaceFiles");
   }
@@ -481,25 +501,18 @@ function render(
 }
 
 function validateRepositorySettings(agent: Readonly<Record<string, unknown>>, partial: boolean) {
-  if (Object.hasOwn(agent, "repositoryAccess") && Object.hasOwn(agent, "repositoryBindings")) {
-    fail("agent", "repositoryAccess and repositoryBindings cannot be combined.");
-  }
-  const access = agent.repositoryAccess;
-  if (Object.hasOwn(agent, "repositoryAccess")) {
-    closedObject(access, ["defaultProfile", "repositories"], "agent.repositoryAccess");
-    if (!Object.hasOwn(access, "defaultProfile") || !Object.hasOwn(access, "repositories")) {
-      fail("agent.repositoryAccess", "requires defaultProfile and repositories.");
-    }
-    selector(access.defaultProfile, "agent.repositoryAccess.defaultProfile");
-  }
-  const entries =
-    access !== undefined && record(access) ? access.repositories : agent.repositoryBindings;
-  if (entries === undefined) {
+  if (!Object.hasOwn(agent, "repositoryAccess")) {
     return;
   }
-  const listPath =
-    access !== undefined ? "agent.repositoryAccess.repositories" : "agent.repositoryBindings";
-  const limitPath = access !== undefined ? "agent.repositoryAccess" : "agent.repositoryBindings";
+  const access = agent.repositoryAccess;
+  const limitPath = "agent.repositoryAccess";
+  const listPath = "agent.repositoryAccess.repositories";
+  closedObject(access, ["defaultProfile", "repositories"], limitPath);
+  if (!Object.hasOwn(access, "defaultProfile") || !Object.hasOwn(access, "repositories")) {
+    fail(limitPath, "requires defaultProfile and repositories.");
+  }
+  selector(access.defaultProfile, "agent.repositoryAccess.defaultProfile");
+  const entries = access.repositories;
   if (!array(entries) || entries.length > 16) {
     fail(limitPath, "requires at most 16 repository selections.");
   }

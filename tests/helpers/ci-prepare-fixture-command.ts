@@ -27,6 +27,7 @@ export const forwardedEnv = [
   "OCC_POSTGRES_PORT",
   "OPENCLAW_CI_POSTGRES_SOCKET_DIR",
   "CI_FIXTURE_LANE",
+  "CI_FIXTURE_ATTACHED_POSTGRES_PORT",
   "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
   "OCC_MIGRATION_DATABASE_URL",
   "OPENCLAW_CI_K3S_IMAGE",
@@ -41,6 +42,7 @@ type CommandState = {
   clusterDeleted?: boolean;
   containersAvailable?: boolean;
   pulled?: boolean;
+  nodeImagePulled?: boolean;
   tag?: string;
   controller?: string;
   runtime?: string;
@@ -80,7 +82,10 @@ type PinManifest = {
 };
 
 type StateStore = { json: string };
-type PostgresRegistry = Map<string, Awaited<ReturnType<typeof startFakePostgres>>>;
+type PostgresRegistry = Map<
+  string,
+  Awaited<ReturnType<typeof startFakePostgres>> & { publishedPort: number }
+>;
 type FixtureServerOptions = { root: string; hungCommandExitMs: number };
 type FakeCommandOptions = CommandRequest &
   FixtureServerOptions & { store: StateStore; postgresServers: PostgresRegistry };
@@ -260,6 +265,27 @@ async function fakeCommand({
           "-server-0\n",
       );
     }
+    // The pinned K3s node image, which preparation brings in before `k3d cluster create`.
+    // The engine holds it, except in the node-image-absent scenarios until a pull succeeds.
+    // A pull of an image the engine holds, or in node-image-pull-fails, fails.
+    const nodeImage = env.OPENCLAW_CI_K3S_IMAGE || defaultK3sImage;
+    const nodeImageAbsent =
+      ["node-image-absent", "node-image-pull-fails"].includes(scenario) && !state.nodeImagePulled;
+    if (equals(args, ["image", "inspect", "--format", "{{json .RepoDigests}}", nodeImage])) {
+      if (nodeImageAbsent) {
+        stderr(`Error response from daemon: No such image: ${nodeImage}\n`);
+        return exit(1);
+      }
+      return finish(JSON.stringify([nodeImage.replace(/:[^/@]+@/, "@")]) + "\n");
+    }
+    if (equals(args, ["pull", nodeImage])) {
+      if (!nodeImageAbsent || scenario === "node-image-pull-fails") {
+        stderr("Error response from daemon: manifest unknown: manifest unknown\n");
+        return exit(1);
+      }
+      state.nodeImagePulled = true;
+      return finish();
+    }
     const sourceImage = env.OCC_TEST_KUBERNETES_GATEWAY_IMAGE;
     if (
       sourceImage &&
@@ -338,23 +364,24 @@ async function fakeCommand({
       const project = argument(4);
       assert.match(project, /^openclaw_ci_pg_/);
       if (equals(args.slice(5), ["up", "-d", "--wait"])) {
-        assert.equal(env.OCC_POSTGRES_PORT, "0");
+        // Podman Compose needs an explicitly empty host port; Docker Compose uses 0.
+        assert.equal(env.OCC_POSTGRES_PORT, command === "podman" ? "" : "0");
         const port = 45000 + postgresServers.size;
+        // Only the final mapping has a socket. Looking up the old port must fail at SQL setup.
+        const attachedPort = Number(env.CI_FIXTURE_ATTACHED_POSTGRES_PORT ?? port);
         assert.ok(env.OPENCLAW_CI_POSTGRES_SOCKET_DIR, "the fixture sets the socket directory");
-        postgresServers.set(
-          project,
-          await startFakePostgres({
-            port,
-            socketPath: join(env.OPENCLAW_CI_POSTGRES_SOCKET_DIR, `.s.PGSQL.${port}`),
-            onQuery: (query, { database }) => {
-              appendFileSync(
-                join(root, "commands.jsonl"),
-                JSON.stringify({ command: "postgres", args: [database, query], at: Date.now() }) +
-                  "\n",
-              );
-            },
-          }),
-        );
+        const server = await startFakePostgres({
+          port: attachedPort,
+          socketPath: join(env.OPENCLAW_CI_POSTGRES_SOCKET_DIR, `.s.PGSQL.${attachedPort}`),
+          onQuery: (query, { database }) => {
+            appendFileSync(
+              join(root, "commands.jsonl"),
+              JSON.stringify({ command: "postgres", args: [database, query], at: Date.now() }) +
+                "\n",
+            );
+          },
+        });
+        postgresServers.set(project, { ...server, publishedPort: port });
         return finish();
       }
       if (command === "docker" && equals(args.slice(5), ["ps", "-q", "postgres"])) {
@@ -377,18 +404,21 @@ async function fakeCommand({
     ) {
       return finish(JSON.stringify({ [`k3d-${state.cluster}`]: {} }));
     }
+    function postgresContainer(id: string) {
+      const [, server] =
+        [...postgresServers].find(([project]) => postgresContainerId(project) === id) ?? [];
+      assert.ok(server);
+      return server;
+    }
     if (equals(args.slice(0, 3), ["network", "connect", `k3d-${state.cluster}`])) {
-      assert.ok(
-        [...postgresServers.keys()].some((project) => postgresContainerId(project) === args[3]),
-      );
+      const server = postgresContainer(argument(3));
+      server.publishedPort = server.port;
       return finish();
     }
     if (equals(args.slice(0, 3), ["inspect", "--format", "{{json .NetworkSettings.Ports}}"])) {
-      const [, server] =
-        [...postgresServers].find(([project]) => postgresContainerId(project) === args[3]) ?? [];
-      assert.ok(server);
+      const port = postgresContainer(argument(3)).publishedPort;
       return finish(
-        JSON.stringify({ "5432/tcp": [{ HostIp: "127.0.0.1", HostPort: String(server.port) }] }),
+        JSON.stringify({ "5432/tcp": [{ HostIp: "127.0.0.1", HostPort: String(port) }] }),
       );
     }
     if (
@@ -734,6 +764,29 @@ async function fakeCommand({
     const node = args[0] === "exec" ? clusterNode(args[1]) : undefined;
     if (node) {
       const alias = state.aliases?.[node];
+      if (
+        scenario?.startsWith("slack-helm-") &&
+        equals(args.slice(2), ["ip", "route", "get", "10.42.3.34"])
+      ) {
+        assert.equal(node, "server-0");
+        if (scenario === "slack-helm-default-route") {
+          return finish("10.42.3.34 via 172.19.0.1 dev eth0 src 172.19.0.2\n");
+        }
+        if (scenario === "slack-helm-no-route") {
+          stderr("RTNETLINK answers: Network unreachable\n");
+          return exit(2);
+        }
+        if (scenario === "slack-helm-wrong-device") {
+          return finish("10.42.3.34 dev flannel.1 src 10.42.3.33\n");
+        }
+        if (scenario === "slack-helm-wrong-source") {
+          return finish("10.42.3.34 dev cni0 src 10.42.3.17\n");
+        }
+        if (scenario === "slack-helm-duplicate-source") {
+          return finish("10.42.3.34 dev cni0 src 10.42.3.33 src 10.42.3.35\n");
+        }
+        return finish("10.42.3.34 dev cni0 src 10.42.3.33 uid 0\n    cache\n");
+      }
       if (equals(args.slice(2), ["ip", "route", "get", "10.42.7.0"])) {
         assert.ok(node === "server-0");
         // Node readiness can precede Flannel's cross-node route. The first lookup
@@ -1096,6 +1149,22 @@ async function fakeCommand({
       }
       if (equals(args.slice(4), ["get", "nodes", "-o", "json"])) {
         assert.ok(typeof scenario === "string", "the kubectl fixture requires CI_FIXTURE_SCENARIO");
+        if (scenario.startsWith("slack-helm-")) {
+          const server = {
+            metadata: { name: `k3d-${state.cluster}-server-0` },
+            spec: {
+              podCIDR: scenario === "slack-helm-invalid-cidr" ? "10.42.3.33/28" : "10.42.3.32/28",
+            },
+          };
+          const items = scenario === "slack-helm-missing-node" ? [] : [server];
+          if (scenario === "slack-helm-extra-node") {
+            items.push({
+              metadata: { name: `k3d-${state.cluster}-agent-0` },
+              spec: { podCIDR: "10.42.7.0/24" },
+            });
+          }
+          return finish(JSON.stringify({ items }));
+        }
         if (scenario.startsWith("nodes-unready")) {
           return finish(
             JSON.stringify({

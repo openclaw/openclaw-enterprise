@@ -4,7 +4,12 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { assertNodeBaseImage } from "./image-build-cache.ts";
 import { assertImmutableImageReference, immutableDigest } from "./k3d-image-admission.ts";
 import { isOpenShellLane } from "./openshell-full-integration.ts";
-import { openShellHarnessError, openShellRequiredEnv } from "./openshell-model-inputs.mjs";
+import {
+  assertOpenShellModelId,
+  normalizeOpenShellModelId,
+  openShellHarnessError,
+  openShellRequiredEnv,
+} from "./openshell-model-inputs.ts";
 import { loadTestSuites } from "./test-suites.ts";
 
 export type Environment = NodeJS.ProcessEnv;
@@ -238,11 +243,12 @@ export function validateLaneInputsBeforeSideEffects(
     modelSelectors,
   }: { file?: string | undefined; modelSelectors?: Environment | undefined } = {},
 ) {
-  const prepare = lanePrepare(name);
+  const lane = laneDefinition(name);
+  const { prepare } = lane;
   const effectiveEnv = effectiveLaneEnv(name);
   const modelEnv = modelSelectors ?? {
     ...effectiveEnv,
-    ...laneDefinition(name).files.find((entry) => entry.path === file)?.env,
+    ...lane.files.find((entry) => entry.path === file)?.env,
   };
   const harnessError = openShellHarnessError(name, file, modelEnv);
   if (harnessError) {
@@ -251,12 +257,6 @@ export function validateLaneInputsBeforeSideEffects(
   if (prepare.k3d && !isOpenShellLane(name) && effectiveEnv.OPENCLAW_CI_K3S_IMAGE) {
     assertImmutableImageReference(effectiveEnv.OPENCLAW_CI_K3S_IMAGE, "OPENCLAW_CI_K3S_IMAGE");
   }
-  const openShellApiKeyWorkflowFile = [
-    "tests/integration/openshell-upstream-real.test.ts",
-    "tests/integration/openshell-refresh-real.test.ts",
-    "tests/integration/openshell-withdrawal-real.test.ts",
-    "tests/integration/openshell-gateway-tool-policy-real.test.ts",
-  ].some((path) => path === file);
   // Custom keys must not reach sibling tests that register the public provider.
   if (isOpenShellLane(name)) {
     const endpoint = effectiveEnv.OCC_TEST_OPENSHELL_MODEL_BASE_URL?.trim();
@@ -266,8 +266,8 @@ export function validateLaneInputsBeforeSideEffects(
     }
     const customEndpoint =
       parsedEndpoint && parsedEndpoint.href.replace(/\/$/u, "") !== "https://api.openai.com/v1";
-    if (customEndpoint && !openShellApiKeyWorkflowFile) {
-      throw new Error("Custom OpenShell model endpoints require a focused gateway workflow file.");
+    if (customEndpoint && file !== "tests/integration/openshell-upstream-real.test.ts") {
+      throw new Error("Custom OpenShell model endpoints require a focused upstream workflow file.");
     }
     if (effectiveEnv.OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE) {
       if (
@@ -285,9 +285,11 @@ export function validateLaneInputsBeforeSideEffects(
     isOpenShellLane(name) && file === undefined
       ? [
           ...new Set(
-            laneDefinition(name).files.flatMap((entry) =>
+            // Whole-lane execution clears inherited focused selectors. Use the
+            // declared harness for each file so scratch still requires its PAT.
+            lane.files.flatMap((entry) =>
               openShellRequiredEnv(name, entry.path, prepare.requireEnv, {
-                ...modelEnv,
+                ...lane.env,
                 ...entry.env,
               }),
             ),
@@ -295,6 +297,9 @@ export function validateLaneInputsBeforeSideEffects(
         ]
       : openShellRequiredEnv(name, file, prepare.requireEnv, modelEnv);
   requireEnv(requiredInputs, effectiveEnv);
+  if (isOpenShellLane(name) && requiredInputs.includes("OCC_TEST_OPENAI_MODEL")) {
+    assertOpenShellModelId(normalizeOpenShellModelId(effectiveEnv.OCC_TEST_OPENAI_MODEL ?? ""));
+  }
   if (prepare.nodeBaseImage) {
     assertNodeBaseImage(effectiveEnv.NODE_BASE_IMAGE);
   }

@@ -28,12 +28,13 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { authenticatedHeaders } from "../helpers/auth-session.mjs";
+import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { consoleFixtureClient } from "../helpers/console-fixture-client.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
 import { assertWriteAuthorizationDenial } from "../helpers/partial-write-authorization.ts";
-import { createDenied } from "../helpers/refusal-text.mjs";
+import { createDenied } from "../helpers/refusal-access.ts";
+import { knowledge, KNOWLEDGE, nested, pointer, TOO_DEEP } from "./json-body-depth-http-cases.ts";
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 type Session = Awaited<ReturnType<ConsoleFixture["signIn"]>>;
@@ -66,7 +67,10 @@ const roster = {
 
 async function setup(
   t: TestContext,
-  options: { configurationDriver?: FilesystemConfigurationDriver } = {},
+  options: {
+    configurationDriver?: FilesystemConfigurationDriver;
+    filesystemConfiguration?: boolean;
+  } = {},
 ) {
   let platformState: PlatformStateStore | undefined;
   const fixture = consoleFixtureClient(
@@ -245,6 +249,136 @@ test("Agent create preflight accepts what Agent create accepts", async (t) => {
     f.fixtureResponse(extra, 400, ErrorResponse, "preflight unknown field").error.code,
     "INVALID_REQUEST",
   );
+});
+
+test("Agent create preflight accepts the same depth as a saved Configuration", async (t) => {
+  const f = await setup(t, { filesystemConfiguration: true });
+  const session = await f.signIn();
+  const configurations = `/namespaces/${f.namespace.id}/configurations`;
+  const preflight = `${f.agents}/validate`;
+  // Send the wire text intact so key escapes, duplicates and the byte boundary reach the parser.
+  const send = async (path: string, body: string): Promise<HttpResult> => {
+    const response = await f.fetch(
+      new Request(new URL(path, f.origin), {
+        method: "POST",
+        headers: authenticatedHeaders(session, {
+          origin: f.origin,
+          "content-type": "application/json",
+        }),
+        body,
+        signal: AbortSignal.timeout(15_000),
+      }),
+    );
+    return {
+      status: response.status,
+      body: response.status === 204 ? null : await response.json(),
+    };
+  };
+
+  const configuration = { kind: "agent", values: knowledge(nested(19, "leaf")) };
+  const text = JSON.stringify({ configuration });
+  const escaped = text
+    .replace('"configuration"', String.raw`"confi\u0067uration"`)
+    .replace('"values"', String.raw`"val\u0075es"`);
+  await t.test("228-byte preflight matches its Configuration write", async () => {
+    const write = JSON.stringify(configuration);
+    assert.equal(Buffer.byteLength(text), 228);
+    assert.equal(Buffer.byteLength(write), 210);
+    const saved = await send(configurations, write);
+    assert.deepEqual(
+      f.fixtureResponse(saved, 201, ConfigurationResponse, "save matching Configuration").data
+        .values,
+      configuration.values,
+    );
+    const accepted = await send(preflight, text);
+    assert.equal(accepted.status, 204, JSON.stringify(accepted.body));
+  });
+  await t.test("escaped ancestor keys and arrays under values retain the allowance", async () => {
+    assert.equal(Buffer.byteLength(escaped), 238);
+    const withArray = { kind: "agent", values: knowledge(nested(18, ["leaf"])) };
+    for (const body of [escaped, JSON.stringify({ configuration: withArray })]) {
+      const accepted = await send(preflight, body);
+      assert.equal(accepted.status, 204, JSON.stringify(accepted.body));
+    }
+  });
+
+  const tooDeepConfiguration = { kind: "agent", values: knowledge(nested(20, "leaf")) };
+  const tooDeepPath = pointer(`/configuration/values${KNOWLEDGE}`, 20);
+  const overwrittenConfiguration = `{"configuration":${JSON.stringify(tooDeepConfiguration)},${escaped.slice(1)}`;
+  const overwrittenValues =
+    `{"configuration":{"kind":"agent","values":${JSON.stringify(tooDeepConfiguration.values)},` +
+    String.raw`"val\u0075es":` +
+    `${JSON.stringify(configuration.values)}}}`;
+  // The ordinary parser keeps the last key. Refusing either overwritten value needs the raw check.
+  for (const duplicate of [overwrittenConfiguration, overwrittenValues]) {
+    assert.deepEqual(JSON.parse(duplicate), { configuration });
+  }
+  const plugins = nested(24, "leaf");
+  for (const [name, path, body, offendingPath] of [
+    [
+      "one level beyond the inline allowance",
+      preflight,
+      JSON.stringify({ configuration: tooDeepConfiguration }),
+      tooDeepPath,
+    ],
+    ["overwritten Configuration", preflight, overwrittenConfiguration, tooDeepPath],
+    ["overwritten values", preflight, overwrittenValues, tooDeepPath],
+    [
+      "sibling after Configuration",
+      preflight,
+      JSON.stringify({ configuration, plugins }),
+      pointer("/plugins", 24),
+    ],
+    [
+      "sibling before Configuration",
+      preflight,
+      JSON.stringify({ plugins, configuration }),
+      pointer("/plugins", 24),
+    ],
+    [
+      "sibling inside Configuration",
+      preflight,
+      JSON.stringify({ configuration: { ...configuration, extra: nested(23, "leaf") } }),
+      pointer("/configuration/extra", 23),
+    ],
+    [
+      "array in place of the Configuration object",
+      preflight,
+      JSON.stringify({ configuration: [{ values: nested(22, "leaf") }] }),
+      pointer("/configuration/0/values", 22),
+    ],
+    [
+      "same keys on Namespace create",
+      "/namespaces",
+      JSON.stringify({ name: "Depth limit", configuration }),
+      pointer(`/configuration/values${KNOWLEDGE}`, 19),
+    ],
+  ] as const) {
+    await t.test(name, async () => {
+      const refused = await send(path, body);
+      const { error } = f.fixtureResponse(refused, 400, ErrorResponse, name);
+      assert.deepEqual(error, TOO_DEEP(offendingPath));
+    });
+  }
+
+  await t.test("malformed JSON still reaches the syntax check", async () => {
+    const refused = await send(preflight, `${escaped.slice(0, -1)},}`);
+    const { error } = f.fixtureResponse(refused, 400, ErrorResponse, "trailing comma");
+    assert.deepEqual(error, {
+      code: "INVALID_REQUEST",
+      message: "The request body is not valid JSON.",
+    });
+  });
+
+  await t.test("the 448 KiB byte limit still applies", async () => {
+    const plain = JSON.stringify({ configuration: { kind: "agent", values: knowledge("é") } });
+    const atLimit = plain + " ".repeat(448 * 1024 - Buffer.byteLength(plain));
+    const accepted = await send(preflight, atLimit);
+    assert.equal(accepted.status, 204, JSON.stringify(accepted.body));
+    const refused = await send(preflight, `${atLimit} `);
+    const { error } = f.fixtureResponse(refused, 413, ErrorResponse, "one byte above limit");
+    assert.equal(error.code, "PAYLOAD_TOO_LARGE");
+  });
 });
 
 async function setupConfigurationAdmission(t: TestContext) {

@@ -1,14 +1,15 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, normalize, resolve, sep } from "node:path";
 import type { TestEvent } from "node:test/reporters";
-import { projectFailureDiagnostic } from "./reporter-diagnostics.ts";
+import { pathToFileURL } from "node:url";
+import { ownFailureData, projectFailureDiagnostic } from "./reporter-diagnostics.ts";
 import { isRecord } from "./records.ts";
 import {
   boundedProgressLines,
   openShellProgress,
   openShellProgressPrefix,
   upstreamOutageCase,
-} from "./openshell-progress.mjs";
+} from "./openshell-progress.ts";
 import { failureInputLimit } from "./failure-redaction.ts";
 import { recordsCoverage } from "./full-integration-coverage.ts";
 import { parseMeasurementDiagnostic } from "./reporter-measurements.ts";
@@ -61,9 +62,83 @@ type WorkerField = string | number | boolean;
 const postTestAsyncActivityPrefix =
   "Error: A resource generated asynchronous activity after the test ended.";
 
+// Both the trusted controller and the artifact writer apply this projection.
+// Gateway error details can include provider messages and must not cross either boundary.
+export function nativeTurnErrorFields(fields: Record<string, unknown>) {
+  const categories = {
+    turnChatErrorKind: [
+      "refusal",
+      "timeout",
+      "rate_limit",
+      "context_length",
+      "state_contention",
+      "unknown",
+    ],
+    turnFailoverReason: [
+      "auth",
+      "auth_permanent",
+      "format",
+      "rate_limit",
+      "overloaded",
+      "billing",
+      "server_error",
+      "route_unavailable",
+      "timeout",
+      "tls_certificate",
+      "context_overflow",
+      "model_not_found",
+      "session_expired",
+      "empty_response",
+      "no_error_details",
+      "unclassified",
+      "unknown",
+    ],
+    turnProviderFailureKind: [
+      "gateway_storage",
+      "auth_scope",
+      "auth_invalid_token",
+      "auth_html",
+      "upstream_html",
+      "auth_refresh",
+      "refresh_contention",
+      "refresh_timeout",
+      "callback_timeout",
+      "callback_validation",
+      "dns",
+      "proxy",
+      "timeout",
+      "tls_certificate",
+      "rate_limit",
+      "model_not_found",
+      "schema",
+      "sandbox_blocked",
+      "replay_invalid",
+      "empty_response",
+      "no_error_details",
+      "unclassified",
+    ],
+  };
+  const safe: Record<string, string | number> = {};
+  for (const [field, allowed] of Object.entries(categories)) {
+    const value = fields[field];
+    if (typeof value === "string" && allowed.includes(value)) {
+      safe[field] = value;
+    }
+  }
+  const status = fields.turnProviderHttpStatus;
+  if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) {
+    safe.turnProviderHttpStatus = status;
+  }
+  return safe;
+}
+
 // The proof runs in a separate controller process. Both its test and the CI
 // reporter use this closed vocabulary; neither publishes arbitrary stage text.
-export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: unknown) {
+export function nativeFirstAgentProofDiagnostic(
+  failureStage: unknown,
+  worker: unknown,
+  modelPhase?: unknown,
+) {
   const stages = [
     "startup",
     "connect",
@@ -88,6 +163,9 @@ export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: u
   const diagnostic = {
     kind: "native-first-agent-proof" as const,
     failureStage,
+    ...(failureStage === "model-outcome" && (modelPhase === "initial" || modelPhase === "resumed")
+      ? ({ modelPhase } as const)
+      : {}),
   };
   if (!isRecord(worker)) {
     return diagnostic;
@@ -153,6 +231,11 @@ export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: u
     "bundle-file-changed",
   ];
   const turnErrors = [
+    "workspace-discovery",
+    "worker-model-output",
+    "worker-model-setup",
+    "worker-transcript-authority",
+    "worker-turn-failed",
     "session-read-changed",
     "session-binding-changed",
     "model-authentication",
@@ -165,6 +248,8 @@ export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: u
     "network-connection",
     "worker-authority",
     "worker-transport",
+    "worker-provider-replay",
+    "worker-transcript-settlement",
     "http-unauthorized",
     "http-forbidden",
     "http-rate-limit",
@@ -197,6 +282,14 @@ export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: u
     ],
     turnStatus: ["ok", "error", "timeout", "pending"],
     turnError: turnErrors,
+    turnStartupPhase: [
+      "provisioning_environment",
+      "preparing_workspace",
+      "preparing_context",
+      "starting_model",
+    ],
+    turnLifecyclePhase: ["end", "error"],
+    turnLifecycleError: turnErrors,
     proofError: turnErrors,
     assistantError: turnErrors,
     execError: turnErrors,
@@ -238,6 +331,26 @@ export function nativeFirstAgentProofDiagnostic(failureStage: unknown, worker: u
     expectedNodeWorkerBundle: ["installed", "missing"],
   };
   const safe: Record<string, WorkerField> = {};
+  if (failureStage === "model-outcome") {
+    Object.assign(safe, nativeTurnErrorFields(worker));
+    const audit = worker.credentialProxyAudit;
+    const rule = worker.credentialProxyRule;
+    if (
+      typeof audit === "string" &&
+      ["unsupported-operation", "not-observed", "ambiguous", "unavailable"].includes(audit)
+    ) {
+      safe.credentialProxyAudit = audit;
+    }
+    if (
+      audit === "unsupported-operation" &&
+      typeof rule === "number" &&
+      Number.isSafeInteger(rule) &&
+      rule > 0 &&
+      rule <= 255
+    ) {
+      safe.credentialProxyRule = rule;
+    }
+  }
   for (const [field, values] of Object.entries(vocabularies)) {
     const value = worker[field];
     if (value !== undefined) {
@@ -526,6 +639,61 @@ function* interruptedOutput({ lines, omitted }: OutputTail) {
 
 const nativeChildTestFile = resolve("tests/integration/harness-topology-k3d-real.test.mjs");
 
+const upgradeTestFile = resolve("tests/integration/native-profile-upgrade-k3d-real.test.ts");
+
+function nativeFailureKind(data: ReporterEventData) {
+  if (
+    data.file === nativeChildTestFile &&
+    data.nesting === 1 &&
+    data.name === "native child returns its own exact answer"
+  ) {
+    return "topology-native-child";
+  }
+  if (
+    data.file === upgradeTestFile &&
+    !data.skip &&
+    !data.todo &&
+    data.nesting === 0 &&
+    data.name ===
+      "pre-feature OCE installation upgrades the same retained Agent from shared to delegated native profiles"
+  ) {
+    return "native-profile-upgrade-failure";
+  }
+}
+
+function directCauseLocation(cause: unknown, file: string) {
+  const nested = ownFailureData(cause, "cause");
+  const message = ownFailureData(nested, "message");
+  const stack = ownFailureData(nested, "stack");
+  if (
+    typeof message !== "string" ||
+    typeof stack !== "string" ||
+    message.length >= failureInputLimit
+  ) {
+    return undefined;
+  }
+  // The message can itself quote a stack. Skip it before looking at the first frame.
+  const header = message ? `Error: ${message}\n` : "Error\n";
+  const bounded = stack.slice(0, failureInputLimit);
+  if (!bounded.startsWith(header)) {
+    return undefined;
+  }
+  const end = bounded.indexOf("\n", header.length);
+  if (
+    end === -1 &&
+    bounded.length < stack.length &&
+    !stack.startsWith("\n", bounded.length) &&
+    !stack.startsWith("\r\n", bounded.length)
+  ) {
+    return undefined;
+  }
+  const frame = bounded.slice(header.length, end === -1 ? undefined : end);
+  const match = /^ {4}at [^()\s]+ \(([^()\r\n]+):([1-9]\d{0,5}):([1-9]\d{0,5})\)\r?$/u.exec(frame);
+  if (match && (match[1] === file || match[1] === pathToFileURL(file).href)) {
+    return { line: Number(match[2]), column: Number(match[3]) };
+  }
+}
+
 function location(
   data: ReporterEventData = {},
   recordCoverage = false,
@@ -558,6 +726,10 @@ function location(
     file: data.file,
     line: data.line,
     column: data.column,
+    causeLocation:
+      failed && typeof file === "string" && file === data.entryFile
+        ? directCauseLocation(cause, file)
+        : undefined,
     name: data.name,
     nesting: data.nesting,
     skip: data.skip,
@@ -610,12 +782,9 @@ function location(
             diagnostic: projectFailureDiagnostic(
               cause,
               nativeFirstAgentProofDiagnostic,
-              failed &&
-                file === nativeChildTestFile &&
-                data.name === "native child returns its own exact answer" &&
-                data.nesting === 1 &&
-                data.details?.type === "test" &&
-                error.failureType === "testCodeFailure",
+              failed && data.details?.type === "test" && error.failureType === "testCodeFailure"
+                ? nativeFailureKind(data)
+                : undefined,
             ),
             ...failureText(cause, fields),
           }

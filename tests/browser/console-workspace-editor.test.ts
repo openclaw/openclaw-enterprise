@@ -1,9 +1,10 @@
 /// <reference lib="es2025.regexp" />
 
+import { responseTo } from "./console-action-helpers.ts";
 import { waitForLiveControls } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
@@ -15,7 +16,7 @@ import {
   type AgentRevision,
   type Permission,
 } from "../../packages/contracts/src/index.ts";
-import { proxyErrorResponse } from "../helpers/api-error.mjs";
+import { proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import {
   deploymentStatusResponse,
@@ -23,6 +24,7 @@ import {
   detailUrl,
   expectNoText,
   holdRequests,
+  inViewport,
   login,
   nativeValues,
   newPage,
@@ -35,6 +37,8 @@ import {
 } from "./console-agents-browser-helpers.ts";
 
 import {
+  settledFetches,
+  startedFetches,
   trackSettledFetches,
   waitForIdleFetches,
   waitForSettledFetches,
@@ -48,7 +52,7 @@ import {
   callerDenied,
   RESOURCE_NOT_FOUND,
   WORKSPACE_API_UNREACHABLE,
-  WORKSPACE_UNREACHABLE,
+  WORKSPACE_READ_FAILED,
   tooManyRequestsIn,
 } from "../helpers/refusal-text.mjs";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
@@ -59,11 +63,17 @@ declare global {
 }
 
 async function chooseWorkspaceFile(page: Page, name: string) {
-  const picker = page.getByRole("combobox", { name: "Workspace file", exact: true });
+  const picker = page
+    .getByRole("combobox", { name: "Workspace file", exact: true })
+    .filter({ visible: true });
+  const tab = page
+    .getByRole("tab", { name: new RegExp(name.replace(".", "\\.")) })
+    .filter({ visible: true });
+  await picker.or(tab).first().waitFor();
   if (await picker.isVisible()) {
     await picker.selectOption(name);
   } else {
-    await page.getByRole("tab", { name: new RegExp(name.replace(".", "\\.")) }).click();
+    await tab.click();
   }
 }
 
@@ -83,13 +93,15 @@ test("live workspace drafts survive navigation, stay Agent-scoped, and clear on 
     publicOrigin: true,
     workspaceFilesAccess: {
       async read({ revision, filename }: Parameters<ControllerWorkspaceFilesAccess["read"]>[0]) {
-        return {
-          status: "ok",
-          file: {
-            name: filename,
-            content: await readFile(join(root, revision.agentId, filename), "utf8"),
-          },
-        };
+        try {
+          const content = await readFile(join(root, revision.agentId, filename), "utf8");
+          return { status: "ok", file: { name: filename, content } };
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+            return { status: "missing" };
+          }
+          throw error;
+        }
       },
       async write({
         revision,
@@ -123,30 +135,39 @@ test("live workspace drafts survive navigation, stay Agent-scoped, and clear on 
   }
   // Textareas show CRLF as LF; an untouched read must not enable Save or write.
   const original = "# Saved AGENTS.md\r\n# Windows instructions\r\n";
-  await writeFile(join(root, agent.id, "AGENTS.md"), original);
+  const updated = "# Updated AGENTS.md\r\n# Other writer's instructions\r\n";
+  const originalText = original.replaceAll("\r\n", "\n");
+  const draft = "# Unsaved instructions\n";
+  const matchingDraft = "# Shared SOUL.md\n";
+  const agentsFile = join(root, agent.id, "AGENTS.md");
+  const agentsPath = `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/AGENTS.md`;
+  await writeFile(agentsFile, original);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "workspace");
   await login(page, fixture, url);
   await waitForWorkspaceEditors(page, ["AGENTS.md", "USER.md"]);
   const file = page.getByLabel("AGENTS.md", { exact: true });
-  assert.equal(await file.inputValue(), original.replaceAll("\r\n", "\n"));
-  assert.equal(
-    await page
-      .getByRole("button", { name: "Save AGENTS.md", exact: true, includeHidden: true })
-      .isEnabled(),
-    false,
-  );
+  const save = page.getByRole("button", {
+    name: "Save AGENTS.md",
+    exact: true,
+    includeHidden: true,
+  });
+  assert.equal(await file.inputValue(), originalText);
+  assert.equal(await save.isEnabled(), false);
   assert.equal(
     await page
       .getByRole("button", { name: "Save USER.md", exact: true, includeHidden: true })
       .isEnabled(),
     false,
   );
-  assert.equal(await readFile(join(root, agent.id, "AGENTS.md"), "utf8"), original);
+  assert.equal(await readFile(agentsFile, "utf8"), original);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
   await chooseWorkspaceFile(page, "AGENTS.md");
-  await file.fill("# Unsaved instructions\n");
+  await file.fill(draft);
+  await waitForWorkspaceEditors(page, ["SOUL.md"]);
+  await chooseWorkspaceFile(page, "SOUL.md");
+  await page.getByLabel("SOUL.md", { exact: true }).fill(matchingDraft);
   await chooseWorkspaceFile(page, "USER.md");
   await page.getByLabel("USER.md", { exact: true }).fill("");
   await page
@@ -158,12 +179,32 @@ test("live workspace drafts survive navigation, stay Agent-scoped, and clear on 
   await page
     .getByRole("combobox", { name: "Workspace file", exact: true })
     .selectOption("AGENTS.md");
-  assert.equal(await file.inputValue(), "# Unsaved instructions\n");
+  assert.equal(await file.inputValue(), draft);
+  // The closed phone picker can clip the state even when its option has the full text.
+  await page.setViewportSize({ width: 320, height: 800 });
+  const panel = page.getByRole("tabpanel", { name: "Instructions · AGENTS.md", exact: true });
+  const unsaved = panel.getByText("Unsaved", { exact: true });
+  assert.equal(await unsaved.isVisible(), true, "Show the reselected file's unsaved state");
+  const label = await panel.getByText("AGENTS.md", { exact: true }).boundingBox();
+  const badge = await unsaved.boundingBox();
+  assert.ok(label && badge);
+  assert.ok(badge.x >= label.x + label.width && badge.y < label.y + label.height);
+  assert.ok(
+    await unsaved.evaluate(
+      (node) =>
+        node.scrollWidth <= node.clientWidth &&
+        node.getBoundingClientRect().right <= document.documentElement.clientWidth,
+    ),
+    "The full word Unsaved fits beside the filename",
+  );
+  await file.fill(originalText);
+  assert.equal(await unsaved.isVisible(), false);
+  await file.fill(draft);
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.getByRole("tab", { name: "Workspace files", exact: true }).click();
   await waitForWorkspaceEditors(page, ["AGENTS.md", "USER.md"]);
-  assert.equal(await file.inputValue(), "# Unsaved instructions\n");
+  assert.equal(await file.inputValue(), draft);
   assert.equal(await page.getByLabel("USER.md", { exact: true }).inputValue(), "");
   await page.getByRole("link", { name: "← Agents" }).click();
   await page.getByRole("link", { name: "Other workspace Agent", exact: true }).click();
@@ -171,27 +212,96 @@ test("live workspace drafts survive navigation, stay Agent-scoped, and clear on 
   await chooseWorkspaceFile(page, "AGENTS.md");
   await page.getByText("AGENTS.md loaded.", { exact: true }).waitFor({ state: "attached" });
   assert.equal(await file.inputValue(), "# Saved AGENTS.md\n");
+
+  // Another writer changes two files while the draft owner is away.
+  await writeFile(agentsFile, updated);
+  await writeFile(join(root, agent.id, "SOUL.md"), "# Shared SOUL.md\r\n");
+  const returningRead = await holdRequests(t, page, `${fixture.origin}${agentsPath}`, {
+    once: true,
+    method: "GET",
+    afterServer: true,
+  });
   await page.getByRole("link", { name: "← Agents" }).click();
   await page.getByLabel("Search Agents").fill("Workspace draft owner");
   await page.getByRole("link", { name: "Workspace draft owner", exact: true }).click();
   await page.getByRole("tab", { name: "Workspace files", exact: true }).click();
-  await waitForWorkspaceEditors(page, ["AGENTS.md"]);
-  assert.equal(await file.inputValue(), "# Unsaved instructions\n");
+  assert.equal((await returningRead.requested)?.status(), 200);
+  await chooseWorkspaceFile(page, "USER.md");
+  returningRead.release();
+  await waitForWorkspaceEditors(page, ["AGENTS.md", "SOUL.md"]);
+  await chooseWorkspaceFile(page, "AGENTS.md");
+  assert.equal(await file.inputValue(), draft);
+
+  const warning = page.getByText(/AGENTS\.md changed since you started editing/);
+  await file.fill(originalText);
+  assert.equal(await save.isEnabled(), true, "The previous disk content is now a change");
+  assert.equal(await warning.isVisible(), true);
+  async function revisit() {
+    await page.getByRole("link", { name: "← Agents" }).click();
+    await page.getByLabel("Search Agents").waitFor();
+    await page.goBack();
+    await waitForWorkspaceEditors(page, ["AGENTS.md"]);
+    await chooseWorkspaceFile(page, "AGENTS.md");
+  }
+  // Leaving a second time hasn't resolved the conflict or written the draft.
+  await revisit();
+  assert.equal(await file.inputValue(), originalText);
+  assert.equal(await save.isEnabled(), true);
+  assert.equal(
+    await warning.isVisible(),
+    true,
+    "A second return must still warn about overwriting the changed file",
+  );
+  assert.equal(await readFile(agentsFile, "utf8"), updated);
+
+  // If the other writer removes the file, the old instructions are still a draft.
+  await unlink(agentsFile);
+  await revisit();
+  await page.getByText("AGENTS.md is missing. Save to create it.").waitFor();
+  assert.equal(await file.inputValue(), originalText);
+  assert.equal(
+    await save.isEnabled(),
+    true,
+    "A missing file must keep the deliberate revert savable",
+  );
+  await writeFile(agentsFile, updated);
+  await revisit();
+  assert.equal(await file.inputValue(), originalText);
+  assert.equal(await warning.isVisible(), true);
+
+  // Matching the new file settles the conflict. A subsequent edit starts from that file.
+  await file.fill(updated.replaceAll("\r\n", "\n"));
+  assert.equal(await save.isDisabled(), true, "Save stays disabled when the editor matches disk");
+  await settlePageRequests(page);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
+  assert.equal(await warning.isVisible(), false);
+  await file.fill(originalText);
+  await revisit();
+  assert.equal(await file.inputValue(), originalText);
+  assert.equal(await warning.isVisible(), false);
+  assert.equal(await save.isEnabled(), true);
+
   const saved = page.waitForResponse(
     (response) =>
-      response.request().method() === "PUT" &&
-      response.url().endsWith("/workspace/files/AGENTS.md"),
+      response.request().method() === "PUT" && response.url() === `${fixture.origin}${agentsPath}`,
   );
-  await chooseWorkspaceFile(page, "AGENTS.md");
-  await page
-    .getByRole("button", { name: "Save AGENTS.md", exact: true, includeHidden: true })
-    .click();
+  await save.click();
   assert.equal((await saved).status(), 200);
+  assert.deepEqual(nonAuthWriteRequests(requests), [
+    { method: "PUT", path: agentsPath, body: { content: originalText } },
+  ]);
+  assert.equal(await readFile(agentsFile, "utf8"), originalText);
+  assert.equal(await readFile(join(root, other.id, "AGENTS.md"), "utf8"), "# Saved AGENTS.md\n");
+  assert.equal(await readFile(join(root, agent.id, "USER.md"), "utf8"), "# Saved USER.md\n");
+
+  // A draft that already matches the new disk content needs no Save or unsaved notice.
+  await chooseWorkspaceFile(page, "SOUL.md");
+  assert.equal(await page.getByLabel("SOUL.md", { exact: true }).inputValue(), matchingDraft);
   assert.equal(
-    await readFile(join(root, agent.id, "AGENTS.md"), "utf8"),
-    "# Unsaved instructions\n",
+    await page.getByRole("button", { name: "Save SOUL.md", exact: true }).isDisabled(),
+    true,
   );
+  await page.getByText("SOUL.md loaded.", { exact: true }).waitFor({ state: "visible" });
   await chooseWorkspaceFile(page, "USER.md");
   await page
     .getByRole("button", { name: "Reload USER.md", exact: true, includeHidden: true })
@@ -203,12 +313,7 @@ test("live workspace drafts survive navigation, stay Agent-scoped, and clear on 
   await page.goBack();
   await waitForWorkspaceEditors(page, ["AGENTS.md", "USER.md"]);
   await page.getByText("AGENTS.md loaded.", { exact: true }).waitFor({ state: "attached" });
-  assert.equal(
-    await page
-      .getByRole("button", { name: "Save AGENTS.md", exact: true, includeHidden: true })
-      .isDisabled(),
-    true,
-  );
+  assert.equal(await save.isDisabled(), true);
   assert.equal(await page.getByLabel("USER.md", { exact: true }).inputValue(), "# Saved USER.md\n");
 });
 
@@ -377,6 +482,7 @@ async function openWorkspaceVersions(
   name: string,
   workspaceFilesAccess: ControllerWorkspaceFilesAccess,
   count = 2,
+  initiallyReady = ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"],
 ) {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
   const fixture = await createConsoleAppFixture(t, { publicOrigin: true, workspaceFilesAccess });
@@ -416,7 +522,7 @@ async function openWorkspaceVersions(
     fixture,
     detailUrl(fixture, namespace.id, agent.id, firstRevision.id, "workspace"),
   );
-  await waitForWorkspaceEditors(page, ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"]);
+  await waitForWorkspaceEditors(page, initiallyReady);
   await expectDeploymentOutcome(page, "Queued", { reveal: false });
   // Allow time for the pause command to reach the browser: the sampled time can already be
   // in the past when it arrives. Stay short of the five-second deployment polling interval.
@@ -739,6 +845,126 @@ test("a Workspace reread answered after a Reload keeps the Reload's answer", asy
   assert.equal(await workspaceStatus(form("SOUL.md")), "SOUL.md loaded.");
 });
 
+async function watchRetry(retry: Locator) {
+  const button = await retry.elementHandle();
+  await button.evaluate((node) => {
+    globalThis.workspaceBlurs = 0;
+    node.addEventListener("blur", () => (globalThis.workspaceBlurs += 1), { once: true });
+  });
+  return () =>
+    button.evaluate((node) => ({
+      focused: node === node.ownerDocument.activeElement,
+      blurs: globalThis.workspaceBlurs,
+      retryTop: node.getBoundingClientRect().top,
+      editorTop: node.ownerDocument.getElementById("workspace-AGENTS.md")?.getBoundingClientRect()
+        .top,
+      pageHeight: node.ownerDocument.documentElement.scrollHeight,
+    }));
+}
+
+// A deployment can finish while the reader is deciding whether to retry a failed first read.
+// If the new version cannot read the file either, the same Retry must keep focus throughout.
+test("a deployment poll keeps focus on Workspace Retry while it rereads an unreachable file", async (t) => {
+  const reads: string[] = [];
+  const unavailable = new Set(["AGENTS.md", "SOUL.md"]);
+  const { fixture, page, requests, filePath, form, makeCurrent, versions } =
+    await openWorkspaceVersions(
+      t,
+      "Workspace retry on deployment",
+      {
+        async read({ revision, filename }: Parameters<ControllerWorkspaceFilesAccess["read"]>[0]) {
+          if (filename === "AGENTS.md") {
+            reads.push(revision.id);
+          }
+          if (unavailable.has(filename)) {
+            return { status: "unavailable" };
+          }
+          return { status: "ok", file: { name: filename, content: `# ${filename}\n` } };
+        },
+        async write() {
+          throw new Error("no Workspace file may be written");
+        },
+      },
+      2,
+      ["IDENTITY.md", "USER.md"],
+    );
+  // IDENTITY.md loaded once, so after its Reload fails only the reader can retry it.
+  const identity = filePath("IDENTITY.md");
+  const soul = filePath("SOUL.md");
+  unavailable.add("IDENTITY.md");
+  await chooseWorkspaceFile(page, "IDENTITY.md");
+  const reload = responseTo(page, "GET", fixture.origin + identity);
+  await page.getByRole("button", { name: "Reload IDENTITY.md", exact: true }).click();
+  assert.equal((await reload).status(), 503);
+  const notice = page.getByText(
+    "AGENTS.md, SOUL.md and IDENTITY.md could not be read. Retry reads them again.",
+    { exact: true },
+  );
+  await notice.waitFor();
+  const retry = page
+    .locator(".workspace-files")
+    .getByRole("button", { name: "Retry", exact: true });
+  await page.getByRole("tab", { name: /IDENTITY\.md/ }).focus();
+  await page.keyboard.press("Shift+Tab");
+  const position = await watchRetry(retry);
+  const keptFocus = async () => {
+    const { focused, blurs } = await position();
+    return focused && blurs === 0;
+  };
+  assert.ok(await keptFocus(), "Shift+Tab did not reach Retry");
+
+  // Leave Retry alone. The deployment poll starts this read, and the server has already answered.
+  const path = filePath("AGENTS.md");
+  const held = await holdRequests(t, page, fixture.origin + path, {
+    method: "GET",
+    once: true,
+    afterServer: true,
+  });
+  const reread = responseTo(page, "GET", fixture.origin + soul);
+  await makeCurrent();
+  const response = await held.requested;
+  assert.ok(response);
+  assert.equal(response.status(), 503);
+  const soulResponse = await reread;
+  assert.equal(soulResponse.status(), 503);
+  await waitForSettledFetches(page, soul, 2);
+  const checkFailure = async (name: string, id: string | undefined) => {
+    assert.ok(id);
+    assert.equal(
+      await form(name).getByText(WORKSPACE_READ_FAILED, { exact: false }).textContent(),
+      `${WORKSPACE_READ_FAILED} Request ID: ${id}`,
+    );
+  };
+  await checkFailure("SOUL.md", soulResponse.headers()["x-request-id"]);
+  assert.ok(await keptFocus(), "Retry lost focus during the deployment reread");
+
+  // SOUL.md has already failed again, but Retry still offers only IDENTITY.md.
+  await page
+    .getByText("IDENTITY.md could not be read. Retry reads it again.", { exact: true })
+    .waitFor();
+  assert.ok(await retry.isEnabled());
+  const starts = () => Promise.all([path, soul, identity].map((p) => startedFetches(page, p)));
+  assert.deepEqual(await starts(), [2, 2, 2]);
+  const retried = responseTo(page, "GET", fixture.origin + identity);
+  await page.keyboard.press("Enter");
+  const identityResponse = await retried;
+  assert.equal(identityResponse.status(), 503);
+  await waitForSettledFetches(page, identity, 3);
+  assert.deepEqual(await starts(), [2, 2, 3], "Retry must read only the advertised IDENTITY.md");
+  held.release();
+  await waitForSettledFetches(page, path, 2);
+  await notice.waitFor();
+  assert.ok(await keptFocus(), "Retry lost focus after the deployment reread failed");
+  await checkFailure("AGENTS.md", response.headers()["x-request-id"]);
+  await checkFailure("SOUL.md", soulResponse.headers()["x-request-id"]);
+  await checkFailure("IDENTITY.md", identityResponse.headers()["x-request-id"]);
+  assert.deepEqual(
+    reads,
+    versions.map(({ id }) => id),
+  );
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
 // A reader who clicked into a file without editing keeps caret, selection and scroll when the
 // file is reread with different contents; assigning the new value alone moved the caret to the
 // end, where the next key landed and the editor jumped (finding 1889).
@@ -812,10 +1038,38 @@ test("a Workspace reread keeps the caret and scroll of a focused, unedited edito
   await waitForSettledFetches(page, filePath("SOUL.md"), 2);
   assert.deepEqual(await editorState(), { ...shown, focused: true });
 
-  // The next key replaces the selection where the reader left it, and the editor stays put.
+  // Centre the editor before measuring so the first key needn't scroll the page to the caret.
+  const soulTab = page.getByRole("tab", { name: /SOUL\.md/ });
+  await soulTab.waitFor();
+  await soul.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+  const unsaved = page
+    .getByRole("tab")
+    .getByText("Unsaved", { exact: true })
+    .filter({ visible: true });
+  assert.equal(await unsaved.count(), 0);
+  const position = async () => {
+    const { focused, scrollTop } = await editorState();
+    return {
+      focused,
+      scrollTop,
+      editorTop: await soul.evaluate((node) => node.getBoundingClientRect().top),
+      tabTop: await soulTab.evaluate((node) => node.getBoundingClientRect().top),
+    };
+  };
+  const clean = await position();
+  assert.equal(clean.focused, true);
+  assert.equal(clean.scrollTop, shown.scrollTop);
+
+  // The first unsaved file and the last badge disappearing on undo must both leave the editor in place.
   await page.keyboard.type("Q");
+  await soulTab.getByText("Unsaved", { exact: true }).waitFor();
   assert.equal(await soul.inputValue(), `${after.slice(0, start)}Q${after.slice(start + 4)}`);
-  assert.equal((await editorState()).scrollTop, shown.scrollTop);
+  assert.deepEqual(await position(), clean, "The first unsaved edit moved the editor");
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await unsaved.waitFor({ state: "hidden" });
+  assert.equal(await soul.inputValue(), after);
+  assert.deepEqual(await position(), clean, "Undoing the last unsaved edit moved the editor");
 });
 
 test("a Workspace version change during a Reload or Save rereads the file once it settles", async (t) => {
@@ -919,6 +1173,291 @@ test("an Agent read answered after deletion was requested leaves the Workspace f
   await settlePageRequests(page);
   assert.equal(workspaceReads(), 4);
   await page.getByRole("status").getByText("Deletion was requested").waitFor();
+});
+
+// A deployed Agent's Workspace tab over the real Console, Fastify, and IAM paths, before sign-in.
+// While `gateway.down` is set, the controller answers every file read and write as it does when
+// the Agent's gateway is unavailable. Otherwise a read returns a line that names its file.
+async function unreachableWorkspace(t: TestContext, marker: string) {
+  const gateway = { down: false };
+  const fixture = await createConsoleAppFixture(t, {
+    publicOrigin: true,
+    workspaceFilesAccess: {
+      async read({ filename }: Parameters<ControllerWorkspaceFilesAccess["read"]>[0]) {
+        return gateway.down
+          ? { status: "unavailable" }
+          : { status: "ok", file: { name: filename, content: `# ${filename}\n` } };
+      },
+      async write() {
+        return { status: "unavailable" };
+      },
+    },
+  });
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace(`Unreachable ${marker}`, { ready: true });
+  const agent = await fixture.createAgent(
+    namespace.id,
+    `Unreachable ${marker} Agent`,
+    nativeValues(marker),
+  );
+  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const filePath = (name: string) =>
+    `/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/${name}`;
+  const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
+  const section = page.locator(".workspace-files");
+  const notice = section.locator(":scope > [role=alert]");
+  const form = (name: string) =>
+    section.locator("form").filter({ has: page.getByLabel(name, { exact: true }) });
+  return {
+    fixture,
+    gateway,
+    page,
+    filePath,
+    section,
+    notice,
+    form,
+    url: detailUrl(fixture, namespace.id, agent.id, active.revision.id, "workspace"),
+    retry: notice.getByRole("button", { name: "Retry", exact: true }),
+    reload: (name: string) =>
+      page.getByRole("button", { name: `Reload ${name}`, exact: true }).click(),
+    // The request ID shown after the failed read message under this editor.
+    async requestId(name: string) {
+      const text = await form(name)
+        .getByText(WORKSPACE_READ_FAILED, { exact: false })
+        .textContent();
+      const id = text?.slice(WORKSPACE_READ_FAILED.length) ?? "";
+      assert.match(id, /^ Request ID: req_[0-9a-f-]{36}$/, `${name} request ID`);
+      return id;
+    },
+    // Every request so far has been applied and none is in flight, so a count is neither an
+    // early one nor short of a read that Retry started.
+    async settled(requests: Record<string, number>) {
+      for (const [name, count] of Object.entries(requests)) {
+        await waitForSettledFetches(page, filePath(name), count);
+      }
+      await waitForIdleFetches(page);
+      for (const [name, count] of Object.entries(requests)) {
+        assert.equal(await settledFetches(page, filePath(name)), count, `${name} requests`);
+      }
+    },
+  };
+}
+
+// Each failed read keeps its message and request ID under its editor. One notice names the
+// files that Retry will read again. Only the file with its own refusal shows Needs attention.
+test("an unreachable Workspace gateway shows one notice whose Retry rereads the files", async (t) => {
+  const { fixture, gateway, page, filePath, section, notice, form, retry, reload, url, ...files } =
+    await unreachableWorkspace(t, "gateway");
+  gateway.down = true;
+  // The API limits the first USER.md read. That refusal is about one file, not the gateway.
+  await page.route(
+    fixture.origin + filePath("USER.md"),
+    (route) => route.fulfill({ ...proxyErrorResponse(429), headers: { "retry-after": "30" } }),
+    { times: 1 },
+  );
+  await login(page, fixture, url);
+  const attention = section
+    .getByRole("tablist", { name: "Workspace file" })
+    .getByText("Needs attention", { exact: true });
+  const user = page.getByRole("tab", { name: /USER\.md/ });
+  const limited = form("USER.md").getByText(tooManyRequestsIn(30), { exact: false });
+  const hasFocus = (locator: Locator) =>
+    locator.evaluate((node) => node === node.ownerDocument.activeElement);
+  const oneNotice = async (text: string, names: string[]) => {
+    await notice.getByText(text, { exact: true }).waitFor();
+    // Each named file shows the ID of its own request. Only the rate-limited file is marked.
+    const ids = await Promise.all(names.map(files.requestId));
+    assert.equal(new Set(ids).size, names.length);
+    assert.equal(await attention.count(), 1);
+    assert.equal(await user.getByText("Needs attention", { exact: true }).count(), 1);
+    assert.equal(await limited.count(), 1);
+  };
+  const three = "AGENTS.md, SOUL.md and IDENTITY.md could not be read. Retry reads them again.";
+  await files.settled({ "AGENTS.md": 1, "SOUL.md": 1, "IDENTITY.md": 1, "USER.md": 1 });
+  await oneNotice(three, ["AGENTS.md", "SOUL.md", "IDENTITY.md"]);
+
+  // Near the bottom of a phone page, hiding either error can shorten the page and move
+  // the reader. Reach Retry from the picker, then leave one of the three replies pending.
+  const desktop = page.viewportSize();
+  assert.ok(desktop);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const picker = page.getByRole("combobox", { name: "Workspace file", exact: true });
+  await picker.focus();
+  await page.keyboard.press("Shift+Tab");
+  await retry.evaluate((node) => node.scrollIntoView({ block: "start", behavior: "instant" }));
+  const position = await watchRetry(retry);
+  const before = await position();
+  assert.ok(before.focused && before.editorTop !== undefined && (await inViewport(retry)));
+  const holdRead = () =>
+    holdRequests(t, page, fixture.origin + filePath("AGENTS.md"), {
+      method: "GET",
+      once: true,
+      afterServer: true,
+    });
+  const failed = await holdRead();
+  await page.keyboard.press("Enter");
+  const failedReply = await failed.requested;
+  assert.equal(failedReply?.status(), 503);
+  await waitForSettledFetches(page, filePath("SOUL.md"), 2);
+  await waitForSettledFetches(page, filePath("IDENTITY.md"), 2);
+  const pending = await position();
+  assert.equal(pending.focused, true, "Retry lost focus while the read was pending");
+  assert.deepEqual(pending, before);
+  await notice.getByText("Retrying workspace files…", { exact: true }).waitFor();
+  assert.equal(
+    await form("AGENTS.md").getByText(WORKSPACE_READ_FAILED, { exact: false }).isVisible(),
+    false,
+  );
+  assert.ok(await retry.isDisabled(), "Retry is unavailable while a reply is pending");
+  // The other two failures are already known. Enter must not start another batch for them.
+  await page.keyboard.press("Enter");
+  failed.release();
+  await files.settled({ "AGENTS.md": 2, "SOUL.md": 2, "IDENTITY.md": 2, "USER.md": 1 });
+  assert.deepEqual(await position(), before);
+  assert.equal(
+    await files.requestId("AGENTS.md"),
+    ` Request ID: ${failedReply?.headers()["x-request-id"]}`,
+  );
+  await page.setViewportSize(desktop);
+  await oneNotice(three, ["AGENTS.md", "SOUL.md", "IDENTITY.md"]);
+
+  // The gateway answers: the notice goes, the three files load, and focus moves to the selected
+  // file's tab. USER.md keeps its own refusal until its own Reload.
+  gateway.down = false;
+  await page.keyboard.press("Enter");
+  await files.settled({ "AGENTS.md": 3, "SOUL.md": 3, "IDENTITY.md": 3, "USER.md": 1 });
+  await waitForWorkspaceEditors(page, ["AGENTS.md", "SOUL.md", "IDENTITY.md"]);
+  assert.equal(await notice.textContent(), "");
+  assert.equal(await section.getByText(WORKSPACE_READ_FAILED, { exact: false }).count(), 0);
+  assert.equal(await hasFocus(page.getByRole("tab", { name: /AGENTS\.md/ })), true);
+  assert.equal(await attention.count(), 1);
+  assert.equal(await limited.count(), 1);
+
+  // A failed Reload names this file and its own request without guessing why the read failed.
+  gateway.down = true;
+  const reply = responseTo(page, "GET", fixture.origin + filePath("AGENTS.md"));
+  await reload("AGENTS.md");
+  const response = await reply;
+  assert.equal(response.status(), 503);
+  await files.settled({ "AGENTS.md": 4 });
+  await oneNotice("AGENTS.md could not be read. Retry reads it again.", ["AGENTS.md"]);
+  assert.equal(
+    await files.requestId("AGENTS.md"),
+    ` Request ID: ${await response.headerValue("x-request-id")}`,
+  );
+  // A failed reply must leave the reader on the picker if they tabbed away while waiting.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const movedAway = await holdRead();
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  assert.equal((await movedAway.requested)?.status(), 503);
+  await page.keyboard.press("Tab");
+  assert.equal(await hasFocus(picker), true);
+  movedAway.release();
+  await files.settled({ "AGENTS.md": 5, "SOUL.md": 3, "IDENTITY.md": 3, "USER.md": 1 });
+  assert.equal(await hasFocus(picker), true);
+
+  // At phone width, a successful keyboard retry moves focus to the picker instead of a tab.
+  gateway.down = false;
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await hasFocus(retry), true);
+  await page.keyboard.press("Enter");
+  await files.settled({ "AGENTS.md": 6, "SOUL.md": 3, "IDENTITY.md": 3, "USER.md": 1 });
+  await waitForWorkspaceEditors(page, ["AGENTS.md"]);
+  assert.equal(await notice.textContent(), "");
+  assert.equal(await hasFocus(picker), true);
+});
+
+// Retry repeats only the reads that have nothing to lose. A file whose own Reload got no answer
+// while it holds unsaved edits or an unknown save is not named in the notice. Its next read is
+// the reader's own Reload of that file, which replaces the edits and settles the save.
+test("the Workspace notice's Retry leaves a file with unsaved edits for its own Reload", async (t) => {
+  const { fixture, gateway, page, filePath, notice, form, retry, reload, url, ...files } =
+    await unreachableWorkspace(t, "draft");
+  await login(page, fixture, url);
+  await waitForWorkspaceEditors(page, ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"]);
+  const editor = page.getByLabel("AGENTS.md", { exact: true });
+  const draft = "# Unsaved instructions\n";
+  await editor.fill(draft);
+  // The gateway does not answer the AGENTS.md Reload, so the edits stay in the browser.
+  gateway.down = true;
+  await reload("AGENTS.md");
+  await files.settled({ "AGENTS.md": 2 });
+  // The gateway is back, and the USER.md Reload fails for another reason: its request does not
+  // reach the API.
+  gateway.down = false;
+  await page.route(fixture.origin + filePath("USER.md"), (route) => route.abort(), { times: 1 });
+  await chooseWorkspaceFile(page, "USER.md");
+  await reload("USER.md");
+  await files.settled({ "USER.md": 2 });
+  // Each file shows its own reason. The notice names only the file that Retry reads again, and
+  // the file that waits for its own Reload is marked.
+  await form("USER.md").getByText(WORKSPACE_API_UNREACHABLE, { exact: true }).waitFor();
+  const requestId = await files.requestId("AGENTS.md");
+  await notice
+    .getByText("USER.md could not be read. Retry reads it again.", { exact: true })
+    .waitFor();
+  const marked = page.getByRole("tab", { name: /AGENTS\.md/ }).getByText("Needs attention");
+  assert.equal(await marked.count(), 1);
+
+  await retry.click();
+  await waitForWorkspaceEditors(page, ["USER.md"]);
+  await files.settled({ "AGENTS.md": 2, "USER.md": 3 });
+  assert.equal(await editor.inputValue(), draft);
+  assert.equal(await editor.isDisabled(), true);
+  assert.equal(await files.requestId("AGENTS.md"), requestId);
+  assert.equal(await marked.count(), 1);
+  assert.equal(await notice.textContent(), "");
+
+  await chooseWorkspaceFile(page, "AGENTS.md");
+  await reload("AGENTS.md");
+  await waitForInputValue(editor, "# AGENTS.md\n");
+});
+
+test("the Workspace notice's Retry leaves a file with an unknown save for its own Reload", async (t) => {
+  const { fixture, gateway, page, notice, form, retry, reload, url, ...files } =
+    await unreachableWorkspace(t, "save");
+  // A phone: the Workspace file picker replaces the tabs.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, fixture, url);
+  await waitForWorkspaceEditors(page, ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"]);
+  // The gateway answers neither the SOUL.md save nor the Reload that would settle it.
+  gateway.down = true;
+  await chooseWorkspaceFile(page, "SOUL.md");
+  await page.getByLabel("SOUL.md", { exact: true }).fill("# Unsaved personality\n");
+  await page.getByRole("button", { name: "Save SOUL.md", exact: true }).click();
+  await form("SOUL.md").getByText("Outcome unknown.", { exact: false }).waitFor();
+  await reload("SOUL.md");
+  // The first read, the save, and this Reload.
+  await files.settled({ "SOUL.md": 3 });
+  await chooseWorkspaceFile(page, "USER.md");
+  await reload("USER.md");
+  await files.settled({ "USER.md": 2 });
+  // The selected file shows the reason with the ID of its own request. The notice names only
+  // the file that Retry reads again.
+  const reason = (name: string) => form(name).getByText(WORKSPACE_READ_FAILED, { exact: false });
+  await reason("USER.md").waitFor();
+  const userId = await files.requestId("USER.md");
+  await chooseWorkspaceFile(page, "SOUL.md");
+  await reason("SOUL.md").waitFor();
+  const soulId = await files.requestId("SOUL.md");
+  assert.notEqual(soulId, userId);
+  await notice
+    .getByText("USER.md could not be read. Retry reads it again.", { exact: true })
+    .waitFor();
+
+  gateway.down = false;
+  await retry.click();
+  await waitForWorkspaceEditors(page, ["USER.md"]);
+  await files.settled({ "SOUL.md": 3, "USER.md": 3 });
+  assert.equal(
+    await page.locator('#workspace-file-picker option[value="SOUL.md"]').textContent(),
+    "Personality · SOUL.md — Check save",
+  );
+  await reason("SOUL.md").waitFor();
+  assert.equal(await files.requestId("SOUL.md"), soulId);
+  assert.equal(await notice.textContent(), "");
 });
 
 test("explicit missing-file readback settles an uncertain workspace create without replaying it", async (t) => {
@@ -1042,7 +1581,7 @@ test("explicit missing-file readback settles an uncertain workspace create witho
   administrator.permissions = permissions;
   unavailable = true;
   await reload.click();
-  await form.getByText(WORKSPACE_UNREACHABLE, { exact: false }).waitFor();
+  await form.getByText(WORKSPACE_READ_FAILED, { exact: false }).waitFor();
   assert.equal(await editor.isDisabled(), true);
   assert.equal(await save.isDisabled(), true);
   assert.equal(writeRequests().length, 1);
@@ -1111,7 +1650,7 @@ test("explicit missing-file readback settles an uncertain workspace create witho
   assert.equal(await save.isDisabled(), true);
   assert.equal(await readFile(join(root, "USER.md"), "utf8"), "# Deliberate replacement create\n");
   await reload.click();
-  await form.getByText(WORKSPACE_UNREACHABLE, { exact: false }).waitFor();
+  await form.getByText(WORKSPACE_READ_FAILED, { exact: false }).waitFor();
   assert.equal(await save.isDisabled(), true);
   await reload.click();
   await form.getByText("USER.md loaded.", { exact: true }).waitFor({ state: "attached" });

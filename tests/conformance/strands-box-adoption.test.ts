@@ -1,0 +1,562 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
+import {
+  KubernetesObjectApi,
+  PatchStrategy,
+  type KubernetesObject,
+} from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
+import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import {
+  providerEndpointFixture,
+  tlsPinnedWorkspaceSetupCode,
+} from "../fixtures/kubernetes-provider-endpoint.mjs";
+import { gatewayRouting, routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
+
+type Resource = KubernetesObject & {
+  metadata: NonNullable<KubernetesObject["metadata"]>;
+  spec?: { ingress?: unknown[]; egress?: unknown[] };
+  data?: Record<string, string>;
+  binaryData?: Record<string, string>;
+  immutable?: boolean;
+};
+
+type Context = Parameters<StrandsBoxSandboxDriver["provisionHarness"]>[0];
+type Routing = ConstructorParameters<typeof StrandsBoxSandboxDriver>[1]["routing"];
+
+function harness(prepared?: Context, routing: Routing = gatewayRouting) {
+  const driver = new StrandsBoxSandboxDriver(
+    {
+      kubernetes: {
+        seccompProfile: "strands.json",
+        nodeSelector: { "kubernetes.io/arch": "arm64" },
+        controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
+      },
+      policy: { network: { endpoints: [{ host: "127.0.0.2", ports: [31443] }] } },
+    },
+    {
+      id: prepared?.revision.sandboxDriverId ?? "strands",
+      authentication: { mode: "inCluster" },
+      dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+      routing,
+    },
+  );
+  const revision =
+    prepared?.revision ??
+    routedRevision(
+      { id: "kubernetes", implementation: "kubernetes" },
+      { sandboxDriverId: driver.id },
+    );
+  const namespace =
+    prepared?.namespace ?? ({ ...tenant, name: "execution", status: "ready" } as const);
+  const ref = driver.harnessResource({ namespace, revision });
+  const resources = new Map<string, Resource>();
+  const reads = new Map<string, number>();
+  const creates: string[] = [];
+  const patches: Resource[] = [];
+  const effects: {
+    beforeRead?: (key: string, count: number) => void;
+    beforeCreate?: (resource: Resource) => void;
+    afterCreate?: (resource: Resource) => void;
+    changeCreateResponse?: (resource: Resource) => void;
+    beforePatch?: (current: Resource) => void;
+    afterPatch?: (current: Resource) => void;
+  } = {};
+  const key = ({ kind, metadata }: Resource) => `${kind}/${metadata.name}`;
+  const transport = {
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: {
+      name: "transport",
+      labels: {
+        "openclaw.dev/namespace": namespace.id,
+        "openclaw.dev/agent": revision.agentId,
+        "openclaw.dev/revision": revision.id,
+      },
+    },
+    data: { token: Buffer.from("synthetic transport").toString("base64") },
+  };
+  resources.set(key(transport), transport);
+  const notFound = () => Object.assign(new Error("not found"), { statusCode: 404 });
+  const conflict = () => Object.assign(new Error("resource version conflict"), { statusCode: 409 });
+  const response = (resource: Resource) => {
+    const copy = structuredClone(resource);
+    if (resource.kind === "NetworkPolicy" || resource.kind === "ConfigMap") {
+      return ObjectSerializer.deserialize(copy, `V1${resource.kind}`);
+    }
+    return copy;
+  };
+  const client = {
+    async read(reference: Resource) {
+      const id = key(reference);
+      const count = (reads.get(id) ?? 0) + 1;
+      reads.set(id, count);
+      effects.beforeRead?.(id, count);
+      const resource = resources.get(id);
+      if (!resource) {
+        throw notFound();
+      }
+      return response(resource);
+    },
+    async create(resource: Resource) {
+      const id = key(resource);
+      creates.push(id);
+      effects.beforeCreate?.(resource);
+      assert.ok(!resources.has(id), "create must not overwrite an existing object");
+      const stored: Resource =
+        resource.kind === "NetworkPolicy"
+          ? JSON.parse(JSON.stringify(ObjectSerializer.serialize(resource, "V1NetworkPolicy")))
+          : structuredClone(resource);
+      stored.metadata.uid = `uid-${id}`;
+      stored.metadata.resourceVersion = "1";
+      effects.afterCreate?.(stored);
+      resources.set(id, stored);
+      const returned = structuredClone(stored);
+      effects.changeCreateResponse?.(returned);
+      return response(returned);
+    },
+    async patch(
+      patch: Resource,
+      _pretty: string | undefined,
+      _dryRun: string | undefined,
+      _manager: string | undefined,
+      _force: boolean | undefined,
+      strategy: PatchStrategy,
+    ) {
+      patches.push(structuredClone(patch));
+      assert.equal(strategy, PatchStrategy.MergePatch);
+      const current = resources.get(key(patch));
+      assert.ok(current);
+      effects.beforePatch?.(current);
+      if (
+        patch.metadata.uid !== current.metadata.uid ||
+        patch.metadata.resourceVersion !== current.metadata.resourceVersion
+      ) {
+        throw conflict();
+      }
+      current.spec = { ...current.spec, ...patch.spec };
+      current.metadata.resourceVersion = "2";
+      effects.afterPatch?.(current);
+      return ObjectSerializer.deserialize(structuredClone(current), "V1NetworkPolicy");
+    },
+  };
+  Object.setPrototypeOf(client, KubernetesObjectApi.prototype);
+  const context: Context = {
+    namespace,
+    revision,
+    kubernetes: client,
+    signal: new AbortController().signal,
+    requirements: prepared?.requirements ?? {
+      image: "fixture.invalid/box:synthetic",
+      loginMode: "api_key",
+      command: [...RUNTIME_WRAPPER_COMMAND, "process.exitCode = 0"],
+      credentialAttachments: [],
+      retainedDirectories: [],
+      workspaceMounts: [
+        {
+          mountPath: "/home/node/workspace",
+          readOnly: false,
+          claimName: "fixture",
+          subPath: "workspace",
+        },
+      ],
+      environment: [
+        { name: "APP_SERVER_PORT", value: "18789" },
+        {
+          name: "APP_SERVER_TOKEN",
+          valueFrom: { secretKeyRef: { name: "transport", key: "token" } },
+        },
+      ],
+      files: [],
+      labels: {},
+    },
+  };
+  return {
+    ref,
+    resources,
+    creates,
+    patches,
+    effects,
+    configMap: `ConfigMap/${ref.resourceName}`,
+    deployment: `Deployment/${ref.resourceName}`,
+    policy: `NetworkPolicy/${ref.resourceName}`,
+    provision: () => driver.provisionHarness(context),
+  };
+}
+
+function endpoint(cidr: string) {
+  return { to: [{ ipBlock: { cidr } }], ports: [{ protocol: "TCP", port: 31443 }] };
+}
+
+test("Strands Box adopts wire policy and refreshes only stale endpoint addresses", async () => {
+  const f = harness();
+  assert.deepEqual(await f.provision(), f.ref);
+  const policy = f.resources.get(f.policy);
+  assert.ok(policy?.spec?.egress);
+  assert.deepEqual(policy.spec.egress.at(-1), endpoint("127.0.0.2/32"));
+  assert.deepEqual(await f.provision(), f.ref);
+  assert.equal(f.patches.length, 0);
+
+  policy.spec.egress.splice(-1, 1, endpoint("127.0.0.1/32"));
+  const staticEgress = policy.spec.egress.slice(0, -1);
+  const ingress = structuredClone(policy.spec.ingress);
+  f.resources.delete("Secret/transport");
+  assert.deepEqual(await f.provision(), f.ref);
+  assert.equal(f.patches.length, 1);
+  assert.deepEqual(f.patches[0]?.spec, { egress: [...staticEgress, endpoint("127.0.0.2/32")] });
+  assert.deepEqual(policy.spec.ingress, ingress);
+});
+
+for (const direction of ["ingress", "egress"] as const) {
+  test(`Strands Box refuses an allow-all ${direction} rule without patching`, async () => {
+    const f = harness();
+    await f.provision();
+    const spec = f.resources.get(f.policy)?.spec;
+    assert.ok(spec?.egress && spec.ingress);
+    spec.egress.splice(-1, 1, endpoint("127.0.0.1/32"));
+    spec[direction]!.push({});
+    await assert.rejects(f.provision(), /NetworkPolicy/);
+    assert.deepEqual(f.patches, []);
+  });
+}
+
+for (const [description, rule] of [
+  ["a CIDR range", endpoint("127.0.0.0/24")],
+  [
+    "an additional peer",
+    { ...endpoint("127.0.0.1/32"), to: [...endpoint("127.0.0.1/32").to, { podSelector: {} }] },
+  ],
+  [
+    "a port range",
+    { ...endpoint("127.0.0.1/32"), ports: [{ protocol: "TCP", port: 31443, endPort: 31444 }] },
+  ],
+] as const) {
+  test(`Strands Box refuses a previous endpoint rule with ${description}`, async () => {
+    const f = harness();
+    await f.provision();
+    const spec = f.resources.get(f.policy)?.spec;
+    assert.ok(spec?.egress);
+    spec.egress.splice(-1, 1, structuredClone(rule));
+    await assert.rejects(f.provision(), /endpoint rule/);
+    assert.deepEqual(f.patches, []);
+  });
+}
+
+test("Strands Box stops before workload creation when admission broadens the created policy", async () => {
+  const f = harness();
+  f.effects.afterCreate = (resource) => {
+    if (resource.kind === "NetworkPolicy") {
+      // A mutating admission webhook can add this valid allow-all rule before storage.
+      resource.spec!.egress!.push({});
+    }
+  };
+  await assert.rejects(f.provision(), /NetworkPolicy/);
+  assert.ok(f.resources.has(f.policy));
+  assert.ok(!f.creates.includes(f.deployment));
+  assert.deepEqual(f.patches, []);
+});
+
+test("Strands Box refuses a policy broadened by admission during endpoint refresh", async () => {
+  const f = harness();
+  await f.provision();
+  const policy = f.resources.get(f.policy);
+  assert.ok(policy?.spec?.egress);
+  policy.spec.egress.splice(-1, 1, endpoint("127.0.0.1/32"));
+  f.effects.afterPatch = (current) => {
+    current.spec!.ingress!.push({});
+  };
+
+  await assert.rejects(f.provision(), /NetworkPolicy/);
+  assert.equal(f.patches.length, 1);
+  assert.deepEqual(policy.spec.ingress?.at(-1), {});
+});
+
+test("Strands Box endpoint refresh does not overwrite a newer policy version", async () => {
+  const f = harness();
+  await f.provision();
+  const policy = f.resources.get(f.policy);
+  assert.ok(policy?.spec?.egress);
+  const stale = endpoint("127.0.0.1/32");
+  policy.spec.egress.splice(-1, 1, stale);
+  f.effects.beforePatch = (current) => {
+    current.metadata.resourceVersion = "3";
+    current.spec!.egress!.push({});
+  };
+  await assert.rejects(f.provision(), { statusCode: 409 });
+  assert.equal(f.patches.length, 1);
+  assert.deepEqual(policy.spec.egress.slice(-2), [stale, {}]);
+});
+
+test("Strands Box refuses a foreign ConfigMap that appears after preflight", async () => {
+  const f = harness();
+  f.effects.beforeRead = (key, count) => {
+    if (key === f.configMap && count === 2) {
+      f.resources.set(key, {
+        apiVersion: "v1",
+        kind: "ConfigMap",
+        metadata: { name: f.ref.resourceName, namespace: f.ref.namespaceName },
+      });
+    }
+  };
+  await assert.rejects(f.provision(), /ownership/);
+  assert.deepEqual(f.creates, []);
+  assert.ok(!f.resources.has(f.deployment));
+});
+
+test("Strands Box reuses matching ConfigMap created after preflight", async () => {
+  const source = harness();
+  await source.provision();
+  const configMap = source.resources.get(source.configMap);
+  assert.ok(configMap);
+
+  const f = harness();
+  f.effects.beforeRead = (key, count) => {
+    if (key === f.configMap && count === 2) {
+      f.resources.set(key, configMap);
+    }
+  };
+  assert.deepEqual(await f.provision(), f.ref);
+  assert.ok(!f.creates.includes(f.configMap));
+  assert.ok(f.creates.includes(f.deployment));
+});
+
+test("Strands Box resumes a receiver from the previous Worker's immutable ConfigMap", async () => {
+  const routing: Routing = {
+    hostname: "agents.example.internal",
+    gatewayName: "oce-agent-gateways",
+    gatewayNamespace: "openclaw-system",
+    envoyNamespace: "envoy-gateway-system",
+  };
+  // Use Compute's actual split workspace launch and its revision-owned setup and transport Secrets.
+  const fixture = providerEndpointFixture({
+    servicePrincipalCredentials: { mode: "disabled" },
+    gatewayRouting: routing,
+  });
+  Object.assign(fixture.sandbox, { implementation: "strands-box" });
+  Object.assign(fixture.revision.compute, {
+    admission: fixture.driver.admitRevision(fixture.revision),
+  });
+  await fixture.prepare();
+  fixture.setGatewayServing();
+  fixture.setSetupAvailable(true);
+  fixture.observePods([fixture.pod("ready")]);
+  assert.equal((await fixture.prepare()).ready, true);
+  const prepared: Context = fixture.provisions[0]!;
+  const f = harness(prepared, routing);
+  for (const name of ["OPENCLAW_NODE_SETUP_CODE", "APP_SERVER_TOKEN"]) {
+    const entry = prepared.requirements.environment.find((item) => item.name === name);
+    assert.ok(entry && "valueFrom" in entry);
+    const { name: secretName, key } = entry.valueFrom.secretKeyRef;
+    const secret = await fixture.core.readNamespacedSecret({ name: secretName });
+    assert.ok(secret.metadata);
+    assert.equal(secret.metadata.namespace, prepared.namespace.name);
+    const data: Record<string, string> = { ...secret.data };
+    if (name === "OPENCLAW_NODE_SETUP_CODE") {
+      const { namespaceId, agentId } = prepared.revision;
+      const url = `wss://${routing.hostname}/namespaces/${namespaceId}/agents/${agentId}/node`;
+      const setup = tlsPinnedWorkspaceSetupCode(url, Date.now() + 600_000);
+      data[key] = Buffer.from(setup).toString("base64");
+    }
+    f.resources.set(`Secret/${secretName}`, { ...secret, metadata: secret.metadata, data });
+  }
+
+  // Interrupt preparation after the ConfigMap, before any Service or Deployment was created.
+  const interrupted = new Error("Worker interrupted");
+  f.effects.beforeCreate = (resource) => {
+    if (resource.kind === "Service") {
+      throw interrupted;
+    }
+  };
+  await assert.rejects(f.provision(), interrupted);
+  delete f.effects.beforeCreate;
+  const map = f.resources.get(f.configMap);
+  assert.ok(map?.immutable && map.data?.["workload.json"]);
+  assert.ok(!f.resources.has(f.deployment));
+
+  // Seed the exact previous wire layout independently of the current Gateway rule builder.
+  const manifest: Record<string, unknown> = JSON.parse(map.data["workload.json"]);
+  manifest.gateway = {
+    host: "agents.example.internal",
+    port: 443,
+    egress: {
+      to: [
+        {
+          namespaceSelector: {
+            matchLabels: { "kubernetes.io/metadata.name": "envoy-gateway-system" },
+          },
+          podSelector: {
+            matchLabels: {
+              "app.kubernetes.io/component": "proxy",
+              "app.kubernetes.io/managed-by": "envoy-gateway",
+              "app.kubernetes.io/name": "envoy",
+              "gateway.envoyproxy.io/owning-gateway-namespace": "openclaw-system",
+              "gateway.envoyproxy.io/owning-gateway-name": "oce-agent-gateways",
+            },
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 10443 }],
+    },
+  };
+  const previous = JSON.stringify(manifest);
+  f.resources.set(f.configMap, { ...map, data: { ...map.data, "workload.json": previous } });
+  const created = f.creates.length;
+  assert.deepEqual(await f.provision(), f.ref);
+  assert.ok(f.resources.has(f.deployment));
+  assert.ok(!f.creates.slice(created).includes(f.configMap));
+  assert.ok(f.resources.get(f.configMap)?.data?.["workload.json"] === previous);
+});
+
+test("Strands Box refuses a deleting ConfigMap with matching revision metadata", async () => {
+  const f = harness();
+  await f.provision();
+  f.resources.delete(f.deployment);
+  const configMap = f.resources.get(f.configMap);
+  assert.ok(configMap);
+  configMap.metadata.deletionTimestamp = new Date("2026-11-24T00:00:00Z");
+  const created = f.creates.length;
+
+  await assert.rejects(f.provision(), /not adoptable/);
+  assert.equal(f.creates.length, created);
+  assert.deepEqual(f.patches, []);
+});
+
+test("Strands Box refuses policy drift introduced after successful preflight", async () => {
+  const f = harness();
+  await f.provision();
+  f.resources.delete(f.deployment);
+  const policy = f.resources.get(f.policy);
+  assert.ok(policy?.spec?.ingress);
+  f.effects.beforeRead = (key, count) => {
+    // The first preparation read each resource twice. The next preflight sees the
+    // original policy, and the following read sees an independently broadened rule.
+    if (key === f.policy && count === 4) {
+      policy.spec!.ingress!.push({});
+    }
+  };
+  await assert.rejects(f.provision(), /NetworkPolicy/);
+  assert.deepEqual(f.patches, []);
+  assert.ok(!f.resources.has(f.deployment));
+});
+
+test("Strands Box refuses a created ConfigMap when admission changes the mounted policy", async () => {
+  const f = harness();
+  f.effects.afterCreate = (resource) => {
+    if (resource.kind === "ConfigMap") {
+      assert.ok(resource.data?.["policy.dw"]);
+      resource.data["policy.dw"] += "\n// changed during admission";
+    }
+  };
+  await assert.rejects(f.provision(), /ConfigMap differs/);
+  assert.deepEqual(f.creates, [f.configMap]);
+  assert.ok(!f.resources.has(f.deployment));
+});
+
+test("Strands Box refuses a created Service when admission removes its revision label", async () => {
+  const f = harness();
+  f.effects.afterCreate = (resource) => {
+    if (resource.kind === "Service") {
+      delete resource.metadata.labels!["openclaw.dev/revision"];
+    }
+  };
+  await assert.rejects(f.provision(), /ownership/);
+  assert.ok(!f.resources.has(f.deployment));
+});
+
+test("Strands Box creates both requested Services before the Deployment", async () => {
+  const f = harness();
+  assert.deepEqual(await f.provision(), f.ref);
+  const service = `Service/${f.ref.resourceName}`;
+  const diagnostic = `${service}-status`;
+  const beforeDeployment = f.creates.slice(0, f.creates.indexOf(f.deployment));
+  assert.ok(beforeDeployment.includes(service));
+  assert.ok(beforeDeployment.includes(diagnostic));
+  assert.ok(f.resources.has(f.deployment));
+
+  // Maintenance can restore the missing diagnostic Service without a new Deployment.
+  assert.ok(f.resources.delete(diagnostic));
+  const previous = f.creates.length;
+  assert.deepEqual(await f.provision(), f.ref);
+  assert.deepEqual(f.creates.slice(previous), [diagnostic]);
+});
+
+for (const change of ["Service name", "ConfigMap name", "kind", "namespace"] as const) {
+  test(`Strands Box refuses a create response with the wrong ${change} before deployment`, async () => {
+    const f = harness();
+    f.effects.changeCreateResponse = (resource) => {
+      if (change === "ConfigMap name") {
+        if (resource.kind === "ConfigMap") {
+          resource.metadata.name = `${f.ref.resourceName}-listener`;
+        }
+      } else if (resource.kind === "Service" && resource.metadata.name === f.ref.resourceName) {
+        if (change === "Service name") {
+          resource.metadata.name = `${f.ref.resourceName}-status`;
+        } else if (change === "kind") {
+          resource.kind = "ConfigMap";
+        } else {
+          resource.metadata.namespace = "other-namespace";
+        }
+      }
+    };
+    await assert.rejects(f.provision(), /resource identity differs/);
+    assert.ok(!f.creates.includes(f.deployment));
+  });
+}
+
+test("Strands Box refuses the ordinary Service as the diagnostic create response during maintenance", async () => {
+  const f = harness();
+  await f.provision();
+  const diagnostic = `Service/${f.ref.resourceName}-status`;
+  assert.ok(f.resources.delete(diagnostic));
+  f.effects.changeCreateResponse = (resource) => {
+    assert.equal(resource.kind, "Service");
+    assert.equal(resource.metadata.name, `${f.ref.resourceName}-status`);
+    resource.metadata.name = f.ref.resourceName;
+  };
+  await assert.rejects(f.provision(), /resource identity differs/);
+  assert.equal(f.creates.at(-1), diagnostic);
+});
+
+for (const change of ["mutable", "binary data"] as const) {
+  test(`Strands Box refuses a ConfigMap with matching metadata but ${change}`, async () => {
+    const f = harness();
+    await f.provision();
+    f.resources.delete(f.deployment);
+    const map = f.resources.get(f.configMap);
+    assert.ok(map);
+    // A replacement can copy the labels and annotation of the original immutable map.
+    const replacement = structuredClone(map);
+    replacement.metadata.uid = "replacement";
+    if (change === "mutable") {
+      replacement.immutable = false;
+    } else {
+      replacement.binaryData = { extra: Buffer.from("extra").toString("base64") };
+    }
+    f.resources.set(f.configMap, replacement);
+    const created = f.creates.length;
+    await assert.rejects(f.provision(), /ConfigMap differs/);
+    assert.equal(f.creates.length, created);
+    assert.deepEqual(f.patches, []);
+  });
+}
+
+test("Strands Box checks the ConfigMap found after a create conflict", async () => {
+  const source = harness();
+  await source.provision();
+  const map = source.resources.get(source.configMap);
+  assert.ok(map?.data?.["workload.json"]);
+  map.data["workload.json"] = "{}";
+
+  const f = harness();
+  f.effects.beforeCreate = (resource) => {
+    if (resource.kind === "ConfigMap") {
+      // A competing writer won the name after the last read, before our create.
+      f.resources.set(f.configMap, map);
+      throw Object.assign(new Error("already exists"), { statusCode: 409 });
+    }
+  };
+  await assert.rejects(f.provision(), /ConfigMap differs/);
+  assert.deepEqual(f.creates, [f.configMap]);
+  assert.ok(!f.resources.has(f.deployment));
+});

@@ -1,9 +1,10 @@
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { openShellLogDecision } from "../../apps/controller/src/drivers/sandbox/openshell-log-decisions.ts";
+import { openShellLogDecision } from "../../apps/controller/src/drivers/sandbox/openshell/log-decisions.ts";
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { Check } from "typebox/value";
 import type {
   ComputeDriver,
@@ -22,7 +23,7 @@ import type { AgentRuntimeLogPageWire } from "../../packages/contracts/src/api/r
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   GrpcOpenShellGatewayClient,
   openShellSandboxLogReader,
@@ -34,11 +35,11 @@ import {
   type OpenShellSandboxLogsRequest,
   type OpenShellSandboxObserver,
   type OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   harnessObservation,
   OpenShellSandboxDriver,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   RuntimeLogsForbiddenByClusterError,
   type ControllerOptions,
@@ -47,7 +48,11 @@ import type {
   RuntimeLogCursorBinding,
   RuntimeLogPage,
 } from "../../packages/occ/src/runtime-logs/index.ts";
-import { assertApiError } from "../helpers/api-error.mjs";
+import { assertApiError } from "../helpers/api-error.ts";
+import {
+  assertLogSecurityCondition,
+  assertSensitiveValuesAbsent,
+} from "./runtime-log-security-assertions.ts";
 import { denialsDuring } from "../helpers/console-app.mjs";
 import { cpuTimeMs, cpuTimeMsAsync } from "../helpers/cpu-time.ts";
 import { callerDenied } from "../helpers/refusal-text.mjs";
@@ -107,7 +112,7 @@ function sandboxRecord(
  * A gateway client that only answers the reads `GetSandboxLogs` and `GetSandbox` (from
  * `state.sandbox`, absent by default). Every other member is recorded and fails.
  */
-function logOnlyGatewayClient() {
+function logOnlyGatewayClient(retainUntimed = false) {
   const state: {
     lines: OpenShellSandboxLogLine[];
     bufferTotal: number | undefined;
@@ -132,13 +137,12 @@ function logOnlyGatewayClient() {
         throw state.error;
       }
       const sinceTime = request.sinceTime;
-      const matching =
-        sinceTime === undefined
-          ? state.lines
-          : state.lines.filter((line) => line.time !== null && line.time >= sinceTime);
       const tail = state.lines.slice(-request.lines);
       return {
-        lines: matching.filter((line) => tail.includes(line)).slice(-request.lines),
+        lines:
+          sinceTime === undefined
+            ? tail
+            : tail.filter(({ time }) => (time === null ? retainUntimed : time >= sinceTime)),
         bufferTotal: state.bufferTotal ?? tail.length,
       };
     },
@@ -177,7 +181,8 @@ function openShellSandboxDriver(gatewayClient: OpenShellGatewayClient) {
   });
   return new OpenShellSandboxDriver(
     {
-      gateway: { workspaceMode: "operator" },
+      integrationMode: "legacy",
+      gateway: {},
       kubernetes: {
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
@@ -264,12 +269,12 @@ function sandboxApp() {
 }
 
 async function sandboxFixture({
-  client,
+  retainUntimed,
   sandboxName,
-}: { client?: OpenShellSandboxLogReader; sandboxName?: string } = {}) {
-  const gateway = logOnlyGatewayClient();
+}: { retainUntimed?: boolean; sandboxName?: string } = {}) {
+  const gateway = logOnlyGatewayClient(retainUntimed);
   // Set before the first build, so even a read while the app starts reaches this test.
-  current = { client: client ?? gateway.client, sandboxName };
+  current = { client: gateway.client, sandboxName };
   const fixture = await sandboxApp();
   const auditSink: unknown = fixture.auditSink;
   assert.ok(auditSink instanceof InMemoryAuditSink);
@@ -446,13 +451,21 @@ test("sandbox log pages never contain planted credentials from command lines or 
   ];
 
   const runtime = await request("GET", target.runtimePath);
-  assert.equal(runtime.status, 200, runtime.text);
+  assertLogSecurityCondition(runtime.status === 200, "runtimeStatus", "status");
   const source = required(runtimeData(runtime).sources.find(({ id }) => id === "sandbox"));
-  assert.deepEqual(
-    { ...source, retention: undefined },
-    { id: "sandbox", kind: "sandbox", pods: [], available: true, retention: undefined },
+  assertLogSecurityCondition(
+    isDeepStrictEqual(
+      { ...source, retention: undefined },
+      { id: "sandbox", kind: "sandbox", pods: [], available: true, retention: undefined },
+    ),
+    "runtimeStatus",
+    "metadata",
   );
-  assert.match(source.retention, /last 2000 lines per sandbox/);
+  assertLogSecurityCondition(
+    /last 2000 lines per sandbox/.test(source.retention),
+    "runtimeStatus",
+    "metadata",
+  );
   // Describing the runtime reads only the Sandbox record, for its Harness lifecycle.
   assert.deepEqual([...new Set(gateway.touched)], ["getSandbox"]);
   gateway.touched.length = 0;
@@ -460,27 +473,43 @@ test("sandbox log pages never contain planted credentials from command lines or 
 
   const auditBefore = auditSink.events.length;
   const logs = await read("source=sandbox&tailLines=1000");
-  assert.equal(logs.status, 200, logs.text);
-  assert.equal(logs.headers.get("cache-control"), "no-store");
-  for (const [name, value] of Object.entries(values)) {
-    assert.equal(logs.text.includes(value), false, `canary ${name} leaked into the response`);
-  }
+  assertSensitiveValuesAbsent(logs.text, "sandboxPage", values);
+  assertLogSecurityCondition(logs.status === 200, "sandboxPage", "status");
+  assertLogSecurityCondition(
+    logs.headers.get("cache-control") === "no-store",
+    "sandboxPage",
+    "header",
+  );
   const download = await read("source=sandbox&download=true");
-  assert.equal(download.status, 200, download.text);
-  for (const [name, value] of Object.entries(values)) {
-    assert.equal(download.text.includes(value), false, `canary ${name} leaked into the download`);
-  }
-  assert.match(download.text, /^# agent=\S+ revision=\S+ source=sandbox sandbox=sb-[0-9a-f]+ /);
+  assertSensitiveValuesAbsent(download.text, "sandboxDownload", values);
+  assertLogSecurityCondition(download.status === 200, "sandboxDownload", "status");
+  assertLogSecurityCondition(
+    /^# agent=\S+ revision=\S+ source=sandbox sandbox=sb-[0-9a-f]+ /.test(download.text),
+    "sandboxDownload",
+    "header",
+  );
 
   // The route reached OpenShell only through the log RPC, for the revision's own Sandbox.
   assert.deepEqual([...new Set(gateway.touched)], ["getSandboxLogs"]);
   assert.equal(gateway.requests.length, 2);
   const first = logRequest(gateway.requests[0]);
-  assert.equal(first.workspace, kubernetesNamespaceName(target.namespace.id));
-  assert.match(first.sandbox, /^sb-[0-9a-f]+$/);
+  assertLogSecurityCondition(
+    first.workspace === kubernetesNamespaceName(target.namespace.id),
+    "sandboxPage",
+    "metadata",
+  );
+  assertLogSecurityCondition(/^sb-[0-9a-f]+$/.test(first.sandbox), "sandboxPage", "metadata");
   assert.equal(first.lines, 1000);
-  assert.equal(logs.data.stream?.sandbox, first.sandbox);
-  assert.deepEqual(logs.data.stream, { source: "sandbox", sandbox: first.sandbox });
+  assertLogSecurityCondition(
+    logs.data.stream?.sandbox === first.sandbox,
+    "sandboxPage",
+    "metadata",
+  );
+  assertLogSecurityCondition(
+    isDeepStrictEqual(logs.data.stream, { source: "sandbox", sandbox: first.sandbox }),
+    "sandboxPage",
+    "metadata",
+  );
 
   // One view audit before the read, naming the source but no Sandbox text.
   const views = auditSink.events
@@ -491,7 +520,11 @@ test("sandbox log pages never contain planted credentials from command lines or 
         recordValue(event.details.runtimeLogs).source === "sandbox",
     );
   assert.equal(views.length, 2, "the view and the download are audited");
-  assert.equal(recordValue(required(views[0]).details?.runtimeLogs).revisionId, target.revisionId);
+  assertLogSecurityCondition(
+    recordValue(required(views[0]).details?.runtimeLogs).revisionId === target.revisionId,
+    "audit",
+    "metadata",
+  );
 
   const lines = logs.data.records.filter((record) => record.type === "line");
   assert.equal(lines.length, 8);
@@ -499,58 +532,109 @@ test("sandbox log pages never contain planted credentials from command lines or 
     lines.every((record) => record.kind === "sandbox" && record.contentClass === "activity"),
   );
   const clone = withFields(lines[0]);
+  assertLogSecurityCondition(
+    clone.fields.cmd_line === "git clone https://[redacted:userinfo]@github.com/acme/repo.git",
+    "sandboxPage",
+    "record0",
+  );
+  assertLogSecurityCondition(clone.fields.binary === "git", "sandboxPage", "record0");
+  assertLogSecurityCondition(clone.fields.pid === "4242", "sandboxPage", "record0");
+  assertLogSecurityCondition(clone.fields.activity === "PROC:LAUNCH", "sandboxPage", "record0");
+  assertLogSecurityCondition(
+    clone.message === "PROC:LAUNCH [INFO] git(4242)",
+    "sandboxPage",
+    "record0",
+  );
   const curl = withFields(lines[1]);
+  assertLogSecurityCondition(
+    /Authorization: \[redacted:header\]/.test(stringValue(curl.fields.cmd_line)),
+    "sandboxPage",
+    "record1",
+  );
   const http = withFields(lines[2]);
+  assertLogSecurityCondition(
+    isDeepStrictEqual(
+      {
+        method: http.fields.method,
+        url: http.fields.url,
+        rule_name: http.fields.rule_name,
+        rule_type: http.fields.rule_type,
+        action: http.fields.action,
+      },
+      {
+        method: "GET",
+        url: "https://storage.example.com/obj$&?token=[redacted:query]&sig=[redacted:query]",
+        rule_name: "egress",
+        rule_type: "opa",
+        action: "ALLOWED",
+      },
+    ),
+    "sandboxPage",
+    "record2",
+  );
+  assertLogSecurityCondition(
+    http.message ===
+      "HTTP:GET [INFO] ALLOWED curl(51) -> GET https://storage.example.com/obj$&?token=[redacted:query]&sig=[redacted:query] [policy:egress engine:opa]",
+    "sandboxPage",
+    "record2",
+  );
   const denied = withFields(lines[3]);
+  assertLogSecurityCondition(denied.level === "warn", "sandboxPage", "record3");
+  assertLogSecurityCondition(
+    denied.fields.dst_host === "blocked.example.com",
+    "sandboxPage",
+    "record3",
+  );
+  assertLogSecurityCondition(denied.fields.dst_port === "443", "sandboxPage", "record3");
+  assertLogSecurityCondition(
+    /not in policy default/.test(stringValue(denied.fields.reason)),
+    "sandboxPage",
+    "record3",
+  );
   const tracing = withFields(lines[4]);
+  assertLogSecurityCondition(tracing.level === "warn", "sandboxPage", "record4");
+  assertLogSecurityCondition(
+    tracing.subsystem === "openshell_supervisor::proxy",
+    "sandboxPage",
+    "record4",
+  );
+  assertLogSecurityCondition(
+    isDeepStrictEqual(Object.keys(tracing.fields).sort(), ["action", "dst_host", "source", "url"]),
+    "sandboxPage",
+    "record4",
+  );
   const long = withFields(lines[5]);
+  assertLogSecurityCondition(
+    Buffer.byteLength(stringValue(long.fields.cmd_line)) <= 1024,
+    "sandboxPage",
+    "record5",
+  );
+  assertLogSecurityCondition(
+    /…\[truncated\]$/.test(stringValue(long.fields.cmd_line)),
+    "sandboxPage",
+    "record5",
+  );
   const curlUser = withFields(lines[6]);
+  assertLogSecurityCondition(
+    curlUser.fields.cmd_line === "curl -u [redacted:argv] https://a.example.com",
+    "sandboxPage",
+    "record6",
+  );
   const sshpass = withFields(lines[7]);
-  assert.equal(curlUser.fields.cmd_line, "curl -u [redacted:argv] https://a.example.com");
-  assert.equal(sshpass.fields.cmd_line, "sshpass -p [redacted:argv] ssh build@host");
-  assert.equal(
-    clone.fields.cmd_line,
-    "git clone https://[redacted:userinfo]@github.com/acme/repo.git",
+  assertLogSecurityCondition(
+    sshpass.fields.cmd_line === "sshpass -p [redacted:argv] ssh build@host",
+    "sandboxPage",
+    "record7",
   );
-  assert.equal(clone.fields.binary, "git");
-  assert.equal(clone.fields.pid, "4242");
-  assert.equal(clone.fields.activity, "PROC:LAUNCH");
-  assert.equal(clone.message, "PROC:LAUNCH [INFO] git(4242)");
-  assert.match(stringValue(curl.fields.cmd_line), /Authorization: \[redacted:header\]/);
-  assert.deepEqual(
-    {
-      method: http.fields.method,
-      url: http.fields.url,
-      rule_name: http.fields.rule_name,
-      rule_type: http.fields.rule_type,
-      action: http.fields.action,
-    },
-    {
-      method: "GET",
-      url: "https://storage.example.com/obj$&?token=[redacted:query]&sig=[redacted:query]",
-      rule_name: "egress",
-      rule_type: "opa",
-      action: "ALLOWED",
-    },
-  );
-  assert.equal(
-    http.message,
-    "HTTP:GET [INFO] ALLOWED curl(51) -> GET https://storage.example.com/obj$&?token=[redacted:query]&sig=[redacted:query] [policy:egress engine:opa]",
-  );
-  assert.equal(denied.level, "warn");
-  assert.equal(denied.fields.dst_host, "blocked.example.com");
-  assert.equal(denied.fields.dst_port, "443");
-  assert.match(stringValue(denied.fields.reason), /not in policy default/);
-  assert.equal(tracing.level, "warn");
-  assert.equal(tracing.subsystem, "openshell_supervisor::proxy");
-  assert.deepEqual(Object.keys(tracing.fields).sort(), ["action", "dst_host", "source", "url"]);
-  assert.ok(Buffer.byteLength(stringValue(long.fields.cmd_line)) <= 1024);
-  assert.match(stringValue(long.fields.cmd_line), /…\[truncated\]$/);
-  assert.deepEqual(
-    logs.data.records
-      .filter((record) => record.type === "withheld")
-      .map(({ reason, count }) => ({ reason, count })),
-    [{ reason: "unrecognised_structured", count: 1 }],
+  assertLogSecurityCondition(
+    isDeepStrictEqual(
+      logs.data.records
+        .filter((record) => record.type === "withheld")
+        .map(({ reason, count }) => ({ reason, count })),
+      [{ reason: "unrecognised_structured", count: 1 }],
+    ),
+    "sandboxPage",
+    "content",
   );
 });
 
@@ -1428,10 +1512,24 @@ test("sandbox sanitization masks credentials passed as command-line arguments", 
         sandboxLine(3, "exec", { level: "INFO", target: "t", fields: { cmd_line: command } }),
       ].map(openShellLogDecision),
     );
-    assert.equal(withFields(records[0]).fields.cmd_line, expected, command);
-    assert.equal(logLine(records[1]).message, `PROC:LAUNCH [INFO] x(1) ${expected}`, command);
-    assert.equal(withFields(records[2]).fields.cmd_line, expected, command);
-    assert.equal(JSON.stringify(records).includes(secret), false, command);
+    assertSensitiveValuesAbsent(JSON.stringify(records), "commandRecords", {
+      ARGUMENT_SECRET: secret,
+    });
+    assertLogSecurityCondition(
+      withFields(records[0]).fields.cmd_line === expected,
+      "commandRecords",
+      "commandField",
+    );
+    assertLogSecurityCondition(
+      logLine(records[1]).message === `PROC:LAUNCH [INFO] x(1) ${expected}`,
+      "commandRecords",
+      "commandMessage",
+    );
+    assertLogSecurityCondition(
+      withFields(records[2]).fields.cmd_line === expected,
+      "commandRecords",
+      "commandField",
+    );
   }
 });
 
@@ -1560,8 +1658,20 @@ const rowNumbers = (lines: readonly LogLine[]) =>
   lines.map(({ message }) => Number(/^row=(\d+);/.exec(message)![1]));
 const hasGap = (response: LogResponse, ...reasons: string[]) =>
   response.data.records.some((record) => record.type === "gap" && reasons.includes(record.reason));
-const withinPageBudget = (response: Pick<LogResponse, "text">) =>
+
+async function readWirePage(
+  fixture: Awaited<ReturnType<typeof sandboxFixture>>,
+  query: string,
+  cursor?: string | null,
+) {
+  const response = await fixture.read(query, cursor);
+  if (response.status !== 200) {
+    const code = Check(ErrorResponse, response.body) ? response.body.error.code : "unknown error";
+    assert.fail(`Expected HTTP 200 for the log page, got ${response.status} (${code})`);
+  }
   assert.ok(Buffer.byteLength(response.text, "utf8") <= 512 * 1024);
+  return response;
+}
 
 /**
  * Follows `query` from `cursor` until a page is not truncated, reading at most `pages`.
@@ -1587,8 +1697,7 @@ async function drain(
   const gaps: LogGap[] = [];
   let page = 0;
   while (page < pages) {
-    const response = await fixture.read(query, cursor);
-    assert.equal(response.status, 200, response.text.slice(0, 200));
+    const response = await readWirePage(fixture, query, cursor);
     const delivered = linesOf(response);
     check?.(response, delivered, page);
     lines.push(...delivered);
@@ -1596,13 +1705,13 @@ async function drain(
     cursor = response.data.cursor;
     page += 1;
     if (!response.data.truncated) {
-      break;
+      return { lines, gaps, cursor, pages: page };
     }
     if (advance) {
       assert.ok(delivered.length > 0, "a byte-cut page must advance");
     }
   }
-  return { lines, gaps, cursor, pages: page };
+  assert.fail(`log pages remained truncated after ${pages} reads`);
 }
 
 const range = (length: number, from = 0) => Array.from({ length }, (_, index) => from + index);
@@ -1626,14 +1735,13 @@ test("sandbox wire pages include escaped diagnostics and resume without losing r
         Buffer.byteLength(response.text, "utf8"),
         Buffer.byteLength(JSON.stringify(body), "utf8"),
       );
-      withinPageBudget(response);
       if (page === 0) {
         assert.equal(response.data.truncated, true);
       }
     },
   });
   assert.deepEqual(rowNumbers(lines), range(200));
-  const replay = await fixture.read("source=sandbox", cursor);
+  const replay = await readWirePage(fixture, "source=sandbox", cursor);
   assert.deepEqual(linesOf(replay), []);
   assert.equal(
     fixture.gateway.requests.length,
@@ -1645,9 +1753,7 @@ test("sandbox wire pages include escaped diagnostics and resume without losing r
       .length,
     1,
   );
-  const download = await fixture.read("source=sandbox&download=true");
-  assert.equal(download.status, 200);
-  withinPageBudget(download);
+  await readWirePage(fixture, "source=sandbox&download=true");
 });
 
 test("sandbox wire budgeting handles empty, single and grouped withheld pages", async () => {
@@ -1657,17 +1763,14 @@ test("sandbox wire budgeting handles empty, single and grouped withheld pages", 
     wireRow(message, new Date(started + index).toISOString());
   for (const lines of [[], [row(`single 网络🙂 ${'--option="value" '.repeat(500)}`)]]) {
     fixture.gateway.state.lines = lines;
-    const response = await fixture.read("source=sandbox&tailLines=200");
-    assert.equal(response.status, 200);
+    const response = await readWirePage(fixture, "source=sandbox&tailLines=200");
     assert.equal(response.data.truncated, false);
     assert.equal(linesOf(response).length, lines.length);
-    withinPageBudget(response);
   }
   fixture.gateway.state.lines = range(80).map((index) =>
     row(JSON.stringify({ ordinary_metadata: "diagnostic ".repeat(900) }), index),
   );
-  const withheld = await fixture.read("source=sandbox&tailLines=200");
-  assert.equal(withheld.status, 200);
+  const withheld = await readWirePage(fixture, "source=sandbox&tailLines=200");
   assert.equal(withheld.data.truncated, false);
   assert.equal(withheld.data.withheld, 80);
   assert.equal(
@@ -1678,8 +1781,7 @@ test("sandbox wire budgeting handles empty, single and grouped withheld pages", 
     ).count,
     80,
   );
-  withinPageBudget(withheld);
-  const replay = await fixture.read("source=sandbox", withheld.data.cursor);
+  const replay = await readWirePage(fixture, "source=sandbox", withheld.data.cursor);
   assert.deepEqual(
     replay.data.records.filter(({ type }) => type === "line" || type === "withheld"),
     [],
@@ -1698,10 +1800,9 @@ for (const [name, timed] of [
     );
     const { lines, cursor } = await drain(fixture, "source=sandbox&tailLines=200", {
       advance: true,
-      check: withinPageBudget,
     });
     assert.deepEqual(rowNumbers(lines), range(150));
-    const replay = await fixture.read("source=sandbox&tailLines=200", cursor);
+    const replay = await readWirePage(fixture, "source=sandbox&tailLines=200", cursor);
     assert.deepEqual(linesOf(replay), []);
   });
 }
@@ -1711,7 +1812,7 @@ test("sandbox byte-window checkpoints preserve the pre-cut overlap baseline", as
   const time = Date.now() - 1000;
   const anchor = wireRow("prior diagnostic", nanoTime(time));
   fixture.gateway.state.lines = [anchor];
-  const initial = await fixture.read("source=sandbox&tailLines=200");
+  const initial = await readWirePage(fixture, "source=sandbox&tailLines=200");
   fixture.gateway.state.lines = [
     anchor,
     ...range(150).map((index) =>
@@ -1733,7 +1834,7 @@ test("sandbox byte-window changes report a gap before a fresh value snapshot", a
       wireRow(`row=${index}; quoted diagnostic ${QUOTED}`),
     );
     const tail = changed === "clipped size" ? 100 : 200;
-    const first = await fixture.read(`source=sandbox&tailLines=${tail}`);
+    const first = await readWirePage(fixture, `source=sandbox&tailLines=${tail}`);
     assert.equal(first.data.truncated, true);
     if (changed === "prefix") {
       fixture.gateway.state.lines[0] = wireRow(`changed row=0; ${QUOTED}`);
@@ -1742,9 +1843,11 @@ test("sandbox byte-window changes report a gap before a fresh value snapshot", a
       fixture.gateway.state.lines.splice(99);
     }
     const nextTail = { "query tail": 100, "covering query tail": 180 }[changed] ?? tail;
-    const next = await fixture.read(`source=sandbox&tailLines=${nextTail}`, first.data.cursor);
-    assert.equal(next.status, 200);
-    withinPageBudget(next);
+    const next = await readWirePage(
+      fixture,
+      `source=sandbox&tailLines=${nextTail}`,
+      first.data.cursor,
+    );
     assert.ok(hasGap(next, "buffer_lost", "window_exceeded"), changed);
     assert.ok(linesOf(next).length > 0, changed);
   }
@@ -1757,15 +1860,13 @@ test("sandbox checkpoint loss records one window notice for an unremembered orde
   const row = (index: number, time: string) =>
     wireRow(`row=${index}; quoted diagnostic ${QUOTED}`, time);
   fixture.gateway.state.lines = range(100).map((index) => row(index, later));
-  const first = await fixture.read("source=sandbox&tailLines=100");
-  assert.equal(first.status, 200);
+  const first = await readWirePage(fixture, "source=sandbox&tailLines=100");
   assert.equal(first.data.truncated, true);
   fixture.gateway.state.lines = [
     row(0, early),
     ...range(99, 1000).map((index) => row(index, later)),
   ];
-  const next = await fixture.read("source=sandbox&tailLines=100", first.data.cursor);
-  assert.equal(next.status, 200);
+  const next = await readWirePage(fixture, "source=sandbox&tailLines=100", first.data.cursor);
   const gaps = next.data.records.filter(
     (record): record is LogGap =>
       record.type === "gap" &&
@@ -1782,10 +1883,9 @@ test("sandbox byte-window checkpoints notice changes to an undelivered suffix", 
   fixture.gateway.state.lines = range(150).map((index) =>
     wireRow(`row=${index}; quoted diagnostic ${QUOTED}`),
   );
-  const first = await fixture.read("source=sandbox&tailLines=200");
+  const first = await readWirePage(fixture, "source=sandbox&tailLines=200");
   fixture.gateway.state.lines[149] = wireRow(`changed suffix; ${QUOTED}`);
-  const next = await fixture.read("source=sandbox&tailLines=200", first.data.cursor);
-  assert.equal(next.status, 200);
+  const next = await readWirePage(fixture, "source=sandbox&tailLines=200", first.data.cursor);
   assert.ok(hasGap(next, "buffer_lost"));
 });
 
@@ -1795,19 +1895,25 @@ test("sandbox fitting untimed replacement snapshots retain replay progress", asy
     fixture.gateway.state.lines = range(150).map((index) =>
       wireRow(`row=${index}; quoted diagnostic ${QUOTED}`),
     );
-    const first = await fixture.read("source=sandbox&tailLines=200");
+    const first = await readWirePage(fixture, "source=sandbox&tailLines=200");
     assert.equal(first.data.truncated, true);
     if (changed === "buffer") {
       fixture.gateway.state.lines.splice(25);
     }
     const tail = changed === "tail" ? 25 : 200;
-    const replacement = await fixture.read(`source=sandbox&tailLines=${tail}`, first.data.cursor);
-    assert.equal(replacement.status, 200);
+    const replacement = await readWirePage(
+      fixture,
+      `source=sandbox&tailLines=${tail}`,
+      first.data.cursor,
+    );
     assert.equal(replacement.data.truncated, false);
     assert.ok(hasGap(replacement, "buffer_lost", "window_exceeded"));
     assert.equal(linesOf(replacement).length, 25);
-    const replay = await fixture.read(`source=sandbox&tailLines=${tail}`, replacement.data.cursor);
-    assert.equal(replay.status, 200);
+    const replay = await readWirePage(
+      fixture,
+      `source=sandbox&tailLines=${tail}`,
+      replacement.data.cursor,
+    );
     assert.deepEqual(linesOf(replay), [], changed);
   }
 });
@@ -1821,7 +1927,7 @@ test("sandbox full untimed checkpoints disclose saturation when total equals the
     check: (response) => assert.ok(hasGap(response, "window_exceeded")),
   });
   assert.deepEqual(rowNumbers(lines), range(100, 50));
-  const replay = await fixture.read("source=sandbox&tailLines=100", cursor);
+  const replay = await readWirePage(fixture, "source=sandbox&tailLines=100", cursor);
   assert.equal(linesOf(replay).length, 0);
   assert.ok(hasGap(replay, "window_exceeded"));
 });
@@ -1829,16 +1935,15 @@ test("sandbox full untimed checkpoints disclose saturation when total equals the
 test("sandbox empty checkpoint recovery suppresses the next single untimed snapshot", async () => {
   const fixture = await sandboxFixture();
   fixture.gateway.state.lines = range(150).map((index) => wireRow(`row=${index}; ${QUOTED}`));
-  const first = await fixture.read("source=sandbox&tailLines=200");
+  const first = await readWirePage(fixture, "source=sandbox&tailLines=200");
   assert.equal(first.data.truncated, true);
   fixture.gateway.state.lines = [];
-  const empty = await fixture.read("source=sandbox", first.data.cursor);
-  assert.equal(empty.status, 200);
+  const empty = await readWirePage(fixture, "source=sandbox", first.data.cursor);
   assert.ok(hasGap(empty, "buffer_lost"));
   fixture.gateway.state.lines = [wireRow("worker ready")];
-  const single = await fixture.read("source=sandbox", empty.data.cursor);
+  const single = await readWirePage(fixture, "source=sandbox", empty.data.cursor);
   assert.equal(linesOf(single).length, 1);
-  const replay = await fixture.read("source=sandbox", single.data.cursor);
+  const replay = await readWirePage(fixture, "source=sandbox", single.data.cursor);
   assert.equal(linesOf(replay).length, 0);
 });
 
@@ -1847,19 +1952,16 @@ test("sandbox full timed checkpoints retain their gap through final drain below 
   fixture.gateway.state.lines = range(40).map(() =>
     sandboxLine(1, `same diagnostic ${'"'.repeat(8000)}`),
   );
-  const first = await fixture.read("source=sandbox&tailLines=40");
-  assert.equal(first.status, 200);
+  const first = await readWirePage(fixture, "source=sandbox&tailLines=40");
   assert.equal(first.data.truncated, true);
-  const last = await fixture.read("source=sandbox&tailLines=40", first.data.cursor);
-  assert.equal(last.status, 200);
+  const last = await readWirePage(fixture, "source=sandbox&tailLines=40", first.data.cursor);
   assert.equal(last.data.truncated, false);
   assert.equal(linesOf(first).length + linesOf(last).length, 40);
   assert.ok(
     hasGap(last, "window_exceeded"),
     "identical rolling remains unobservable after the checkpoint closes",
   );
-  withinPageBudget(last);
-  const replay = await fixture.read("source=sandbox&tailLines=40", last.data.cursor);
+  const replay = await readWirePage(fixture, "source=sandbox&tailLines=40", last.data.cursor);
   assert.equal(linesOf(replay).length, 0);
 });
 
@@ -1873,8 +1975,7 @@ for (const wideIdentity of [false, true]) {
     });
     const anchors = range(48).map((i) => row(i, `anchor=${i}`));
     fixture.gateway.state.lines = anchors;
-    const prime = await fixture.read("source=sandbox&tailLines=200");
-    assert.equal(prime.status, 200);
+    const prime = await readWirePage(fixture, "source=sandbox&tailLines=200");
     fixture.gateway.state.lines = [
       ...anchors,
       ...range(150).map((i) =>
@@ -1911,8 +2012,7 @@ for (const wideIdentity of [false, true]) {
       },
     });
     assert.deepEqual(rowNumbers(drained.lines), range(150));
-    const replay = await fixture.read("source=sandbox&tailLines=200", drained.cursor);
-    assert.equal(replay.status, 200);
+    const replay = await readWirePage(fixture, "source=sandbox&tailLines=200", drained.cursor);
     assert.equal(linesOf(replay).length, 0);
   });
 }
@@ -1942,9 +2042,7 @@ async function follow(
     if (poll > 0) {
       grow?.();
     }
-    const response = await fixture.read(query, cursor);
-    assert.equal(response.status, 200);
-    withinPageBudget(response);
+    const response = await readWirePage(fixture, query, cursor);
     const lines = linesOf(response);
     if (firstTruncated && poll === 0) {
       assert.equal(response.data.truncated, true);
@@ -1973,7 +2071,7 @@ test("sandbox follows a growing full wire-cut tail without replaying its deliver
     delivered.slice(2).map((page) => page.length),
     [3, 3, 3, 3],
   );
-  const replay = await fixture.read("source=sandbox&tailLines=100", cursor);
+  const replay = await readWirePage(fixture, "source=sandbox&tailLines=100", cursor);
   assert.deepEqual(linesOf(replay), []);
 });
 
@@ -2028,35 +2126,21 @@ for (const { tailLines, identical } of [
       rowNumbers(delivered.flat()),
       range(total).map((index) => (identical ? offsets[index] : index)),
     );
-    const replay = await fixture.read(`source=sandbox&tailLines=${tailLines}`, cursor);
-    assert.equal(replay.status, 200);
+    const replay = await readWirePage(fixture, `source=sandbox&tailLines=${tailLines}`, cursor);
     assert.deepEqual(linesOf(replay), []);
   });
 }
 
 test("sandbox full wire-cut pages retain already-delivered untimed prefixes", async () => {
+  // Keep the observed untimed row alongside timed rows that satisfy the request floor.
+  const fixture = await sandboxFixture({ retainUntimed: true });
   const start = Date.now() - 120_000;
-  const rows = range(100).map((index) =>
+  fixture.gateway.state.lines = range(100).map((index) =>
     wireRow(
       `row=${index}; ${"ordinary diagnostic ".repeat(350)}`,
       index === 0 ? null : nanoTime(start + index * 1000),
     ),
   );
-  // This supported raw-null-time response cannot be ordered by the request floor.
-  // Keep the observed unknown row alongside the matching timed rows.
-  const gatewayClient = {
-    async getSandboxLogs(request: OpenShellSandboxLogsRequest) {
-      const tail = rows.slice(-request.lines);
-      return {
-        lines: tail.filter(
-          (line) =>
-            line.time === null || request.sinceTime === undefined || line.time >= request.sinceTime,
-        ),
-        bufferTotal: tail.length,
-      };
-    },
-  };
-  const fixture = await sandboxFixture({ client: gatewayClient });
   const { delivered } = await follow(fixture, "source=sandbox&tailLines=100", {
     polls: 3,
     firstTruncated: true,
@@ -2077,8 +2161,7 @@ test("sandbox partial identical groups preserve rollover uncertainty beside newe
     wireRow(`same diagnostic ${'"'.repeat(8000)}`, nanoTime(time)),
   );
   fixture.gateway.state.lines = original;
-  const first = await fixture.read("source=sandbox&tailLines=40");
-  assert.equal(first.status, 200);
+  const first = await readWirePage(fixture, "source=sandbox&tailLines=40");
   assert.equal(first.data.truncated, true);
   const delivered = linesOf(first).length;
   assert.ok(delivered > 0 && delivered < originalCount);
@@ -2091,14 +2174,12 @@ test("sandbox partial identical groups preserve rollover uncertainty beside newe
     ),
   );
   fixture.gateway.state.bufferTotal = fixture.gateway.state.lines.length;
-  const second = await fixture.read("source=sandbox&tailLines=40", first.data.cursor);
-  assert.equal(second.status, 200);
+  const second = await readWirePage(fixture, "source=sandbox&tailLines=40", first.data.cursor);
   assert.equal(
     linesOf(second).filter(({ message }) => message.startsWith("same diagnostic")).length,
     originalCount - delivered,
     "the unread identical copies remain in the surviving snapshot",
   );
-  withinPageBudget(second);
   assert.ok(hasGap(second, "window_exceeded"));
 });
 
@@ -2115,10 +2196,15 @@ test("sandbox matching witnesses deliver new late rows below the advanced overla
   // total or prior value prefix: the evicted rows are before the query floor.
   const older = range(1700).map(() => wireRow("older diagnostic", nanoTime(start - 20_000)));
   fixture.gateway.state.lines = [...older, ...recent];
+  // The same row occurs just outside the tail. Only its occurrence inside the tail counts.
+  fixture.gateway.state.lines[999] = required(recent[0]);
   fixture.gateway.state.bufferTotal = 2000;
-  const first = await fixture.read("source=sandbox&tailLines=1000&sinceSeconds=10");
-  assert.equal(first.status, 200);
+  const first = await readWirePage(fixture, "source=sandbox&tailLines=1000&sinceSeconds=10");
   assert.equal(first.data.truncated, true);
+  const request = logRequest(fixture.gateway.requests[0]);
+  assert.equal(request.lines, 1000);
+  assert.ok(request.sinceTime && request.sinceTime > nanoTime(start - 20_000));
+  assert.ok(request.sinceTime <= nanoTime(start));
   fixture.gateway.state.lines.shift();
   fixture.gateway.state.lines.push(wireRow("new late diagnostic", nanoTime(start - 2000)));
   const { lines } = await drain(fixture, "source=sandbox&tailLines=1000", {
@@ -2126,7 +2212,12 @@ test("sandbox matching witnesses deliver new late rows below the advanced overla
     pages: 5,
   });
   const seen = [...linesOf(first), ...lines];
-  assert.equal(seen.filter(({ message }) => message.startsWith("group=")).length, 300);
+  const groups = seen.filter(({ message }) => message.startsWith("group="));
+  assert.equal(groups.length, 300);
+  assert.deepEqual(
+    groups.map(({ message }) => message.split(";")[0]),
+    range(300).map((index) => `group=${Math.floor(index / 3)}`),
+  );
   assert.equal(seen.filter(({ message }) => message === "new late diagnostic").length, 1);
 });
 
@@ -2135,15 +2226,13 @@ test("sandbox retains witnesses for unread copies of incoming overlap hashes", a
   const start = Date.now() - 1000;
   const x = wireRow("remembered diagnostic X", new Date(start).toISOString());
   fixture.gateway.state.lines = [x];
-  const first = await fixture.read("source=sandbox&tailLines=42");
-  assert.equal(first.status, 200);
+  const first = await readWirePage(fixture, "source=sandbox&tailLines=42");
   assert.equal(linesOf(first).length, 1);
   const ys = range(40).map((index) =>
     wireRow(`Y=${index}; ${'"'.repeat(8000)}`, new Date(start + 1).toISOString()),
   );
   fixture.gateway.state.lines = [x, ...ys, x];
-  const second = await fixture.read("source=sandbox&tailLines=42", first.data.cursor);
-  assert.equal(second.status, 200);
+  const second = await readWirePage(fixture, "source=sandbox&tailLines=42", first.data.cursor);
   assert.equal(second.data.truncated, true);
   assert.equal(linesOf(second).filter(({ message }) => message === x.message).length, 0);
   // The delivered X leaves the tail while its unread identical late copy survives.
@@ -2153,7 +2242,6 @@ test("sandbox retains witnesses for unread copies of incoming overlap hashes", a
   const { lines, gaps, cursor } = await drain(fixture, "source=sandbox&tailLines=42", {
     cursor: second.data.cursor,
     pages: 5,
-    check: withinPageBudget,
   });
   assert.equal(
     lines.filter(({ message }) => message === x.message).length,
@@ -2164,7 +2252,7 @@ test("sandbox retains witnesses for unread copies of incoming overlap hashes", a
     gaps.some(({ reason }) => reason === "window_exceeded"),
     "lost ordered context must disclose reset and possible replay",
   );
-  const replay = await fixture.read("source=sandbox&tailLines=42", cursor);
+  const replay = await readWirePage(fixture, "source=sandbox&tailLines=42", cursor);
   assert.equal(linesOf(replay).length, 0);
 });
 
@@ -2184,8 +2272,7 @@ test("sandbox cut witnesses retain copies arriving after a distinct partial grou
     cutRow(start, 41, 1, false),
   ];
   fixture.gateway.state.lines = [...original];
-  const first = await fixture.read("source=sandbox&tailLines=42");
-  assert.equal(first.status, 200);
+  const first = await readWirePage(fixture, "source=sandbox&tailLines=42");
   assert.equal(first.data.truncated, true);
   const delivered = linesOf(first).length;
   assert.ok(delivered > 0 && delivered < 40);
@@ -2197,16 +2284,14 @@ test("sandbox cut witnesses retain copies arriving after a distinct partial grou
     ...range(delivered - 1, 42).map((index) => cutRow(start, index, 2, false)),
   );
   fixture.gateway.state.bufferTotal = fixture.gateway.state.lines.length;
-  const second = await fixture.read("source=sandbox&tailLines=42", first.data.cursor);
-  assert.equal(second.status, 200);
-  withinPageBudget(second);
+  const second = await readWirePage(fixture, "source=sandbox&tailLines=42", first.data.cursor);
   assert.deepEqual(rowNumbers(linesOf(second)), [
     ...range(42 - delivered, delivered),
     0,
     ...range(delivered - 1, 42),
   ]);
   assert.ok(hasGap(second, "window_exceeded"));
-  const replay = await fixture.read("source=sandbox&tailLines=42", second.data.cursor);
+  const replay = await readWirePage(fixture, "source=sandbox&tailLines=42", second.data.cursor);
   assert.equal(linesOf(replay).length, 0);
 });
 
@@ -2217,8 +2302,7 @@ test("sandbox cut recovery does not infer history order from a surviving ordered
     cutRow(start, index, index === 20 ? -10_000 : 0, true),
   );
   fixture.gateway.state.lines = [...original];
-  const first = await fixture.read("source=sandbox&tailLines=100");
-  assert.equal(first.status, 200);
+  const first = await readWirePage(fixture, "source=sandbox&tailLines=100");
   assert.equal(first.data.truncated, true);
   const delivered = linesOf(first).length;
   assert.ok(delivered > 21 && delivered < 48);
@@ -2232,7 +2316,6 @@ test("sandbox cut recovery does not infer history order from a surviving ordered
   const { lines, gaps, cursor } = await drain(fixture, "source=sandbox&tailLines=100", {
     cursor: first.data.cursor,
     pages: 5,
-    check: withinPageBudget,
   });
   const seen = rowNumbers(lines);
   assert.equal(
@@ -2244,6 +2327,6 @@ test("sandbox cut recovery does not infer history order from a surviving ordered
     assert.equal(seen.filter((value) => value === index).length, 1);
   }
   assert.ok(gaps.some(({ reason }) => reason === "window_exceeded"));
-  const replay = await fixture.read("source=sandbox&tailLines=100", cursor);
+  const replay = await readWirePage(fixture, "source=sandbox&tailLines=100", cursor);
   assert.equal(linesOf(replay).length, 0);
 });

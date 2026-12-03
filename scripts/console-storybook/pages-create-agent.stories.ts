@@ -1,17 +1,21 @@
 import { story } from "./story.ts";
 
+export const CreateNetworkProxy = { ...story("createNetworkProxy"), name: "Gateway Channel Proxy" };
+
 export default { title: "Pages/Create Agent" };
 
-export const CreateStart = { ...story("createStart"), name: "Choose a starting point" };
+export const CreateStart = { ...story("createStart"), name: "New form" };
 export const NamespaceProvisioning = {
   ...story("createNamespaceProvisioning"),
   name: "Namespace still provisioning",
 };
 export const FormNamespaceProvisioning = story("createFormNamespaceProvisioning");
 export const FormNamespaceBecomesReady = story("createFormNamespaceBecomesReady");
+export const FormDirectCredentialDraft = story("createFormDirectCredentialDraft");
 export const FormNamespaceFailed = story("createFormNamespaceFailed");
 export const FormNamespaceMissing = story("createFormNamespaceMissing");
 export const CreateForm = { ...story("createForm"), name: "OpenAI with Codex harness" };
+export const CreateModelSecretPending = story("createModelSecretPending");
 export const CreateNativeAdmin = story("createNativeAdmin");
 export const CreateMemberBrowserChat = story("createMemberBrowserChat");
 export const CreateNativeAdminSelected = story("createNativeAdminSelected");
@@ -24,6 +28,10 @@ export const CreateSecretOperateDenied = {
   ...story("createSecretOperateDenied"),
   name: "Secret operate not permitted",
 };
+export const CreateAgentSaveRefused = story("createAgentSaveRefused");
+export const CreateAgentSaveConfigurationReadRefused = story(
+  "createAgentSaveConfigurationReadRefused",
+);
 export const CreateRepositoryOnlyCredentialProxy = story("createRepositoryOnlyCredentialProxy");
 export const CreateRepositoryNotConfigured = {
   ...story("createRepositoryNotConfigured"),
@@ -32,6 +40,10 @@ export const CreateRepositoryNotConfigured = {
 export const CreateInvalidConfiguration = {
   ...story("createInvalidConfiguration"),
   name: "Invalid Configuration JSON",
+};
+export const CreateInvalidPluginSelections = {
+  ...story("createInvalidPluginSelections", { frameHeight: "480px" }),
+  name: "Invalid Plugin selections JSON",
 };
 export const PluginsUnavailable = {
   ...story("createPluginsUnavailable"),
@@ -42,6 +54,7 @@ export const PluginsConfigured = {
   name: "Edit existing plugin policies",
 };
 export const PluginsCurated = story("createPluginsCurated");
+export const PluginAccountConsent = story("createPluginAccountConsent");
 export const PluginsDiscovered = story("createPluginsDiscovered");
 export const PluginsShortWindow = {
   ...story("createPluginsDiscovered", {
@@ -56,26 +69,31 @@ export const PluginsShortWindow = {
 export const PluginsPrefetch = story("createPluginsPrefetch");
 export const PluginsSearchLoading = story("createPluginsSearchLoading");
 export const PluginsToolsLoading = story("createPluginsToolsLoading");
-export const PluginsSelectedSecret = story("createPluginsSelectedSecret");
-export const PluginsSelectedSecretDenied = story("createPluginsSelectedSecretDenied");
+export const PluginsRequirePatSource = story("createPluginsRequirePatSource");
+export const PatSourceEnrollmentDenied = story("createPatSourceEnrollmentDenied");
 export const PluginsTools = story("createPluginsTools");
 export const PluginsPolicies = story("createPluginsPolicies");
-export const PluginApproversMissingSecret = story("createPluginApproversMissingSecret");
+export const PluginApproversMissingSource = story("createPluginApproversMissingSource");
 export const PluginApproversLookup = story("createPluginApproversLookup");
 export const PluginsSetupReminder = story("createPluginsSetupReminder");
 export const PluginsSecondPage = story("createPluginsSecondPage");
 export const PluginsEmpty = story("createPluginsEmpty");
 export const PluginsLoading = story("createPluginsLoading");
+export const PluginsRefreshDenied = story("createPluginsRefreshDenied");
 export const PluginsRejected = story("createPluginsRejected");
 export const PluginsError = story("createPluginsError");
 export const PluginsDetailsError = story("createPluginsDetailsError");
-export const CreateSlackSecretMenu = {
-  ...story("createSlackSecretMenu"),
-  name: "Slack Secret menu before Agent exists",
+export const CreateSlackSourceMenu = {
+  ...story("createSlackSourceMenu"),
+  name: "Create a Slack credential before the Agent exists",
 };
-export const CreateSlackCreateSecretModal = {
-  ...story("createSlackCreateSecretModal"),
-  name: "Create Slack Secret before Agent exists",
+export const CreateSlackSourceRefused = {
+  ...story("createSlackSourceRefused"),
+  name: "Slack credential creation refused",
+};
+export const CreateSlackSourceUnconfirmed = {
+  ...story("createSlackSourceUnconfirmed"),
+  name: "Slack credential creation unconfirmed",
 };
 export const CreateSecretRequiredFields = {
   ...story("createSecretRequiredFields"),
@@ -86,10 +104,8 @@ export const CreateSecretFieldsRefused = story("createSecretFieldsRefused");
 export const CreateAgentNameRefused = story("createAgentNameRefused");
 export const CreateWorkspaceFileRefused = story("createWorkspaceFileRefused");
 export const CreateModelSecretRequired = story("createModelSecretRequired");
-export const CreateSlackSecretStaged = {
-  ...story("createSlackSecretStaged"),
-  name: "Slack Secret bindings staged",
-};
+export const CreateSlackNativeSigningSource = story("createSlackNativeSigningSource");
+export const CreateSlackSourceStaged = story("createSlackSourceStaged");
 export const CreateSlackChannelAccessRequired = {
   ...story("createSlackChannelAccessRequired"),
   name: "Slack channel sender required",
@@ -98,9 +114,9 @@ export const CreateSlackAllowEveryone = {
   ...story("createSlackAllowEveryone"),
   name: "Slack allow everyone",
 };
-export const CreateProvisioningSecrets = {
-  ...story("createProvisioningSecrets"),
-  name: "Provisioning with saved Secrets",
+export const CreateProvisioningSources = {
+  ...story("createProvisioningSources"),
+  name: "Provisioning with saved Sources",
 };
 export const CreateDeploymentPending = story("createDeploymentPending");
 export const CreatePending = story("createPending");
@@ -127,12 +143,22 @@ export const CreatePresetWorkspaceFiles = {
 export const CreateWorkspaceFiles = { ...story("createWorkspaceFiles"), name: "Workspace files" };
 export const CreatePresetMultiline = story("createPresetMultiline");
 export const CreatePresetMultilineApplied = story("createPresetMultilineApplied");
+export const ExistingCredentialSourceLoading = story("createExistingSourceLoading");
+export const ExistingCredentialSourceListFailure = story("createExistingSourceListFailure");
+export const ExistingCredentialSourceNoMatch = story("createExistingSourceNoMatch");
+export const CreateExistingCredentialSourceDenied = story("createExistingSourceDenied");
+export const CreateWithExistingCredentialSource = {
+  ...story("createWithExistingCredentialSource"),
+  name: "Reuse an existing Credential Source",
+};
+export const ExistingSourceDestinationMismatch = story(
+  "createExistingSourceUnsupportedDestination",
+);
 export const CreateDedicatedOpenclaw = story("createDedicatedOpenclaw");
 export const CreateDedicatedCodexCredentialSource = story("createDedicatedCodexCredentialSource");
 export const CreateCredentialRegistrationRefused = story("createCredentialRegistrationRefused");
-export const CreateCredentialRegistrationUnknown = story("createCredentialRegistrationUnknown");
-export const CreateCredentialRegistrationMismatch = story("createCredentialRegistrationMismatch");
-export const CreateCredentialRegistrationCleanup = story("createCredentialRegistrationCleanup");
+export const CreateCredentialSourceDenied = story("createCredentialSourceDenied");
+export const CreateCredentialSourcePending = story("createCredentialSourcePending");
 export const CreateEmbedded = { ...story("createEmbedded"), name: "Embedded OpenClaw" };
 export const CreateOpenclawWithoutNativeWorkers = {
   ...story("createOpenclawWithoutNativeWorkers"),
@@ -171,6 +197,30 @@ export const RepositoryDescriptionsPending = story("createRepositoriesDescriptio
 export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharacters");
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
+export const GitHubRepositoryGrants = {
+  ...story("createGitHubRepositoryGrants"),
+  name: "GitHub repository access",
+};
+export const GitHubClient = {
+  ...story("createGitHubClient"),
+  name: "GitHub repository access with a registered App",
+};
+export const GitHubClientNoClients = {
+  ...story("createGitHubClientNoClients"),
+  name: "GitHub repository access without a registered App",
+};
+export const GitHubClientLoading = {
+  ...story("createGitHubClientLoading"),
+  name: "GitHub App Clients loading",
+};
+export const GitHubClientError = {
+  ...story("createGitHubClientError"),
+  name: "GitHub App Client discovery failed",
+};
+export const GitHubClientMember = {
+  ...story("createGitHubClientMember"),
+  name: "GitHub repository Client selection for a member",
+};
 export const RepositoryContributor = {
   ...story("createRepositoriesContributor"),
   name: "Contributor without issue management",
@@ -232,9 +282,9 @@ export const CreateMemberGrantRefused = {
   ...story("createMemberGrantRefused"),
   name: "Member Agent created, opens its draft",
 };
-export const CreateMemberCredentialGateway = {
-  ...story("createMemberCredentialGateway"),
-  name: "Member on a Credential Gateway Installation",
+export const CreateMemberCredentialSource = {
+  ...story("createMemberCredentialSource"),
+  name: "Member creates a Credential Source",
 };
 export const CreateRestricted = {
   ...story("createRestricted"),
@@ -249,16 +299,16 @@ export const CreateNoDefaultPreset = {
   ...story("createNoDefaultPreset"),
   name: "Other Presets, no default",
 };
-export const CreateWithoutPreset = {
-  ...story("createWithoutPreset"),
-  name: "Start without Preset",
-};
 export const CreateAnthropic = {
   ...story("createAnthropic"),
   name: "Anthropic with OpenClaw harness",
 };
 export const CreateCodexPat = { ...story("createCodexPat"), name: "Service Accounts" };
 export const CreateOAuth = story("createOAuth");
+export const CreateWithSavedCodexOAuth = {
+  ...story("createWithSavedCodexOAuth"),
+  name: "Reuse a saved ChatGPT OAuth Source",
+};
 export const CreateOAuthPending = story("createOAuthPending");
 export const CreateOAuthReady = story("createOAuthReady");
 export const CreateOAuthDenied = story("createOAuthDenied");
@@ -400,13 +450,3 @@ export const PasswordSecretConflictPat = story("createPasswordSecretConflictPat"
 export const PasswordSecretConflictOAuth = story("createPasswordSecretConflictOAuth");
 
 export const CreateOAuthStartNavigation = story("createOAuthStartNavigation");
-
-export const SharedModelDestination = {
-  ...story("createSharedModelProviderSource"),
-  name: "Authorize shared model destination",
-};
-
-export const SharedModelDestinationRefusal = {
-  ...story("createSharedModelProviderRefusal"),
-  name: "Destination authorization refusal",
-};

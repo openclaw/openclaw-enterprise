@@ -19,10 +19,10 @@ import (
 func TestOpenShellPackagedWorkspaceResources(t *testing.T) {
 	directory := os.Getenv("OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY")
 	if directory == "" {
-		t.Fatal("set OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY to the packaged stock OpenShell 0.1.8 charts")
+		t.Fatalf("set OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY to the packaged stock OpenShell %s charts", openShellVersion)
 	}
-	gateway := filepath.Join(directory, "helm-chart-0.1.8.tgz")
-	workspace := filepath.Join(directory, "openshell-workspace-0.1.8.tgz")
+	gateway := filepath.Join(directory, "openshell-"+openShellVersion+".tgz")
+	workspace := filepath.Join(directory, "openshell-workspace-"+openShellVersion+".tgz")
 	for _, chart := range []string{gateway, workspace} {
 		data, err := exec.Command("helm", "show", "chart", chart).Output()
 		if err != nil {
@@ -35,8 +35,8 @@ func TestOpenShellPackagedWorkspaceResources(t *testing.T) {
 		if err := yaml.Unmarshal(data, &metadata); err != nil {
 			t.Fatal(err)
 		}
-		if metadata.Version != "0.1.8" || metadata.AppVersion != "0.1.8" {
-			t.Fatalf("expected the stock 0.1.8 chart, got %+v", metadata)
+		if metadata.Version != openShellVersion || metadata.AppVersion != openShellVersion {
+			t.Fatalf("expected the stock %s chart, got %+v", openShellVersion, metadata)
 		}
 	}
 	r := newRunner(Options{})

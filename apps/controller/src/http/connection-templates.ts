@@ -1,7 +1,13 @@
-import type { AuditEvent, OccApiOperationId } from "@openclaw-enterprise/contracts";
+import { connectionCallbackPath } from "@openclaw-enterprise/occ";
+import type {
+  AuditEvent,
+  OccApiOperationId,
+  ConnectionTemplate,
+} from "@openclaw-enterprise/contracts";
 import type {
   CreateConnectionTemplateInput,
-  CreateOAuthClientInput,
+  CreateCredentialClientInput,
+  RotateCredentialClientInput,
   OpenClawController,
   PlatformUnitOfWork,
   UpdateConnectionTemplateInput,
@@ -10,24 +16,44 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 
 import type { discoverMcpAuthorization } from "../connections/mcp-discovery.ts";
 
+export function withConnectionCallback(
+  template: ConnectionTemplate,
+  publicOrigin: string | undefined,
+): ConnectionTemplate {
+  const version = template.current;
+  if (!publicOrigin || version.mode === "static" || !version.configured) {
+    return template;
+  }
+  return {
+    ...template,
+    current: { ...version, redirectUri: publicOrigin + connectionCallbackPath(version) },
+  };
+}
+
 type TemplateHandler = (input: {
   controller: OpenClawController;
-  meta: { requestId: string; redirectUri?: string };
+  meta: { requestId: string };
+  publicOrigin: string | undefined;
   holdSession?: (state: PlatformUnitOfWork) => Promise<void>;
   discover: typeof discoverMcpAuthorization;
   actorId: string;
   request: FastifyRequest;
   reply: FastifyReply;
-  mutationEvent: (templateId: string) => AuditEvent;
+  mutationEvent: (
+    details: { connectionTemplateId: string } | { credentialClientId: string },
+  ) => AuditEvent;
 }) => Promise<void>;
 
 export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, TemplateHandler>> = {
-  async listConnectionTemplates({ meta, controller, actorId, reply }) {
-    const data = await controller.listConnectionTemplates(actorId);
+  async listConnectionTemplates({ publicOrigin, meta, controller, actorId, reply }) {
+    const data = (await controller.listConnectionTemplates(actorId)).map((template) =>
+      withConnectionCallback(template, publicOrigin),
+    );
     reply.send({ data, meta });
   },
   async createConnectionTemplate({
     holdSession,
+    publicOrigin,
     meta,
     discover,
     controller,
@@ -40,18 +66,19 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
       actorId,
       request.body as CreateConnectionTemplateInput,
       discover,
-      mutationEvent,
+      (connectionTemplateId) => mutationEvent({ connectionTemplateId }),
       holdSession,
     );
-    reply.status(201).send({ data: created, meta });
+    reply.status(201).send({ data: withConnectionCallback(created, publicOrigin), meta });
   },
-  async getConnectionTemplate({ meta, controller, actorId, request, reply }) {
+  async getConnectionTemplate({ publicOrigin, meta, controller, actorId, request, reply }) {
     const { connectionTemplateId } = request.params as { connectionTemplateId: string };
     const template = await controller.getConnectionTemplate(actorId, connectionTemplateId);
-    reply.send({ data: template, meta });
+    reply.send({ data: withConnectionCallback(template, publicOrigin), meta });
   },
   async updateConnectionTemplate({
     holdSession,
+    publicOrigin,
     meta,
     discover,
     controller,
@@ -66,10 +93,10 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
       connectionTemplateId,
       request.body as UpdateConnectionTemplateInput,
       discover,
-      mutationEvent(connectionTemplateId),
+      mutationEvent({ connectionTemplateId }),
       holdSession,
     );
-    reply.send({ data: updated, meta });
+    reply.send({ data: withConnectionCallback(updated, publicOrigin), meta });
   },
   async deleteConnectionTemplate({
     holdSession,
@@ -83,7 +110,7 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
     await controller.deleteConnectionTemplate(
       actorId,
       connectionTemplateId,
-      mutationEvent(connectionTemplateId),
+      mutationEvent({ connectionTemplateId }),
       holdSession,
     );
     reply.status(204).send();
@@ -96,11 +123,14 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
     );
     reply.send({ data, meta });
   },
-  async listOAuthClients({ meta, controller, actorId, reply }) {
-    const clients = await controller.listOAuthClients(actorId);
-    reply.send({ data: clients, meta });
+  async listCredentialClients({ meta, controller, actorId, reply }) {
+    const { clients, githubAppRegistration } = await controller.listCredentialClients(actorId);
+    reply.send({
+      data: clients,
+      meta: { ...meta, ...(githubAppRegistration && { githubAppRegistration }) },
+    });
   },
-  async createOAuthClient({
+  async createCredentialClient({
     holdSession,
     meta,
     controller,
@@ -109,15 +139,15 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
     reply,
     mutationEvent,
   }) {
-    const client = await controller.createOAuthClient(
+    const client = await controller.createCredentialClient(
       actorId,
-      request.body as CreateOAuthClientInput,
-      mutationEvent,
+      request.body as CreateCredentialClientInput,
+      (credentialClientId) => mutationEvent({ credentialClientId }),
       holdSession,
     );
     reply.status(201).send({ data: client, meta });
   },
-  async rotateOAuthClientSecret({
+  async rotateCredentialClient({
     holdSession,
     meta,
     controller,
@@ -126,23 +156,29 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
     reply,
     mutationEvent,
   }) {
-    const { oauthClientId } = request.params as { oauthClientId: string };
-    const { clientSecret } = request.body as { clientSecret: string };
-    const client = await controller.rotateOAuthClientSecret(
+    const { credentialClientId } = request.params as { credentialClientId: string };
+    const client = await controller.rotateCredentialClient(
       actorId,
-      oauthClientId,
-      clientSecret,
-      mutationEvent(oauthClientId),
+      credentialClientId,
+      request.body as RotateCredentialClientInput,
+      mutationEvent({ credentialClientId }),
       holdSession,
     );
     reply.send({ data: client, meta });
   },
-  async deleteOAuthClient({ holdSession, controller, actorId, request, reply, mutationEvent }) {
-    const { oauthClientId } = request.params as { oauthClientId: string };
-    await controller.deleteOAuthClient(
+  async deleteCredentialClient({
+    holdSession,
+    controller,
+    actorId,
+    request,
+    reply,
+    mutationEvent,
+  }) {
+    const { credentialClientId } = request.params as { credentialClientId: string };
+    await controller.deleteCredentialClient(
       actorId,
-      oauthClientId,
-      mutationEvent(oauthClientId),
+      credentialClientId,
+      mutationEvent({ credentialClientId }),
       holdSession,
     );
     reply.status(204).send();

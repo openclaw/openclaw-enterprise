@@ -3,10 +3,10 @@ import { unlink } from "node:fs/promises";
 import { closeResources } from "../composition/close-resources.ts";
 
 interface Closable {
-  close(): Promise<void>;
+  close(): void | Promise<void>;
 }
 
-/** The worker composition that `worker.mjs` closes on SIGTERM or SIGINT. */
+/** The worker composition that `worker-startup.ts` closes on SIGTERM or SIGINT. */
 export interface WorkerComposition {
   /** The readiness marker the worker loop's health checks write. */
   readonly readinessPath?: string;
@@ -14,7 +14,6 @@ export interface WorkerComposition {
   readonly preparedRepositoryGit?: Closable;
   readonly receiptServer?: Closable;
   readonly closeMetrics: () => Promise<void>;
-  readonly preparedGitHub?: Closable;
   readonly worker: { stopLoop(): Promise<void>; stop(): Promise<void> };
 }
 
@@ -36,7 +35,6 @@ export function closeWorkerComposition(composition: WorkerComposition): Promise<
     composition.preparedRepositoryGit,
     composition.receiptServer,
     { close: composition.closeMetrics },
-    composition.preparedGitHub,
     { close: () => composition.worker.stop() },
   );
 }

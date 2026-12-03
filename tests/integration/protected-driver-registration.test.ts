@@ -1,3 +1,4 @@
+import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { bindRepositoryGitTransport } from "../../apps/controller/src/composition/repository-credentials/transport.ts";
 import { takeUnloggedRuntimeFields } from "../helpers/openshell-git-runtime.ts";
@@ -8,13 +9,13 @@ import {
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { createOpenShellCapabilities } from "../../apps/controller/src/drivers/egress-proxy/openshell-registration.ts";
 import type { OpenShellGitRuntime } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -24,27 +25,35 @@ import { loadRepositoryPolicy } from "../../apps/controller/src/composition/repo
 import type { RepositorySelectionMode } from "../helpers/repository-selection-load.ts";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:https";
-import { protectedDriverPackage } from "../helpers/protected-driver-package.ts";
+import {
+  installedDriverPackage,
+  protectedDriverPackage,
+} from "../helpers/protected-driver-package.ts";
 import { join } from "node:path";
 import test, { afterEach, type TestContext } from "node:test";
 import type {
   AgentRevision,
+  CredentialProxyDriver,
   EgressInstallation,
   Namespace,
   ProtectedRepositoryGitAuthority,
   ProxyRevisionContext,
+  RepositoryRevisionState,
   SandboxHarnessStatusContext,
 } from "../../packages/contracts/src/index.ts";
 import {
   InstalledDriver,
+  DriverSelectionError,
   OpenClawController,
   type PostgresPool,
 } from "../../packages/occ/src/index.ts";
 import {
+  installationControllerOptions,
   loadInstallationConfiguration,
   type InstallationRuntimeDrivers,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installEgressAuthority } from "../../apps/controller/src/composition/egress-authority.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { ProtectedExecutionDriver } from "../../apps/controller/src/drivers/compute/protected-execution-driver.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { routedRevision } from "../helpers/kubernetes-routed-scenarios.mjs";
@@ -54,6 +63,230 @@ import { listen } from "../helpers/listen.ts";
 
 // Every field the OpenShell Git runtime emits reaches the worker log (finding 2244).
 afterEach(() => assert.deepEqual(takeUnloggedRuntimeFields(), []));
+
+test("incomplete credential delivery Driver registration is refused before selection", () => {
+  // An installed package can return a malformed capability despite the static contract.
+  const incomplete = {
+    id: "delivery",
+    implementation: "openshell",
+    capability: "credential_proxy_delivery",
+    async deployProxy() {
+      return {};
+    },
+    async configureDeployment() {
+      return { credentialProjections: [] };
+    },
+    async removeDeployment() {},
+  } as unknown as CredentialProxyDriver;
+  assert.throws(
+    () =>
+      new InstalledDriver(
+        { id: incomplete.id, implementation: incomplete.implementation, configuration: {} },
+        { capabilities: { credential_proxy_delivery: incomplete } },
+      ),
+    /exact selected capability contracts/,
+  );
+  const controller = new OpenClawController({
+    id: "installation",
+    name: "installation",
+    createdAt: "2026-10-01T00:00:00Z",
+  });
+  assert.throws(() => controller.registerDriver(incomplete), /exact capability contract/);
+  assert.throws(
+    () => controller.selectDriver("credential_proxy_delivery", incomplete.id),
+    /No registered Driver matches/,
+  );
+});
+
+test("an external raw Sandbox can define its own capabilities field", async (t) => {
+  const id = "raw-sandbox-fixture";
+  const { directory } = await installedDriverPackage(t, id, "external-sandbox-driver", ["index"]);
+  const base = createInstallationDriverConfiguration();
+  const path = join(directory, "installation.json");
+  const load = async (tokenService: boolean, legacyProxy = false) => {
+    await writeFile(
+      path,
+      JSON.stringify({
+        ...base,
+        presets: { includeDefaults: false },
+        drivers: {
+          ...base.drivers,
+          sandbox: { id, package: id, configuration: { malformed: { capabilities: {} } } },
+          ...(tokenService && { token_service: { id: "occ", configuration: {} } }),
+          ...(legacyProxy && { credential_proxy: { id, configuration: {} } }),
+        },
+      }),
+    );
+    return loadInstallationConfiguration({
+      mode: "production",
+      environment: { OCC_CONFIG_PATH: path },
+      packageRoot: directory,
+    });
+  };
+
+  for (const tokenService of [false, true]) {
+    await t.test(tokenService ? "with TokenService" : "without TokenService", async () => {
+      const runtime = await load(tokenService);
+      assert.ok(runtime);
+      const sandbox = runtime.sandboxDriver;
+      assert.ok(sandbox && "capabilities" in sandbox);
+      assert.equal(sandbox.id, id);
+      assert.equal(sandbox.capability, "sandbox");
+      assert.deepEqual(sandbox.capabilities, {});
+      assert.equal(runtime.credentialDeliveryRegistration, undefined);
+    });
+  }
+  await assert.rejects(load(true, true), {
+    name: "DriverSelectionError",
+    message: "A Driver registration must provide a capability.",
+  });
+});
+
+test("an installed delivery-only Driver owns the staged Sandbox without legacy egress", async (t) => {
+  const id = "delivery-only-fixture";
+  const { directory, entry } = await installedDriverPackage(t, id, "protected-execution-driver", [
+    "delivery-only",
+  ]);
+  const { observations } = (await import(
+    join(entry, "delivery-only.mjs")
+  )) as typeof import("../fixtures/driver-packages/protected-execution-driver/delivery-only.ts");
+  const base = createInstallationDriverConfiguration();
+  const path = join(directory, "installation.json");
+  const load = async (
+    options: {
+      tokenService?: boolean;
+      legacyProxy?: boolean;
+      contract?: "complete" | "missing-method" | "foreign-identity" | "raw-no-cleanup";
+    } = {},
+  ) => {
+    await writeFile(
+      path,
+      JSON.stringify({
+        ...base,
+        presets: { includeDefaults: false },
+        drivers: {
+          ...base.drivers,
+          sandbox: { id, package: id, configuration: { contract: options.contract } },
+          ...((options.tokenService ?? true) && {
+            token_service: { id: "occ", configuration: {} },
+          }),
+          ...(options.legacyProxy && { credential_proxy: { id, configuration: {} } }),
+        },
+      }),
+    );
+    return (await loadInstallationConfiguration({
+      mode: "production",
+      environment: { OCC_CONFIG_PATH: path },
+      packageRoot: directory,
+    }))!;
+  };
+
+  const api = await load();
+  const owner = api.credentialDeliveryRegistration!;
+  t.after(() => owner.close());
+  assert.equal(api.protectedDriver, undefined);
+  assert.equal(api.proxyDriver, undefined);
+  const installation = {
+    id: "installation",
+    name: "installation",
+    createdAt: "2026-10-01T00:00:00Z",
+  };
+  const controller = new OpenClawController(
+    installation,
+    installationControllerOptions(api.installation),
+  );
+  installSelectedSandboxDrivers(controller, api);
+  const compute = createReadyComputeDriver("namespace-contract-compute");
+  controller.registerDriver(compute);
+  controller.selectDriver("compute", compute.id);
+  await controller.validateBackendConfiguration();
+  assert.throws(() => controller.selectedDriver("credential_proxy"), DriverSelectionError);
+  assert.equal(
+    controller.selectedDriver("credential_proxy_delivery"),
+    owner.require("credential_proxy_delivery"),
+  );
+  // The real controller performs Namespace work through the package registration's owner.
+  const namespace: Namespace = {
+    id: "staged-namespace",
+    name: "staged",
+    status: "ready",
+    createdAt: installation.createdAt,
+  };
+  await controller.observeNamespaceLifecycle(namespace, "ready", t.signal, () => {});
+  assert.deepEqual(observations.namespaces, [namespace.id]);
+
+  const workerDrivers = await load();
+  const endpoint = {
+    binary: "/app/bin/model-client",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+  };
+  // A stored standalone plan carries the API's durable owner, not its process-local object.
+  const revision = {
+    executionAdmission: { version: 8, mode: "standalone" },
+    credentialDeployment: {
+      driver: owner.ref,
+      proxyDriverId: id,
+      networkAccessPolicy: { allowed: [endpoint] },
+      bindings: [
+        {
+          bindingRef: "model",
+          sourceRef: { kind: "credential_source", namespaceId: namespace.id, id: "cs_model" },
+          consumer: { kind: "model", providerId: "openai" },
+          projection: { environment: "OPENAI_API_KEY" },
+        },
+      ],
+      injectionPolicies: [
+        {
+          bindingRef: "model",
+          allowedRequests: [
+            {
+              presentation: { header: "authorization" },
+              ...endpoint,
+              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+            },
+          ],
+        },
+      ],
+    },
+  } satisfies Pick<AgentRevision, "executionAdmission" | "credentialDeployment">;
+  workerDrivers.computeDriver.validateExecutionAdmission!(revision, "stored");
+  assert.throws(
+    () => workerDrivers.computeDriver.validateExecutionAdmission!(revision, owner),
+    /staged credential composition is unavailable/,
+  );
+  const worker = createControllerWorker({
+    mode: "production",
+    drivers: workerDrivers,
+    pool: {
+      async connect() {
+        assert.fail("constructing and stopping an unstarted Worker must not open PostgreSQL");
+      },
+      async query() {
+        assert.fail("constructing and stopping an unstarted Worker must not query PostgreSQL");
+      },
+      async end() {},
+    },
+    emit: () => {},
+  });
+  await worker.stop();
+  assert.equal(observations.closed, 1, "Worker shutdown closes its selected delivery package");
+
+  await assert.rejects(load({ tokenService: false }), /requires drivers.token_service/);
+  // A requested legacy capability cannot be silently replaced by delivery.
+  await assert.rejects(load({ legacyProxy: true }), /no longer supplies the selected capability/);
+  await assert.rejects(load({ contract: "missing-method" }), /exact selected capability contracts/);
+  await assert.rejects(
+    load({ contract: "foreign-identity" }),
+    /exact selected capability contracts/,
+  );
+  assert.equal(observations.closed, 5, "each refused registration closes");
+  // Valid nested capabilities cannot rescue a malformed raw Sandbox. Its close also throws.
+  await assert.rejects(load({ contract: "raw-no-cleanup" }), {
+    message: "drivers.sandbox factory returned an invalid Driver contract.",
+  });
+  assert.equal(observations.closed, 6);
+});
 
 test("one installed Driver owns both protected capabilities, lifecycle and verified release", async (t) => {
   const id = "release-fixture";
@@ -99,7 +332,25 @@ test("one installed Driver owns both protected capabilities, lifecycle and verif
     name: "installation",
     createdAt: "2026-10-01T00:00:00Z",
   });
-  controller.installDriver(owner, ["sandbox", "credential_proxy"]);
+  // Advertising delivery must not select it for a protected-only installation without TokenService.
+  assert.ok(owner.capabilities.includes("credential_proxy_delivery"));
+  assert.equal(api.credentialDeliveryRegistration, undefined);
+  const legacyOnly = new InstalledDriver(
+    {
+      id,
+      implementation: owner.ref.implementation,
+      configuration: configuration.drivers.sandbox.configuration,
+    },
+    {
+      capabilities: {
+        sandbox: owner.require("sandbox"),
+        credential_proxy: owner.require("credential_proxy"),
+      },
+    },
+  );
+  assert.deepEqual(owner.ref, legacyOnly.ref);
+  installSelectedSandboxDrivers(controller, api);
+  assert.throws(() => controller.selectedDriver("credential_proxy_delivery"), DriverSelectionError);
   const sandbox = controller.selectedDriver("sandbox");
   const proxy = controller.selectedDriver("credential_proxy");
   assert.equal(sandbox, api.sandboxDriver);
@@ -302,6 +553,36 @@ test("one installed Driver owns both protected capabilities, lifecycle and verif
   await Promise.all([worker.protectedDriver!.close(), worker.protectedDriver!.close()]);
   assert.equal(calls.close, 2);
 
+  // Selecting OCC TokenService enables the advertised delivery role on the same protected owner,
+  // while the protected registration identity remains stable for existing revision admissions.
+  Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+  await writeFile(path, JSON.stringify(configuration));
+  const withTokenService = (await load())!;
+  const deliveryOwner = withTokenService.credentialDeliveryRegistration!;
+  assert.equal(deliveryOwner, withTokenService.protectedDriver);
+  assert.deepEqual(deliveryOwner.ref, owner.ref);
+  const mixed = new OpenClawController(controller.installation);
+  installSelectedSandboxDrivers(mixed, withTokenService);
+  assert.equal(mixed.selectedDriver("sandbox"), deliveryOwner.require("sandbox"));
+  assert.equal(mixed.selectedDriver("credential_proxy"), deliveryOwner.require("credential_proxy"));
+  assert.equal(
+    mixed.selectedDriver("credential_proxy_delivery"),
+    deliveryOwner.require("credential_proxy_delivery"),
+  );
+  await mixed.validateBackendConfiguration();
+
+  // A different registered delivery owner cannot replace the Sandbox owner's selected role.
+  const foreignDelivery = { ...deliveryOwner.require("credential_proxy_delivery"), id: "foreign" };
+  const foreignOwner = new InstalledDriver(
+    { id: foreignDelivery.id, implementation: foreignDelivery.implementation, configuration: {} },
+    { capabilities: { credential_proxy_delivery: foreignDelivery } },
+  );
+  mixed.registerDriver(foreignOwner);
+  mixed.selectDriver("credential_proxy_delivery", foreignDelivery.id);
+  await assert.rejects(mixed.validateBackendConfiguration(), /same registered Driver/);
+  await deliveryOwner.close();
+  Reflect.deleteProperty(configuration.drivers, "token_service");
+
   configuration.drivers.credential_proxy.id = "other-owner";
   await writeFile(path, JSON.stringify(configuration));
   await assert.rejects(load(), /same installed Driver as Sandbox/);
@@ -416,21 +697,23 @@ function repositoryDeliveryFixture() {
     repositoryRef: "application",
     profile: "git-write",
   });
+  const repositoryCredentials: RepositoryRevisionState = {
+    driver: { id: "repo", implementation: "github" },
+    bindings: [binding],
+    deadlineWallMs: Date.now() + 600_000,
+  };
   const revision = {
     ...routedRevision(
       { id: "compute", implementation: "kubernetes" },
       {
         namespaceId: "namespace-a",
         backendId: null,
-        repositoryCredentials: {
-          driver: { id: "repo", implementation: "github" },
-          bindings: [binding],
-          deadlineWallMs: Date.now() + 600_000,
-        },
+        repositoryCredentials,
       },
     ),
     backendId: null,
-  } as AgentRevision;
+    repositoryCredentials,
+  } satisfies AgentRevision;
   return { registry, revision, binding };
 }
 
@@ -537,7 +820,8 @@ test("protected Git resolves repository and installation grants without granting
 test("OpenShell registration pairs its capabilities using only a Repo delivery resolver", async (t) => {
   const { registry, revision: seed, binding } = repositoryDeliveryFixture();
   const configuration: OpenShellSandboxDriverOptions = {
-    gateway: { workspaceMode: "operator" },
+    integrationMode: "legacy",
+    gateway: {},
     kubernetes: {
       userNamespaces: false,
       serviceAccount: { mode: "gatewayConfigured" },
@@ -582,7 +866,6 @@ test("OpenShell registration pairs its capabilities using only a Repo delivery r
     },
     proxy: {
       id: "openshell-sandbox",
-      preparedProviders: [],
       configuration: {
         middlewareName: "oce-prepared-git",
         repositoryMiddlewareName: "oce-prepared-git",
@@ -627,7 +910,7 @@ test("OpenShell registration pairs its capabilities using only a Repo delivery r
     signal: AbortSignal,
     owner: InstalledDriver,
     version: 5 | 6,
-    repositoryGit: NonNullable<AgentRevision["repositoryCredentials"]>,
+    repositoryGit: RepositoryRevisionState,
     authorization: "online-request" | "request-hook-observed",
   ): ProxyRevisionContext => {
     const plan = {
@@ -807,7 +1090,7 @@ test("OpenShell registration pairs its capabilities using only a Repo delivery r
             },
           });
           t.after(() => bundled.close());
-          assert.ok(bundled.proxy instanceof OpenShellCredentialProxyDriver);
+          assert.ok(bundled.proxy instanceof OpenShellLegacyEgressProxyDriver);
           const owner = new InstalledDriver(input.sandbox, {
             capabilities: { sandbox: bundled.sandbox, credential_proxy: bundled.proxy },
           });

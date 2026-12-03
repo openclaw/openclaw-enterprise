@@ -21,7 +21,7 @@ can proceed while the RFC is reviewed and revised. Changes outside approved
 milestones still need a decision from the responsible maintainers.
 
 Use [RFCs and implementation plans](docs/contributing/specifications.md) to
-choose the document, number it, and track delivery. Larger features with an RFC
+choose the document, name it, and track delivery. Larger features with an RFC
 need an implementation plan; standalone plans can build on existing architecture.
 
 Use a focused branch or worktree. Preserve other contributors' changes, local
@@ -41,11 +41,13 @@ In a trusted checkout, explicitly prepare dependencies with:
 pnpm install --frozen-lockfile
 ```
 
-Installation runs the repository's `prepare` script, which installs the managed
-pre-push hook in the shared Git hooks directory. It refuses to replace an
-unmanaged hook and does not override `core.hooksPath`. Preserve existing hook
-configuration; run the checks directly when a custom hook path bypasses the
-managed hook.
+Installation runs `prepare` to install two [managed Git hooks](docs/testing/local.md#repository-and-tooling-configuration).
+The pre-commit hook checks staged documentation against the
+[page templates](docs/taxonomy.md). Run `pnpm docs:install` in the checkout
+where you installed the hooks before you commit pages with frontmatter.
+The pre-push hook checks formatting. The installer preserves unmanaged hooks
+and `core.hooksPath`. If a custom hook path bypasses these hooks, run the checks
+directly.
 
 Do not reconcile dependencies in a shared checkout or worktree while another
 job uses them.
@@ -113,8 +115,9 @@ Before publishing with a personal credential, verify the authenticated GitHub
 account with `gh api user --jq .login` and confirm it matches the requesting
 contributor. For an explicitly delegated GitHub App installation task, verify the
 operator's approved App, installation and repository scope instead. Use the
-[verified App bot identity](docs/guides/repository-credentials/openshell-git-push.md#3-push-the-first-empty-commit-through-openclaw)
-for repository-local Git author settings. The
+approved App bot identity for repository-local Git author settings. The
+[App bot verification procedure](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/guides/repository-credentials/openshell-git-push.md#3-push-the-first-empty-commit-through-openclaw)
+records how to resolve the bot login and numeric ID for Git attribution. The
 [`/user` endpoint](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)
 does not support installation tokens; its refusal does not establish that the
 repository credential is invalid. App delegation permits only the explicitly

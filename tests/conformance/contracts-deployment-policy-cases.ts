@@ -1,22 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  conflictingAllowances,
+  validateMatches,
+} from "../../packages/contracts/src/deployment-request-match.ts";
+import {
+  assertExecutionAdmission,
+  assertExecutionReleaseAllowed,
   credentialProxyRoutingDetails,
+  credentialSourceMatchesSnapshot,
+  protectedRepositoryGitAdmission,
   validateDeploymentPolicy,
+  type CredentialSource,
+  type CredentialInjectionRule,
   type DeploymentPolicy,
   type DeploymentPolicyValidationContext,
   type DeploymentRequestMatch,
   type DeploymentRequestPolicy,
+  type HarnessAuthSnapshot,
 } from "../../packages/contracts/src/index.ts";
 
 function calendarAccount(connection: string, environment: string) {
   return {
     bindingRef: connection,
     sourceRef: { kind: "credential_source", id: "cs_" + connection, namespaceId: "ns_example" },
-    driverId: "occ",
-    registration: { delivery: "push" },
     consumer: { kind: "plugin", pluginId: "calendar", requirement: "account", connection },
-    projection: { environment, presentation: "bearer" },
+    projection: { environment },
   } as const;
 }
 
@@ -33,13 +42,18 @@ function credentialPolicyFixture<Policy extends DeploymentRequestPolicy>(
   const binding = calendarAccount("work", "WORK_TOKEN");
   const authority = {
     destinations: [{ host: destination.host, port, path: requestPolicy.path, method: null }],
-    allowedRequests: [request],
-    projection: { environment: "WORK_TOKEN", presentation: "bearer" } as const,
+    allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+    projection: { environment: "WORK_TOKEN" } as const,
   };
   const policy = {
     networkAccessPolicy: { allowed: [request] },
     bindings: [binding],
-    injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+    injectionPolicies: [
+      {
+        bindingRef: binding.bindingRef,
+        allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+      },
+    ],
   } satisfies DeploymentPolicy;
   const context = {
     targetMayHoldPlaceholders: false,
@@ -53,7 +67,8 @@ function credentialPolicyFixture<Policy extends DeploymentRequestPolicy>(
       distinguishesExecutable: false,
       distinguishesPort: false,
       rejectsStaleAndMisplacedPlaceholders: true,
-      supportsBindingRequest: (binding) => binding.projection.presentation === "bearer",
+      supportsBindingRequest: (_binding, rule) =>
+        rule.presentation.header.toLowerCase() === "authorization",
     },
   } satisfies DeploymentPolicyValidationContext;
   return { policy, context, request, binding, authority };
@@ -64,6 +79,223 @@ function policyRefusals(policy: DeploymentPolicy, context: DeploymentPolicyValid
 }
 
 export function registerDeploymentPolicyCases(): void {
+  test("Agent-wide injection needs independent network and consumer authority and both Drivers", () => {
+    const { context, authority, binding, request } = credentialPolicyFixture({
+      type: "http",
+      method: "POST",
+      path: "/v1/responses",
+    });
+    const { binary, ...route } = request;
+    const agent = { subject: "agent", ...route } as const;
+    const model = { ...binding, consumer: { kind: "model", providerId: "example" } } as const;
+    const policy = {
+      bindings: [model],
+      networkAccessPolicy: { allowed: [agent] },
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...agent, presentation: { header: "authorization" } }],
+        },
+      ],
+    };
+    const qualified = {
+      ...context,
+      ceiling: [agent],
+      sandbox: { ...context.sandbox, supportsAgentSubject: true },
+      proxy: { ...context.proxy, supportsAgentSubject: true },
+      authorityForBinding: () => ({
+        ...authority,
+        allowedRequests: [{ ...agent, presentation: { header: "authorization" } }],
+      }),
+    };
+    assert.deepEqual(validateDeploymentPolicy(policy, qualified), []);
+    for (const missing of [
+      { ceiling: context.ceiling },
+      { authorityForBinding: () => authority },
+      { sandbox: context.sandbox },
+      { proxy: context.proxy },
+    ]) {
+      assert.ok(validateDeploymentPolicy(policy, { ...qualified, ...missing }).length);
+    }
+    assert.ok(
+      validateDeploymentPolicy(
+        { ...policy, bindings: [], injectionPolicies: [] },
+        { ...qualified, targetMayHoldPlaceholders: true, proxy: context.proxy },
+      ).length,
+    );
+    const read = (allowed: readonly DeploymentRequestMatch[]) =>
+      assertExecutionAdmission({
+        executionAdmission: { version: 8, mode: "standalone" },
+        credentialDeployment: {
+          ...policy,
+          networkAccessPolicy: { allowed },
+          driver: { id: "sandbox", implementation: "sandbox", configurationId: "a".repeat(64) },
+          proxyDriverId: "proxy",
+        },
+      });
+    assert.doesNotThrow(() => read([agent]));
+    // Persisted rows can bypass the typed inputs. Even unrelated executable
+    // allowances must fail closed, and a missing path cannot imply Agent scope.
+    for (const allowed of [
+      [request],
+      [agent, { ...request, host: "other.example.org" }],
+      [route],
+      [{ ...agent, binary }],
+      [{ ...route, subject: "unknown" }],
+    ]) {
+      assert.throws(() => read(allowed as DeploymentRequestMatch[]), /Invalid staged/);
+    }
+  });
+
+  test("staged source snapshots stay bound to the selected TokenService instance", () => {
+    const source = {
+      id: "cs_work",
+      namespaceId: "ns_example",
+      name: "Work",
+      type: "static",
+      config: {},
+      state: "ready",
+      createdAt: "2026-11-20T00:00:00Z",
+      ownerCapability: "token_service",
+      tokenServiceInstanceId: "instance-a",
+    } as const satisfies CredentialSource;
+    const snapshot = {
+      sourceId: source.id,
+      sourceType: source.type,
+      tokenServiceInstanceId: "instance-a",
+    };
+    assert.equal(credentialSourceMatchesSnapshot(source, snapshot), true);
+    assert.equal(
+      credentialSourceMatchesSnapshot(
+        { ...source, tokenServiceInstanceId: "instance-b" },
+        snapshot,
+      ),
+      false,
+    );
+    assert.equal(
+      credentialSourceMatchesSnapshot(source, {
+        sourceId: source.id,
+        sourceType: source.type,
+        credentialGatewayId: "instance-a",
+      }),
+      false,
+    );
+  });
+
+  test("staged credential deployment requires its own reader fence and an enforcing Compute", () => {
+    const { policy } = credentialPolicyFixture({ type: "http", method: "GET", path: "/events" });
+    const staged = {
+      executionAdmission: { version: 8, mode: "standalone" },
+      credentialDeployment: {
+        ...policy,
+        driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+        proxyDriverId: "proxy",
+      },
+    } as const;
+    assert.doesNotThrow(() => assertExecutionAdmission(staged));
+    assert.equal(protectedRepositoryGitAdmission(staged.executionAdmission), false);
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...staged,
+          executionAdmission: { version: 9, mode: "protected" },
+        }),
+      /own execution admission/,
+    );
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...staged,
+          credentialDeployment: {
+            ...staged.credentialDeployment,
+            driver: { ...staged.credentialDeployment.driver, configurationId: "not-a-digest" },
+          },
+        }),
+      { message: "Invalid staged credential deployment admission." },
+    );
+    const sourceAuth = {
+      method: "credential_source" as const,
+      sourceId: "cs_work",
+      sourceType: "static",
+      tokenServiceInstanceId: "instance-a",
+    };
+    assert.doesNotThrow(() => assertExecutionAdmission({ ...staged, harnessAuth: sourceAuth }));
+    // A persisted TokenService snapshot cannot gain auth authority from a legacy Harness login mode.
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...staged,
+          harnessAuth: { ...sourceAuth, loginMode: "api_key" } as unknown as HarnessAuthSnapshot,
+        }),
+      /Invalid staged credential source snapshot/,
+    );
+    assert.throws(() => assertExecutionReleaseAllowed(staged), /exact installation and release/);
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...staged,
+          executionAdmission: { version: 2, mode: "unprotected" },
+        }),
+      /own execution admission/,
+    );
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          executionAdmission: { version: 2, mode: "unprotected" },
+          harnessAuth: {
+            method: "credential_source",
+            sourceId: "cs_work",
+            sourceType: "static",
+            tokenServiceInstanceId: "instance-a",
+          },
+        }),
+      /own execution admission/,
+    );
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          executionAdmission: { version: 2, mode: "unprotected" },
+          credentialSources: [
+            { sourceId: "cs_work", sourceType: "static", tokenServiceInstanceId: "instance-a" },
+          ],
+        }),
+      /own execution admission/,
+    );
+    assert.throws(
+      () => assertExecutionAdmission({ executionAdmission: staged.executionAdmission }),
+      /Invalid staged/,
+    );
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...staged,
+          credentialDeployment: { ...staged.credentialDeployment, injectionPolicies: [] },
+        }),
+      /Invalid staged/,
+    );
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...staged,
+          credentialDeployment: {
+            ...staged.credentialDeployment,
+            injectionPolicies: [
+              {
+                ...policy.injectionPolicies[0]!,
+                allowedRequests: [
+                  {
+                    ...policy.injectionPolicies[0]!.allowedRequests[0]!,
+                    host: "other.example.org",
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      /Invalid staged/,
+    );
+  });
+
   test("credential injection needs independent network permission for the exact HTTP request or MCP tool", () => {
     const http = { type: "http", method: "GET", path: "/events" } as const;
     const mcp = {
@@ -99,7 +331,11 @@ export function registerDeploymentPolicyCases(): void {
       method: "GET",
       path: "/events",
     });
-    const expected = [binding, request, { ...policy }];
+    const expected = [
+      binding,
+      { ...request, presentation: { header: "authorization" } },
+      { ...policy },
+    ];
     let observed: unknown;
     const proxy: NonNullable<DeploymentPolicyValidationContext["proxy"]> = {
       ...context.proxy,
@@ -129,7 +365,10 @@ export function registerDeploymentPolicyCases(): void {
       requestPolicy: { ...request.requestPolicy, path },
     });
     // The consumer can use either endpoint, but this particular account is scoped to Calendar.
-    const reviewed = { ...authority, allowedRequests: [atPath("/**")] };
+    const reviewed = {
+      ...authority,
+      allowedRequests: [{ ...atPath("/**"), presentation: { header: "authorization" } }],
+    };
     const policy = {
       ...calendar,
       networkAccessPolicy: {
@@ -145,7 +384,12 @@ export function registerDeploymentPolicyCases(): void {
       return policyRefusals(
         {
           ...policy,
-          injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [atPath(path)] }],
+          injectionPolicies: [
+            {
+              bindingRef: binding.bindingRef,
+              allowedRequests: [{ ...atPath(path), presentation: { header: "authorization" } }],
+            },
+          ],
         },
         { ...context, authorityForBinding: () => reviewed },
       );
@@ -178,11 +422,11 @@ export function registerDeploymentPolicyCases(): void {
       httpOnly,
       { ...httpOnly, requestPolicy: { type: "mcp", path: "/mcp", method: "tools/list" } },
     ] satisfies DeploymentRequestMatch[]) {
-      const allowedRequests = [rule];
+      const allowedRequests = [{ ...rule, presentation: { header: "authorization" } }];
       const result = policyRefusals(
         {
           ...policy,
-          networkAccessPolicy: { allowed: allowedRequests },
+          networkAccessPolicy: { allowed: [rule] },
           injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests }],
         },
         {
@@ -287,7 +531,12 @@ export function registerDeploymentPolicyCases(): void {
         policyRefusals(
           {
             ...policy,
-            injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [extra] }],
+            injectionPolicies: [
+              {
+                bindingRef: binding.bindingRef,
+                allowedRequests: [{ ...extra, presentation: { header: "authorization" } }],
+              },
+            ],
           },
           enforced,
         ),
@@ -354,7 +603,12 @@ export function registerDeploymentPolicyCases(): void {
       policyRefusals(
         {
           ...bound,
-          injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [events] }],
+          injectionPolicies: [
+            {
+              bindingRef: binding.bindingRef,
+              allowedRequests: [{ ...events, presentation: { header: "authorization" } }],
+            },
+          ],
         },
         portAware,
       ),
@@ -377,10 +631,7 @@ export function registerDeploymentPolicyCases(): void {
       method: "GET",
       path: "/calendar/**",
     });
-    const additionalRoutes: [
-      DeploymentRequestMatch,
-      "distinguishesExecutable" | "distinguishesPort",
-    ][] = [
+    const additionalRoutes: [typeof request, "distinguishesExecutable" | "distinguishesPort"][] = [
       [
         {
           ...request,
@@ -409,18 +660,48 @@ export function registerDeploymentPolicyCases(): void {
         [],
       );
     }
+    // Even when both callers have reviewed access, an indistinguishable caller
+    // must not get the other executable's header on the same destination.
+    const curl = { ...request, binary: "/usr/bin/curl" };
+    const split = [
+      { ...request, presentation: { header: "authorization" } },
+      { ...curl, presentation: { header: "x-api-key" } },
+    ];
+    const splitPolicy = {
+      ...calendar,
+      networkAccessPolicy: { allowed: [request, curl] },
+      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: split }],
+    };
+    const splitContext = {
+      ...context,
+      ceiling: [...context.ceiling, curl],
+      proxy: { ...context.proxy, supportsBindingRequest: () => true },
+      authorityForBinding: () => ({ ...authority, allowedRequests: split }),
+    };
+    assert.ok(policyRefusals(splitPolicy, splitContext).length);
+    assert.deepEqual(
+      policyRefusals(splitPolicy, {
+        ...splitContext,
+        proxy: { ...splitContext.proxy, distinguishesExecutable: true },
+      }),
+      [],
+    );
+
     // Both executables may use this binding. The Sandbox restricts curl to one calendar path.
     const narrow = {
       ...request,
       binary: "/usr/bin/curl",
       requestPolicy: { ...request.requestPolicy, path: "/calendar/events" },
     };
-    const allowedRequests = [request, narrow];
+    const allowedRequests = [request, narrow].map((rule) => ({
+      ...rule,
+      presentation: { header: "authorization" },
+    }));
     assert.deepEqual(
       policyRefusals(
         {
           ...calendar,
-          networkAccessPolicy: { allowed: allowedRequests },
+          networkAccessPolicy: { allowed: [request, narrow] },
           injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests }],
         },
         {
@@ -464,10 +745,13 @@ export function registerDeploymentPolicyCases(): void {
     };
     const eventsAuthority = {
       ...authority,
-      projection: { environment: "EVENTS_TOKEN", presentation: "bearer" } as const,
-      allowedRequests: [other],
+      projection: { environment: "EVENTS_TOKEN" } as const,
+      allowedRequests: [{ ...other, presentation: { header: "authorization" } }],
     };
-    const eventsPolicy = { bindingRef: events.bindingRef, allowedRequests: [other] };
+    const eventsPolicy = {
+      bindingRef: events.bindingRef,
+      allowedRequests: [{ ...other, presentation: { header: "authorization" } }],
+    };
     const policy = {
       ...calendar,
       networkAccessPolicy: { allowed: [request, other] },
@@ -525,7 +809,10 @@ export function registerDeploymentPolicyCases(): void {
           ...policy,
           injectionPolicies: [
             ...calendar.injectionPolicies,
-            { bindingRef: events.bindingRef, allowedRequests: [request] },
+            {
+              bindingRef: events.bindingRef,
+              allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+            },
           ],
         },
         bothConsumers,
@@ -556,28 +843,62 @@ export function registerDeploymentPolicyCases(): void {
       }),
       [["/injectionPolicies/0", "INVALID_VALUE"]],
     );
-    assert.deepEqual(
+  });
+
+  test("each reviewed request authorizes only its own header, including on a shared host", () => {
+    const { policy, context, request, binding, authority } = credentialPolicyFixture({
+      type: "http",
+      method: "GET",
+      path: "/reports/**",
+    });
+    const publish = {
+      ...request,
+      requestPolicy: { type: "http", method: "POST", path: "/exports" },
+    } as const;
+    const read = { ...request, presentation: { header: "authorization" } };
+    const write = { ...publish, presentation: { header: "x-api-key" } };
+    const reviewed = [read, write];
+    const proxy = { ...context.proxy, supportsBindingRequest: () => true };
+    const check = (rules: readonly CredentialInjectionRule[], approved = reviewed) =>
       policyRefusals(
         {
-          ...calendar,
-          bindings: [
-            {
-              ...binding,
-              consumer: { kind: "repository", repositoryId: "repo_calendar" },
-              projection: { ...binding.projection, presentation: "repository_git" },
-            },
-          ],
+          ...policy,
+          networkAccessPolicy: { allowed: [request, publish] },
+          injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: rules }],
         },
         {
           ...context,
+          proxy,
           authorityForBinding: () => ({
             ...authority,
-            projection: { ...authority.projection, presentation: "repository_git" },
+            destinations: [{ ...authority.destinations[0]!, path: "/**" }],
+            allowedRequests: approved,
           }),
         },
-      ),
-      [["/injectionPolicies/0/allowedRequests/0", "INVALID_VALUE"]],
-    );
+      );
+    assert.deepEqual(check([{ ...read, presentation: { header: "Authorization" } }, write]), []);
+    const swapped = [
+      { ...read, presentation: write.presentation },
+      { ...write, presentation: read.presentation },
+    ];
+    for (const rule of swapped) {
+      assert.deepEqual(check([rule]), [
+        ["/injectionPolicies/0/allowedRequests/0", "INVALID_VALUE"],
+      ]);
+    }
+    const overlap = {
+      ...read,
+      requestPolicy: { ...read.requestPolicy, path: "/reports/today" },
+      presentation: write.presentation,
+    };
+    // A Driver cannot authorize conflicting headers even if it claims to support both.
+    assert.ok(check([read, overlap], [read, overlap]).length);
+    assert.deepEqual(check([read, { ...overlap, presentation: { header: "AUTHORIZATION" } }]), []);
+    for (const header of ["", " bad", "name:", "a b", "foo\n", "å", ":authority"]) {
+      assert.deepEqual(check([{ ...read, presentation: { header } }]), [
+        ["/injectionPolicies/0/allowedRequests/0/presentation", "INVALID_VALUE"],
+      ]);
+    }
   });
 
   test("a model POST requires static source approval for that method at the same destination", () => {
@@ -589,7 +910,7 @@ export function registerDeploymentPolicyCases(): void {
     const model = {
       ...binding,
       consumer: { kind: "model", providerId: "approved-responses" },
-      projection: { environment: "MODEL_KEY", presentation: "bearer" },
+      projection: { environment: "MODEL_KEY" },
     } as const;
     const get = { host: request.host, port: 443, path: "/v1/responses", method: "GET" };
     const post = { ...get, method: "POST" };
@@ -601,7 +922,7 @@ export function registerDeploymentPolicyCases(): void {
           authorityForBinding: () => ({
             ...authority,
             destinations,
-            projection: { environment: "MODEL_KEY", presentation: "bearer" },
+            projection: { environment: "MODEL_KEY" },
           }),
         },
       );
@@ -630,25 +951,30 @@ export function registerDeploymentPolicyCases(): void {
     const model = {
       ...binding,
       consumer: { kind: "model", providerId: "approved-messages" },
-      projection: { environment: "MODEL_KEY", presentation: "x-api-key" },
+      projection: { environment: "MODEL_KEY" },
     } as const;
-    // The fixture supplies the reviewed Anthropic profile separately from the proposed projection.
+    const approved = {
+      ...calendar.injectionPolicies[0]!,
+      allowedRequests: [
+        { ...calendar.networkAccessPolicy.allowed[0]!, presentation: { header: "x-api-key" } },
+      ],
+    };
     const reviewed = {
       ...authority,
-      projection: { environment: "MODEL_KEY", presentation: "x-api-key" } as const,
+      allowedRequests: approved.allowedRequests,
+      projection: { environment: "MODEL_KEY" } as const,
     };
     const authorityForBinding: NonNullable<
       DeploymentPolicyValidationContext["authorityForBinding"]
-    > = ({ bindingRef, sourceRef, consumer, driverId }) =>
+    > = ({ bindingRef, sourceRef, consumer }) =>
       bindingRef === binding.bindingRef &&
-      driverId === "occ" &&
       sourceRef.namespaceId === binding.sourceRef.namespaceId &&
       sourceRef.id === binding.sourceRef.id &&
       consumer.kind === "model" &&
       consumer.providerId === "approved-messages"
         ? reviewed
         : undefined;
-    const policy = { ...calendar, bindings: [model] };
+    const policy = { ...calendar, bindings: [model], injectionPolicies: [approved] };
     const modelContext = { ...context, authorityForBinding };
     const bothHeaders = { ...context.proxy, supportsBindingRequest: () => true };
     assert.deepEqual(policyRefusals(policy, { ...modelContext, proxy: bothHeaders }), []);
@@ -669,13 +995,9 @@ export function registerDeploymentPolicyCases(): void {
       }),
       refused,
     );
-    const bearer = {
-      ...model,
-      projection: { ...model.projection, presentation: "bearer" },
-    } as const;
     assert.deepEqual(
-      policyRefusals({ ...policy, bindings: [bearer] }, { ...modelContext, proxy: bothHeaders }),
-      refused,
+      policyRefusals({ ...calendar, bindings: [model] }, { ...modelContext, proxy: bothHeaders }),
+      [["/injectionPolicies/0/allowedRequests/0", "INVALID_VALUE"]],
     );
   });
 
@@ -719,5 +1041,295 @@ export function registerDeploymentPolicyCases(): void {
       ["/proxyRouting/destinations", "INVALID_VALUE"],
     ]);
     assert.deepEqual(check([api, publicApi], false), [["/proxyRouting", "INVALID_VALUE"]]);
+  });
+
+  test("conflictingAllowances compares subjects explicitly instead of raw binary equality", () => {
+    const endpoint = { host: "api.example.org", ports: [{ from: 443, to: 443 }] };
+    const http = { type: "http", method: "POST", path: "/v1/responses" } as const;
+    const mcp = { type: "mcp", method: "tools/list", path: "/v1/responses" } as const;
+    const agentHttp: DeploymentRequestMatch = {
+      subject: "agent",
+      ...endpoint,
+      requestPolicy: http,
+    };
+    const agentUnrestricted: DeploymentRequestMatch = { subject: "agent", ...endpoint };
+    const agentMcp: DeploymentRequestMatch = { subject: "agent", ...endpoint, requestPolicy: mcp };
+    const nodeHttp: DeploymentRequestMatch = {
+      binary: "/usr/bin/node",
+      ...endpoint,
+      requestPolicy: http,
+    };
+    const nodeUnrestricted: DeploymentRequestMatch = { binary: "/usr/bin/node", ...endpoint };
+    const curlUnrestricted: DeploymentRequestMatch = { binary: "/usr/bin/curl", ...endpoint };
+
+    // Matching subjects with overlapping destinations and mixed selector kinds conflict.
+    assert.equal(conflictingAllowances(agentHttp, agentUnrestricted), true);
+    assert.equal(conflictingAllowances(agentHttp, agentMcp), true);
+    assert.equal(conflictingAllowances(nodeHttp, nodeUnrestricted), true);
+
+    // Distinct or malformed subjects never match as the same subject.
+    assert.equal(conflictingAllowances(nodeHttp, curlUnrestricted), false);
+    assert.equal(conflictingAllowances(agentHttp, nodeUnrestricted), false);
+    assert.equal(conflictingAllowances(nodeHttp, agentUnrestricted), false);
+    assert.equal(
+      conflictingAllowances(
+        { ...endpoint, requestPolicy: http } as unknown as DeploymentRequestMatch,
+        endpoint as unknown as DeploymentRequestMatch,
+      ),
+      false,
+    );
+    assert.equal(
+      conflictingAllowances(
+        {
+          subject: "agent",
+          binary: "/usr/bin/node",
+          ...endpoint,
+          requestPolicy: http,
+        } as unknown as DeploymentRequestMatch,
+        agentUnrestricted,
+      ),
+      false,
+    );
+
+    // validateMatches rejects overlapping mixed-selector Agent grants while allowing disjoint HTTP methods.
+    assert.deepEqual(
+      validateMatches([agentHttp, agentUnrestricted], "/allowed").map(({ path, code }) => [
+        path,
+        code,
+      ]),
+      [["/allowed/1", "INVALID_VALUE"]],
+    );
+    assert.deepEqual(
+      validateMatches(
+        [agentHttp, { subject: "agent", ...endpoint, requestPolicy: { ...http, method: "GET" } }],
+        "/allowed",
+      ),
+      [],
+    );
+  });
+
+  test("credential_source bindings enforce request headers, sourceId alignment, and uniqueness", () => {
+    const sourceId = "cs_00000000-0000-4000-8000-000000000011";
+    const secondSourceId = "cs_00000000-0000-4000-8000-000000000012";
+    const request: DeploymentRequestMatch = {
+      binary: "/usr/bin/curl",
+      host: "api.example.org",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: "/v1/items" },
+    };
+    const rule: CredentialInjectionRule = {
+      ...request,
+      presentation: { header: "authorization" },
+    };
+    const binding = {
+      bindingRef: `credential_source:${sourceId}`,
+      sourceRef: { kind: "credential_source" as const, namespaceId: "ns_example", id: sourceId },
+      consumer: { kind: "credential_source" as const, sourceId },
+      projection: { environment: "REST_API_TOKEN" },
+    };
+    const policy: DeploymentPolicy = {
+      networkAccessPolicy: { allowed: [request] },
+      bindings: [binding],
+      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [rule] }],
+    };
+    const context: DeploymentPolicyValidationContext = {
+      ceiling: [
+        { binary: "/usr/bin/curl", host: "api.example.org", ports: [{ from: 443, to: 443 }] },
+      ],
+      sandbox: {
+        wildcards: false,
+        portRanges: false,
+        supportsNetworkPolicy: () => true,
+      },
+      targetMayHoldPlaceholders: true,
+      authorityForBinding: ({ sourceRef }) => ({
+        destinations: [
+          {
+            host: "api.example.org",
+            port: 443,
+            path: "/v1/**",
+            method: null,
+            methods: ["GET"],
+          },
+        ],
+        allowedRequests: [rule],
+        projection:
+          sourceRef.id === sourceId
+            ? { environment: "REST_API_TOKEN" }
+            : { environment: "SECOND_API_TOKEN" },
+      }),
+      proxy: {
+        distinguishesExecutable: true,
+        distinguishesPort: true,
+        rejectsStaleAndMisplacedPlaceholders: true,
+        supportsBindingRequest: (_binding, candidate) =>
+          candidate.presentation.header.toLowerCase() === "authorization",
+      },
+    };
+    assert.deepEqual(validateDeploymentPolicy(policy, context), []);
+
+    // A direct Source request must use port 443, even when the Source and ceiling allow another.
+    const port8443: DeploymentRequestMatch = { ...request, ports: [{ from: 8443, to: 8443 }] };
+    const port8443Rule: CredentialInjectionRule = {
+      ...port8443,
+      presentation: { header: "authorization" },
+    };
+    assert.deepEqual(
+      validateDeploymentPolicy(
+        {
+          ...policy,
+          networkAccessPolicy: { allowed: [port8443] },
+          injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [port8443Rule] }],
+        },
+        {
+          ...context,
+          ceiling: [{ ...context.ceiling[0]!, ports: [{ from: 8443, to: 8443 }] }],
+          authorityForBinding: () => ({
+            destinations: [{ host: "api.example.org", port: 8443, path: "/v1/**", method: null }],
+            allowedRequests: [port8443Rule],
+            projection: { environment: "REST_API_TOKEN" },
+          }),
+        },
+      ).map(({ path, message }) => [path, message]),
+      [
+        [
+          "/injectionPolicies/0/allowedRequests/0",
+          "A direct credential Source request needs a DNS host, port 443 and a standard HTTP method.",
+        ],
+      ],
+    );
+
+    // Disallowed HTTP method on manual OAuth destination is rejected by sourceCoversRequest.
+    const postRequest: DeploymentRequestMatch = {
+      ...request,
+      requestPolicy: { type: "http", method: "POST", path: "/v1/items" },
+    };
+    const postRule: CredentialInjectionRule = {
+      ...postRequest,
+      presentation: { header: "authorization" },
+    };
+    assert.equal(
+      validateDeploymentPolicy(
+        {
+          ...policy,
+          networkAccessPolicy: { allowed: [postRequest] },
+          injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [postRule] }],
+        },
+        {
+          ...context,
+          authorityForBinding: () => ({
+            destinations: [
+              {
+                host: "api.example.org",
+                port: 443,
+                path: "/v1/**",
+                method: null,
+                methods: ["GET"],
+              },
+            ],
+            allowedRequests: [postRule],
+            projection: { environment: "REST_API_TOKEN" },
+          }),
+        },
+      )[0]?.path,
+      "/injectionPolicies/0/allowedRequests/0",
+    );
+
+    // Unapproved header presentation is rejected.
+    assert.equal(
+      validateDeploymentPolicy(
+        {
+          ...policy,
+          injectionPolicies: [
+            {
+              bindingRef: binding.bindingRef,
+              allowedRequests: [{ ...request, presentation: { header: "x-api-key" } }],
+            },
+          ],
+        },
+        context,
+      )[0]?.path,
+      "/injectionPolicies/0/allowedRequests/0",
+    );
+
+    // Mismatched consumer.sourceId vs sourceRef.id is rejected.
+    assert.equal(
+      validateDeploymentPolicy(
+        {
+          ...policy,
+          bindings: [
+            { ...binding, consumer: { kind: "credential_source", sourceId: secondSourceId } },
+          ],
+        },
+        context,
+      )[0]?.path,
+      "/bindings/0",
+    );
+
+    // Duplicate environment variable across distinct credential_source bindings is rejected.
+    const secondBinding = {
+      bindingRef: `credential_source:${secondSourceId}`,
+      sourceRef: {
+        kind: "credential_source" as const,
+        namespaceId: "ns_example",
+        id: secondSourceId,
+      },
+      consumer: { kind: "credential_source" as const, sourceId: secondSourceId },
+      projection: { environment: "REST_API_TOKEN" },
+    };
+    assert.equal(
+      validateDeploymentPolicy(
+        {
+          ...policy,
+          bindings: [binding, secondBinding],
+          injectionPolicies: [
+            { bindingRef: binding.bindingRef, allowedRequests: [rule] },
+            { bindingRef: secondBinding.bindingRef, allowedRequests: [rule] },
+          ],
+        },
+        context,
+      )[0]?.path,
+      "/bindings/1",
+    );
+
+    // assertExecutionAdmission accepts valid credential_source standalone deployments and rejects mismatches.
+    const revision = {
+      executionAdmission: { version: 8 as const, mode: "standalone" as const },
+      credentialDeployment: {
+        driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+        proxyDriverId: "proxy",
+        ...policy,
+      },
+    };
+    assert.doesNotThrow(() => assertExecutionAdmission(revision));
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...revision,
+          credentialDeployment: {
+            ...revision.credentialDeployment,
+            bindings: [
+              { ...binding, consumer: { kind: "credential_source", sourceId: secondSourceId } },
+            ],
+          },
+        }),
+      /Invalid staged credential deployment admission/,
+    );
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...revision,
+          credentialDeployment: {
+            ...revision.credentialDeployment,
+            injectionPolicies: [
+              {
+                bindingRef: binding.bindingRef,
+                allowedRequests: [request as unknown as CredentialInjectionRule],
+              },
+            ],
+          },
+        }),
+      /Invalid staged credential deployment admission/,
+    );
   });
 }

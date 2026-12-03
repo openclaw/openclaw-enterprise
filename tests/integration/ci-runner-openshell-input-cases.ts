@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdtempDisposableSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,6 +19,7 @@ import {
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const browserFile = "tests/integration/dev-up-openshell-k3d-real.test.mjs";
+const invalidModelError = /OCC_TEST_OPENAI_MODEL must contain a nonempty model ID/u;
 
 type OpenShellLane = typeof openShellLane;
 
@@ -93,11 +96,17 @@ async function copyBrowserFixture(root: string) {
 }
 
 export function registerOpenShellAdmissionCases() {
-  const apiKeyWorkflows = ["upstream", "refresh", "withdrawal", "gateway-tool-policy"];
+  const apiKeyWorkflows = ["upstream", "withdrawal", "gateway-tool-policy"];
 
   for (const workflow of apiKeyWorkflows) {
     test(`OpenShell ${workflow} discovery is opt-in and enabled cases require an API key`, () => {
-      const baseEnv = { PATH: process.env.PATH, HOME: process.env.HOME };
+      // The isolated probes import the same workflow. Share compiled modules, never process state.
+      using cache = mkdtempDisposableSync(join(tmpdir(), "oce-admission-"));
+      const baseEnv = {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        NODE_COMPILE_CACHE: cache.path,
+      };
       const file = join(repositoryRoot, `tests/integration/openshell-${workflow}-real.test.ts`);
       const discovery = spawnSync(process.execPath, ["--test", file], {
         env: baseEnv,
@@ -153,7 +162,8 @@ export function registerOpenShellAdmissionCases() {
               ...baseEnv,
               OCC_TEST_OPENSHELL_K3D_REAL: "1",
               OCC_TEST_OPENSHELL_HARNESS: "codex",
-              OCC_TEST_OPENAI_MODEL: "fixture-model",
+              // Omission uses the direct fixture's default model.
+              OCC_TEST_OPENAI_MODEL: endpoint ? "openai/fixture-model" : undefined,
               OCC_TEST_OPENSHELL_MODEL_BASE_URL: endpoint,
               [credential]: "synthetic-model-credential",
             },
@@ -170,6 +180,87 @@ export function registerOpenShellAdmissionCases() {
     });
   }
 
+  test("OpenShell model normalization rejects blank IDs and preserves healthy names", async () => {
+    const { assertOpenShellModelId, normalizeOpenShellModelId } =
+      await import("../../scripts/ci/openshell-model-inputs.ts");
+    for (const value of ["", "  ", "codex/", "openai/", "codex/  ", "openai/  "]) {
+      assert.throws(
+        () => assertOpenShellModelId(normalizeOpenShellModelId(value)),
+        invalidModelError,
+      );
+    }
+    for (const [input, expected] of [
+      ["fixture-model", "fixture-model"],
+      ["codex/fixture-model", "fixture-model"],
+      ["openai/fixture-model", "fixture-model"],
+      ["other/fixture-model", "other/fixture-model"],
+      ["openai/codex/fixture-model", "codex/fixture-model"],
+    ] as const) {
+      const model = normalizeOpenShellModelId(input);
+      assert.doesNotThrow(() => assertOpenShellModelId(model));
+      assert.equal(model, expected);
+    }
+  });
+
+  test("OpenShell preparation refuses a blank provider model before lane and file setup", async (t) => {
+    const root = await fixture(t);
+    const state = join(root, "state/openshell.json");
+    const githubEnv = join(root, "state/openshell.env");
+    for (const [selection, model] of [
+      ["--selected-file", "codex/"],
+      ["--file", "openai/  "],
+    ] as const) {
+      const result = spawnSync(
+        process.execPath,
+        [
+          join(repositoryRoot, "scripts/ci/prepare.ts"),
+          "--lane",
+          "openshell",
+          "--state",
+          state,
+          "--github-env",
+          githubEnv,
+          selection,
+          "tests/integration/openshell-withdrawal-real.test.ts",
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: root,
+            HOME: root,
+            TMPDIR: root,
+            OPENAI_API_KEY: "synthetic-model-key",
+            OCC_TEST_OPENAI_MODEL: model,
+            // A regressed check still stops at image admission before any setup.
+            OCC_TEST_KUBERNETES_GATEWAY_IMAGE: "fixture-image",
+          },
+        },
+      );
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stdout + result.stderr, invalidModelError);
+      await assert.rejects(stat(state), { code: "ENOENT" });
+      await assert.rejects(stat(githubEnv), { code: "ENOENT" });
+    }
+  });
+
+  test("direct OpenShell withdrawal refuses a blank provider model before fixture setup", async (t) => {
+    const root = await fixture(t);
+    const file = join(repositoryRoot, "tests/integration/openshell-withdrawal-real.test.ts");
+    const result = spawnSync(process.execPath, ["--test", file], {
+      encoding: "utf8",
+      env: {
+        PATH: root,
+        HOME: root,
+        TMPDIR: root,
+        OPENAI_API_KEY: "synthetic-model-key",
+        OCC_TEST_OPENSHELL_K3D_REAL: "1",
+        OCC_TEST_OPENAI_MODEL: "openai/",
+      },
+    });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, invalidModelError);
+  });
+
   for (const selection of [
     { name: "declared", error: /must be an immutable image@sha256 reference/u },
     {
@@ -180,7 +271,7 @@ export function registerOpenShellAdmissionCases() {
     {
       name: "custom destination",
       endpoint: "https://custom-model.example.test/v1",
-      error: /Custom OpenShell model endpoints require a focused gateway workflow file/u,
+      error: /Custom OpenShell model endpoints require a focused upstream workflow file/u,
     },
   ]) {
     for (const focused of [false, true]) {
@@ -239,55 +330,61 @@ export function registerOpenShellAdmissionCases() {
     }
   }
 
-  test("custom native providers require a separate Codex credential before Local Setup", async (t) => {
+  test("native First Agent refuses custom providers before Local Setup", async (t) => {
     const root = await fixture(t);
     const file = join(
       repositoryRoot,
       "tests/integration/local-first-agent-openshell-real.test.mjs",
     );
-    for (const custom of [false, true]) {
-      for (const pat of [false, true]) {
-        for (const endpoint of [
-          "",
-          "https://custom-model.example.test/v1",
-          "malformed-private-endpoint",
-        ]) {
-          const result = spawnSync(
-            process.execPath,
-            [
-              "--test",
-              "--test-name-pattern=^a local Kubernetes installer can deploy and reuse an Agent",
-              file,
-            ],
-            {
-              encoding: "utf8",
-              env: {
-                PATH: process.env.PATH,
-                HOME: process.env.HOME,
-                OCC_TEST_LOCAL_FIRST_AGENT_REAL: "1",
-                OPENAI_API_KEY: "synthetic-model-credential",
-                OCC_TEST_OPENSHELL_MODEL_BASE_URL: endpoint,
-                ...(pat ? { CODEX_ACCESS_TOKEN: "synthetic-codex-credential" } : {}),
-                ...(custom
-                  ? { OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE: join(root, "provider.json") }
-                  : {}),
-                // Stop after credential admission, before provisioning a stack.
-                OCC_DEVELOPMENT_STATE_DIRECTORY: join(root, "absent-state"),
-              },
-            },
-          );
-          assert.equal(result.status, 1);
-          let expected =
-            /OCC_DEVELOPMENT_STATE_DIRECTORY must select valid Kubernetes Local Setup state/u;
-          if (endpoint) {
-            expected = /The first-Agent installer requires the public OpenAI endpoint/u;
-          } else if (custom && !pat) {
-            expected = /CODEX_ACCESS_TOKEN is required for the first invocation/u;
-          }
-          assert.match(result.stdout + result.stderr, expected);
-          assert.doesNotMatch(result.stdout + result.stderr, /malformed-private-endpoint/u);
-        }
-      }
+    const providerFile = {
+      OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE: join(root, "provider.json"),
+    };
+    const endpointRefusal = /The first-Agent installer requires the public OpenAI endpoint/u;
+    const presetRefusal =
+      /The native First Agent proof requires the approved TokenService OpenAI preset/u;
+    const cases = [
+      {
+        variables: {},
+        expected: /OCC_DEVELOPMENT_STATE_DIRECTORY must select valid Kubernetes Local Setup state/u,
+      },
+      {
+        variables: { OCC_TEST_OPENSHELL_MODEL_BASE_URL: "https://custom-model.example.test/v1" },
+        expected: endpointRefusal,
+      },
+      {
+        variables: { OCC_TEST_OPENSHELL_MODEL_BASE_URL: "malformed-private-endpoint" },
+        expected: endpointRefusal,
+      },
+      { variables: providerFile, expected: presetRefusal },
+      {
+        variables: { ...providerFile, CODEX_ACCESS_TOKEN: "synthetic-codex-credential" },
+        expected: presetRefusal,
+      },
+    ];
+    for (const { variables, expected } of cases) {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--test",
+          "--test-name-pattern=^a local Kubernetes installer can deploy and reuse an Agent",
+          file,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            HOME: process.env.HOME,
+            OCC_TEST_LOCAL_FIRST_AGENT_REAL: "1",
+            OPENAI_API_KEY: "synthetic-model-credential",
+            // Stop after credential admission, before provisioning a stack.
+            OCC_DEVELOPMENT_STATE_DIRECTORY: join(root, "absent-state"),
+            ...variables,
+          },
+        },
+      );
+      assert.equal(result.status, 1);
+      assert.match(result.stdout + result.stderr, expected);
+      assert.doesNotMatch(result.stdout + result.stderr, /malformed-private-endpoint/u);
     }
   });
 
@@ -636,10 +733,17 @@ test("receives selected model inputs", () => {
       );
       const summary = await readSummary(resultsPath);
       if (value.outcome === "unsupported-harness") {
-        assert.equal(result.status, 1);
+        assert.equal(result.status, 1, JSON.stringify(summary));
+        assert.deepEqual(
+          summary.issues.map(({ code, file }) => ({ code, file })),
+          [{ code: "invalid-file-selection", file: value.file ?? scratch }],
+        );
         const message = summary.issues[0]?.message;
         assert.ok(typeof message === "string");
-        assert.match(message, /requires OCC_TEST_OPENSHELL_HARNESS=codex/);
+        assert.equal(
+          message,
+          `${value.file ?? scratch} requires OCC_TEST_OPENSHELL_HARNESS=codex. Unset the selector or select codex.`,
+        );
         assert.deepEqual(summary.files, []);
         continue;
       }
@@ -656,7 +760,7 @@ test("receives selected model inputs", () => {
   test("full OpenShell lanes ignore inherited focused model selectors and retain explicit harness settings", async (t) => {
     const root = await fixture(t);
     const lane = await readOpenShellLane();
-    const path = "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs";
+    const path = "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts";
     const file = lane.files.find((entry) => entry.path === path);
     assert.ok(file?.requiredEnv);
     const resultsPath = join(root, "results/full.json");

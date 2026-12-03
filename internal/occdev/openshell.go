@@ -31,12 +31,17 @@ const (
 	openShellSupervisorRole         = "supervisor"
 	openShellNodePort               = 30051
 	openShellK3sImage               = "docker.io/rancher/k3s:v1.36.4-k3s1@sha256:edad48e12bf81c3a09ac1c05c0c0ffaaa22145980b989d6fae84543a76b83657"
-	openShellGatewayImage           = "ghcr.io/nvidia/openshell/gateway:0.1.8@sha256:d66352a54c680b652e5ddd7d19b9c1189568d18016f360b9b8c64014f13d89c4"
-	openShellSandboxImage           = "ghcr.io/nvidia/openshell/sandbox:0.1.8@sha256:f0fe7dbf18d833acb5da99c405231124718f23b524aa8e3c0108e6f37530033b"
-	openShellSupervisorImage        = "ghcr.io/nvidia/openshell/supervisor:0.1.8@sha256:deadeacfdba6d12ca27e538d0002696369d4de5a4fcad075ab503495503af9d1"
+	openShellGatewayImage           = "quay.io/ai-openshell/gateway:0.1.11@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e"
+	openShellSandboxImage           = "quay.io/ai-openshell/sandbox:0.1.11@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae"
+	openShellSupervisorImage        = "quay.io/ai-openshell/supervisor:0.1.11@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820"
 	// Keep in step with OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST in the OpenShell Sandbox Driver;
 	// TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP compares them.
 	openShellAllowedPodLabelsValue = `--set-json=gatewayConfig.openshell\.drivers\.kubernetes.allowed_pod_labels=["openclaw.dev/*","app.kubernetes.io/name","app.kubernetes.io/managed-by"]`
+	// OCC is one Gateway caller for every Namespace and a redeploy holds about three durable
+	// admissions for 24 hours, so OpenShell's default of 1000 is reached in ordinary use. Keep in
+	// step with docs/snippets/openshell-quickstart/kubernetes/openshell-values.jq. OpenShell 0.1.8
+	// rejects this key.
+	openShellMutationAdmissionLimitValue = `--set=gatewayConfig.openshell\.gateway.mutation_admission_limit_per_caller=5000`
 )
 
 type openShellDevelopmentAssets struct {
@@ -424,6 +429,9 @@ func openShellGatewayValues(state *developmentState, assets *openShellDevelopmen
 		// The gateway rejects every Sandbox template label it does not allow.
 		// Harness Pods carry OCE selector labels for NetworkPolicies and Services.
 		openShellAllowedPodLabelsValue,
+		openShellMutationAdmissionLimitValue,
+		// OCC and the Agent Gateway reach Harness HTTP and WebSocket services through the Gateway listener.
+		`--set=gatewayConfig.openshell\.gateway.enable_gateway_service_routing=true`,
 		"--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
 		"--set-string=server.drivers.kubernetes.workspaceMode=operator",
 		"--set-string=server.drivers.kubernetes.operatorNamespaceLabel=" + openShellOperatorNamespaceLabel + "=" + openShellOperatorNamespaceValue,

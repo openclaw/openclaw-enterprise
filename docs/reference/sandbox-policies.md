@@ -53,8 +53,14 @@ disabling it stays allowed. When the Installation selects no Sandbox Driver,
 validate, save and apply return the same 409 right after authorization. Policy GET
 then returns `capability: null` and the cause in `unavailableReason`.
 
+If the controller cannot read the active revision of an Agent with saved
+repository grants, GET returns the saved policy with `protectedExecution`,
+`capability` and `defaults` set to `null`. See `unavailableReason`. An
+authorized editor can clear saved grants. Use a compatible controller and
+Worker to inspect or stop the workload and confirm retirement.
+
 The trusted startup field `sandboxNetworkPolicyCeiling` bounds additions in both
-the API and worker. Each entry has `id`, an exact absolute `binary` path, a DNS
+the API and worker. Each entry has `id`, an absolute `binary` path or glob, a DNS
 `host`, and `ports` containing inclusive `{from,to}` ranges. Defaults grant
 access; the ceiling grants no access. An absent or empty ceiling delegates no
 additions. A changed ceiling governs future admission and pending application;
@@ -70,8 +76,11 @@ sandboxNetworkPolicyCeiling:
         to: 443
 ```
 
-The complete requested scope must fit the ceiling. Executable paths must match
-exactly; a symlink or alternate interpreter path is a different executable.
+The complete requested scope must fit the ceiling. An addition's `binary` must
+equal the ceiling entry's text: a symlink or alternate interpreter path is a
+different executable, and a glob in the ceiling delegates only that same glob.
+OpenShell matches a glob such as `/usr/bin/*` or `/**` against the executable
+and its ancestors, so a `/**` rule covers every process in the Sandbox.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
 wildcard addition requires that exact wildcard in the ceiling. Port coverage may
 combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
@@ -79,7 +88,22 @@ unsupported constraints. Policy documents allow at most 32 grants and 16 ranges
 per grant. OpenShell additionally limits each grant to 1024 distinct ports.
 
 Default rules, generated workspace access, model credential delivery, and Compute
-isolation remain controlled by their existing owners. Users cannot submit
+isolation remain controlled by their existing owners. Direct template-associated Credential
+Sources on OpenShell need no Agent addition and no Installation ceiling entry: the Template is
+the only approval. OCC renders each Template destination (`host:443`) as an HTTP rule with
+`binaries: [{ path: "/**" }]`, so every process in the Sandbox can use it. Each saved exact
+addition for that host loses port 443, whatever its executable, so that port carries only the
+HTTP routes OCC renders: the Template routes and any model, `repository` or Plugin routes on
+the same host. A saved wildcard addition that covers the host on port 443 blocks deployment;
+make it exact or remove it. OpenShell also rejects IPv4 literals and path overlaps between bindings,
+emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
+`repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
+for a direct host keeps working and can be removed. The OpenShell compile accepts
+`binary: "/**"` on every credentialed route except Plugin routes; until model routes render it
+themselves, a model route gets it only when an Installation ceiling entry and a saved Agent
+rule both name `/**` for the model host. OCC does not check a Template host against the
+Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
+Sandbox policy, so do not create a Template for the Installation's Workspace route host. Users cannot submit
 arbitrary provider policy YAML, alter defaults, share policies, or change their
 Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
 Policies are created and removed with the Agent; there is no standalone
@@ -117,14 +141,13 @@ its failed application, and audit evidence commit in one transaction; interrupti
 rolls back all three so a later worker can retry recovery. Refresh, inspect, and
 retry explicitly. Failure never triggers automatic redeployment.
 
-A `failed` application carries a `reason` code. The console shows its meaning
-and next step. The worker repeats its checks on every pass, including passes
-after it sent the policy. A failure after a send can leave the Sandbox running
-that policy, and the worker does not send it again:
+For a `failed` application, the Console explains the `reason`.
+The worker checks on every pass. If a check fails after sending, the Sandbox
+may enforce the rules. The worker does not resend them.
 
 | `reason`                               | Cause and next step                                                                                    |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `SANDBOX_POLICY_REVISION_CHANGED`      | The current version changed or the Agent stopped. Apply again.                                         |
+| `SANDBOX_POLICY_REVISION_CHANGED`      | The Namespace or Agent changed state, or the revision changed. Refresh the Agent and policy.           |
 | `AUTHORIZATION_DENIED`                 | The requester lost Agent `manage_policy` or SandboxPolicy `update`. Ask an Installation administrator. |
 | `SANDBOX_POLICY_CEILING_CHANGED`       | The delegation ceiling no longer covers every rule. Remove those rules and save.                       |
 | `SANDBOX_POLICY_UNSUPPORTED`           | The version's Sandbox Driver cannot apply or refused the rules. Deploy instead.                        |
@@ -134,15 +157,19 @@ that policy, and the worker does not send it again:
 | `SANDBOX_POLICY_PROVIDER_FAILED`       | The provider reported failure or changed version. Refresh and apply again.                             |
 | `SANDBOX_POLICY_UNCONFIRMED`           | No confirmation in time; the provider may have applied part. Refresh and retry.                        |
 
-The last
-confirmed live version remains recorded separately when desired additions change.
-Policy GET returns the running revision as `defaultsRevisionId` and the saved
-policy version it was deployed with as `deployedPolicyVersion`. When that version
-is the saved version and no application targets that revision, the Sandbox
-enforces the saved rules without live application. The console shows **Deployed**.
-Revision snapshots and attributable audit evidence preserve the original admission.
-The console shows read-only defaults from the running revision, or the selected
-Driver before deployment, separately from the delegation ceiling and additions.
+Policy GET reports the stored active revision (`defaultsRevisionId`) and deployed policy
+version (`deployedPolicyVersion`). Check workload status separately.
+If the running replacement deployed with the saved version and no application
+targets it, skip the retry. An earlier failure can still show **Application
+unconfirmed** instead of **Deployed**.
+
+After `SANDBOX_POLICY_REVISION_CHANGED`, retry only with a ready Namespace,
+an active, running Agent and a revision that needs the rules. Deploy a stopped
+Agent only if you intend to start it.
+
+Changing additions preserves the last confirmed live version. Revision snapshots and
+attributable audit records preserve the original admission. The Console separates read-only revision
+or Driver defaults from the ceiling and additions.
 
 OpenShell changes network rules through `UpdateConfig`, using a fixed nonzero CAS
 version and request ID. It retains static filesystem/process policy and generated
@@ -155,6 +182,51 @@ for `GetSandbox` and `GetSandboxPolicyStatus`, and `config:write` and Workspace
 role `admin` for `UpdateConfig`. Recommendations through `GetDraftPolicy` need
 `config:read` and Workspace role `user`. OpenShell scope enforcement must be configured
 on its OIDC gateway; these permissions are separate from OCE resource authority.
+
+## Repository network policy
+
+Set `repositoryNetworkPolicyCeiling` on the Installation to delegate at most
+32 named repositories, each with `read` or `write` access. Use lowercase
+`owner/name` without `.git`. The TokenService Git profile also accepts short
+repository names. An absent or empty ceiling delegates no access. A policy read
+returns the subset approved for the Namespace.
+
+### Source-backed native Git
+
+Select the GitHub App Client and per-repository access in the Agent's
+`repositoryAccess`. OCC resolves a Git Source for the approved repositories
+and derives the Git-only policy when it admits the Agent revision. Deployment
+returns `409 RESOURCE_CONFLICT` if the Agent also has a separately saved
+`repositoryNetworkPolicy`, including an empty list. Omitting the field in a
+policy update retains the saved list. Use an Agent draft without that list.
+[Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
+
+Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
+A dedicated Agent with only standalone TokenService model revisions can add
+native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
+Clear the Agent's repository selections to request withdrawal on its running
+revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+
+### Separately saved repository grants
+
+The Sandbox policy API retains a separate grant list for legacy or qualified
+Driver paths that support it. A policy GET requires Agent and SandboxPolicy
+`read`. Its `repositoryNetworkPolicySaveSupported` field indicates whether the
+caller can submit a list for validation or withdraw an existing list. PUT
+requires editing enabled, Agent `manage_policy`, SandboxPolicy `update`, and
+the current `expectedVersion`.
+
+A first list or nonempty replacement requires empty ordinary additions,
+a readable Configuration and model credential, current Namespace authority,
+and a qualified Compute and Sandbox pair. An empty list denies all repositories
+and requires SandboxPolicy `read`. If Driver support is lost, send
+`additions: []` and `repositoryNetworkPolicy: []` to withdraw the desired grants.
+The list remains saved. Live apply refuses an explicit list. Stop and confirm
+the running workload has retired to end its current access.
+
+When a Channel needs a bound Secret, OCC checks the saved repository policy
+and the caller's Secret access before handing the value to the Channel Driver.
+It rechecks deployment admission before creating the revision.
 
 ## Denials and recommendations
 
@@ -206,6 +278,6 @@ complete change signals. Editing works without logs or suggestions.
 
 See the [operator workflow](../guides/topics/agent-sandbox-policy.md),
 [Driver contract](drivers/sandbox.md), [API](api.md), and
-[source flow](../flows/agent-sandbox-policy.md). See [runtime coverage](../testing/openshell-coverage.md#agent-network-policy)
-and the [implementation plan](../../specs/plans/0045-python-sandbox-policy-denials.md)
-for verification and qualification limits.
+[source flow and verification](../flows/agent-sandbox-policy.md#debugging-and-verification).
+The [implementation plan](../../specs/plans/0045-python-sandbox-policy-denials.md)
+records the original runtime qualification.

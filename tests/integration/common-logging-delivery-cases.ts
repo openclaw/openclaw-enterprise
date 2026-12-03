@@ -5,7 +5,7 @@ import { RepositoryDeliveryPendingLog } from "../../apps/controller/src/composit
 import {
   OPERATION_REFUSAL_HINT_CODES,
   operationRefusalHintCode,
-} from "../../packages/occ/src/state/controller-work.ts";
+} from "../../packages/occ/src/deployment-work-status.ts";
 import { AUTH_MAINTAIN_COMMANDS } from "../../scripts/lib/auth-maintain-arguments.ts";
 import { occLogLine, unloggedFields } from "../helpers/occ-log-line.ts";
 import { bindDeliveryTransport } from "./common-logging-delivery-fixture.ts";
@@ -25,6 +25,12 @@ export function registerDeliveryCases(): void {
       { event: "installation.bootstrapped", installationId },
       { event: "installation.already-bootstrapped", installationId, step: "fast-path" },
       { event: "auth-maintain.status", installationId },
+      {
+        event: "worker.credential-client-cleanup.warning",
+        credentialClientId: `ccr_${randomUUID()}`,
+        namespaceId: `ns_${randomUUID()}`,
+        reasonCode: "ownership_conflict",
+      },
       ...AUTH_MAINTAIN_COMMANDS.map((command) => ({
         event: "auth-maintain.failed",
         code: "AUTH_MAINTENANCE_FAILED",
@@ -85,6 +91,8 @@ export function registerDeliveryCases(): void {
       ["installationId", ` ${installationId}`],
       ["installationId", { id: installationId }],
       ["orphanedConfigurationId", installationId],
+      ["credentialClientId", installationId],
+      ["credentialClientId", "private-store-reference"],
       ["orphanedConfigurationId", "agent-config"],
       ["orphanedConfigurationId", `${configurationId}-extra`],
       ["orphanedConfigurationId", 7],

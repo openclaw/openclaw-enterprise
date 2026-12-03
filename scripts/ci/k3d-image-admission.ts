@@ -173,10 +173,11 @@ export async function prepareDevUpImage(
 
 // Native selection belongs to the importer: the required child may be present
 // only beneath its pinned index in the engine's local content store.
-async function selectNativeSourceImage(
+export async function selectNativeSourceImage(
   image: string,
   selection: NativeImageSelection,
   envName: string,
+  mode: "cache-only" | "pull-if-missing",
 ) {
   const repository = (reference: string) => {
     const name = reference.split("@", 1)[0] ?? "";
@@ -211,14 +212,25 @@ async function selectNativeSourceImage(
       const diagnostic = typeof details?.stderr === "string" ? details.stderr.trim() : "";
       const stdout = typeof details?.stdout === "string" ? details.stdout.trim() : "";
       if (
-        details?.exitCode === 1 &&
+        details !== undefined &&
         !details.signal &&
         ["", "[]"].includes(stdout) &&
-        [
-          `Error response from daemon: No such image: ${expected}`,
-          `Error response from daemon: No such image: ${reference}`,
-          `Error: ${expected}: image not known`,
-        ].includes(diagnostic)
+        ((details.exitCode === 1 &&
+          [
+            `Error response from daemon: No such image: ${expected}`,
+            `Error response from daemon: No such image: ${reference}`,
+            `Error: ${expected}: image not known`,
+          ].includes(diagnostic)) ||
+          // Podman 6 reports a local miss as
+          // Error: unable to inspect "<reference>": failed to find image
+          // <reference>: <repository@digest>: image not known
+          // and exits 125 where Docker exits 1. A local inspect never
+          // contacts a registry, so this wording is only a miss; every other
+          // failure keeps failing loudly below.
+          (details.exitCode === 125 &&
+            diagnostic.startsWith('Error: unable to inspect "') &&
+            diagnostic.includes(reference) &&
+            diagnostic.endsWith(": image not known")))
       ) {
         return undefined;
       }
@@ -311,6 +323,11 @@ async function selectNativeSourceImage(
     if (held) {
       return held;
     }
+  }
+  if (mode !== "pull-if-missing") {
+    throw new Error(
+      `${envName} is missing from the ${selection.platform} cache. Stage ${image} or its pinned index ${selection.cacheIndex} on this engine.`,
+    );
   }
   await pullImage(image, { execFile, docker });
   const pulled = await usable(image);
@@ -434,7 +451,7 @@ export function createK3dImageAdmission(
     }
 
     const { acquisitionReference, hostImageId } = nativeSelection
-      ? await selectNativeSourceImage(image, nativeSelection, envName)
+      ? await selectNativeSourceImage(image, nativeSelection, envName, "pull-if-missing")
       : {
           acquisitionReference: image,
           hostImageId: await ensureDockerSourceImage(state, image, envName),

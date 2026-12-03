@@ -28,6 +28,7 @@ import type { createKubernetesClientConfiguration } from "../../apps/controller/
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import {
+  digest,
   labelSelectorLabels,
   options,
   routedOptions,
@@ -35,6 +36,10 @@ import {
   tenant,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import {
+  readyServiceEndpointSliceList,
+  singleReplicaReadyDeploymentStatus,
+} from "./kubernetes-gateway-readiness-fixture.ts";
 
 type KubernetesSdk = Awaited<ReturnType<typeof createKubernetesClientConfiguration>>["sdk"];
 type CoreV1Api = InstanceType<KubernetesSdk["CoreV1Api"]>;
@@ -42,7 +47,9 @@ type PodRole = "agent" | "gateway";
 type PodStatus = {
   phase?: string;
   podIP?: string;
-  containerStatuses: { name: PodRole; containerID: string }[];
+  podIPs?: { ip: string }[];
+  conditions?: { type: string; status: string }[];
+  containerStatuses: { name: PodRole; containerID: string; ready?: boolean }[];
 };
 type PrivateRuntimePodFields = {
   name: string;
@@ -89,6 +96,420 @@ function privateRuntimePod(
 
 function privateRuntimePodList(items: ReturnType<typeof privateRuntimePod>[]) {
   return { apiVersion: "v1", kind: "PodList", items };
+}
+
+type Endpoint = InstanceType<KubernetesSdk["V1Endpoint"]>;
+type EndpointSlice = InstanceType<KubernetesSdk["V1EndpointSlice"]>;
+type EndpointList = InstanceType<KubernetesSdk["V1EndpointSliceList"]>;
+type EndpointCase = {
+  name: string;
+  state: "running" | "unknown";
+  extraPort?: { name: string; protocol: "TCP" | "UDP"; port: number; targetPort: number };
+  change?(list: EndpointList, slice: EndpointSlice, endpoint: Endpoint): void;
+};
+
+function withPeer(
+  conditions: NonNullable<Endpoint["conditions"]>,
+): NonNullable<EndpointCase["change"]> {
+  return (_list, slice, current) => {
+    const peer: Endpoint = {
+      ...current,
+      conditions,
+      addresses: ["10.42.0.11"],
+      targetRef: { ...current.targetRef, uid: "old-gateway-uid" },
+    };
+    slice.endpoints = [current, peer];
+  };
+}
+
+const endpointCases: EndpointCase[] = [
+  {
+    name: "the numeric Gateway port also names a UDP port",
+    state: "unknown",
+    extraPort: { name: "other", protocol: "UDP", port: 8080, targetPort: 19090 },
+  },
+  {
+    name: "the sandbox has its own port",
+    state: "running",
+    extraPort: { name: "sandbox", protocol: "TCP", port: 8081, targetPort: 8081 },
+  },
+  {
+    name: "stale Gateway endpoint",
+    state: "unknown",
+    change(_list, _slice, endpoint) {
+      assert.ok(endpoint.targetRef);
+      endpoint.targetRef.uid = "old-gateway-uid";
+    },
+  },
+  {
+    name: "stale Gateway endpoint beside the current Pod",
+    state: "unknown",
+    change: withPeer({ ready: true }),
+  },
+  {
+    name: "no ready Gateway endpoint",
+    state: "unknown",
+    change(_list, _slice, endpoint) {
+      endpoint.conditions = { ready: false, serving: false };
+    },
+  },
+  {
+    name: "the same Pod is ready on both address families",
+    state: "running",
+    change(list, slice, endpoint) {
+      list.items.push({
+        ...slice,
+        metadata: { ...slice.metadata, name: "gateway-v6" },
+        addressType: "IPv6",
+        endpoints: [{ ...endpoint, addresses: ["2001:db8::10"] }],
+      });
+    },
+  },
+  {
+    name: "the same endpoint appears in two slices during an update",
+    state: "running",
+    change(list, slice) {
+      list.items.push({ ...slice, metadata: { ...slice.metadata, name: "gateway-copy" } });
+    },
+  },
+  {
+    name: "a second slice points to a stale Pod",
+    state: "unknown",
+    change(list, slice, endpoint) {
+      list.items.push({
+        ...slice,
+        metadata: { ...slice.metadata, name: "gateway-stale" },
+        endpoints: [{ ...endpoint, targetRef: { ...endpoint.targetRef, uid: "old-gateway-uid" } }],
+      });
+    },
+  },
+  {
+    name: "an unready peer no longer serves",
+    state: "running",
+    change: withPeer({ ready: false, serving: false, terminating: true }),
+  },
+  {
+    name: "a draining peer can still serve",
+    state: "unknown",
+    change: withPeer({ ready: false, serving: true, terminating: true }),
+  },
+  {
+    name: "a draining peer omits serving",
+    state: "unknown",
+    change: withPeer({ ready: false, terminating: true }),
+  },
+  {
+    name: "a peer omits readiness",
+    state: "unknown",
+    change: withPeer({}),
+  },
+  {
+    name: "Gateway address belongs to another Pod",
+    state: "unknown",
+    change(_list, _slice, endpoint) {
+      endpoint.addresses = ["10.42.0.11"];
+    },
+  },
+  {
+    name: "Gateway port differs from the Service",
+    state: "unknown",
+    change(_list, slice) {
+      slice.ports = [{ name: "http", port: 8081, protocol: "TCP" }];
+    },
+  },
+  {
+    name: "Gateway endpoint list is incomplete",
+    state: "unknown",
+    change(list) {
+      list.metadata = { _continue: "next-page" };
+    },
+  },
+  {
+    name: "Gateway endpoint has no target",
+    state: "unknown",
+    change(_list, _slice, endpoint) {
+      delete endpoint.targetRef;
+    },
+  },
+  {
+    name: "Gateway slice belongs to another Service",
+    state: "unknown",
+    change(_list, slice) {
+      assert.ok(slice.metadata);
+      slice.metadata.ownerReferences = [];
+    },
+  },
+];
+
+export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
+  const namespace = kubernetesNamespaceName(tenant.id);
+  const address = { name: namespace, plane: "execution" } as const;
+  const device = "a".repeat(64);
+  for (const scenario of [
+    ...endpointCases,
+    "none",
+    "initially unready",
+    "disconnected node",
+    "replaced container",
+    "Gateway replacement during Harness status",
+    "changed Gateway node",
+    "held Gateway failure",
+    "held Harness failure",
+    "newly unready",
+    "foreign status",
+  ] as const) {
+    const endpointCase = typeof scenario === "string" ? undefined : scenario;
+    const fault = typeof scenario === "string" ? scenario : "none";
+    await context.test(endpointCase?.name ?? fault, async (t) => {
+      let connectionChecked = false;
+      let gatewayReplaced = false;
+      let podLists = 0;
+      let proxyReads = 0;
+      let gatewayDeploymentReads = 0;
+      const driver = new KubernetesComputeDriver(
+        routedOptions({
+          runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
+          network: {
+            repositoryCredentials: {
+              namespace: "credential-service",
+              podLabels: { "app.kubernetes.io/component": "worker" },
+              port: 8443,
+            },
+          },
+        }),
+        {
+          preparedRepositoryIngress: true,
+          nodeEnrollment: {
+            createSetup: async () => assert.fail("withdrawal may not create a node"),
+            observeSetup: async () => assert.fail("withdrawal may not enroll a node"),
+            async isConnected(_url, nodeId) {
+              assert.equal(nodeId, device);
+              assert.equal(podLists, 2);
+              connectionChecked = true;
+              return fault !== "disconnected node";
+            },
+          },
+        },
+      );
+      const revision = routedRevision(driver, {
+        repositoryCredentials: {
+          driver: { id: "repository", implementation: "github" },
+          bindings: [
+            {
+              repositoryRef: "project",
+              profile: "git-write",
+              backendId: "backend",
+              grant: { providerInstanceId: "provider", repositoryId: "123", grantId: "write" },
+            },
+          ],
+          deadlineWallMs: Date.now() + 300_000,
+        },
+      });
+      const owner = { namespaceId: tenant.id, agentId: revision.agentId };
+      const harnessOwner = {
+        ...owner,
+        revisionId: revision.id,
+        servicePrincipalId: revision.servicePrincipalId,
+      };
+      const agentDigest = digest(revision.agentId);
+      const gateway = `gateway-${agentDigest}`;
+      const harness = `agent-${agentDigest}-rev-${digest(revision.id)}`;
+      const node = `workspace-node-${agentDigest}-${digest("harness:codex")}`;
+      const namespaceObject = {
+        ...driver["manifest"]("v1", "Namespace", namespace, { namespaceId: tenant.id }),
+        status: { phase: "Active" },
+      };
+      const pod = (role: PodRole) => {
+        const ready =
+          fault !== "initially unready" && !(connectionChecked && fault === "newly unready");
+        const replaced =
+          (connectionChecked && fault === "replaced container") ||
+          (role === "gateway" && gatewayReplaced);
+        const generation = replaced ? 2 : 1;
+        return privateRuntimePod(revision, role, {
+          name: `${role}-native-pod`,
+          namespace,
+          uid: `${role}-uid`,
+          status: {
+            phase: "Running",
+            podIP: role === "gateway" ? "10.42.0.10" : "10.42.0.20",
+            podIPs:
+              role === "gateway"
+                ? [{ ip: "10.42.0.10" }, { ip: "2001:db8::10" }]
+                : [{ ip: "10.42.0.20" }],
+            conditions: [{ type: "Ready", status: ready ? "True" : "False" }],
+            containerStatuses: [
+              { name: role, containerID: `${role}-container-${generation}`, ready },
+            ],
+          },
+        });
+      };
+      // The fixture serves the real runtime status response shape. Readiness
+      // comes from the kubelet, not a diagnostics array in the status response.
+      const core: DiagnosticCore & {
+        readNamespacedService(request: { name: string }): Promise<unknown>;
+        readNamespacedSecret(request: { name: string }): Promise<unknown>;
+      } = {
+        async listNamespace() {
+          return { items: [namespaceObject] };
+        },
+        async readNamespace() {
+          return namespaceObject;
+        },
+        async readNamespacedService({ name }: { name: string }) {
+          assert.equal(name, gateway);
+          const service = driver["service"](name, owner, address, pod("gateway").metadata.labels);
+          if (endpointCase?.extraPort) {
+            assert.ok(Array.isArray(service.spec?.ports));
+            service.spec.ports.unshift(endpointCase.extraPort);
+          }
+          return { ...service, metadata: { ...service.metadata, uid: `${name}-uid` } };
+        },
+        async readNamespacedSecret({ name }: { name: string }) {
+          assert.equal(name, node);
+          return {
+            ...driver["manifest"]("v1", "Secret", name, owner, address),
+            data: {
+              deviceId: Buffer.from(device).toString("base64"),
+              enrolledRevisionId: Buffer.from(revision.id).toString("base64"),
+            },
+          };
+        },
+        async listNamespacedPod({ labelSelector }) {
+          podLists++;
+          return privateRuntimePodList([
+            pod(labelSelector?.includes("workload-role=agent") ? "agent" : "gateway"),
+          ]);
+        },
+        async connectGetNamespacedPodProxyWithPath({ name, path }) {
+          proxyReads++;
+          assert.equal(connectionChecked, true, "status is sampled after connectivity");
+          assert.equal(path, "openclaw/runtime/status");
+          const role = name.startsWith("agent") ? "agent" : "gateway";
+          if (role === "agent" && fault === "Gateway replacement during Harness status") {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            gatewayReplaced = true;
+          }
+          const failed =
+            connectionChecked &&
+            fault === (role === "agent" ? "held Harness failure" : "held Gateway failure");
+          return {
+            revisionId: revision.id,
+            container: role,
+            podUid: fault === "foreign status" ? "foreign-uid" : pod(role).metadata.uid,
+            ...(role === "gateway" && {
+              workspaceNodeId:
+                connectionChecked && fault === "changed Gateway node" ? "b".repeat(64) : device,
+            }),
+            ...(failed && {
+              runtimeFailure: {
+                component: role,
+                check: "model-probe",
+                checkedAt: tenant.createdAt,
+                code: "AUTHENTICATION_FAILED",
+              },
+            }),
+          };
+        },
+      };
+      Object.defineProperty(driver, "clients", {
+        value: async () => ({
+          core,
+          apps: {
+            async readNamespacedDeployment({ name }: { name: string }) {
+              assert.ok(name === gateway || name === harness);
+              const isGateway = name === gateway;
+              gatewayDeploymentReads += Number(isGateway);
+              const deployment = driver["manifest"](
+                "apps/v1",
+                "Deployment",
+                name,
+                isGateway ? owner : harnessOwner,
+                address,
+              );
+              return {
+                ...deployment,
+                metadata: {
+                  ...deployment.metadata,
+                  generation: 2,
+                  annotations: {
+                    ...deployment.metadata.annotations,
+                    ...(isGateway && {
+                      "openclaw.dev/agent-revision": String(revision.revision),
+                      "openclaw.dev/agent-revision-id": revision.id,
+                    }),
+                  },
+                },
+                spec: {
+                  replicas: 1,
+                  template: {
+                    metadata: { labels: { "openclaw.dev/network-profile": "broad-egress-v1" } },
+                  },
+                },
+                status: singleReplicaReadyDeploymentStatus(2),
+              };
+            },
+          },
+          discovery: {
+            async listNamespacedEndpointSlice() {
+              const [owned] = readyServiceEndpointSliceList(gateway).items;
+              assert.ok(owned);
+              const { metadata } = pod("gateway");
+              const endpoint: Endpoint = {
+                addresses: ["10.42.0.10"],
+                conditions: { ready: true },
+                targetRef: { kind: "Pod", namespace, name: metadata.name, uid: metadata.uid },
+              };
+              const slice: EndpointSlice = {
+                ...owned,
+                metadata: {
+                  ...owned.metadata,
+                  name: "gateway-v4",
+                  namespace,
+                  ownerReferences: owned.metadata.ownerReferences.map((owner) => ({
+                    ...owner,
+                    apiVersion: "v1",
+                  })),
+                },
+                addressType: "IPv4",
+                ports: [{ name: "http", port: 8080, protocol: "TCP" }],
+                endpoints: [endpoint],
+              };
+              const list: EndpointList = { items: [slice] };
+              if (endpointCase?.extraPort) {
+                const { name, protocol, targetPort } = endpointCase.extraPort;
+                assert.ok(slice.ports);
+                slice.ports.unshift({ name, protocol, port: targetPort });
+              }
+              endpointCase?.change?.(list, slice, endpoint);
+              return list;
+            },
+          },
+        }),
+      });
+      if (endpointCase) {
+        assert.deepEqual(await driver.observeRevision(revision, t.signal), {
+          state: endpointCase.state,
+        });
+        return;
+      }
+      if (fault === "foreign status") {
+        await assert.rejects(
+          driver.observeRevision(revision, t.signal),
+          /Runtime failure status returned invalid data/,
+        );
+      } else {
+        assert.deepEqual(await driver.observeRevision(revision, t.signal), {
+          state: fault === "none" ? "running" : "unknown",
+        });
+      }
+      const reachedStatus = fault !== "initially unready" && fault !== "disconnected node";
+      assert.equal(connectionChecked, fault !== "initially unready");
+      assert.equal(gatewayDeploymentReads, 1);
+      assert.equal(proxyReads, reachedStatus ? 2 : 0);
+      assert.equal(podLists, reachedStatus ? 4 : 2);
+    });
+  }
 }
 
 export async function checkPrivateRuntimeDiagnostics(context: TestContext) {
@@ -1263,7 +1684,7 @@ export async function checkPreparationGatewayFailure() {
   // OpenShell's admission limit names itself too. Its message exceeds the worker's 256-character
   // bound, so the diagnostic leaves it out rather than have the worker drop the whole line.
   const { OpenShellAdmissionLimitError } =
-    await import("../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts");
+    await import("../../apps/controller/src/backends/openshell/gateway-errors.ts");
   assert.deepEqual(
     workspaceSetupFixture(false).driver.describePrepareRevisionFailure(
       new OpenShellAdmissionLimitError("CreateSandbox", Object.assign(new Error("8"), { code: 8 })),

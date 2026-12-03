@@ -13,8 +13,8 @@ import {
   startSyntheticEgressProvider,
   syntheticResponsesEvents,
   type SyntheticEvent,
-} from "../fixtures/synthetic-egress-provider.mjs";
-import { authenticatedHeaders } from "../helpers/auth-session.mjs";
+} from "../fixtures/synthetic-egress-provider.ts";
+import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyComputeDriver } from "../helpers/development.ts";
@@ -22,11 +22,9 @@ import {
   assertConnectedResponse,
   assertConnectedCheckout,
   assertNoConnectedAssistantOutput,
-  assertSecretReference,
   connectedReceiptRevision,
   protectedAgentBody,
   protectedConfigurationBody,
-  protectedSourceBody,
   sendConnectedRequest,
   serializeConnectedRequest,
   sourceAccessBindingBody,
@@ -262,14 +260,15 @@ export function registerConnectedEgressInputPreflightCases(): void {
     const directory = await temporaryDirectory(t, "connected-source-");
     const git = (...args: string[]) =>
       execFileSync("git", args, { cwd: directory, encoding: "utf8", stdio: "pipe" }).trim();
-    const driverPath = "apps/controller/src/drivers/sandbox/openshell.ts";
+    const sandbox = "apps/controller/src/drivers/sandbox";
+    const driverPath = `${sandbox}/openshell.ts`;
     const commit = (name: string) => {
-      git("add", "source.txt", driverPath);
+      git("add", "source.txt", sandbox);
       git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", name);
       return git("rev-parse", "HEAD");
     };
     git("init", "--quiet");
-    await mkdir(`${directory}/apps/controller/src/drivers/sandbox`, { recursive: true });
+    await mkdir(`${directory}/${sandbox}`, { recursive: true });
     // These Git blobs model the removed and current configuration contracts.
     // No historical controller is executed by this checkout-preflight test.
     await writeFile(`${directory}/${driverPath}`, "interface Options { runtimeClassName: string }");
@@ -278,6 +277,9 @@ export function registerConnectedEgressInputPreflightCases(): void {
     await writeFile(`${directory}/${driverPath}`, "interface Options {}");
     await writeFile(`${directory}/source.txt`, "initial");
     const initial = commit("initial");
+    // The two compatible controllers can keep the Driver in different locations.
+    await mkdir(`${directory}/${sandbox}/openshell`);
+    git("mv", driverPath, `${sandbox}/openshell/driver.ts`);
     await writeFile(`${directory}/source.txt`, "product");
     const product = commit("product");
     await writeFile(`${directory}/source.txt`, "harness");
@@ -1011,16 +1013,12 @@ export function registerConnectedEgressInputPreflightCases(): void {
   test("connected request bytes pass the real Fastify parser and preserve missing-capability refusals", async (t) => {
     // This is offline HTTP admission proof only. In-memory storage/Compute keep
     // the parser test source-only; no installed receipt or provider is substituted.
-    const { app, bootstrap, createNamespace, createSecret, signIn } = await createConsoleAppFixture(
-      t,
-      {
-        backends: [],
-        computeDriver: createReadyComputeDriver("egress-preflight-compute"),
-      },
-    );
+    const { app, bootstrap, createNamespace, signIn } = await createConsoleAppFixture(t, {
+      backends: [],
+      computeDriver: createReadyComputeDriver("egress-preflight-compute"),
+    });
     await bootstrap("Connected wire preflight");
     const namespace = await createNamespace("egress-preflight", { ready: true });
-    const secret = await createSecret(namespace.id, "synthetic", "SYNTHETIC-preflight-only");
     const session = await signIn();
     const prefix = "/namespaces/" + namespace.id;
     const post = async (route: string, body: object, expectedStatus = 201) => {
@@ -1041,28 +1039,22 @@ export function registerConnectedEgressInputPreflightCases(): void {
       assert.ok(isRecord(result), "expected a resource or error response");
       return result;
     };
-    assertSecretReference(secret);
-    const sourceBody = protectedSourceBody(
-      "synthetic",
-      secret.ref,
-      "https://provider.test:9443/v1",
-    );
-    const unknownField = await post("/credential-sources", { ...sourceBody, invented: true }, 400);
-    assert.equal(unknownField.code, "INVALID_REQUEST");
-    // A valid body must reach the missing real counterpart guard, rather than a generic 400.
-    for (const origin of [
-      "https://provider.test:9443/v1",
-      "https://host.openshell.internal:9443/v1",
-    ]) {
-      const source = protectedSourceBody("synthetic", secret.ref, origin);
-      const error = await post("/credential-sources", source, 409);
-      assert.equal(error.code, "CREDENTIAL_GATEWAY_NOT_CONFIGURED");
-    }
     const configuration = await post("/configurations", protectedConfigurationBody("gpt-6"));
     assert.ok(hasResourceId(configuration));
+    const sourceError = await post(
+      "/credential-sources",
+      {
+        name: "Connected model Source",
+        type: "static",
+        config: { provider_preset: "openai" },
+        secret: randomUUID(),
+      },
+      503,
+    );
+    assert.equal(sourceError.code, "DEPENDENCY_UNAVAILABLE");
     const agentBody = protectedAgentBody("synthetic", configuration.id, `cs_${randomUUID()}`);
-    const agentError = await post("/agents", agentBody, 409);
-    assert.equal(agentError.code, "CREDENTIAL_GATEWAY_NOT_CONFIGURED");
+    const agentError = await post("/agents", agentBody, 404);
+    assert.equal(agentError.code, "NOT_FOUND");
     const role = await post("/iam/roles", {
       name: "exact source only",
       permissions: [{ action: "operate", resourceKind: "credential_source" }],

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-02
-updated: 2026-11-18
-last_updated_session: authoring-run/427e95c2-8e34-4624-8497-52493b5980f5
+updated: 2026-12-03
+last_updated_session: authoring-run/9b10fa13-0ca2-4f9f-bc6e-bd1ca4c371cc
 ---
 
 # Common Operational Logging Flow
@@ -17,7 +17,7 @@ retains separate, durable audit evidence.
 - Trigger: API, worker, migration, or bootstrap startup, Agent deployment, or
   optional Docker Compose or Helm Collector enablement.
 - Source: `apps/controller/src/composition/installation-config.ts:loadStartupConfigurationSnapshot`
-- Source: `packages/occ/src/index.ts:OpenClawController.deployAgent`
+- Source: `packages/occ/src/agent-harness-topology.ts:agentRuntimeConfiguration`
 - Source: `deploy/helm/openclaw-enterprise/templates/collector.yaml:logging.collector.enabled`
 - Assumptions: trusted startup YAML, authorized deployment, Compute Driver
   support, and operator-owned Collector configuration for remote export.
@@ -80,9 +80,9 @@ use Pino at the selected level. The API disables Fastify request logging.
 Bootstrap and migration separate protocol success output from structured
 failures. Before Pino writes, `apps/controller/src/logging.ts:emitOccLogEvent`
 keeps reviewed scalars and drops credentials, provider payloads, request and
-reply objects, and unsafe strings. The emitter applies URL and
-connection-string credential checks to approved strings. Step 7 covers
-Collector filtering.
+reply objects, and unsafe strings. The emitter applies token, URL, query, form,
+JSON, connection-string and HTTP header credential checks to approved strings.
+Step 7 covers Collector filtering.
 
 The Collector keeps allowed worker `work.operation` values and `work.id` formats.
 Agent stop keys include the operation UUID. Credential withdrawal keys end in
@@ -95,8 +95,9 @@ records. The Collector drops it.
 
 The sanitizer keeps `check`, `failure`, `reasonCode`, `harnessState`, `hintCode`,
 and the `auth:maintain` event's `command` only as identifier codes. It keeps
-`fence` only as a nonnegative safe integer and `installationId` and
-`orphanedConfigurationId` only as OCC-assigned `ins_` and `cfg_` UUIDs.
+`fence` only as a nonnegative safe integer. It checks `installationId`,
+`orphanedConfigurationId` and `credentialClientId` against the corresponding
+OCC UUID formats (`ins_`, `cfg_` and `ccr_` followed by a version 4 UUID).
 
 `apps/controller/src/worker.ts:finalizeActiveRevision` normalizes the runtime
 failure code through the shared vocabulary and adds only that code to active
@@ -105,12 +106,13 @@ Missing or malformed evidence leaves the field unset and health unproven.
 Pending outcomes and scheduling are unchanged.
 
 Compute preparation failures may carry a Driver-reviewed stage, classification,
-status, and message (up to 256 characters). The worker excludes raw exceptions.
-The sanitizer drops secret-shaped messages before output.
+status, and message; the worker caps that message at 256 characters and excludes
+raw exceptions. The logger keeps it, and a Compute preflight warning's message,
+as one line cut at 512 characters, and drops secret-shaped messages before output.
 
 ### 3. Admission freezes runtime logging
 
-`packages/occ/src/index.ts:OpenClawController.deployAgent`
+`packages/occ/src/agent-harness-topology.ts:agentRuntimeConfiguration`
 
 When the trusted ComputeDriver declares `runtimeLogging: "driver"`, admission
 validates and freezes the native document with its logging fields intact. The
@@ -204,6 +206,12 @@ keeps an integer `code` from 1 to 99 as `occ.git_probe.exit_code`. It drops
 other reasons, invalid exit codes, process output, response bodies, URLs, and
 proofs.
 
+For `openshell_audit.batch_rejected`, the Collector keeps reviewed refusal codes
+as `occ.reason_code` and integer HTTP error statuses as `http.response.status_code`.
+`openshell_audit.records_dropped` and `openshell_audit.sandbox_unbound` export
+their event names. Sandbox IDs, record counts, and loss timestamps stay in the
+local API output.
+
 The Collector drops Kubernetes metadata's inferred `latest` tag for
 digest-only images. It keeps allowlisted attributes and replaces arbitrary
 bodies with event names. Codex turn and tool-call bodies use fixed text.
@@ -225,8 +233,17 @@ and `occ.reason_code`; the operation, method and route pattern stay local.
 `worker.repository-cleanup-warning` keeps `occ.code` and its cause code of at most 64 allowed characters as
 `occ.worker.cause`. These codes and runtime wrapper codes reject the same recognized
 key and token shapes as the other code fields. SQLSTATE values remain supported.
-Every exported OCC event keeps the sanitizer's codes under the same checks (a
-letter, then at most 63 letters, digits, `_` or `-`, and no key or token shape):
+
+Only the Worker can export `worker.credential-client-cleanup.warning` for
+[Client recovery](../reference/connection-templates.md#recover-an-interrupted-client-registration).
+The Collector keeps the Client and optional Namespace UUIDs as
+`occ.credential_client.id` and `occ.namespace.id`. It accepts only
+`ownership_conflict`, `unconfirmed` or `store_unavailable` as `occ.reason_code`.
+The Worker omits private receipt references and the Collector drops any extra fields.
+
+The default code checks require an initial letter, then at most 63 letters,
+digits, `_` or `-`, and reject key and token shapes. Individual events may
+restrict fields further. The Collector maps
 `check`, `failure`, `harnessState`, `hintCode` and `reasonCode` as `occ.check`,
 `occ.failure` (a device login keeps its own, below), `occ.harness_state`,
 `occ.hint_code` and `occ.reason_code`, and `fence`, a nonnegative safe integer, as
@@ -246,12 +263,10 @@ identity. Stage, error class, status, and message stay local.
 keeps its SQLSTATE or transport code as `occ.code`. `device_authorization.start_failed`
 keeps `request.id`, `occ.device_authorization.reason` (`unreachable` or `unavailable`)
 and its failure class of at most 64 allowed characters (such as `TimeoutError`) as `occ.device_authorization.failure`.
-`agent_runtime_credentials.cluster_denied` keeps only `request.id`; the denied verb,
-resource and Kubernetes namespace stay local. `agent_provisioning.compute_refused` (the
-Compute Driver refused a provisioning plan for a reason the caller cannot fix) keeps only
-`request.id`. The Driver's reason stays local. `http.dependency_unavailable`
-keeps only `request.id`. The API returns generic `503 DEPENDENCY_UNAVAILABLE`
-text. Its route, error class, message, and causes stay local.
+`agent_runtime_credentials.cluster_denied` keeps only `request.id`; denied verb,
+resource and Kubernetes namespace stay local. `agent_provisioning.compute_refused` keeps only `request.id`; the caller cannot fix the Compute refusal, whose reason stays local.
+`http.dependency_unavailable` keeps only `request.id`; OCC returns generic `503 DEPENDENCY_UNAVAILABLE`. Route, error class, message, and causes stay local.
+`credential.resolution_failed` and `credential.delivery_failed` export WARN, `request.id`, `occ.namespace.id`, `occ.code`, and a `cs_` UUIDv4 as `occ.credential_source.id`.
 `native_admin.websocket_audit_failed`
 keeps the Namespace, Agent and Agent revision IDs. `native_admin.http_denial_audit_failed`
 and `native_admin.websocket_denial_audit_failed` carry no request, user, error or payload
@@ -344,6 +359,10 @@ covers credentials, supervision, queue storage and backend verification.
 
 ## Changelog
 
+- 2026-12-03 03:13: Record the OpenShell audit refusal fields in Collector exports. (authoring-run/9b10fa13-0ca2-4f9f-bc6e-bd1ca4c371cc - f86fd189824776327dc8f7a495c103bc7eebd215)
+
+- 2026-12-02 09:57: Document the fields exported for blocked Client cleanup. (authoring-run/9051ed14-7e62-4ef8-948d-854faf15b627 - e9759878247117c21f1cc519f8b95ab985f549f8)
+- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
 - 2026-11-18 04:25: Name the exported authentication refusal and library events with their request ID. (authoring-run/427e95c2-8e34-4624-8497-52493b5980f5 - 0fe12954321242e9c0a0619b9f39f7e6d5431328)
 
 - 2026-11-13 22:56: Apply the existing credential checks to local scalar strings and Collector diagnostic codes. (authoring-run/ab7d7799-30b2-43fe-8453-86ac8cba698b - afab47b8ff040a1ab6e0fa1c5a211690ab990f32)
@@ -357,35 +376,5 @@ covers credentials, supervision, queue storage and backend verification.
 - 2026-11-05 20:53: Export held Git probe failure categories and bounded curl exit codes through the Collector. (authoring-run/3c7815cf-f818-421f-879b-2b2fe90deac5 - 0a9351b645)
 
 - 2026-11-04 23:10: Trace worker exits during kubelet backoff and watch closure. (authoring-run/07eb6957-9eeb-45ad-9f95-abc240f6e218 - e8ae41a62e9b480db3b67b894611b3d7fe340342)
-
-- 2026-10-31 04:17: Export bounded continuity comparisons and startup hashes. (authoring-run/71d9343b-72da-449a-8e8a-a55be95876c7 - 370dc4d10297a81fbb18f850500dc945bc7925d5)
-
-- 2026-10-26 22:00: Export `native_admin.http_denial_audit_failed` and `native_admin.pending_work_unresolved` (bounded count only); both denial-audit failure events drop caller context. (wf-land-1707 - #1707)
-
-- 2026-10-23 22:59: Add opt-in worker termination observation through scoped Pod LIST/WATCH, a private file and a fixed Collector schema; document coverage limits and operator setup. (worker-termination-observation - 341952eef)
-
-- 2026-10-23 21:00: Log `worker.repository-delivery-pending` when delivery starts failing, then at most once a minute, not on every one-second retry. (fix-2251)
-
-- 2026-10-23 20:00: Preserve current logging documentation and both histories while retaining demo repository-casing validation. (authoring-run/01a10a81-070c-7aa3-97d0-fbce8f285d4d - e1788c775)
-
-- 2026-10-23 13:00: Export `worker.openshell-git-expiry` and `worker.repository-delivery-pending`, and keep the sanitizer's codes and route fence, so the bundled Collector shows why Git expiry or delivery is stuck. (collector-export-1023 - #3305)
-
-- 2026-10-23 12:30: Keep `work.id` for credential withdrawal keys that end in `activation` or `:recovery:<n>`; the Collector dropped them. (fix-2249 - #3302)
-
-- 2026-10-23 10:45: Keep the auth:maintain command, refusal guidance codes, OCC-assigned Installation and orphaned Configuration IDs, and the delivery-pending Sandbox Driver ID through the local logging sanitizer. (fix-2245)
-
-- 2026-10-23 09:45: Keep the OpenShell Git expiry check, failure, reason code and route fence, and the worker's Harness state, through the local logging sanitizer. (fix-2244 - #3289)
-
-- 2026-10-20 02:25: Refuse uppercase demo image repository paths before rendering. (authoring-run/01a10a81-070c-7aa3-97d0-fbce8f285d4d - d331d24fd)
-
-- 2026-10-16 00:17: Reject negative and nonnumeric stop-yield counts at the local logging boundary. (authoring-run/d2f628d3-43ac-470f-907d-2a17c299f7c2 - f916021bf235e9f8e91630484948eb6fc88ccfa7)
-
-- 2026-10-15 23:23: Preserve worker stop-yield counts through the local logging sanitizer. (authoring-run/74e7fe0c-15bc-4a73-ba8a-9ec426a17d06 - 04514330688378316bd0641b8d5560da56aeff85)
-
-- 2026-10-14 01:40: Export `native_admin.compute_owner_mismatch` with the Agent's IDs; the Compute Driver names stay local. (fix-1287)
-
-- 2026-10-10 05:47: Retain admitted Agent provisioning work IDs in Collector correlation metadata. (authoring-run/93444a45-23c4-4b1c-9d53-391d9014d93f - cd30d20a297fdb0f2b712122b705aa4c168564ff)
-
-- 2026-10-10 00:44: Refuse noncanonical Collector exporter ports before Kubernetes YAML can change their meaning. (authoring-run/e72ad138-e0b2-498e-885b-f8fa56caaeb0 - 3e34cc0f4b469d29fc79d2c10a33f87a0921ee47)
 
 [Common logging documentation history](common-logging/history.md) preserves the earlier dated entries.

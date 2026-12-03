@@ -277,6 +277,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if clusterCreationFailed {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cluster creation failed; verify and retry recorded cleanup"))
 		}
+		if clusterAttempted && cleanupErr == nil {
+			cleanupErr = r.verifyK3dImageVolumeAbsent(cleanupCtx, state)
+		}
 		if cleanupErr == nil {
 			cleanupErr = os.RemoveAll(directory)
 		}
@@ -349,7 +352,19 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if sandboxDriver == "openshell" {
 			clusterImage = openShellK3sImage
 		}
-		clusterArgs = append(clusterArgs, "--image", clusterImage, "--servers", "1", "--agents", "0", "--network", state.ComposeProject+"_development", "--api-port", fmt.Sprintf("127.0.0.1:%d", port), "--k3s-arg", "--tls-san=k3d-"+state.Cluster+"-serverlb@server:*", "--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold), "--kubeconfig-update-default=false", "--kubeconfig-switch-context=false")
+		clusterArgs = append(clusterArgs,
+			"--image", clusterImage,
+			"--servers", "1", "--agents", "0",
+			"--network", state.ComposeProject+"_development",
+			"--api-port", fmt.Sprintf("127.0.0.1:%d", port),
+			"--k3s-arg", "--tls-san=k3d-"+state.Cluster+"-serverlb@server:*",
+			"--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold),
+			// Keep locally imported imagePullPolicy: Never digest aliases until
+			// dev-down removes the disposable node, matching the Kubernetes-only profile.
+			"--k3s-arg", "--kubelet-arg=image-gc-high-threshold=100@server:*",
+			"--k3s-arg", "--kubelet-arg=image-gc-low-threshold=99@server:*",
+			"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
+		)
 		if err := r.createK3dCluster(ctx, clusterArgs...); err != nil {
 			// A create that k3d fully rolled back leaves nothing to clean up.
 			clusterCreationFailed = !r.k3dRolledBackCleanly(ctx, err, state.Cluster)
@@ -360,6 +375,12 @@ func Up(ctx context.Context, opts Options) (result error) {
 		}
 		if err := r.writeKubeconfigs(ctx, state); err != nil {
 			return err
+		}
+		if sandboxDriver == "openshell" {
+			// OCC TokenService needs its Kubernetes private store before the Compose API starts.
+			if err := r.ensureKubernetesNamespace(ctx, "oce-installation-secrets"); err != nil {
+				return err
+			}
 		}
 		if err := r.attachDevelopmentImageRegistry(ctx, state); err != nil {
 			return errors.Join(err, r.detachDevelopmentImageRegistry(ctx))
@@ -458,6 +479,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if err != nil {
 			return err
 		}
+	}
+	if err := r.setDefaultOpenShellModelCeiling(ctx, state); err != nil {
+		return err
 	}
 	if err := writeInstallation(state, reference, openShellAssets, openShellGatewayAddress, codexSeccompProfile, statusProxySource); err != nil {
 		return err

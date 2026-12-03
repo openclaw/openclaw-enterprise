@@ -1,8 +1,52 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
-import { runLauncher } from "./k3d-launcher-fixture.ts";
+
+import { writeCommand } from "../helpers/fake-commands.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { preparedState, repositoryRoot, runLauncher } from "./k3d-launcher-fixture.ts";
 
 export function registerLauncherLifecycleCases() {
+  test("k3d demo runs all teardown even when the state path cannot be removed", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-demo-teardown-");
+    const state = join(root, "demo.json");
+    // Run the unchanged demo entry point with a topology that registers cleanup before setup fails.
+    await mkdir(join(root, "scripts"));
+    await copyFile(join(repositoryRoot, "scripts/k3d-demo.ts"), join(root, "scripts/k3d-demo.ts"));
+    await mkdir(join(root, "tests/helpers"), { recursive: true });
+    await writeFile(
+      join(root, "tests/helpers/harness-topology-k3d-real.mjs"),
+      `import { writeFile } from "node:fs/promises";
+export async function arrangeProductionTopology(context) {
+  context.after(() => { throw new Error("first cleanup failed"); });
+  context.after(() => writeFile("last-cleanup", "ran"));
+  throw new Error("demo setup failed");
+}
+export function assertActualModelTurn() { throw new Error("unexpected model turn"); }
+`,
+    );
+    // A directory at the state path makes the real non-recursive rm fail. Its contents must survive.
+    await mkdir(state);
+    await writeFile(join(state, "keep"), "untouched");
+
+    const result = spawnSync(process.execPath, ["scripts/k3d-demo.ts"], {
+      cwd: root,
+      env: { OCC_K3D_DEMO_STATE: state },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(await readFile(join(root, "last-cleanup"), "utf8"), "ran");
+    assert.equal(await readFile(join(state, "keep"), "utf8"), "untouched");
+    assert.match(result.stderr, /demo setup failed/);
+    assert.match(result.stderr, /ERR_FS_EISDIR/);
+    assert.match(result.stderr, /first cleanup failed/);
+    assert.doesNotMatch(result.stdout, /demo resources and port-forwards were removed/);
+  });
+
   test("k3d reset does not require a model credential", async (context) => {
     const output = await runLauncher(context, "docker", ["reset"], { apiKey: "" });
     assert.match(output, /test state reset; cluster and images preserved/);
@@ -27,6 +71,100 @@ export function registerLauncherLifecycleCases() {
       staleDemo: true,
     });
     assert.match(output, /test state reset; cluster and images preserved/);
+  });
+
+  test("k3d reset deletes owned auxiliary test namespaces and leaves system namespaces intact", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-reset-ns-");
+    const bin = join(root, "bin");
+    const state = join(root, "state");
+    const deletedLog = join(root, "deleted-namespaces.log");
+    await mkdir(bin);
+    await mkdir(state);
+    await writeFile(join(state, "state.json"), `${JSON.stringify(preparedState())}\n`);
+    await writeFile(
+      join(state, "env"),
+      "OCC_TEST_KUBERNETES_KUBECONFIG=/private/demo/kubeconfig\nOCC_TEST_KUBERNETES_CONTEXT=k3d-demo\n",
+    );
+    await writeFile(join(state, "ready"), "");
+
+    const inventory = [
+      "default",
+      "kube-system",
+      "envoy-gateway-system",
+      "cert-manager",
+      "agent-sandbox-system",
+      "oce-unrelated",
+      "oce-installation-secrets-abc123def456789",
+      "oce-gateways-0123456789abcdef01234567",
+      "oce-token-echo-abcdef12",
+      "oce-untrusted-tls-fedcba98",
+      "oce-ns-1",
+      "oce-production-1",
+      "oce-openshell-1",
+      "openclaw-ci-seccomp-1",
+    ];
+    await writeCommand(
+      bin,
+      "docker",
+      'if [ "$1" = info ]; then exit 0; fi\nif [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi\nexit 1\n',
+    );
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(
+      bin,
+      "kubectl",
+      [
+        'case "$*" in',
+        '  *"get namespaces"*)',
+        `    printf '%s\\n' ${inventory.map((ns) => JSON.stringify(ns)).join(" ")}`,
+        "    exit 0 ;;",
+        '  *"delete namespace "*)',
+        '    while [ "$#" -gt 0 ]; do',
+        '      if [ "$1" = "delete" ] && [ "$2" = "namespace" ]; then',
+        `        printf '%s\\n' "$3" >> ${JSON.stringify(deletedLog)}`,
+        "        exit 0",
+        "      fi",
+        "      shift",
+        "    done",
+        "    exit 1 ;;",
+        "esac",
+        "exit 91",
+        "",
+      ].join("\n"),
+    );
+    await writeCommand(
+      bin,
+      "node",
+      `if [ "$1" = -e ]; then exec '${process.execPath}' "$@"; fi
+if [ "$1" = scripts/ci/reset-k3d-model.ts ]; then exit 0; fi
+exit 92
+`,
+    );
+
+    const result = spawnSync("scripts/k3d", ["reset"], {
+      cwd: repositoryRoot,
+      env: {
+        ...process.env,
+        DOCKER_HOST: "",
+        OCC_K3D_CONTAINER_ENGINE: "docker",
+        OCC_K3D_PODMAN_SOCKET: "",
+        OCC_K3D_STATE_DIR: state,
+        OPENAI_API_KEY: "",
+        PATH: `${bin}:/usr/bin:/bin`,
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const deleted = (await readFile(deletedLog, "utf8")).trim().split("\n");
+    assert.deepEqual(deleted, [
+      "oce-installation-secrets-abc123def456789",
+      "oce-gateways-0123456789abcdef01234567",
+      "oce-token-echo-abcdef12",
+      "oce-untrusted-tls-fedcba98",
+      "oce-ns-1",
+      "oce-production-1",
+      "oce-openshell-1",
+      "openclaw-ci-seccomp-1",
+    ]);
   });
 
   test("k3d down removes a stale demo marker", async (context) => {
@@ -58,6 +196,23 @@ export function registerLauncherLifecycleCases() {
     }
   });
 
+  test("k3d rejects a prepared native image built from a checkout", async (context) => {
+    // The saved checkout commit must trigger recovery even after reset removes the env file.
+    for (const afterReset of [false, true]) {
+      await assert.rejects(
+        runLauncher(context, "docker", ["test", "--harness", "openclaw"], {
+          checkoutBuiltState: true,
+          afterReset,
+        }),
+        {
+          code: 1,
+          stderr: /predates the pinned runtime; run '\.\/scripts\/k3d down --harness openclaw'/,
+        },
+        afterReset ? "after reset" : "when ready",
+      );
+    }
+  });
+
   test("k3d validates prepared state metadata before reset", async (context) => {
     await assert.rejects(
       runLauncher(context, "docker", ["reset"], { stateVersion: 2 }),
@@ -66,6 +221,64 @@ export function registerLauncherLifecycleCases() {
     await assert.rejects(
       runLauncher(context, "docker", ["reset"], { resourceOwner: "openclaw-ci-foreign" }),
       /resource owned by another prefix/,
+    );
+  });
+
+  test("k3d refuses to reuse or clean up another container endpoint's state", async (context) => {
+    // The system and user Podman sockets share one state directory name, so a
+    // journal created against one socket must refuse the other's selection
+    // instead of reusing a cluster or handing cleanup the wrong service.
+    const foreignEndpoint = "unix:///run/podman/podman.sock";
+    for (const action of ["test", "down"] as const) {
+      await assert.rejects(
+        runLauncher(context, "podman", [action, "--harness", "openclaw"], {
+          platform: "Linux",
+          stateContainerEndpoint: foreignEndpoint,
+        }),
+        {
+          code: 1,
+          stderr: new RegExp(
+            `prepared state belongs to the ${foreignEndpoint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} container endpoint`,
+          ),
+        },
+        action,
+      );
+    }
+  });
+
+  test("k3d refuses a foreign container endpoint behind a custom state directory", async (context) => {
+    // OCC_K3D_STATE_DIR removes the engine-specific directory name, so the
+    // journal's recorded endpoint is the only remaining identity check.
+    const stateDirectory = await temporaryDirectory(context, "oce-k3d-custom-state-");
+    await assert.rejects(
+      runLauncher(context, "docker", ["test"], {
+        stateDirOverride: stateDirectory,
+        stateContainerEndpoint: "unix:///run/podman/podman.sock",
+      }),
+      /prepared state belongs to the unix:\/\/\/run\/podman\/podman\.sock container endpoint/,
+    );
+  });
+
+  test("k3d refuses a foreign endpoint before reset-resume preparation", async (context) => {
+    // Reset preserves state.json but removes env and ready; the resume
+    // branch must not recreate the database before the endpoint refusal.
+    await assert.rejects(
+      runLauncher(context, "docker", ["test", "--harness", "openclaw"], {
+        afterReset: true,
+        stateContainerEndpoint: "unix:///run/podman/podman.sock",
+        refuseBeforePrepare: true,
+      }),
+      /prepared state belongs to the unix:\/\/\/run\/podman\/podman\.sock container endpoint/,
+    );
+  });
+
+  test("k3d refuses an unreadable journal before preparation", async (context) => {
+    await assert.rejects(
+      runLauncher(context, "docker", ["test", "--harness", "openclaw"], {
+        corruptState: true,
+        refuseBeforePrepare: true,
+      }),
+      /prepared state is unreadable; run \.\/scripts\/k3d down/,
     );
   });
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,6 +20,7 @@ import {
   writeJson,
   writeRunnerManifest,
 } from "../helpers/ci-runner-fixture.ts";
+import { writeK3dKubectl } from "../helpers/ci-runner-k3d-fixture.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const runnerPath = join(repositoryRoot, "scripts/ci/run-tests.ts");
@@ -30,10 +31,23 @@ type LifecycleFixtureOptions = {
   hold?: boolean;
   descendant?: boolean;
   running?: boolean;
+  schedule?: "serial" | "parallel";
+  delayedWatches?: boolean;
 };
 
 type PreparationProcess = { pid: number; pgid: number };
 type DetachedProcess = PreparationProcess & { ppid: number; start: string };
+
+function writeLifecycleManifest(
+  root: string,
+  file: { path: string; expectedTests?: readonly string[] },
+) {
+  return writeRunnerManifest(
+    root,
+    { lanes: { lifecycle: { files: [file] } } },
+    "scripts/ci/test-suites.json",
+  );
+}
 
 function fixturePaths(root: string) {
   const attempt = join(root, "attempt");
@@ -130,6 +144,8 @@ async function lifecycleFixture(
     hold = false,
     descendant = false,
     running = false,
+    schedule,
+    delayedWatches = false,
   }: LifecycleFixtureOptions = {},
 ) {
   const setup: { paths?: ReturnType<typeof fixturePaths> } = {};
@@ -157,6 +173,27 @@ async function lifecycleFixture(
   const root = await createRunnerFixture(t);
   const paths = fixturePaths(root);
   setup.paths = paths;
+  const directory = join(root, "cluster");
+  if (delayedWatches) {
+    await mkdir(directory);
+  }
+  const resources = delayedWatches
+    ? [
+        {
+          kind: "k3d-cluster",
+          status: "ready",
+          name: "owned",
+          directory,
+          kubeconfig: join(root, "kubeconfig"),
+          context: "k3d-owned",
+          kubectl: await writeK3dKubectl(root, {
+            kind: "late-bookmark",
+            directory: root,
+            ignoreTerm: true,
+          }),
+        },
+      ]
+    : [];
   const shared = `const paths = ${JSON.stringify(paths)};`;
   await writeFile(
     paths.engine,
@@ -184,7 +221,7 @@ async function lifecycleFixture(
       'const pgid = (pid) => Number(readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\\) /su, "").split(" ")[2]);',
       "export async function prepareLane({ statePath }) {",
       '  await appendFile(paths.trace, "prepare:start\\n");',
-      `  const state = { version: 1, repositoryRoot: ${JSON.stringify(await realpath(repositoryRoot))}, lane: "lifecycle", prefix: "openclaw-ci-lifecycle", resources: [], fixture: "owned" };`,
+      `  const state = { version: 1, repositoryRoot: ${JSON.stringify(await realpath(repositoryRoot))}, lane: "lifecycle", prefix: "openclaw-ci-lifecycle", resources: ${JSON.stringify(resources)}, fixture: "owned" };`,
       `  if (${JSON.stringify(failure)} === "cleanup") {`,
       '    const opaque = randomBytes(18).toString("hex");',
       "    await writeFile(paths.cleanupSecret, opaque);",
@@ -209,7 +246,17 @@ async function lifecycleFixture(
       '  await appendFile(paths.trace, "prepare:end\\n");',
       "  return { env: {} };",
       "}",
-      "export async function prepareFile() { return { env: {} }; }",
+      schedule
+        ? [
+            "export async function prepareFile() {",
+            '  await appendFile(paths.trace, "file-prepare\\n");',
+            schedule === "parallel"
+              ? "  await new Promise(resolve => setTimeout(resolve, Number(process.env.CI_RUNNER_TEST_END) - Date.now()));"
+              : "",
+            '  return {cleanup: () => appendFile(paths.trace, "file-cleanup\\n")};',
+            "}",
+          ].join("\n")
+        : "export async function prepareFile() { return { env: {} }; }",
       "",
     ].join("\n"),
   );
@@ -249,6 +296,11 @@ async function lifecycleFixture(
       "  // Private lifecycle IPC routing must not reach test subprocesses.",
       "  assert.equal(process.env.OPENCLAW_CI_COMPLETE_PHASE, undefined);",
       '  await appendFile(paths.trace, "run\\n");',
+      ...(schedule === "serial"
+        ? [
+            "  await new Promise(resolve => setTimeout(resolve, Number(process.env.CI_RUNNER_TEST_END) - Date.now()));",
+          ]
+        : []),
       `  if (${running}) {`,
       "    const processes = [];",
       "    let pid = process.pid;",
@@ -266,11 +318,27 @@ async function lifecycleFixture(
       "",
     ].join("\n"),
   );
-  await writeRunnerManifest(
-    root,
-    { lanes: { lifecycle: { files: [{ path: "tests/integration/lifecycle.test.mjs" }] } } },
-    "scripts/ci/test-suites.json",
-  );
+  const first = "tests/integration/lifecycle.test.mjs";
+  if (schedule) {
+    const second = "tests/integration/second.test.ts";
+    await writeFile(join(root, second), await readFile(join(root, first)));
+    await writeRunnerManifest(
+      root,
+      {
+        lanes: {
+          lifecycle: {
+            files: [{ path: first }, { path: second }],
+            ...(schedule === "parallel"
+              ? { fileConcurrency: 2, parallelFiles: [first, second] }
+              : {}),
+          },
+        },
+      },
+      "scripts/ci/test-suites.json",
+    );
+  } else {
+    await writeLifecycleManifest(root, { path: first });
+  }
   return {
     root,
     ...paths,
@@ -345,6 +413,105 @@ async function startLifecycleFixture(
 }
 
 export function registerCompleteLifecycleCases() {
+  for (const schedule of ["serial", "parallel"] as const) {
+    test(
+      `complete lifecycle checks the default deadline before the next ${schedule} preparation`,
+      {
+        skip: process.platform !== "linux" && "lifecycle process ownership reads /proc",
+      },
+      async (t) => {
+        const fixture = await lifecycleFixture(t, { schedule });
+        // Advance only the parent's clock after lane preparation so the actual run phase
+        // reaches the end of the 30-minute default in seconds, without an explicit deadline.
+        const clock = join(fixture.root, "parent-clock.ts");
+        await writeFile(
+          clock,
+          [
+            'import { existsSync } from "node:fs";',
+            "const now = Date.now;",
+            "Date.now = () => existsSync(process.env.CI_RUNNER_CLOCK_GATE) ? now() : Number(process.env.CI_RUNNER_TEST_DEADLINE) - 30 * 60_000;",
+          ].join("\n"),
+        );
+        const deadline = Date.now() + 5_200;
+        const result = await runRunnerAsync(
+          fixture.args,
+          {
+            CI_RUNNER_CLOCK_GATE: fixture.ready,
+            CI_RUNNER_TEST_DEADLINE: String(deadline),
+            CI_RUNNER_TEST_END: String(deadline - 850),
+            CI_RUNNER_FILE_CONCURRENCY: "2",
+          },
+          { timeout: 20_000, execArgv: ["--import", clock] },
+        );
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 1, result.stderr);
+        const summary = completeResult(await readFile(fixture.results, "utf8"));
+        assert.equal(summary.lifecycle.status, "failed");
+        assert.equal(summary.lifecycle.phases.run.terminal, true);
+        assert.equal(summary.lifecycle.phases.cleanup.status, "passed");
+        assert.equal(summary.files.length, 2);
+        const files = summary.files.map((file) => jsonObject(file, "file result"));
+        assert.ok(files.every((file) => file.mode === schedule));
+        const refused = files.filter((file) => file.nodeExitCode === null);
+        assert.equal(refused.length, schedule === "serial" ? 1 : 2);
+        for (const file of refused) {
+          assert.ok(isJsonArray(file.issues));
+          assert.deepEqual(
+            file.issues.map((issue) => jsonObject(issue, "file issue").code),
+            ["lane-deadline"],
+          );
+        }
+        assert.equal(
+          await readFile(fixture.trace, "utf8"),
+          "prepare:start\nprepare:end\nfile-prepare\n" +
+            (schedule === "serial" ? "run\n" : "") +
+            "file-cleanup\ncleanup\n",
+        );
+        await assert.rejects(readFile(fixture.state), { code: "ENOENT" });
+      },
+    );
+  }
+
+  test(
+    "complete lifecycle stops delayed k3d watches before the run phase expires",
+    {
+      skip: process.platform !== "linux" && "lifecycle process ownership reads /proc",
+    },
+    async (t) => {
+      const fixture = await lifecycleFixture(t, { schedule: "serial", delayedWatches: true });
+      const result = await runRunnerAsync(
+        fixture.args,
+        { CI_RUNNER_DEADLINE_MS: String(Date.now() + 3_200) },
+        { timeout: 20_000 },
+      );
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, 1, result.stderr);
+      const summary = completeResult(await readFile(fixture.results, "utf8"));
+      assert.equal(summary.lifecycle.status, "failed");
+      assert.equal(summary.lifecycle.phases.run.terminal, true);
+      assert.equal(summary.lifecycle.phases.cleanup.status, "passed");
+      assert.equal(summary.files.length, 2);
+      for (const entry of summary.files) {
+        const file = jsonObject(entry, "refused file");
+        assert.equal(file.nodeExitCode, null);
+        assert.ok(isJsonArray(file.issues));
+        assert.deepEqual(
+          file.issues.map((issue) => jsonObject(issue, "file issue").code),
+          ["lane-deadline"],
+        );
+      }
+      assert.equal(
+        await readFile(fixture.trace, "utf8"),
+        "prepare:start\nprepare:end\nfile-prepare\nfile-cleanup\ncleanup\n",
+      );
+      for (const kind of ["pods", "events"]) {
+        assert.equal(await readFile(join(fixture.root, kind + ".started"), "utf8"), "ready");
+      }
+      assert.deepEqual(await readdir(join(fixture.root, "cluster")), []);
+      await assert.rejects(readFile(fixture.state), { code: "ENOENT" });
+    },
+  );
+
   test(
     "complete lifecycle preserves phase failures and performs owned cleanup",
     { skip: process.platform !== "linux" && "lifecycle process ownership reads /proc" },
@@ -437,18 +604,10 @@ export function registerCompleteLifecycleCases() {
               'test("unselected lifecycle case", () => { throw new Error("unselected case executed"); });\n',
               { flag: "a" },
             );
-            await writeRunnerManifest(
-              fixture.root,
-              {
-                lanes: {
-                  lifecycle: {
-                    files: [{ path, expectedTests: [name, "unselected lifecycle case"] }],
-                  },
-                },
-                groups: { ci: ["lifecycle"] },
-              },
-              "scripts/ci/test-suites.json",
-            );
+            await writeLifecycleManifest(fixture.root, {
+              path,
+              expectedTests: [name, "unselected lifecycle case"],
+            });
             const result = await runRunnerAsync(
               [...fixture.args, "--file", path, "--test-name", name],
               {},
@@ -483,6 +642,137 @@ export function registerCompleteLifecycleCases() {
           },
         );
       }
+      for (const mode of [
+        "intact",
+        "replaced after file cleanup observes loss",
+        "missing before final cleanup",
+        "no resources",
+      ] as const) {
+        await t.test(`cleanup journal: ${mode}`, async (t) => {
+          const root = await createRunnerFixture(t);
+          const { attempt, results, state } = fixturePaths(root);
+          const lane = "checks-baseline-2";
+          const file = "tests/integration/ci-runner.test.ts";
+          const name = "verify the prepared journal";
+          const replacement = mode === "replaced after file cleanup observes loss";
+          const lostAfterFile = mode === "missing before final cleanup";
+          const lost = replacement || lostAfterFile;
+          const ownsChild = mode !== "no resources";
+          const nextFile = "tests/integration/after-journal-loss.test.ts";
+          const nextPreparation = join(root, "later-preparation");
+          const files = [{ path: file, expectedTests: [name] }];
+          if (replacement) {
+            files.push({ path: nextFile, expectedTests: ["later file"] });
+            await writeFile(
+              join(root, nextFile),
+              'import test from "node:test"; test("later file", () => {});',
+            );
+          }
+          await writeRunnerManifest(
+            root,
+            { lanes: { [lane]: { files } } },
+            "scripts/ci/test-suites.json",
+          );
+
+          // A child journal gives stock cleanup an obligation without a running service.
+          const prep = JSON.stringify(join(repositoryRoot, "scripts/ci/prepare.ts"));
+          const clean = JSON.stringify(join(repositoryRoot, "scripts/ci/cleanup.ts"));
+          await writeFile(
+            join(root, "scripts/ci/prepare.ts"),
+            `
+import { readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { prepareFile as stockFile, prepareLane as stockLane } from ${prep};
+
+async function addChild(path: string, journal: { prefix: string }, prefix?: string) {
+  const suffix = prefix ? "fedcba654321" : "123456789abc";
+  const owner = prefix ?? journal.prefix;
+  const id = "child-state-" + suffix;
+  const name = owner + "-child-" + suffix;
+  const child = join(dirname(path), name + ".json");
+  await writeFile(child, JSON.stringify({
+    ...journal, prefix: owner, lane: "postgres-auth", statePath: child, cleanupOwner: id, resources: [],
+  }));
+  await writeFile(path, JSON.stringify({
+    ...journal, prefix: owner, resources: [{ kind: "child-state", id, name, owner }],
+  }), { flag: prefix ? "wx" : "w" });
+}
+export async function prepareLane(options: Parameters<typeof stockLane>[0]) {
+  const prepared = await stockLane(options);
+  const path = options.statePath!;
+  if (${ownsChild}) await addChild(path, JSON.parse(await readFile(path, "utf8")));
+  return prepared;
+}
+export async function prepareFile(options: Parameters<typeof stockFile>[0]) {
+  if (options.file.path === ${JSON.stringify(nextFile)}) await writeFile(${JSON.stringify(nextPreparation)}, "called");
+  const prepared = await stockFile(options);
+  return { ...prepared, async cleanup(limits: Parameters<typeof prepared.cleanup>[0]) {
+    const path = options.statePath!;
+    if (${replacement}) {
+      const journal = JSON.parse(await readFile(path, "utf8"));
+      await unlink(path);
+      try { await prepared.cleanup(limits); }
+      finally { await addChild(path, journal, "openclaw-ci-replacement"); }
+    } else {
+      await prepared.cleanup(limits);
+      if (${lostAfterFile}) await rm(path, { force: true });
+    }
+  } };
+}
+`,
+          );
+          await writeFile(
+            join(root, "scripts/ci/cleanup.ts"),
+            `export { cleanupState } from ${clean};\n`,
+          );
+          await writeFile(
+            join(root, file),
+            `
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+test(${JSON.stringify(name)}, async () => {
+  const journal = JSON.parse(await readFile(${JSON.stringify(state)}, "utf8"));
+  assert.equal(journal.resources.length, ${ownsChild ? 1 : 0});
+});
+`,
+          );
+          const result = await runRunnerAsync(
+            ["run", lane, "--root", root, "--lifecycle", "complete", "--attempt", attempt],
+            {},
+            { timeout: 30_000 },
+          );
+          const summary = completeResult(await readFile(results, "utf8"));
+          assert.equal(result.error, undefined, result.stderr);
+          assert.equal(result.status, lost ? 1 : 0, result.stderr);
+          assert.equal(summary.counts.passed, 1);
+          assert.equal(summary.lifecycle.status, lost ? "reconciliation-required" : "passed");
+          const { phases } = summary.lifecycle;
+          assert.equal(phases.prepare.status, "passed");
+          assert.equal(phases.run.status, replacement ? "failed" : "passed");
+          assert.equal(
+            phases.cleanup.status,
+            replacement ? "not-run" : lostAfterFile ? "failed" : "passed",
+          );
+          if (lost) {
+            assert.deepEqual((replacement ? phases.run : phases.cleanup).error, {
+              code: "cleanup-state-missing",
+            });
+            assert.match(result.stderr, /Expected cleanup journal is missing.*reconcil/iu);
+          }
+          assert.equal(
+            (await readdir(attempt)).some((name) => name.endsWith("-child-123456789abc.json")),
+            lost,
+          );
+          if (replacement) {
+            assert.match(await readFile(state, "utf8"), /openclaw-ci-replacement/);
+            await stat(join(attempt, "openclaw-ci-replacement-child-fedcba654321.json"));
+            await assert.rejects(stat(nextPreparation), { code: "ENOENT" });
+          } else {
+            await assert.rejects(stat(state), { code: "ENOENT" });
+          }
+        });
+      }
       await t.test("phase child keeps selection receipts and path refusal timing", async (t) => {
         const root = await createRunnerFixture(t);
         const manifestPath = join(root, "scripts/ci/test-suites.json");
@@ -496,11 +786,7 @@ import test from "node:test";
 test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
 `,
         );
-        await writeRunnerManifest(
-          root,
-          { lanes: { lifecycle: { files: [{ path: file, expectedTests: [name] }] } } },
-          "scripts/ci/test-suites.json",
-        );
+        await writeLifecycleManifest(root, { path: file, expectedTests: [name] });
 
         // Start the real phase child to exercise values the public CLI cannot serialize.
         // A bad selection must still publish its receipt. A bad result path is
@@ -739,13 +1025,10 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
           } else if (condition === "missing file") {
             await rm(join(fixture.root, file));
           } else if (condition === "duplicate") {
-            await writeRunnerManifest(
-              fixture.root,
-              {
-                lanes: { lifecycle: { files: [{ path: file, expectedTests: [registeredName] }] } },
-              },
-              "scripts/ci/test-suites.json",
-            );
+            await writeLifecycleManifest(fixture.root, {
+              path: file,
+              expectedTests: [registeredName],
+            });
           }
           const args = buildArgs(fixture);
           const result = await runRunnerAsync(args, {}, { timeout: 30_000 });

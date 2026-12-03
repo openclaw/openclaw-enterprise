@@ -45,7 +45,7 @@ const CONSOLE_ASSETS = new Map([
       "sign-in-presentation.mts",
       "configuration-fields.mts",
       "connection-templates.mts",
-      "oauth-clients.mts",
+      "credential-clients.mts",
       "oauth-catalog.mts",
       "oauth-deletion.mts",
       "oauth-client-registration.mts",
@@ -58,6 +58,12 @@ const CONSOLE_ASSETS = new Map([
       "namespace-deletion.mts",
       "resource-actions.mts",
       "secrets.mts",
+      "credential-value.mts",
+      "credential-sources.mts",
+      "credential-consent.mts",
+      "credential-source-metadata.mts",
+      "credential-source-picker.mts",
+      "credential-source-actions.mts",
       "runtime-images.mts",
       "agents/list.mts",
       "agents/access-reasons.mts",
@@ -70,10 +76,12 @@ const CONSOLE_ASSETS = new Map([
       "agents/presets.mts",
       "agents/create.mts",
       "agents/provisioning-job.mts",
+      "agents/plugin-connection.mts",
       "agents/plugin-discovery.mts",
       "agents/slack-directory.mts",
       "agents/slack-approvers.mts",
       "agents/plugin-fields.mts",
+      "plugin-import.mts",
       "agents/plugins.mts",
       "agents/repositories.mts",
       "agents/repository-profiles.mts",
@@ -91,7 +99,9 @@ const CONSOLE_ASSETS = new Map([
       "agents/device-login.mts",
       "agents/credential-access.mts",
       "agents/secret-picker.mts",
+      "agents/network-proxy.mts",
       "agents/credentials.mts",
+      "agents/direct-credential-sources.mts",
       "channels/slack.mts",
       "channels/shared-ui.mts",
       "channels.mts",
@@ -124,11 +134,33 @@ const CONSOLE_ASSETS = new Map([
       contentType: "text/javascript; charset=utf-8",
     },
   ],
+  [
+    "/console/secret-bindings.mjs",
+    {
+      path: new URL("../../../packages/contracts/src/secret-bindings.ts", import.meta.url),
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  [
+    "/console/openclaw-host-env-policy.mjs",
+    {
+      path: new URL("../../../packages/contracts/src/openclaw-host-env-policy.ts", import.meta.url),
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
   // The Console reads Slack tokens with OCC's environment reference grammar.
   [
     "/console/environment-references.mjs",
     {
       path: new URL("../../../packages/occ/src/environment-references.ts", import.meta.url),
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  // Source eligibility and Compute admission use the same model endpoint normalization.
+  [
+    "/console/openai-endpoint-url.mjs",
+    {
+      path: new URL("./drivers/openai-endpoint-url.ts", import.meta.url),
       contentType: "text/javascript; charset=utf-8",
     },
   ],
@@ -176,7 +208,7 @@ const CONSOLE_SHELL_ROUTES = new Set([
   "/console/namespaces",
   "/console/secrets",
   "/console/credentials/connection-templates",
-  "/console/credentials/oauth-clients",
+  "/console/credentials/credential-clients",
   "/console/settings",
 ]);
 

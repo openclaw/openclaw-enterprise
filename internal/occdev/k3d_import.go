@@ -66,13 +66,16 @@ func prepareDevelopmentImageArchive(ctx context.Context, source, destination, na
 	if err != nil {
 		return err
 	}
-	defer func() { resultErr = errors.Join(resultErr, input.Close()) }()
+	defer func() { resultErr = joinStartupCleanup(resultErr, input.Close()) }()
 	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
 	writer := tar.NewWriter(output)
-	defer func() { resultErr = errors.Join(resultErr, writer.Close(), output.Close()) }()
+	defer func() {
+		resultErr = joinStartupCleanup(resultErr, writer.Close())
+		resultErr = joinStartupCleanup(resultErr, output.Close())
+	}()
 	reader := tar.NewReader(input)
 	entries := make(map[string]developmentArchiveEntry)
 	var required []string

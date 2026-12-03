@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: 2026-11-18
-last_updated_session: authoring-run/9a169618-9c17-48f1-927c-556605a302b2
+updated: 2026-12-03
+last_updated_session: authoring-run/9ed86b1a-84be-4f74-9801-4e74bc8e7791
 ---
 
 # Platform Startup Flow
@@ -23,7 +23,7 @@ requests and the worker starts polling PostgreSQL for queued operations.
 - Trigger: Start the API with `node apps/controller/src/server.mjs`; start the
   worker separately with `node apps/controller/src/worker.mjs`.
 - Source: `apps/controller/src/api-startup.ts:startApi`,
-  `apps/controller/src/worker.mjs:configuration`, and
+  `apps/controller/src/worker-startup.ts:startWorker`, and
   `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`.
 - Assumptions: PostgreSQL-backed startup requires the same migrated application
   database, one bootstrapped Installation, and persisted IAM policy. Production
@@ -52,7 +52,7 @@ graph TD
   end
 
   subgraph Worker["Controller worker process"]
-    F["worker.mjs validates worker settings"] --> G["Load Installation and construct shared worker-owned Drivers"]
+    F["startWorker validates worker settings"] --> G["Load Installation and construct shared worker-owned Drivers"]
     G --> H["Validate persisted IAM and preflight Compute"]
     H --> I["Start polling and claim authorized work"]
   end
@@ -145,9 +145,18 @@ ownership is checked when credentials or deployments are used, allowing the API
 to start so stale references can be repaired. Lifecycle owners remain stable,
 and controller Drivers are never exposed to tenant workloads.
 
+If API setup fails after Installation configuration loads but before composition
+takes ownership, `apps/controller/src/api-startup.ts:startApi` closes the loaded
+protected Driver and credential-delivery registration. It preserves the startup
+error even if cleanup fails.
+
 ### 3. Compose the API according to its persistence and execution mode
 
 `apps/controller/src/composition/production.ts:composeProduction`
+
+When OpenShell audit export is enabled, the API checks that the configured
+pool can open at least two connections before using it. An export can occupy
+one connection. A smaller pool fails startup with `DATABASE_CONFIGURATION_INVALID`.
 
 Production [API composition](../../apps/controller/src/composition/production.ts)
 opens its own PostgreSQL pool, loads the already-bootstrapped Installation and
@@ -167,14 +176,17 @@ also runs optional Compute preflight before initializing authentication or
 registering routes. The default unconfigured development API retains its existing
 startup path. The [production startup flow](production-startup.md#4-start-private-api-and-worker-deployments)
 owns the Kubernetes version decision and warning details.
-Both compositions pass the loader's resolved `drivers.credential_proxy.requestCapacity`
-to the `OpenClawController` constructor, which validates it again;
-`packages/occ/src/index.ts:createCredentialProxy` then builds the exchange registry
-with those bounds when `installEgressAuthority` binds the selected transport. The worker
-validates the block but builds no registry. The
-[Credential Proxy reference](../reference/drivers/credential-proxy.md#request-time-capacity)
-owns the limits.
-It registers IAM, Compute, Configuration, and any selected API-only
+For the deprecated legacy credential-egress exchange, the production and
+configured PostgreSQL development APIs pass the resolved
+`drivers.credential_proxy.requestCapacity` to the `OpenClawController` constructor.
+`packages/occ/src/controller-composition.ts:createControllerComposition` validates
+the limits again. When a protected Driver is selected, `installEgressAuthority`
+calls `packages/occ/src/controller.ts:OpenClawController.createCredentialProxy` to build
+the exchange registry with those limits. The worker validates the setting when
+loading Installation configuration and uses the default capacity for its
+provisioning controller. See the
+[legacy exchange capacity reference](../reference/drivers/credential-proxy.md#request-time-capacity).
+The API composition registers IAM, Compute, Configuration, and any selected API-only
 ServiceAccount Driver with OCC before
 [`createFastifyApp`](../../apps/controller/src/index.ts) installs authenticated,
 exact-resource-authorized API routes.
@@ -204,7 +216,7 @@ the supported development path.
 
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-The [worker entrypoint](../../apps/controller/src/worker.mjs) creates a
+The [worker startup module](../../apps/controller/src/worker-startup.ts) creates a
 separate PostgreSQL pool. With `OCC_CONFIG_PATH`, it passes independently
 constructed Compute and Configuration Drivers into
 [`ControllerWorker`](../../apps/controller/src/worker.ts). Without
@@ -287,6 +299,13 @@ execution begins in the adjacent
 
 ## Changelog
 
+- 2026-12-03 03:37: Document the effective API pool minimum for OpenShell audit export. (authoring-run/9ed86b1a-84be-4f74-9801-4e74bc8e7791 - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
+
+- 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
+- 2026-11-24 03:21: Document API cleanup before composition takes ownership. (authoring-run/59040b80-7a9f-4651-bf33-dd81410ba9a1 - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)
+
+- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
+- 2026-11-20 18:44: Update controller construction sources. (authoring-run/38e2165b-e5b2-4007-92cf-748673a94e25 - 261eb78aef5e3ae3b61bb0a0ea7e0583b5e59371)
 - 2026-11-18 01:13: Record release-metadata refusal before the migration connection. (authoring-run/9a169618-9c17-48f1-927c-556605a302b2 - 254d0a96f86744b23f2394d233f0d7728480e844)
 
 - 2026-11-12 00:19: Give the development image runtime user ownership of the lockfile used by route compiler checks. (authoring-run/a7e18694-91f7-4a70-9555-4ef0ed62d27b - a1e00c855e88f42499d266baeea4dca599e3b227)

@@ -18,6 +18,9 @@ const rateLimitCodes: Record<string, string | undefined> = {
   createAuthAccount: "RATE_LIMITED",
   signInEmail: "RATE_LIMITED",
   completeNamespaceConnection: "RATE_LIMITED",
+  completeNamespaceConnectionAtCallback: "RATE_LIMITED",
+  previewPluginRelease: "RATE_LIMITED",
+  publishPluginRelease: "RATE_LIMITED",
   getAgentSandboxRecommendations: "RUNTIME_LOGS_RATE_LIMITED",
   getAgentDeploymentRuntime: "RUNTIME_LOGS_RATE_LIMITED",
   getAgentDeploymentRuntimeLogs: "RUNTIME_LOGS_RATE_LIMITED",
@@ -143,15 +146,25 @@ export function documentApiExamples<T>(document: T): T {
             if (!failure) {
               throw new Error(`Missing error example: ${name} ${status}`);
             }
-            sharedExamples[failure[0]] = {
+            const key = failure[0];
+            sharedExamples[key] = {
               summary: failure[0],
               value: { error: { code: failure[0], message: failure[1] }, meta },
             };
-            content.examples = { example: { $ref: `#/components/examples/${failure[0]}` } };
+            content.examples = { example: { $ref: `#/components/examples/${key}` } };
           } else if (mediaType === "text/event-stream") {
             content.examples = example(
               'data: {"object":"chat.completion.chunk","choices":[{"delta":{"content":"Hello."},"index":0}]}\n\ndata: [DONE]\n\n',
               "Native SSE completion",
+            );
+          } else if (
+            (name === "completeNamespaceConnection" ||
+              name === "completeNamespaceConnectionAtCallback") &&
+            mediaType === "text/html"
+          ) {
+            content.examples = example(
+              "<!doctype html><html>Account connected</html>",
+              "Browser consent completion page",
             );
           } else if (mediaType === "text/plain") {
             content.examples = example(

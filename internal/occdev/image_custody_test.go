@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type developmentArchiveTestEntry struct {
@@ -381,6 +383,55 @@ func TestDevelopmentImageImportPreservesDockerArchiveContents(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPrepareDevelopmentImageArchiveFailureAttribution(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer stop()
+
+	source := developmentImageArchiveFixture(t, "example.invalid/original:tag")
+	for _, tc := range []struct {
+		stage string
+		ctx   context.Context
+		cause error
+	}{
+		{"canceled", canceled, context.Canceled},
+		{"deadline", expired, context.DeadlineExceeded},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			err := prepareDevelopmentImageArchive(tc.ctx, source, filepath.Join(t.TempDir(), "import.tar"), "example.invalid/import:tag")
+			if !errors.Is(err, tc.cause) {
+				t.Fatalf("archive preparation returned %v, want %v", err, tc.cause)
+			}
+			wrapped := fmt.Errorf("prepare development image archive: %w", err)
+			if stage, cleanup := startupFailureDetails(wrapped); stage != tc.stage || cleanup {
+				t.Errorf("runtime import reported primary_stage=%s cleanup_failed=%t", stage, cleanup)
+			}
+			controller := startupError("controller-image-import", wrapped)
+			if stage, cleanup := startupFailureDetails(controller); stage != tc.stage || cleanup {
+				t.Errorf("controller import reported primary_stage=%s cleanup_failed=%t", stage, cleanup)
+			}
+		})
+	}
+
+	t.Run("truncated entry", func(t *testing.T) {
+		// Leave a complete tar header and one byte of its payload. Reading fails
+		// first, then the writer cannot close the incomplete output entry.
+		truncated := developmentImageArchiveFixture(t, "example.invalid/original:tag")
+		if err := os.Truncate(truncated, 512+1); err != nil {
+			t.Fatal(err)
+		}
+		err := prepareDevelopmentImageArchive(t.Context(), truncated, filepath.Join(t.TempDir(), "import.tar"), "example.invalid/import:tag")
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("lost the truncated input error: %v", err)
+		}
+		wrapped := fmt.Errorf("prepare development image archive: %w", err)
+		if stage, cleanup := startupFailureDetails(wrapped); stage != "unknown" || !cleanup {
+			t.Fatalf("truncated archive reported primary_stage=%s cleanup_failed=%t: %v", stage, cleanup, err)
+		}
+	})
 }
 
 func TestDevelopmentImageImportRejectsInvalidArchives(t *testing.T) {

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import type { Page, Request, Route } from "playwright";
+import type { Locator, Page, Request, Route } from "playwright";
+import { Check } from "typebox/value";
 
 import {
   AgentListResponse,
   AgentRevisionListResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 
-import type { DeploymentStatus } from "../../packages/occ/src/state/controller-work.ts";
+import type { DeploymentStatus } from "../../packages/occ/src/controller-work.ts";
 
 import {
   persistedDeploymentError,
@@ -23,9 +24,9 @@ import {
 
 import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { fulfillPatchedJson } from "./console-patched-response.ts";
-import { refocus, tagView, viewTag } from "./console-refocus-helpers.ts";
+import { refocus, refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
-import { apiErrorResponse } from "../helpers/api-error.mjs";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { GENERIC_DENIAL } from "../helpers/refusal-text.mjs";
 
 type ReadyNamespace = Awaited<ReturnType<typeof createReadyConsoleNamespace>>;
@@ -339,15 +340,61 @@ void test("A return whose list read dropped an Agent never reveals that Agent, w
 });
 
 void test("A return rereads only the rows the search shows", async (t) => {
-  const { namespace, agents, page } = await openTeamList(t, "Team return search");
-  const [, , target] = agents;
-  assert.ok(target);
-  await page.getByRole("searchbox", { name: "Search Agents" }).fill(target.name);
+  const { fixture, namespace, agents, page } = await openTeamList(t, "Team return search");
+  const [first, second, target] = agents;
+  assert.ok(first && second && target);
+  const search = page.getByRole("searchbox", { name: "Search Agents" });
+  const name = (agent: Agent) => page.getByRole("link", { name: agent.name, exact: true });
+
+  // An ambiguous search must not open an arbitrary Agent. Arrows visit names,
+  // skipping version links and lifecycle controls without changing their Tab order.
+  await search.fill("Team Agent 0");
+  await page.keyboard.press("Enter");
+  assert.ok(await hasFocus(search));
+  await page.keyboard.press("ArrowDown");
+  assert.ok(await hasFocus(name(first)));
+  await page.keyboard.press("ArrowDown");
+  assert.ok(await hasFocus(name(second)));
+  await page.keyboard.press("ArrowUp");
+  assert.ok(await hasFocus(name(first)));
+  await page.keyboard.press("Escape");
+  assert.ok(await hasFocus(search));
+  assert.equal(await search.inputValue(), "Team Agent 0");
+  await search.fill("no match");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  assert.equal(await search.inputValue(), "");
+
+  // The list changed while away. Resume editing the selected text in the rebuilt search.
+  await search.fill(target.name);
+  await search.evaluate((input: HTMLInputElement) => input.setSelectionRange(1, 4, "backward"));
+  await tagView(page);
+  await fixture.createAgent(namespace.id, "Another", nativeValues("Another"));
+  await refocusHeld(t, page);
+  assert.equal(await viewTag(page), null);
+  assert.ok(await hasFocus(search));
+  assert.deepEqual(
+    await search.evaluate((input: HTMLInputElement) => [
+      input.selectionStart,
+      input.selectionEnd,
+      input.selectionDirection,
+    ]),
+    [1, 4, "backward"],
+  );
+  await page.keyboard.insertText("EAM");
+  assert.equal(await search.inputValue(), "TEAM Agent 03");
+
+  // Open the single match only on an Enter that does not confirm IME composition.
+  await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
   await page.locator(settledView).getByRole("row").nth(1).waitFor();
   assert.equal(await page.locator(activeView).locator(".agent-table tbody tr").count(), 1);
   await page.getByText(READING).first().waitFor({ state: "detached" });
   await tagView(page);
-  await openAgent(page, target);
+  await page.keyboard.press("Enter");
+  await page
+    .locator(settledView)
+    .getByRole("region", { name: "Agent state at a glance" })
+    .waitFor();
 
   const revisions: string[] = [];
   page.on("request", (request) => {
@@ -359,6 +406,7 @@ void test("A return rereads only the rows the search shows", async (t) => {
   await page.locator(settledView).getByRole("table", { name: "Agents" }).waitFor();
   assert.equal(await viewTag(page), "kept");
   await page.getByText(READING).first().waitFor({ state: "detached" });
+  assert.ok(await hasFocus(name(target)));
   // The Agent page may still read its own history as it closes; no other row is read.
   assert.deepEqual(
     [...new Set(revisions)],
@@ -452,37 +500,96 @@ void test("A search retires the unfinished reads of the rows it hides, and clear
 });
 
 // Back from a deployment link restores focus in that cell, not a link to the old revision.
-// Enter does nothing until the reread supplies a link; a refusal returns focus to the Agent.
-for (const outcome of ["fills", "is refused"]) {
+// Enter does nothing while the reread is pending. A changed version or refusal focuses the Agent.
+for (const outcome of ["fills", "is refused", "finds a newer version"]) {
   void test(`Back from a row's deployment link keeps focus on that row while its reread ${outcome}`, async (t) => {
-    const { namespace, agents, page } = await openTeamList(t, `Team return focus ${outcome}`, {
-      newer: [1],
-    });
+    const { fixture, namespace, agents, page } = await openTeamList(
+      t,
+      `Team return focus ${outcome}`,
+      { newer: outcome === "fills" ? [] : [1] },
+    );
     const [, target] = agents;
     assert.ok(target);
+    const newerDeployment = outcome === "finds a newer version";
+    if (newerDeployment) {
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
     await tagView(page);
     const row = page.locator(activeView).getByRole("row").filter({ hasText: target.name });
-    const deploymentLink = row.locator(".agent-deployment a");
-    await deploymentLink.focus();
-    await deploymentLink.press("Enter");
-    await page.waitForURL(`**/console/agents/${target.id}?**revision=${target.revisionId}**`);
-    await page
+    const agentLink = row.getByRole("link", { name: target.name, exact: true });
+    const deploymentCell = row.locator(".agent-deployment");
+    const deploymentLink = deploymentCell.locator("a");
+    const detail = page
       .locator(settledView)
-      .getByRole("region", { name: "Agent state at a glance" })
-      .waitFor();
+      .getByRole("region", { name: "Agent state at a glance" });
+    const agentAboveViewport = () =>
+      agentLink.evaluate((node) => node.getBoundingClientRect().bottom <= 0);
+    const inViewport = (control: Locator) =>
+      control.evaluate((node) => {
+        const { left, top, width, height } = node.getBoundingClientRect();
+        const x = left + width / 2;
+        const y = top + height / 2;
+        return width > 0 && height > 0 && node.contains(node.ownerDocument.elementFromPoint(x, y));
+      });
+    const currentLink = row.locator('[data-label="Current version"] a');
+    if (outcome === "fills") {
+      // Both columns open v1. The URL alone cannot identify which one should regain focus.
+      assert.equal(await currentLink.textContent(), "v1");
+      assert.equal(
+        await currentLink.getAttribute("href"),
+        await deploymentLink.getAttribute("href"),
+      );
+    }
+    await page.getByRole("searchbox", { name: "Search Agents" }).press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    assert.ok(await hasFocus(agentLink));
+    await page.keyboard.press("Tab");
+    assert.ok(await hasFocus(currentLink));
+    await page.keyboard.press("Tab");
+    assert.ok(await hasFocus(deploymentLink));
+    if (newerDeployment) {
+      assert.match((await deploymentLink.textContent()) ?? "", /^v2 · Completed/);
+      // Wheel the card up until the deployment is visible and its Agent name is above the viewport.
+      const initialTop = await deploymentLink.evaluate((node) => node.getBoundingClientRect().top);
+      await page.mouse.move(350, 700);
+      await page.mouse.wheel(0, Math.round(initialTop - 45));
+      await page.waitForFunction(
+        () => {
+          const link = globalThis.document.activeElement;
+          const name = link?.closest("tr")?.querySelector("td:first-child a");
+          return name !== null && name !== undefined && name.getBoundingClientRect().bottom <= 0;
+        },
+        undefined,
+        { timeout: 5_000 },
+      );
+      assert.ok(
+        await hasFocus(deploymentLink),
+        "the v2 deployment link kept focus while scrolling",
+      );
+      assert.ok(await inViewport(deploymentLink), "the v2 deployment link is on screen");
+      assert.ok(await agentAboveViewport(), "the Agent name is above the viewport before leaving");
+    }
+    await page.keyboard.press("Enter");
+    await page.waitForURL(`**/console/agents/${target.id}?**revision=${target.revisionId}**`);
+    await detail.waitFor();
+    const detailUrl = page.url();
 
+    const newRevision = newerDeployment
+      ? await fixture.deployAgent(namespace.id, target.id)
+      : undefined;
+    const latestId = newRevision?.id ?? target.revisionId;
     const rows = await holdRowReads(t, page, namespace);
     const refused = outcome === "is refused";
     const own = await holdRequests(
       t,
       page,
-      `**/namespaces/${namespace.id}/agents/${target.id}/deployments/${target.revisionId}`,
+      `**/namespaces/${namespace.id}/agents/${target.id}/deployments/${latestId}`,
       {
         fulfill: refused
           ? apiErrorResponse(403, "FORBIDDEN", "Access denied.")
           : deploymentRecord(namespace, "succeeded", {
               agentId: target.id,
-              deploymentId: target.revisionId,
+              deploymentId: latestId,
             }),
       },
     );
@@ -491,7 +598,7 @@ for (const outcome of ["fills", "is refused"]) {
     await rows.revisions.requested;
     assert.equal(await viewTag(page), "kept");
     // The pending cell's text is blank for its first 250 ms (finding 1656); its holder has focus.
-    const loading = row.locator(".agent-deployment [data-return-focus-href]");
+    const loading = deploymentCell.locator("[data-return-focus-href]");
     assert.equal(await loading.textContent(), READING);
     assert.equal(await hasFocus(loading), true, "Back focused the pending deployment");
     // Blank on screen, the focused holder's text still reaches a screen reader.
@@ -500,27 +607,163 @@ for (const outcome of ["fills", "is refused"]) {
     await page.keyboard.press("Enter");
     assert.equal(page.url(), listUrl, "Enter must not open the previous deployment");
     assert.equal(await deploymentLink.count(), 0, "the old deployment is not a link");
+    if (newerDeployment) {
+      assert.ok(await inViewport(deploymentCell), "Back shows the pending deployment cell");
+      assert.ok(await agentAboveViewport(), "the pending read keeps the Agent name off screen");
+    }
 
     rows.release();
+    await own.requested;
+    if (outcome === "fills") {
+      assert.equal(await currentLink.textContent(), "v1");
+      assert.ok(
+        await hasFocus(loading),
+        "Current version cannot claim the pending deployment's focus",
+      );
+    }
     own.release();
     await page.getByText(READING).first().waitFor({ state: "detached" });
     if (refused) {
-      assert.equal(
-        await row.locator(".agent-deployment").textContent(),
-        "Deployment access denied",
-      );
-      assert.equal(
-        await hasFocus(row.getByRole("link", { name: target.name, exact: true })),
-        true,
-        "focus moved to the row's Agent link",
-      );
+      assert.equal(await deploymentCell.textContent(), "Deployment access denied");
     } else {
       const text = await deploymentLink.textContent();
       assert.ok(text !== null);
-      assert.match(text, /^v2 · Completed/);
-      assert.equal(await hasFocus(deploymentLink), true, "the fresh link kept focus");
+      assert.match(text, newRevision ? /^v3 · Completed/ : /^v1 · Completed/);
+      if (!newRevision) {
+        assert.ok(await hasFocus(deploymentLink), "the fresh link kept focus");
+      }
+    }
+    if (refused || newRevision) {
+      assert.equal(await hasFocus(agentLink), true, "focus moved to the row's Agent link");
     }
     assert.equal(await viewTag(page), "kept");
+    if (outcome === "fills") {
+      await page.keyboard.press("Enter");
+      await page.waitForURL(detailUrl);
+      await detail.waitFor();
+    } else if (newRevision) {
+      assert.ok(await inViewport(agentLink), "the focused Agent name is back on screen");
+      const completeOutline = await agentLink.evaluate((node) => {
+        const { outlineStyle, outlineWidth, outlineOffset } = globalThis.getComputedStyle(node);
+        const width = Number.parseFloat(outlineWidth);
+        const outset = Math.max(0, width + Number.parseFloat(outlineOffset));
+        const { top, right, bottom, left } = node.getBoundingClientRect();
+        return (
+          outlineStyle !== "none" &&
+          width > 0 &&
+          top - outset >= 0 &&
+          right + outset <= globalThis.innerWidth &&
+          bottom + outset <= globalThis.innerHeight &&
+          left - outset >= 0
+        );
+      });
+      assert.equal(completeOutline, true, "the Agent name's full focus outline is on screen");
+      const agentUrl = new URL(`/console/agents/${encodeURIComponent(target.id)}`, listUrl);
+      agentUrl.searchParams.set("namespace", namespace.id);
+      const deploymentHref = await deploymentLink.getAttribute("href");
+      assert.ok(deploymentHref);
+      const deploymentUrl = new URL(deploymentHref, listUrl);
+      assert.equal(deploymentUrl.searchParams.get("revision"), newRevision.id);
+      deploymentUrl.searchParams.delete("revision");
+      assert.equal(deploymentUrl.href, agentUrl.href, "v3 still links to this Agent");
+      await page.keyboard.press("Enter");
+      await page.waitForURL(agentUrl.href);
+      await detail.waitFor();
+    }
+  });
+}
+
+for (const { list, column, readable } of [
+  { list: "rebuilt", column: "Current version", readable: true },
+  { list: "rebuilt", column: "Latest deployment", readable: true },
+  { list: "rebuilt", column: "Current version", readable: false },
+  { list: "retained", column: "Current version", readable: false },
+] as const) {
+  void test(`Back to a ${list} Agents list from ${column} when v1 ${readable ? "stays readable" : "is hidden"}`, async (t) => {
+    const { fixture, namespace, agents, page } = await openTeamList(t, "Current version return");
+    const target = required(agents[0]);
+    const view = page.locator(settledView);
+    const row = view.getByRole("row").filter({ hasText: target.name });
+    const name = row.getByRole("link", { name: target.name, exact: true });
+    const current = row.locator('[data-label="Current version"]');
+    const link = current.getByRole("link", { name: "v1", exact: true });
+    const latest = row.getByRole("link", { name: "v1 · Completed", exact: true });
+    const selected = row.locator(`[data-label="${column}"]`);
+    const selectedLink = column === "Current version" ? link : latest;
+    const detail = view.getByRole("region", { name: "Agent state at a glance" });
+    const listUrl = page.url();
+    const agentUrl = await name.evaluate((node: HTMLAnchorElement) => node.href);
+    assert.equal(await link.getAttribute("href"), await latest.getAttribute("href"));
+    await tagView(page);
+    await view.getByRole("searchbox", { name: "Search Agents" }).press("ArrowDown");
+    assert.ok(await hasFocus(name));
+    await page.keyboard.press("Tab");
+    if (column === "Latest deployment") {
+      await page.keyboard.press("Tab");
+    }
+    assert.ok(await hasFocus(selectedLink));
+    await page.keyboard.press("Enter");
+    await page.waitForURL(`**/console/agents/${target.id}?**revision=${target.revisionId}**`);
+    await detail.waitFor();
+    const versionUrl = page.url();
+
+    if (list === "rebuilt") {
+      await fixture.createAgent(namespace.id, "Another", nativeValues("Another"));
+    } else {
+      // Forward leaves the same list without activating the link a second time.
+      await page.goBack();
+      await link.waitFor();
+      await latest.waitFor();
+      assert.equal(await viewTag(page), "kept");
+      assert.ok(await hasFocus(selectedLink), "the first Back restored Current version");
+      await page.goForward();
+      await page.waitForURL(versionUrl);
+      await detail.waitFor();
+    }
+    // Hold the row's version read until the focused cell has ignored Enter.
+    const gate = Promise.withResolvers<void>();
+    const revisions = `**/namespaces/${namespace.id}/agents/${target.id}/revisions`;
+    await page.route(revisions, async (route) => {
+      await gate.promise;
+      if (readable) {
+        await route.continue();
+      } else {
+        await fulfillPatchedJson(route, AgentRevisionListResponse, (body) => ({
+          ...body,
+          data: body.data.filter((revision) => revision.id !== target.revisionId),
+        }));
+      }
+    });
+    try {
+      await Promise.all([page.waitForRequest(revisions), page.goBack()]);
+      await name.waitFor();
+      if (list === "rebuilt") {
+        await view.getByRole("link", { name: "Another", exact: true }).waitFor();
+      }
+      assert.equal(await viewTag(page), list === "rebuilt" ? null : "kept");
+      assert.equal(await current.getByRole("link").count(), 0);
+      assert.equal(await latest.count(), 0);
+      assert.ok(
+        await selected.evaluate((node) => node.contains(node.ownerDocument.activeElement)),
+        `Back kept focus in ${column} while its read was pending`,
+      );
+      await page.keyboard.press("Enter");
+      assert.equal(page.url(), listUrl, "Enter cannot open the pending version");
+    } finally {
+      gate.resolve();
+    }
+    if (readable) {
+      await link.waitFor();
+      await latest.waitFor();
+      assert.ok(await hasFocus(selectedLink), `the fresh ${column} link regained focus`);
+    } else {
+      await current.getByText("A version you cannot read", { exact: true }).waitFor();
+      assert.equal(await current.getByRole("link").count(), 0);
+      assert.ok(await hasFocus(name), "the hidden version returns focus to the Agent name");
+    }
+    await page.keyboard.press("Enter");
+    await page.waitForURL(readable ? versionUrl : agentUrl);
+    await detail.waitFor();
   });
 }
 
@@ -620,8 +863,8 @@ for (const visit of ["a first visit", "a return"]) {
 
 // Opens a list of three Agents, leaves it for an Agent, and goes Back with every row's reread
 // held, the page clock paused and the rows' 250 ms delay animations paused, so the test decides
-// when the rereads land and when "Reading deployment…" shows.
-async function returnWithHeldRows(t: TestContext, name: string) {
+// when the rereads land and when the reading label shows.
+async function returnWithHeldRows(t: TestContext, name: string, from: "name" | "current" = "name") {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, name);
   const agents = [];
   for (const label of ["Steady Agent 1", "Steady Agent 2", "Steady Agent 3"]) {
@@ -636,7 +879,15 @@ async function returnWithHeldRows(t: TestContext, name: string) {
   await page.locator(settledView).getByRole("table", { name: "Agents" }).waitFor();
   await page.getByText(READING).first().waitFor({ state: "detached" });
   await tagView(page);
-  await openAgent(page, required(agents[0]));
+  const target = required(agents[0]);
+  if (from === "current") {
+    const view = page.locator(settledView);
+    const row = view.getByRole("row").filter({ hasText: target.name });
+    await row.getByRole("link", { name: "v1", exact: true }).press("Enter");
+    await view.getByRole("region", { name: "Agent state at a glance" }).waitFor();
+  } else {
+    await openAgent(page, target);
+  }
   const rows = await holdRowReads(t, page, namespace);
   let landed = 0;
   page.on("response", (response) => {
@@ -646,13 +897,14 @@ async function returnWithHeldRows(t: TestContext, name: string) {
   });
   // The page clock does not drive CSS animations: hold the delay until the test ends it. The
   // console's CSP refuses an inline style, not a constructed sheet.
-  await page.evaluate(() => {
+  const cell = from === "current" ? ".agent-current-version" : ".agent-deployment";
+  await page.evaluate((cell) => {
     const sheet = new globalThis.CSSStyleSheet();
     sheet.replaceSync(
-      ".agent-deployment :is(.delayed-status, .delayed-text) { animation-play-state: paused; }",
+      `${cell} :is(.delayed-status, .delayed-text) { animation-play-state: paused; }`,
     );
     globalThis.document.adoptedStyleSheets = [...globalThis.document.adoptedStyleSheets, sheet];
-  });
+  }, cell);
   const start = Date.now();
   await page.clock.install({ time: start });
   await page.clock.pauseAt(start + 1_000);
@@ -668,18 +920,18 @@ async function returnWithHeldRows(t: TestContext, name: string) {
     page,
     agents,
     readingCells,
-    // Ends every row's delay animation `ms` after the last step, so "Reading deployment…" shows,
+    // Ends every row's delay animation `ms` after the last step, so its label shows,
     // and waits until the page has handled the animations' end.
     async reveal(this: void, ms: number) {
       await page.clock.runFor(ms);
-      const ended = await page.evaluate(() => {
+      const ended = await page.evaluate((cell) => {
         const document = globalThis.document;
         globalThis.__readingShown = 0;
         document.addEventListener("animationend", (event) => {
           if (!(event.target instanceof Element)) {
             throw new Error("Animation target is not an element");
           }
-          if (event.target.closest(".agent-deployment")) {
+          if (event.target.closest(cell)) {
             if (globalThis.__readingShown === undefined) {
               throw new Error("Reading-animation recording has not started");
             }
@@ -688,15 +940,15 @@ async function returnWithHeldRows(t: TestContext, name: string) {
         });
         const animations = [
           ...document.querySelectorAll(
-            '.content [aria-live="polite"]:not([inert]) .agent-deployment :is(.delayed-status, .delayed-text)',
+            `.content [aria-live="polite"]:not([inert]) ${cell} :is(.delayed-status, .delayed-text)`,
           ),
         ].flatMap((label) => label.getAnimations());
         for (const animation of animations) {
           animation.finish();
         }
         return animations.length;
-      });
-      assert.equal(ended, agents.length);
+      }, cell);
+      assert.equal(ended, from === "current" ? 1 : agents.length);
       await page.waitForFunction(
         (count) => {
           const shown = globalThis.__readingShown;
@@ -780,6 +1032,55 @@ void test("A list resumed while its rows wait to fill shows only the new rereads
   assert.equal(await viewTag(page), "kept");
 });
 
+void test("Refocus keeps a delayed Current version answer from reclaiming focus after Back", async (t) => {
+  const { namespace, page, agents, reveal, land } = await returnWithHeldRows(
+    t,
+    "Steady Current return",
+    "current",
+  );
+  const target = required(agents[0]);
+  const view = page.locator(settledView);
+  const row = view.getByRole("row").filter({ hasText: target.name });
+  const current = row.locator('[data-label="Current version"]');
+  const name = row.getByRole("link", { name: target.name, exact: true });
+  const agentUrl = await name.evaluate((node: HTMLAnchorElement) => node.href);
+  const listUrl = page.url();
+  const revisions = `**/namespaces/${namespace.id}/agents/${target.id}/revisions`;
+  const focused = () => current.evaluate((node) => node.contains(node.ownerDocument.activeElement));
+  await reveal(250);
+  const [allowed] = await Promise.all([page.waitForResponse(revisions), land(50)]);
+  assert.equal(allowed.status(), 200);
+  const body: unknown = await allowed.json();
+  assert.ok(Check(AgentRevisionListResponse, body));
+  assert.equal(body.data[0]?.revision, 1);
+  assert.equal(await current.getByRole("link").count(), 0, "v1 is waiting for its label to finish");
+  assert.ok(await focused());
+
+  const gate = Promise.withResolvers<void>();
+  await page.route(revisions, async (route) => {
+    await gate.promise;
+    await fulfillPatchedJson(route, AgentRevisionListResponse, (body) => ({ ...body, data: [] }));
+  });
+  try {
+    await Promise.all([page.waitForRequest(revisions), refocus(page)]);
+    await name.waitFor();
+    assert.equal(await viewTag(page), "kept");
+    await page.clock.runFor(200);
+    assert.equal(await current.getByRole("link").count(), 0, "the earlier v1 stays unpainted");
+    assert.ok(await focused(), "Current version keeps focus while the newer read is pending");
+    await page.keyboard.press("Enter");
+    assert.equal(page.url(), listUrl, "Enter cannot open the pending version");
+  } finally {
+    gate.resolve();
+  }
+  await current.getByText("A version you cannot read", { exact: true }).waitFor();
+  assert.ok(await hasFocus(name), "the newer answer moves focus to the Agent name");
+  await page.clock.resume();
+  await page.keyboard.press("Enter");
+  await page.waitForURL(agentUrl);
+  await view.getByRole("region", { name: "Agent state at a glance" }).waitFor();
+});
+
 // Until the resume's list read revalidates, the refocus holds the same list on screen, inert,
 // with its rows' text still connected but the view no longer current: a landed reread waiting
 // out those 150 ms must not fill a row of the held page either (finding 1877).
@@ -819,8 +1120,11 @@ void test("A list held by a refocus while its rows wait to fill paints no earlie
 // A retained view keeps the reader's place: from a list scrolled down, Back from the Agent it
 // opened lands where it was, not at the top. The last Agent is in view at full scroll, so opening
 // it scrolls nothing and the retained position is exactly the one measured.
-void test("Back to a scrolled Agents list restores its scroll position", async (t) => {
+void test("Back to a scrolled Agents list restores its position and row focus after Forward", async (t) => {
   const { agents, page } = await openTeamList(t, "Team scroll return");
+  const list = page.locator(settledView).getByRole("table", { name: "Agents" });
+  const target = list.getByRole("link", { name: required(agents.at(-1)).name, exact: true });
+  const detail = page.locator(settledView).getByRole("region", { name: "Agent state at a glance" });
   await page.setViewportSize({ width: 1280, height: 480 });
   await tagView(page);
   await page.evaluate(() =>
@@ -828,11 +1132,26 @@ void test("Back to a scrolled Agents list restores its scroll position", async (
   );
   const scrolled = await page.evaluate(() => globalThis.scrollY);
   assert.ok(scrolled > 0, "the list scrolls at this height");
-  await openAgent(page, required(agents.at(-1)));
+  await target.press("Enter");
+  await detail.waitFor();
+  const detailUrl = page.url();
   await page.goBack();
-  await page.locator(settledView).getByRole("table", { name: "Agents" }).waitFor();
+  await list.waitFor();
   assert.equal(await viewTag(page), "kept", "the retained list was reused");
   assert.equal(await page.evaluate(() => globalThis.scrollY), scrolled);
+  assert.ok(await hasFocus(target), "First Back restored the Agent name link");
+
+  await page.goForward();
+  await page.waitForURL(detailUrl);
+  await detail.waitFor();
+  await page.goBack();
+  await list.waitFor();
+  assert.equal(await page.evaluate(() => globalThis.scrollY), scrolled);
+  assert.ok(await hasFocus(target), "Second Back restored the same Agent name link");
+
+  await page.keyboard.press("Enter");
+  await page.waitForURL(detailUrl);
+  await detail.waitFor();
 });
 
 // A list left again before its rows' rereads land is reused on the next return too: rows read

@@ -39,7 +39,7 @@ import {
 } from "./list.mjs";
 import { NAME_MAX_CHARACTERS, namespaceNameProblem } from "../namespaces.mjs";
 import { createRequestTurns, type RequestInTurn } from "../request-turns.mjs";
-import { secretValueControl } from "../secrets.mjs";
+import { credentialValueControl } from "../credential-value.mjs";
 
 // A preview can show an existing reference without a live Namespace or request function.
 type SecretContext = Partial<AgentAccessContext> & {
@@ -326,6 +326,15 @@ export function renderSecretReference(context: SecretContext, source?: SecretRef
   } else {
     node.replaceChildren(secretMetadataLink(source.namespaceId, source.id, known));
   }
+  function showUnavailable(text: string) {
+    const active = document.activeElement;
+    const linkWasFocused = active instanceof HTMLAnchorElement && active.parentElement === node;
+    node.textContent = text;
+    if (linkWasFocused) {
+      node.tabIndex = -1;
+      node.focus({ preventScroll: true });
+    }
+  }
   readSecretMetadata(context, context.request, href, source.id)
     .then((value) => {
       if (context.isCurrent && !context.isCurrent()) {
@@ -336,7 +345,7 @@ export function renderSecretReference(context: SecretContext, source?: SecretRef
         if (key !== null) {
           resolvedSecretNames.delete(key);
         }
-        node.textContent = `${bound} · Metadata unavailable`;
+        showUnavailable(`${bound} · Metadata unavailable`);
         return;
       }
       const { name } = secret;
@@ -360,13 +369,15 @@ export function renderSecretReference(context: SecretContext, source?: SecretRef
       // it is unreadable, or deleted after a historical version bound it (finding 2619). A caller
       // just found to be no administrator gets the same sentence as any member (finding D760).
       if (responseFields(cause).unlisted === true || refusedAsNonAdministrator(cause)) {
-        node.textContent = `${SECRET_UNLISTED} ${askForGrant("Secret read on it")}`;
+        showUnavailable(`${SECRET_UNLISTED} ${askForGrant("Secret read on it")}`);
         node.title = source.id;
       } else if (status === 403) {
-        node.textContent = `A Secret is bound. Its name is hidden because your access does not include reading it. ${askForGrant("Secret read on it")}`;
+        showUnavailable(
+          `A Secret is bound. Its name is hidden because your access does not include reading it. ${askForGrant("Secret read on it")}`,
+        );
         node.title = source.id;
       } else {
-        node.textContent = `${bound} · Metadata unavailable`;
+        showUnavailable(`${bound} · Metadata unavailable`);
       }
       if (status === 401) {
         context.onExpired?.();
@@ -397,6 +408,7 @@ export function createSecretReferenceField({
   label,
   getCurrentSource,
   onSecretSelected,
+  onPendingChange,
   createSecretName,
   createDialogTitle,
   createFixedKey,
@@ -408,12 +420,14 @@ export function createSecretReferenceField({
   selectClassName,
   disabled = false,
   required = false,
+  loadOnFocus = false,
 }: {
   context: SecretContext;
   id: string;
   label: string;
   getCurrentSource(): unknown;
   onSecretSelected(secret: SecretMetadata): void | Promise<void>;
+  onPendingChange?(): void;
   createSecretName(): string;
   createDialogTitle?: string;
   createFixedKey?: { label: string; value: string; hint: string };
@@ -424,6 +438,7 @@ export function createSecretReferenceField({
   selectClassName?: string;
   disabled?: boolean;
   required?: boolean;
+  loadOnFocus?: boolean;
 }) {
   const inputClassName = ["secret-typeahead-input", selectClassName].filter(Boolean).join(" ");
   const input = element("input", {
@@ -466,7 +481,8 @@ export function createSecretReferenceField({
   let staged = false;
   // Set while the hint describes the loaded Secret list, which follows the field's state.
   let listedHint = false;
-  let selectionVersion = 0;
+  let selectionVersion: symbol | null = null;
+  let listProblem = "";
   let bindingPending = false;
   let manuallyDisabled = disabled;
   let requiredWhenEnabled = required;
@@ -762,7 +778,11 @@ export function createSecretReferenceField({
     }
     // A disabled field stays in the Tab order while its status says what is bound (finding 2899),
     // and, as a natively disabled one, is not required.
-    setUnavailable(input, manuallyDisabled || bindingPending, manuallyDisabled ? status : null);
+    setUnavailable(
+      input,
+      manuallyDisabled || bindingPending,
+      manuallyDisabled || (bindingPending && onPendingChange) ? status : null,
+    );
     input.required = requiredWhenEnabled && !manuallyDisabled;
     const missing = `${labelNode.textContent.trim() || label} is required.`;
     input.setCustomValidity(
@@ -778,6 +798,12 @@ export function createSecretReferenceField({
     if (manuallyDisabled) {
       closeListbox({ restoreSelection: true });
     }
+  }
+
+  function showListStatus() {
+    listedHint = !listProblem;
+    setStatusTone(status, listProblem ? "danger" : null);
+    status.textContent = listProblem || listedStatus();
   }
 
   function listedStatus() {
@@ -819,14 +845,27 @@ export function createSecretReferenceField({
     }
     const startedRefusal = listRefusalVersion;
     bindingPending = true;
-    selectionVersion += 1;
-    input.disabled = true;
+    const choice = Symbol();
+    selectionVersion = choice;
     closeListbox({ restoreSelection: false });
     setStatusTone(status, null);
+    const checking = "Checking Secret access…";
     try {
+      if (onPendingChange) {
+        listedHint = false;
+        status.textContent = checking;
+        onPendingChange();
+      } else {
+        input.disabled = true;
+      }
       // A choice made before the answer arrived waits for it, so no refused binding is staged.
       await (operateRead ?? readOperateAnswer());
-      if (!isCurrent() || manuallyDisabled || startedRefusal !== listRefusalVersion) {
+      if (
+        !isCurrent() ||
+        manuallyDisabled ||
+        choice !== selectionVersion ||
+        startedRefusal !== listRefusalVersion
+      ) {
         return;
       }
       if (secretOperateDenied(secret)) {
@@ -842,7 +881,7 @@ export function createSecretReferenceField({
       }
       forgetSecretMetadata(context, secret.id);
       await onSecretSelected(secret);
-      if (!isCurrent()) {
+      if (!isCurrent() || choice !== selectionVersion) {
         return;
       }
       if (startedRefusal === listRefusalVersion && !secrets.some((item) => item.id === secret.id)) {
@@ -853,8 +892,16 @@ export function createSecretReferenceField({
       listedHint = false;
       status.textContent = stagedHint;
     } finally {
-      bindingPending = false;
-      updateValidity();
+      if (choice === selectionVersion) {
+        bindingPending = false;
+        if (status.textContent === checking) {
+          showListStatus();
+        }
+        updateValidity();
+        if (isCurrent()) {
+          onPendingChange?.();
+        }
+      }
     }
   }
 
@@ -924,7 +971,7 @@ export function createSecretReferenceField({
     name.addEventListener("input", () => name.setCustomValidity(namespaceNameProblem(name.value)));
     // The Secrets page's value control: a multiline value is kept exactly, and a value the API
     // would refuse is named under the field before any request.
-    const { value, reveal, multiline } = secretValueControl(`create-${id}-value`);
+    const { value, reveal, multiline } = credentialValueControl(`create-${id}-value`);
     const valueField = formField({
       label: "Value",
       control: value,
@@ -1128,6 +1175,11 @@ export function createSecretReferenceField({
       return;
     }
     const startedSelection = selectionVersion;
+    // Clearing a choice returns the hint to this list. A newer choice keeps its own hint.
+    const keepSelectionHint = () =>
+      bindingPending ||
+      (selectionVersion !== null && selectionVersion !== startedSelection) ||
+      (staged && !explicit);
     const loadingHint = `${staged ? `${stagedHint} ` : ""}Loading available Secrets...`;
     const previousSecretIds = new Set(secrets.map((secret) => secret.id));
     loadingSecrets = true;
@@ -1155,8 +1207,9 @@ export function createSecretReferenceField({
         );
         secrets.splice(0, secrets.length, ...listed, ...added);
         secretsListed = true;
+        listProblem = "";
         setSecretOptions({ preserveSearch: true });
-        if (!bindingPending && selectionVersion === startedSelection && (explicit || !staged)) {
+        if (!keepSelectionHint()) {
           setStatusTone(status, null);
           listedHint = !staged;
           status.textContent = staged ? stagedHint : listedStatus();
@@ -1169,6 +1222,9 @@ export function createSecretReferenceField({
         }
         const failureStatus = requestFailure(error).status;
         const expired = failureStatus === 401;
+        listProblem = expired
+          ? "Your session has expired."
+          : `Secrets unavailable. ${message(error, false, namespaceListNeed("Secrets"))}`;
         if (failureStatus === 403) {
           // Readability was revoked, even if a newer choice owns the status hint.
           listRefusalVersion += 1;
@@ -1182,10 +1238,7 @@ export function createSecretReferenceField({
         }
         // A binding staged while this read was pending keeps its hint, as on success: Save
         // still applies it (finding 1748). A lost session is still reported.
-        if (
-          !expired &&
-          (bindingPending || selectionVersion !== startedSelection || (staged && !explicit))
-        ) {
+        if (!expired && keepSelectionHint()) {
           return;
         }
         listedHint = false;
@@ -1193,9 +1246,7 @@ export function createSecretReferenceField({
         secretsListed = true;
         updateMetadataLink();
         setStatusTone(status, "danger");
-        status.textContent = expired
-          ? "Your session has expired."
-          : `${staged ? `${stagedHint} ` : ""}Secrets unavailable. ${message(error, false, namespaceListNeed("Secrets"))}`;
+        status.textContent = staged && !expired ? `${stagedHint} ${listProblem}` : listProblem;
         if (expired) {
           context.onExpired?.();
         }
@@ -1221,8 +1272,13 @@ export function createSecretReferenceField({
   } else {
     setSecretOptions();
     readCreateAnswer();
-    status.textContent = "Loading available Secrets...";
-    void loadSecrets();
+    if (loadOnFocus) {
+      status.textContent =
+        currentSecretId() === null ? "Choose a Secret when needed." : BOUND_SECRET_METADATA;
+    } else {
+      status.textContent = "Loading available Secrets...";
+      void loadSecrets();
+    }
   }
 
   const withinListbox = (node: EventTarget | null) =>
@@ -1249,6 +1305,9 @@ export function createSecretReferenceField({
       return;
     }
     openListbox();
+    if (loadOnFocus && !secretsListed) {
+      void loadSecrets(true);
+    }
   });
   input.addEventListener("click", () => {
     if (!listboxOpen) {
@@ -1331,6 +1390,22 @@ export function createSecretReferenceField({
     },
     setRequired(value: boolean) {
       requiredWhenEnabled = value;
+      updateValidity();
+    },
+    pendingStatus: () => (bindingPending ? status : null),
+    // The caller cleared its source. An earlier choice no longer owns this field, even if
+    // the caller returns to the same provider before the permission answer arrives.
+    resetSelection() {
+      selectionVersion = null;
+      bindingPending = false;
+      staged = false;
+      if (secretsListed) {
+        showListStatus();
+      } else {
+        status.textContent = "Loading available Secrets...";
+      }
+      closeListbox();
+      updateMetadataLink();
       updateValidity();
     },
     refresh() {

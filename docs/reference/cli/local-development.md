@@ -34,12 +34,18 @@ In the Go Kubernetes helpers, a failed exclusive write removes its newly created
 output, including a partial key file. Existing targets stay unchanged. If removal
 also fails, the returned error includes both failures.
 
-The general Kubernetes image importer saves an immutable image reference in a
-private temporary directory. It assigns the import name inside a single-image
-Docker archive, imports that archive, and verifies the image digest in the node.
+The Kubernetes image importer pulls images from the configured development
+registry directly. For other images, it exports by ID or digest to a private
+directory and assigns the import name inside a single-image Docker archive.
 It does not create or remove staging tags in the host container engine.
-Incomplete or ambiguous archives fail before import. Cleanup removes only the
-importer's temporary directory.
+The importer requires one Docker manifest entry and checks that its config
+and layer files exist in the archive. After import, it resolves the name to
+the digest reported by the node and registers the digest-qualified reference.
+
+The importer tries to remove its two archive files and then the empty directory.
+If unexpected files remain, it leaves the directory in place, prints a warning
+with the path, and reports a cleanup failure. Separately, rollback after a failed
+startup can recursively remove the enclosing development state directory.
 
 Compose global options, when needed, must follow `--`. Keep the cleanup command
 printed by startup so it selects the same profile and state directory.
@@ -71,13 +77,16 @@ command cancellation, readiness checks, or failure handling.
 
 When Kubernetes-only startup returns an error, `[occ-dev-startup]` reports the
 selected error's `primary_stage`, or `unknown` when no stage is identified.
-`cleanup_failed` records failure in tracked network-probe cleanup, registry
-detachment or startup rollback, including canceled sibling steps; it does not
-inventory every resource cleanup.
+`cleanup_failed` records failures in tracked image archive cleanup, network-probe
+cleanup, registry detachment, or startup rollback, including canceled sibling
+steps. The flag does not cover every resource cleanup.
 `parent_context_done` says whether the parent context had ended when the CLI
 reported the result. It does not establish that cancellation initiated failure.
 Original errors and exit behavior are preserved. The record contains no raw
 errors, paths or subprocess output.
+
+`primary_stage=codex-sandbox-preparation` identifies a failure preparing the
+dedicated Codex sandbox before private routing setup.
 
 `primary_stage=controller-image-import` identifies a failure while preparing or
 importing the development controller image. Inspect the original CLI build or
