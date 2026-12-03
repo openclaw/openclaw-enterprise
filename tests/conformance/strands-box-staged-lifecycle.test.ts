@@ -2390,6 +2390,25 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
     assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   }
 
+  // Custody renews before its push reaches the Pod, or the push is refused. The Pod's
+  // unexpired token keeps the revision pending; once that token expires it fails.
+  currentCredentials[oauthDirectId] = {
+    credential: "lin-oauth-direct-unpushed-1234",
+    version: randomUUID(),
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  };
+  assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "pending");
+  const expired = {
+    credential: "lin-oauth-direct-expired-1234",
+    version: randomUUID(),
+    expiresAt: new Date(Date.now() - 1_000).toISOString(),
+  };
+  await proxy.notifyCredentialUpdated(notify, async () => expired, context.signal);
+  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
+    state: "failed",
+    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  });
+
   // Direct OAuth renewal fails closed BEFORE resolve() when renewalAuthorizer denies.
   renewalAllowed = false;
   await assert.rejects(
