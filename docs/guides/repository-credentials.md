@@ -44,26 +44,30 @@ if more than one is approved. To change approvals, select **All installations**
 and then **Review installations**. For a new OpenShell token URL, register another
 Client with the key file. **Rotate** replaces the key and keeps the approved URLs.
 
-1. Open a repository, such as `acme/site`. Set the **Installation limit**. This
-   maximum applies to every Client that uses the repository.
-2. Assign each Namespace that needs access. For example, set the limit to **Write**
-   and give Engineering **Read**. Grant pull request creation only if needed and
-   available. Select **Save repository access**.
+1. Open a repository, such as `acme/site`. A Namespace Client shows its own
+   Namespace. For a shared Client, add each Namespace that needs access.
+2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
+   and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
+   can restrict the available choices. With **Write**,
+   enable pull request creation only if needed and available. Select
+   **Save repository access**. This changes grants through this Client and
+   GitHub account only.
 3. As an Installation administrator, open **Repositories** on a new or existing
    Agent draft. Choose the account and Client. To let an editor pick repositories
    later, check **Assign this account to the Agent** and save the draft. This
    assignment alone gives the Agent no repository access.
 4. Select repositories by name or ask the authorized editor to select them.
-   Each starts with **Read-only Git**. Use one account and one Git access level
-   for the version.
+   Use one account and the same permissions for every repository in the version.
+   For example, if one grant allows **Write** and another allows only **Read**,
+   keep **Read-only Git** on both. To use **Write** on all selected repositories,
+   their Namespace grants must also agree on whether to allow pull request creation.
 5. Save the draft and select **Deploy new version**. If access changed, review
    the current choices. Remove obsolete selections and explicitly select any
    replacements. Verify Git access from the deployed Agent.
 
-If GitHub is unavailable, **Review saved access** lets you remove grants.
-Removing an Installation limit removes assignments across Clients. Existing
-access can continue until the Worker completes withdrawal. Revoke access at
-GitHub for urgent containment.
+To remove a grant, choose **No access** for the Namespace and save. If GitHub
+is unavailable, open **Review saved access** first. Existing access can continue
+until the Worker completes withdrawal. Revoke access at GitHub for urgent containment.
 
 ## Use the prepared repository sender
 

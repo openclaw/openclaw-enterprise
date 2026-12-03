@@ -130,17 +130,21 @@ export function postgresCredentialClients(
     githubPolicy: async (id, installation, includeUnassigned = false) => {
       const [row] = (
         await client.query(
-          `SELECT github_policy_version AS version,
-        COALESCE((SELECT jsonb_agg(jsonb_build_object('repositoryId',l.repository_id,'repository',l.repository,
-          'access',l.access,'namespaces',COALESCE(a.assignments,'[]'::jsonb)) ORDER BY l.repository_id)
-          FROM occ.github_repository_limits l
-          LEFT JOIN LATERAL (
-            SELECT jsonb_agg(jsonb_build_object('namespaceId',namespace_id,'access',access)
+          `WITH assigned AS (
+          SELECT repository_id,repository,
+            jsonb_agg(jsonb_build_object('namespaceId',namespace_id,'access',access)
               || CASE WHEN publish_pull_request THEN '{"apiLimits":{"pull_requests":"write"}}'::jsonb ELSE '{}'::jsonb END
-              ORDER BY namespace_id) AS assignments
-            FROM occ.github_repository_assignments
-            WHERE client_id=$1 AND installation_id=$2 AND repository_id=l.repository_id
-          ) a ON true WHERE $3 OR a.assignments IS NOT NULL),'[]'::jsonb) AS repositories
+              ORDER BY namespace_id) AS namespaces
+          FROM occ.github_repository_assignments
+          WHERE client_id=$1 AND installation_id=$2
+          GROUP BY repository_id,repository
+        )
+        SELECT github_policy_version AS version,
+        COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+            'repositoryId',repository_id,'repository',COALESCE(a.repository,l.repository),
+            'installationLimit',l.access,'namespaces',COALESCE(a.namespaces,'[]'::jsonb))) ORDER BY repository_id)
+          FROM assigned a FULL JOIN occ.github_repository_limits l USING (repository_id)
+          WHERE $3 OR a.repository_id IS NOT NULL),'[]'::jsonb) AS repositories
         FROM occ.installation`,
           [id, installation, includeUnassigned],
         )
@@ -178,15 +182,18 @@ export function postgresCredentialClients(
       ).rows as { clientId: string; installationId: string }[],
     setGitHubInstallations: writeApprovals,
     setGitHubLimit: async ({ repositoryId, repository, access }) => {
-      // A reviewed path change must never carry another Client's grants to the new path.
-      await client.query(
-        "DELETE FROM occ.github_repository_limits WHERE repository_id=$1 AND (repository<>$2 OR $3='none')",
-        [repositoryId, repository, access],
-      );
-      if (access === "none") {
+      if (access === null) {
+        await client.query("DELETE FROM occ.github_repository_limits WHERE repository_id=$1", [
+          repositoryId,
+        ]);
         return;
       }
-      if (access === "read") {
+      // Permanently narrow grants. Lifting a limit must never restore old access.
+      if (access === "none") {
+        await client.query("DELETE FROM occ.github_repository_assignments WHERE repository_id=$1", [
+          repositoryId,
+        ]);
+      } else if (access === "read") {
         await client.query(
           "UPDATE occ.github_repository_assignments SET access='read',publish_pull_request=false WHERE repository_id=$1 AND access='write'",
           [repositoryId],
@@ -194,21 +201,21 @@ export function postgresCredentialClients(
       }
       await client.query(
         `INSERT INTO occ.github_repository_limits(repository_id,repository,access) VALUES ($1,$2,$3)
-        ON CONFLICT (repository_id) DO UPDATE SET access=excluded.access`,
+        ON CONFLICT (repository_id) DO UPDATE SET repository=excluded.repository,access=excluded.access`,
         [repositoryId, repository, access],
       );
     },
-    setGitHubAssignments: async (id, installation, repo, assignments) => {
+    setGitHubAssignments: async (id, installation, { repositoryId, repository, namespaces }) => {
       await client.query(
         "DELETE FROM occ.github_repository_assignments WHERE client_id=$1 AND installation_id=$2 AND repository_id=$3",
-        [id, installation, repo],
+        [id, installation, repositoryId],
       );
-      if (assignments.length) {
+      if (namespaces.length) {
         await client.query(
           `INSERT INTO occ.github_repository_assignments
-          (client_id,installation_id,repository_id,namespace_id,access,publish_pull_request)
-          SELECT $1,$2,$3,a->>'namespaceId',a->>'access',a ? 'apiLimits' FROM jsonb_array_elements($4::jsonb) a`,
-          [id, installation, repo, JSON.stringify(assignments)],
+          (client_id,installation_id,repository_id,repository,namespace_id,access,publish_pull_request)
+          SELECT $1,$2,$3,$4,a->>'namespaceId',a->>'access',a ? 'apiLimits' FROM jsonb_array_elements($5::jsonb) a`,
+          [id, installation, repositoryId, repository, JSON.stringify(namespaces)],
         );
       }
     },
@@ -236,17 +243,17 @@ export function postgresCredentialClients(
       return row === undefined ? undefined : registrationFromRow(row as Row);
     },
     lock,
-    async lockForGitHubReview(id, changes) {
+    async lockForGitHubReview(id, edit) {
       // Withdrawal inserts work with a Namespace foreign key. Take its key lock
-      // before the Client, as draft saves and deployment do. A shared limit edit
-      // can affect other Clients and also needs to validate new target Namespaces.
+      // before the Client, as draft saves and deployment do. Only an Installation
+      // limit change can withdraw grants through other Clients.
       const affected = `SELECT namespace_id FROM occ.github_repository_assignments
         WHERE client_id=$1 OR repository_id=ANY($2::text[])`;
-      const repositories = changes?.map((r) => r.repositoryId) ?? [];
-      const targets = changes?.flatMap((r) => r.namespaces.map((n) => n.namespaceId)) ?? [];
+      const repositories = edit && "repositoryIds" in edit ? edit.repositoryIds : [];
+      const targets = edit && "namespaceIds" in edit ? edit.namespaceIds : [];
       const held = await client.query(
         `SELECT id FROM occ.namespaces WHERE id IN (${affected}) OR id=ANY($3::text[])
-         ORDER BY id FOR ${changes ? "UPDATE" : "KEY SHARE"}`,
+         ORDER BY id FOR ${edit ? "UPDATE" : "KEY SHARE"}`,
         [id, repositories, targets],
       );
       const registration = await lock(id);

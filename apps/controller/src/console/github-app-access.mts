@@ -197,10 +197,12 @@ export function openGitHubAccess(
         repositoryEditor(
           content,
           actions,
+          status,
           back,
           data,
           () => void load(item, !savedOnly),
-          namespaces.filter((ns) => !client.namespaceId || client.namespaceId === ns.id),
+          namespaces,
+          client.namespaceId,
           (change) =>
             void save(
               url,
@@ -330,7 +332,7 @@ export function openGitHubAccess(
   parent.append(dialog);
   dialog.showModal();
   const message = registered
-    ? "Client registered. Set an Installation limit and assign a Namespace before configuring an Agent."
+    ? "Client registered. Choose a repository to set Namespace access."
     : "";
   if (approved.length === 1) {
     void load(approved[0], false, message);
@@ -344,16 +346,37 @@ export function openGitHubAccess(
 function repositoryEditor(
   content: HTMLFieldSetElement,
   actions: HTMLElement,
+  status: HTMLElement,
   back: HTMLButtonElement,
   data: Repositories,
   switchView: () => void,
   namespaces: readonly Namespace[],
+  fixedNamespaceId: string | undefined,
   save: (change: GitHubRepositoryChange) => void,
 ) {
-  const saved = new Map(data.limits.map((item) => [item.repositoryId, item]));
+  const limits = new Map(data.limits.map((item) => [item.repositoryId, item]));
+  const saved = data.limits.filter((item) => item.namespaces.length);
   const savedOnly = data.repositories === undefined;
   const available = new Map(data.repositories?.map((item) => [item.repositoryId, item]));
-  const all = new Map<string, GitHubDiscoveredRepository>([...saved, ...available]);
+  const all = new Map<string, GitHubDiscoveredRepository>(
+    [...saved, ...available.values()].map((item) => [item.repositoryId, item]),
+  );
+  const namespace = (id: string) => namespaces.find((ns) => ns.id === id);
+  function summary(grants: readonly GitHubNamespaceAccess[]) {
+    const grant = grants[0];
+    if (!grant) {
+      return "No access";
+    }
+    if (grants.length > 1) {
+      return grants.length + " Namespaces";
+    }
+    return (
+      (namespace(grant.namespaceId)?.name ?? grant.namespaceId) +
+      " · " +
+      (grant.access === "read" ? "Read" : "Write") +
+      (grant.apiLimits?.pull_requests === "write" ? " and pull request creation" : "")
+    );
+  }
   const search = element("input", {
     type: "search",
     placeholder: "Search by owner or repository",
@@ -376,13 +399,7 @@ function repositoryEditor(
     );
     list.replaceChildren(
       ...matches.slice(0, count).map((item) => {
-        const limit = saved.get(item.repositoryId);
-        const label = limit
-          ? (limit.access === "write" ? "Write" : "Read") +
-            " limit · " +
-            limit.namespaces.length +
-            " assigned"
-          : "No access";
+        const label = summary(limits.get(item.repositoryId)?.namespaces ?? []);
         const missing = savedOnly ? " · Saved only" : " · No longer listed";
         const row = button(
           element(
@@ -403,7 +420,7 @@ function repositoryEditor(
     );
     if (!matches.length) {
       const empty = savedOnly
-        ? "No repository limits are saved."
+        ? "No Namespace access is saved for this account."
         : "No repositories are available.";
       list.append(hint(all.size ? "No matching repositories." : empty));
     }
@@ -424,26 +441,21 @@ function repositoryEditor(
   results();
   content.append(browser, editor);
   function edit(item: GitHubDiscoveredRepository, row: HTMLButtonElement) {
-    const previous = saved.get(item.repositoryId);
+    status.textContent = "";
+    const previous = limits.get(item.repositoryId);
     const offline = !available.has(item.repositoryId);
     const permissions = data.installation.permissions;
+    const cap = previous?.installationLimit;
     const canAssign =
-      !offline && (permissions.contents === "read" || permissions.contents === "write");
-    const limit = element(
-      "select",
-      {},
-      option("none", "No access"),
-      option("read", "Read"),
-      !offline || previous?.access === "write" ? option("write", "Write") : null,
-    );
-    limit.value = previous?.access ?? "none";
+      !offline &&
+      cap !== "none" &&
+      (permissions.contents === "read" || permissions.contents === "write");
     const assignments = element("div", { className: "github-list" });
     const prior = new Map(previous?.namespaces.map((entry) => [entry.namespaceId, entry]));
     const rows = new Map<string, { level: HTMLSelectElement; publish: HTMLInputElement }>();
     const add = element("select", {}, option("", "Choose a Namespace"));
     const addField = field({ label: "Assign a Namespace", control: add });
-    const warning = element("p", { className: "github-notice" });
-    const changedName = !!previous && previous.repository !== item.repository;
+    const changedName = !!previous?.namespaces.length && previous.repository !== item.repository;
     const confirmName = element("input", { type: "checkbox" });
     const cancel = button("Back to repositories", () => {
       editor.hidden = true;
@@ -454,61 +466,44 @@ function repositoryEditor(
       row.focus();
     });
     function change(): GitHubRepositoryChange {
-      const access = limit.value === "write" ? "write" : limit.value === "read" ? "read" : "none";
       const selected: GitHubNamespaceAccess[] = [];
       for (const [namespaceId, { level, publish }] of rows) {
-        if (access === "none" || level.value === "none") {
+        if (level.value === "none") {
           continue;
         }
         selected.push({
           namespaceId,
           access: level.value === "write" ? "write" : "read",
-          ...(publish.checked &&
-            !publish.disabled && { apiLimits: { pull_requests: "write" as const } }),
+          ...(level.value === "write" &&
+            publish.checked && { apiLimits: { pull_requests: "write" as const } }),
         });
       }
       return {
         repositoryId: item.repositoryId,
-        repository: access === "none" && previous ? previous.repository : item.repository,
-        access,
+        repository: !selected.length && previous ? previous.repository : item.repository,
         namespaces: selected,
       };
     }
     const submit = button("Save repository access", () => save(change()), { tone: "primary" });
     function update() {
-      const denied = limit.value === "none";
-      for (const { level, publish } of rows.values()) {
-        level.disabled = denied;
-        const write = level.querySelector<HTMLOptionElement>('option[value="write"]');
-        if (write) {
-          write.disabled = limit.value !== "write";
-        }
-        if (limit.value === "read" && level.value === "write") {
-          level.value = "read";
-        }
-        publish.disabled = denied || level.value !== "write";
-        if (publish.disabled) {
-          publish.checked = false;
-        }
-      }
-      addField.hidden = denied || !canAssign || add.options.length < 2;
-      warning.hidden = !previous;
-      warning.textContent = denied
-        ? "Removing this Installation limit removes all Namespace assignments for this repository across every Client. Deployed access can continue until withdrawal completes."
-        : "Reducing the Installation limit affects every Client. Reducing a Namespace grant affects this Client. Deployed access can continue until withdrawal completes.";
-      submit.disabled = (!previous && denied) || (changedName && !denied && !confirmName.checked);
+      addField.hidden = !canAssign || add.options.length < 2;
+      const next = change().namespaces;
+      submit.disabled =
+        changedName && next.length
+          ? !confirmName.checked
+          : sameValue(next, previous?.namespaces ?? []);
     }
     function addRow(id: string) {
       const savedAccess = prior.get(id);
-      const namespace = namespaces.find((ns) => ns.id === id);
-      const name = namespace?.name ?? id;
-      const canWrite =
-        canAssign && namespace?.status === "ready" && permissions.contents === "write";
+      const ns = namespace(id);
+      const name = ns?.name ?? id;
+      const canRead = canAssign && ns?.status === "ready";
+      const canWrite = canRead && cap !== "read" && permissions.contents === "write";
       const level = element(
         "select",
-        {},
+        { disabled: !canRead && !savedAccess },
         option("none", "No access"),
-        option("read", "Read"),
+        canRead || savedAccess ? option("read", "Read") : null,
         canWrite || savedAccess?.access === "write" ? option("write", "Write") : null,
       );
       level.value = savedAccess?.access ?? "none";
@@ -516,85 +511,98 @@ function repositoryEditor(
       const publish = element("input", { type: "checkbox", checked: hadPublication });
       const canPublish = hadPublication || (canWrite && permissions.pull_requests === "write");
       rows.set(id, { level, publish });
+      const publishField = element(
+        "label",
+        { className: "github-check", hidden: level.value !== "write" },
+        publish,
+        "Allow creating pull requests for " + name,
+      );
       assignments.append(
         element(
           "div",
-          { className: "github-item" },
+          { className: fixedNamespaceId ? "" : "github-item" },
           field({ label: name, control: level }),
-          canPublish
-            ? element(
-                "label",
-                { className: "github-check" },
-                publish,
-                "Allow creating pull requests with Write access",
-              )
-            : null,
+          canPublish ? publishField : null,
         ),
       );
-      level.addEventListener("change", update);
+      level.addEventListener("change", () => {
+        publishField.hidden = level.value !== "write";
+        if (publishField.hidden) {
+          publish.checked = false;
+        }
+        update();
+      });
+      publish.addEventListener("change", update);
       add.querySelector(`option[value="${CSS.escape(id)}"]`)?.remove();
-      update();
       return level;
     }
-    const availableNamespaces = namespaces.filter((ns) => ns.status === "ready");
-    for (const ns of availableNamespaces) {
-      add.append(option(ns.id, ns.name));
-    }
-    for (const id of prior.keys()) {
-      addRow(id);
-    }
-    if (canAssign && !prior.size && availableNamespaces.length === 1) {
-      addRow(availableNamespaces[0]!.id);
+    if (fixedNamespaceId) {
+      addRow(fixedNamespaceId);
+    } else {
+      const availableNamespaces = namespaces.filter((ns) => ns.status === "ready");
+      for (const ns of availableNamespaces) {
+        add.append(option(ns.id, ns.name));
+      }
+      for (const id of prior.keys()) {
+        addRow(id);
+      }
+      if (canAssign && !prior.size && availableNamespaces.length === 1) {
+        addRow(availableNamespaces[0]!.id);
+      }
     }
     add.addEventListener("change", () => {
       if (add.value) {
         addRow(add.value).focus();
+        update();
       }
     });
-    limit.addEventListener("change", update);
     confirmName.addEventListener("change", update);
+    const heading = element("h3", { tabindex: "-1" }, item.repository);
     editor.replaceChildren(
       element(
         "div",
         {},
-        element("h3", {}, item.repository),
+        heading,
         hint("GitHub repository " + item.repositoryId),
-        offline ? hint("GitHub access is unverified. You can only reduce saved access.") : null,
+        offline && !savedOnly
+          ? hint("GitHub no longer lists this repository. You can only reduce saved access.")
+          : null,
         changedName
           ? element(
               "label",
               { className: "github-check" },
               confirmName,
-              "I reviewed the change from " +
-                previous.repository +
-                " to " +
-                item.repository +
-                ". Saving the new path removes assignments through other Clients and installations.",
+              "I reviewed the change from " + previous.repository + " to " + item.repository + ".",
             )
           : null,
-        field({
-          label: "Installation limit",
-          control: limit,
-          help: "This is the maximum Git access for every Client. Write includes Read.",
-        }),
         element("h3", {}, "Namespace access"),
-        !offline && !canAssign
+        cap === "none" ? hint("Installation policy blocks access to this repository.") : null,
+        cap === "read" && permissions.contents === "write"
+          ? hint(
+              "Installation policy limits this repository to Read. Write and pull request creation are unavailable.",
+            )
+          : null,
+        !offline && cap !== "none" && !canAssign
           ? hint(
               "This GitHub installation needs Contents permission before you can assign a Namespace.",
             )
           : null,
         hint(
-          "Choose which Namespaces can use this repository through this Client and GitHub installation. Agents still need their own selection.",
+          "These grants apply only through this Client and GitHub account. Select repositories separately for each Agent.",
         ),
         assignments,
-        addField,
-        warning,
+        fixedNamespaceId ? null : addField,
+        prior.size
+          ? hint(
+              "Reducing access can affect deployed Agents. Their access can continue until withdrawal completes.",
+            )
+          : null,
       ),
     );
     browser.hidden = back.hidden = true;
     editor.hidden = false;
     actions.append(cancel, submit);
     update();
-    limit.focus();
+    heading.focus();
   }
 }

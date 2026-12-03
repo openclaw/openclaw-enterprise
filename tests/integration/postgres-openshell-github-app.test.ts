@@ -122,7 +122,7 @@ async function enrollDiscoveredRepository(
   });
   assert.equal(issuer.tokenState()[0]?.revoked, true);
   assert.deepEqual(await client.listProviders(workspace, t.signal), []);
-  const grant = { access: "read", namespaces: [{ namespaceId, access: "read" }] };
+  const grant = { namespaces: [{ namespaceId, access: "read" }] };
   const allowed = await inject("PUT", repos, {
     version,
     changes: [
@@ -174,6 +174,41 @@ async function enrollDiscoveredRepository(
     t.signal,
   );
   await github.verifyToken(value, { metadata: "read", contents: "read" });
+
+  // An explicit denial blocks new Namespace grants. Clearing it does not
+  // restore the old grant. OCC must still refuse manual Source rotation.
+  const denied = await inject("PUT", repos, {
+    version: allowed.json().data.version,
+    installationLimits: [{ ...repositories[0], access: "none" }],
+  });
+  assert.equal(denied.statusCode, 200, denied.body);
+  const saved = await inject("GET", repos + "?savedOnly=true");
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.deepEqual(
+    saved
+      .json()
+      .data.limits.find((r: { repositoryId: string }) => r.repositoryId === fixtureRepositoryId),
+    { ...repositories[0], installationLimit: "none", namespaces: [] },
+  );
+  const refused = await inject("PUT", repos, {
+    version: denied.json().data.version,
+    changes: [{ ...repositories[0], ...grant }],
+  });
+  assert.equal(refused.statusCode, 409, refused.body);
+  const cleared = await inject("PUT", repos, {
+    version: denied.json().data.version,
+    installationLimits: [{ ...repositories[0], access: null }],
+  });
+  assert.equal(cleared.statusCode, 200, cleared.body);
+  const issued = issuer.issuesOfTokens.length;
+  const blocked = await inject("POST", base + "/" + sourceId + "/rotate");
+  assert.equal(blocked.statusCode, 409, blocked.body);
+  assert.equal(issuer.issuesOfTokens.length, issued);
+  const restored = await inject("PUT", repos, {
+    version: cleared.json().data.version,
+    changes: [{ ...repositories[0], ...grant }],
+  });
+  assert.equal(restored.statusCode, 200, restored.body);
   assert.equal((await inject("DELETE", base + "/" + sourceId)).statusCode, 204);
 }
 

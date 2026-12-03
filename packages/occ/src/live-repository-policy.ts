@@ -359,8 +359,10 @@ export function createLiveRepositoryOperations(
             installation.installationId,
           );
           if (
-            policy.repositories.some((repo) =>
-              repo.namespaces.some((grant) => grant.namespaceId === namespaceId),
+            policy.repositories.some(
+              (repo) =>
+                repo.installationLimit !== "none" &&
+                repo.namespaces.some((grant) => grant.namespaceId === namespaceId),
             )
           ) {
             pairs.push({

@@ -159,8 +159,9 @@ export async function withdrawOutsidePolicy(
         const assignment = limit?.namespaces.find((n) => n.namespaceId === revision.namespaceId);
         return (
           !assignment ||
+          limit?.installationLimit === "none" ||
           (grant.access === "write" &&
-            (assignment.access !== "write" || limit?.access !== "write")) ||
+            (assignment.access !== "write" || limit?.installationLimit === "read")) ||
           (grant.access === "write" &&
             source.scope.permissions.pull_requests === "write" &&
             !assignment.apiLimits)
@@ -213,12 +214,11 @@ export async function replaceApprovals(
             }
           }
         }
-        await store.setGitHubAssignments(
-          client.id,
-          old.installationId,
-          repo.repositoryId,
-          remaining,
-        );
+        await store.setGitHubAssignments(client.id, old.installationId, {
+          repositoryId: repo.repositoryId,
+          repository: repo.repository,
+          namespaces: remaining,
+        });
       }
     }
     await withdrawOutsidePolicy(state, client.id, old.installationId, requestId);
@@ -455,7 +455,11 @@ async function withdrawRepositories(
   );
   if (lost.length) {
     for (const repo of lost) {
-      await state.credentialClients.setGitHubAssignments(id, installationId, repo.repositoryId, []);
+      await state.credentialClients.setGitHubAssignments(id, installationId, {
+        repositoryId: repo.repositoryId,
+        repository: repo.repository,
+        namespaces: [],
+      });
     }
     await withdrawOutsidePolicy(state, id, installationId);
     await state.credentialClients.advanceGitHubPolicy();

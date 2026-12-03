@@ -920,6 +920,16 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.equal(registered.statusCode, 201, registered.body);
       const clientId: string = registered.json().data.id;
       const path = `/credential-clients/${clientId}/github-app/installations/${fixtureInstallationId}/repositories`;
+      const setLimit = async (access: "read" | null) => {
+        const saved = await request("GET", path + "?savedOnly=true");
+        assert.equal(saved.statusCode, 200, saved.body);
+        const { repository, repositoryId } = repositories[1]!;
+        const result = await request("PUT", path, {
+          version: saved.json().data.version,
+          installationLimits: [{ repository, repositoryId, access }],
+        });
+        assert.equal(result.statusCode, 200, result.body);
+      };
       const change = async (first: "read" | "write", publish = true) => {
         const listed = await request("GET", path);
         assert.equal(listed.statusCode, 200, listed.body);
@@ -928,7 +938,6 @@ function openShellGitCase(mode: "configured" | "live") {
           changes: repositories.map(({ repository, repositoryId }, index) => ({
             repository,
             repositoryId,
-            access: "write",
             namespaces: [
               {
                 namespaceId,
@@ -1079,6 +1088,9 @@ function openShellGitCase(mode: "configured" | "live") {
         metadata: "read",
         contents: "read",
       });
+      // A new Installation cap on the second repository still permits both
+      // exact Read revisions, including renewal after the first loses access.
+      await setLimit("read");
       const provider = await prepareOccTokenServiceProviderCopy({
         client: gatewayClient,
         workspace,
@@ -1168,6 +1180,7 @@ function openShellGitCase(mode: "configured" | "live") {
       ]);
       // Reapproval cannot revive the withdrawn revision while cleanup is queued.
       github.setRepositories(repositories);
+      await setLimit(null);
       await change("write");
       const blocked = await rotate();
       assert.equal(blocked.statusCode, 503, blocked.body);
@@ -4082,7 +4095,11 @@ const boxGitOptions = {
 const boxGitCases = [
   [
     "Strands Box discovers GitHub after startup and withdraws serving access when PR permission narrows",
-    { kind: "discovery", when: "serving" },
+    { kind: "discovery", when: "serving", reduction: "pull_request" },
+  ],
+  [
+    "A local Read grant preserves another Client's Box writer until an Installation cap withdraws it",
+    { kind: "discovery", when: "serving", reduction: "installation" },
   ],
   [
     "Restoring a GitHub grant cannot activate an already withdrawn queued Box deployment",
@@ -4476,32 +4493,31 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const agentPath = `${base}/agents/${agentId}`;
     const policyPath = (client: string) =>
       `/credential-clients/${client}/github-app/installations/${fixtureInstallationId}/repositories`;
-    const changeAccess = async (client: string, publish: boolean) => {
+    const identity = { repositoryId: fixtureRepositoryId, repository: fixtureRepository };
+    const updatePolicy = async (client: string, edit: object) => {
       const path = policyPath(client);
       const current = await active.request("GET", path);
       assert.equal(current.statusCode, 200, current.body);
       const { version, repositories } = current.json().data;
-      assert.deepEqual(repositories, [
-        { repositoryId: fixtureRepositoryId, repository: fixtureRepository },
-      ]);
-      const save = await active.request("PUT", path, {
-        version,
+      assert.deepEqual(repositories, [identity]);
+      const save = await active.request("PUT", path, { version, ...edit });
+      assert.equal(save.statusCode, 200, save.body);
+    };
+    const changeAccess = (client: string, level: "read" | "write" | "publish") =>
+      updatePolicy(client, {
         changes: [
           {
-            ...repositories[0],
-            access: "write",
+            ...identity,
             namespaces: [
               {
                 namespaceId,
-                access: "write",
-                ...(publish && { apiLimits: { pull_requests: "write" } }),
+                access: level === "read" ? "read" : "write",
+                ...(level === "publish" && { apiLimits: { pull_requests: "write" } }),
               },
             ],
           },
         ],
       });
-      assert.equal(save.statusCode, 200, save.body);
-    };
     let liveClient: string | undefined;
     if (scenario.kind === "discovery") {
       assert.ok(liveWorker);
@@ -4520,7 +4536,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         registrationId: randomUUID(),
         installations: preview.json().data.installations,
       });
-      await changeAccess(liveClient, true);
+      await changeAccess(liveClient, "publish");
       const pair = { githubAppClientId: liveClient, githubInstallationId: fixtureInstallationId };
       const assigned = { defaultProfile: "github-repository", ...pair, repositories: [] };
       const body = (repositoryAccess: object) => ({
@@ -4886,7 +4902,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             github.setRepositories([
               { repository: fixtureRepository, repositoryId: fixtureRepositoryId },
             ]);
-            await changeAccess(liveClient, true);
+            await changeAccess(liveClient, "publish");
           }
           resume.resolve();
           const failed = await settled(reconcile);
@@ -4908,16 +4924,57 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
           assert.ok(release());
           assertSeed();
-          // A narrower API grant must stop delivery even though Git Write still fits.
+          if (scenario.reduction === "installation") {
+            // The same repository is granted Read under a Namespace-scoped Client.
+            // That local edit must not reduce Write or PR publication on the original Client.
+            const saved = await active.request(
+              "GET",
+              `/credential-clients/${liveClient}/github-app/installations?savedOnly=true`,
+            );
+            assert.equal(saved.statusCode, 200, saved.body);
+            const editingClient = await register(active, {
+              namespaceId,
+              displayName: "Namespace reader",
+              registrationId: randomUUID(),
+              installations: saved.json().data.approved,
+            });
+            await changeAccess(editingClient, "read");
+            const stillAllowed = await active.request(
+              "POST",
+              `${base}/credential-sources/${sourceId}/rotate`,
+            );
+            assert.equal(stillAllowed.statusCode, 200, stillAllowed.body);
+            assert.equal(github.issuesOfTokens.at(-1)?.permissions.pull_requests, "write");
+            assert.equal(await state.read((view) => view.operations.findWork(removal)), undefined);
+            await updatePolicy(editingClient, {
+              installationLimits: [{ ...identity, access: "read" }],
+            });
+            assert.ok(await state.read((view) => view.operations.findWork(removal)));
+            // Removing the cap must not restore previously withdrawn Write or PR access.
+            await updatePolicy(editingClient, {
+              installationLimits: [{ ...identity, access: null }],
+            });
+            const pair = {
+              githubAppClientId: liveClient,
+              githubInstallationId: fixtureInstallationId,
+            };
+            const options = await active.request(
+              "GET",
+              `${agentPath}/repository-options?${new URLSearchParams(pair)}`,
+            );
+            assert.equal(options.statusCode, 200, options.body);
+            assert.equal(options.json().data[0].githubSelection.access, "read");
+          } else {
+            // A narrower API grant must stop delivery even though Git Write still fits.
+            await changeAccess(liveClient, "write");
+          }
           const before = github.issuesOfTokens.length;
-          await changeAccess(liveClient, false);
           const rotate = await active.request(
             "POST",
             `${base}/credential-sources/${sourceId}/rotate`,
           );
           assert.equal(rotate.statusCode, 409, rotate.body);
-          assert.equal(github.issuesOfTokens.length, before + 1); // Only the admin's metadata lookup.
-          assert.equal(github.issuesOfTokens.at(-1)?.repositoryIds, "installation");
+          assert.equal(github.issuesOfTokens.length, before);
           assert.equal((await settled(removal)).state, "succeeded");
           await waitFor("withdrawn Box release", () => release() === undefined || undefined);
         }

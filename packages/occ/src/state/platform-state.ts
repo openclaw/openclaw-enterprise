@@ -69,8 +69,8 @@ import { memoryEgressSendReceipts } from "./egress-send-receipts.ts";
 import type { StoredSendReceipt } from "../egress-send-receipts.ts";
 import { isDeepStrictEqual } from "node:util";
 import type {
+  GitHubRepositoryChange,
   GitHubRepositoryLimit,
-  GitHubNamespaceAccess,
   ProtectedEgressSource,
   EgressInstallation,
   EgressMaterialEvidence,
@@ -972,14 +972,12 @@ interface PlatformSnapshot {
   readonly configurations: Map<string, Readonly<ConfigurationOwnership>>;
   readonly connectionTemplates: Map<string, Readonly<ConnectionTemplate>>;
   githubVersion: string;
-  readonly githubLimits: Map<string, Omit<GitHubRepositoryLimit, "namespaces">>;
+  readonly githubLimits: Map<string, Required<Omit<GitHubRepositoryLimit, "namespaces">>>;
   readonly githubAssignments: Map<
     string,
-    {
+    GitHubRepositoryChange & {
       clientId: string;
       installationId: string;
-      repositoryId: string;
-      namespaces: readonly GitHubNamespaceAccess[];
     }
   >;
   readonly clientRegistrations: Map<string, ClientRegistration>;
@@ -2023,16 +2021,31 @@ function repositories(
   const assignmentKey = (clientId: string, installationId: string, repositoryId: string) =>
     JSON.stringify([clientId, installationId, repositoryId]);
   const credentialClients: CredentialClientRepository = {
-    githubPolicy: async (id, installation, includeUnassigned = false) =>
-      immutableCopy({
+    githubPolicy: async (id, installation, includeUnassigned = false) => {
+      const repositories = new Map<string, GitHubRepositoryLimit>();
+      if (includeUnassigned) {
+        for (const limit of snapshot.githubLimits.values()) {
+          repositories.set(limit.repositoryId, { ...limit, namespaces: [] });
+        }
+      }
+      for (const row of snapshot.githubAssignments.values()) {
+        if (row.clientId === id && row.installationId === installation) {
+          const { repositoryId, repository, namespaces } = row;
+          repositories.set(repositoryId, {
+            ...snapshot.githubLimits.get(repositoryId),
+            repositoryId,
+            repository,
+            namespaces,
+          });
+        }
+      }
+      return immutableCopy({
         version: snapshot.githubVersion,
-        repositories: [...snapshot.githubLimits.values()].flatMap((limit) => {
-          const namespaces =
-            snapshot.githubAssignments.get(assignmentKey(id, installation, limit.repositoryId))
-              ?.namespaces ?? [];
-          return includeUnassigned || namespaces.length ? [{ ...limit, namespaces }] : [];
-        }),
-      }),
+        repositories: [...repositories.values()].sort((a, b) =>
+          a.repositoryId.localeCompare(b.repositoryId),
+        ),
+      });
+    },
     lockGitHubPolicy: async () => snapshot.githubVersion,
     advanceGitHubPolicy: async () => {
       snapshot.githubVersion = crypto.randomUUID();
@@ -2076,12 +2089,20 @@ function repositories(
       }
     },
     setGitHubLimit: async ({ repositoryId, repository, access }) => {
-      const old = snapshot.githubLimits.get(repositoryId);
+      if (access === null) {
+        snapshot.githubLimits.delete(repositoryId);
+        return;
+      }
+      snapshot.githubLimits.set(repositoryId, {
+        repositoryId,
+        repository,
+        installationLimit: access,
+      });
       for (const [key, row] of snapshot.githubAssignments) {
         if (row.repositoryId !== repositoryId) {
           continue;
         }
-        if (access === "none" || old?.repository !== repository) {
+        if (access === "none") {
           snapshot.githubAssignments.delete(key);
         } else if (access === "read") {
           snapshot.githubAssignments.set(key, {
@@ -2090,30 +2111,29 @@ function repositories(
           });
         }
       }
-      if (access === "none") {
-        snapshot.githubLimits.delete(repositoryId);
-      } else {
-        snapshot.githubLimits.set(repositoryId, { repositoryId, repository, access });
-      }
     },
-    setGitHubAssignments: async (clientId, installationId, repositoryId, namespaces) => {
+    setGitHubAssignments: async (
+      clientId,
+      installationId,
+      { repositoryId, repository, namespaces },
+    ) => {
       const key = assignmentKey(clientId, installationId, repositoryId);
       if (!namespaces.length) {
         snapshot.githubAssignments.delete(key);
         return;
       }
       const client = snapshot.clientRegistrations.get(clientId);
-      const limit = snapshot.githubLimits.get(repositoryId);
+      const limit = snapshot.githubLimits.get(repositoryId)?.installationLimit;
       if (
         client?.kind !== "github-app" ||
         !client.installations?.some((i) => i.installationId === installationId) ||
-        !limit ||
+        limit === "none" ||
         new Set(namespaces.map((n) => n.namespaceId)).size !== namespaces.length ||
         namespaces.some(
           (n) =>
             !snapshot.namespaces.has(n.namespaceId) ||
             (client.namespaceId && n.namespaceId !== client.namespaceId) ||
-            (n.access === "write" && limit.access !== "write") ||
+            (n.access === "write" && limit === "read") ||
             (n.apiLimits && n.access !== "write"),
         )
       ) {
@@ -2123,7 +2143,7 @@ function repositories(
       }
       snapshot.githubAssignments.set(
         key,
-        immutableCopy({ clientId, installationId, repositoryId, namespaces }),
+        immutableCopy({ clientId, installationId, repositoryId, repository, namespaces }),
       );
     },
     list: async () =>

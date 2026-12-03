@@ -67,13 +67,13 @@ export function composeLiveRepositoryPolicy(
     const approved: GitHubRepositoryRegistration[] = [];
     for (const limit of repositories) {
       const grant = limit.namespaces.find((entry) => entry.namespaceId === namespaceId);
-      if (!grant) {
+      if (!grant || limit.installationLimit === "none") {
         continue;
       }
       const repository = limit.repository.toLowerCase();
       const repositoryId = limit.repositoryId;
       const access =
-        contents === "write" && limit.access === "write" && grant.access === "write"
+        contents === "write" && grant.access === "write" && limit.installationLimit !== "read"
           ? "write"
           : "read";
       const publish =
@@ -107,7 +107,9 @@ export function composeLiveRepositoryPolicy(
         allowedAccess: access,
         publish,
       });
-      limits.push({ repository, access: limit.access });
+      // Even without an Installation cap the network ceiling lists only
+      // repositories this Namespace was granted through the approved account.
+      limits.push({ repository, access } as const);
       approved.push({
         repositoryRef: repositoryId,
         repositoryId,

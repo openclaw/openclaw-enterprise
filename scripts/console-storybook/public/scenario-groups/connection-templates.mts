@@ -146,14 +146,14 @@ export const connectionTemplateScenarios = {
   credentialsDiscoverGitHubApp: {
     group: "Pages/Credentials",
     name: "Connect a GitHub App",
-    path: "/console/credentials/credential-clients",
+    path: "/console/credentials/credential-clients?namespace=ns_00000000-0000-4000-8000-000000000001",
     oauthCatalog: "discovery-register",
     actions: registerApp,
     description:
       "Simulated discovery. Use an inert text file with a .pem extension. Never supply a real key.",
     steps: [
       "Enter 12345 and choose the sample file. Verify the App and select only acme. Check the suspended account and exact token URL.",
-      "Register the Client. Open acme/site, set the Installation limit to Write, assign Engineering Read and save. Leave payroll unapproved.",
+      "Register the Client for Engineering. Open acme/site, choose Read and save. Leave payroll unassigned.",
     ],
   },
   credentialsDiscoverEmpty: {
@@ -197,9 +197,10 @@ export const connectionTemplateScenarios = {
     name: "Manage GitHub repositories",
     path: "/console/credentials/credential-clients",
     oauthCatalog: "discovery-manage",
+    additionalNamespaceNames: ["Operations"],
     actions: manageApp,
     description:
-      "Review the saved Installation limit and narrower Engineering assignment for acme/site. Go back and review the App installations to approve another account.",
+      "On this shared Client, add Operations to acme/site without changing Engineering. Installation policy allows only Read on handbook and blocks payroll. Review installations to approve another account.",
   },
   credentialsGitHubUnavailable: {
     group: "Pages/Credentials",
@@ -208,7 +209,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "discovery-unavailable",
     actions: manageApp,
     description:
-      "Stored-key discovery fails. Review saved access, withdraw the Engineering assignment and check the warning before removing an Installation limit.",
+      "Stored-key discovery fails. Review saved access, choose No access for Engineering and save. The GitHub account stays approved.",
   },
   credentialsRegisterGitHubApp: {
     group: "Pages/Credentials",
@@ -389,6 +390,7 @@ export const connectionTemplateScenarios = {
       | `/console/credentials/credential-clients?${string}`;
     actions?: StoryAction[];
     emptyNamespaces?: true;
+    additionalNamespaceNames?: readonly string[];
     oauthCatalog?:
       | "ready"
       | "missing-origin"

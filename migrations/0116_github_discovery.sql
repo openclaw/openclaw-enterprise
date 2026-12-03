@@ -20,12 +20,13 @@ CREATE TABLE occ.github_installations (
 CREATE TABLE occ.github_repository_limits (
   repository_id text PRIMARY KEY CHECK (repository_id ~ '^[1-9][0-9]{0,15}$'),
   repository text NOT NULL CHECK (length(repository) BETWEEN 3 AND 140),
-  access text NOT NULL CHECK (access IN ('read','write'))
+  access text NOT NULL CHECK (access IN ('none','read','write'))
 );
 CREATE TABLE occ.github_repository_assignments (
   client_id text NOT NULL,
   installation_id text NOT NULL,
-  repository_id text NOT NULL REFERENCES occ.github_repository_limits(repository_id) ON DELETE CASCADE,
+  repository_id text NOT NULL CHECK (repository_id ~ '^[1-9][0-9]{0,15}$'),
+  repository text NOT NULL CHECK (length(repository) BETWEEN 3 AND 140),
   namespace_id text NOT NULL REFERENCES occ.namespaces(id) ON DELETE CASCADE,
   access text NOT NULL CHECK (access IN ('read','write')),
   publish_pull_request boolean NOT NULL CHECK (NOT publish_pull_request OR access='write'),
@@ -39,12 +40,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON occ.github_installations, occ.github_rep
 CREATE FUNCTION occ.guard_github_assignment() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,occ AS $$
 BEGIN
-  PERFORM 1 FROM occ.oauth_clients c, occ.github_repository_limits l
+  -- A limit is optional. Serialize with policy edits even when there is no limit row to lock.
+  PERFORM 1 FROM occ.installation FOR SHARE;
+  IF NOT EXISTS (
+    SELECT FROM occ.oauth_clients c
     WHERE c.id=NEW.client_id AND c.github_registration_id IS NOT NULL AND c.cleanup_after IS NULL
       AND (c.namespace_id IS NULL OR c.namespace_id=NEW.namespace_id)
-      AND l.repository_id=NEW.repository_id AND (l.access='write' OR NEW.access='read')
-    FOR SHARE OF l;
-  IF NOT FOUND THEN
+  ) OR EXISTS (
+    SELECT FROM occ.github_repository_limits l
+    WHERE l.repository_id=NEW.repository_id
+      AND (l.access='none' OR (l.access='read' AND NEW.access='write'))
+  ) THEN
     RAISE EXCEPTION 'GitHub assignment exceeds Client scope or Installation limit' USING ERRCODE='23514';
   END IF;
   RETURN NEW;

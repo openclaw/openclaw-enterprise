@@ -3,6 +3,7 @@ import { maxGitHubPolicyRepositories } from "@openclaw-enterprise/contracts";
 import type {
   AuditEvent,
   GitHubAppInstallation,
+  GitHubInstallationLimitChange,
   GitHubRepositoryChange,
   GitHubRepositoryLimit,
   TokenServiceDriver,
@@ -25,21 +26,30 @@ import { lockNamespace } from "./resource-scope.ts";
 
 type Hold = (state: PlatformUnitOfWork) => Promise<void>;
 type Selection = { version: string; installations: readonly GitHubAppInstallation[] };
-type Changes = { version: string; changes: readonly GitHubRepositoryChange[] };
+export type GitHubRepositoryUpdate = { version: string } & (
+  | { changes: readonly GitHubRepositoryChange[] }
+  | { installationLimits: readonly GitHubInstallationLimitChange[] }
+);
 
-function onlyNarrows(change: GitHubRepositoryChange, old: GitHubRepositoryLimit | undefined) {
-  return (
-    !!old &&
-    change.repository === old.repository &&
-    (old.access === "write" || change.access !== "write") &&
-    change.namespaces.every((grant) =>
-      old.namespaces.some(
-        (before) =>
-          before.namespaceId === grant.namespaceId &&
-          (before.access === "write" || grant.access === "read") &&
-          (!grant.apiLimits || !!before.apiLimits),
-      ),
-    )
+function onlyNarrows(
+  change: GitHubRepositoryChange | GitHubInstallationLimitChange,
+  old: GitHubRepositoryLimit | undefined,
+) {
+  if (!old || old.repository !== change.repository) {
+    return false;
+  }
+  if ("access" in change) {
+    return (
+      change.access === "none" || (change.access === "read" && old.installationLimit !== "none")
+    );
+  }
+  return change.namespaces.every((grant) =>
+    old.namespaces.some(
+      (before) =>
+        before.namespaceId === grant.namespaceId &&
+        (before.access === "write" || grant.access === "read") &&
+        (!grant.apiLimits || !!before.apiLimits),
+    ),
   );
 }
 
@@ -63,6 +73,8 @@ export function createGitHubAdministration(
     await authorize(actor);
     const result = await transact(
       async (state) => {
+        // Match draft saves' session → Namespace → Client lock order.
+        await hold?.(state);
         const client = await state.credentialClients.lockForGitHubReview(id);
         await authorize(actor, state, hold);
         requireLiveClient(client);
@@ -182,15 +194,21 @@ export function createGitHubAdministration(
       if (!installation) {
         throw changed();
       }
-      const visible = new Set(current?.repositories.map((r) => r.repositoryId));
+      const visible = new Map(current?.repositories.map((r) => [r.repositoryId, r.repository]));
       const policy = await state.credentialClients.githubPolicy(id, installationId, true);
       return {
         installation,
         ...(current && { repositories: current.repositories }),
         version: policy.version,
-        limits: policy.repositories.filter(
-          (r) => savedOnly || visible.has(r.repositoryId) || r.namespaces.length,
-        ),
+        limits: policy.repositories.flatMap((row) => {
+          // An Installation maximum follows the ID. Show the current name
+          // without moving any other Client's grants to that path.
+          const repository = visible.get(row.repositoryId);
+          if (savedOnly || row.namespaces.length) {
+            return [row];
+          }
+          return repository ? [{ ...row, repository }] : [];
+        }),
       };
     });
   }
@@ -199,11 +217,16 @@ export function createGitHubAdministration(
     actor: string,
     id: string,
     installationId: string,
-    input: Changes,
+    input: GitHubRepositoryUpdate,
     audit: AuditEvent,
     hold?: Hold,
   ) {
-    const ids = input.changes.map((r) => r.repositoryId);
+    const restrictInstallation = "installationLimits" in input;
+    if (restrictInstallation && "changes" in input) {
+      throw changed();
+    }
+    const changes = restrictInstallation ? input.installationLimits : input.changes;
+    const ids = changes.map((r) => r.repositoryId);
     if (!ids.length || new Set(ids).size !== ids.length) {
       throw changed();
     }
@@ -218,19 +241,22 @@ export function createGitHubAdministration(
         throw changed();
       }
       const saved = new Map(policy.repositories.map((r) => [r.repositoryId, r]));
-      if (input.changes.every((r) => onlyNarrows(r, saved.get(r.repositoryId)))) {
+      if (changes.every((r) => onlyNarrows(r, saved.get(r.repositoryId)))) {
         return undefined;
       }
       return discoverGitHubRepositories(state, client, installationId, owner, signal(), actor);
     });
     return save(actor, hold, async (state) => {
       const store = state.credentialClients;
-      const namespaceIds = new Set(
-        input.changes.flatMap((r) => r.namespaces.map((n) => n.namespaceId)),
+      const namespaceIds = restrictInstallation
+        ? []
+        : [...new Set(input.changes.flatMap((r) => r.namespaces.map((n) => n.namespaceId)))].sort();
+      const client = await store.lockForGitHubReview(
+        id,
+        restrictInstallation ? { repositoryIds: ids } : { namespaceIds },
       );
-      const client = await store.lockForGitHubReview(id, input.changes);
       requireLiveClient(client);
-      for (const ns of [...namespaceIds].sort()) {
+      for (const ns of namespaceIds) {
         if ((await lockNamespace(state, ns)).status !== "ready") {
           throw changed();
         }
@@ -242,32 +268,46 @@ export function createGitHubAdministration(
       const policy = await store.githubPolicy(id, installationId, true);
       const saved = new Map(policy.repositories.map((r) => [r.repositoryId, r]));
       const observed = new Map(verified?.repositories.map((r) => [r.repositoryId, r.repository]));
-      const affected = await store.githubAssignments(ids);
-      for (const change of input.changes) {
-        const { access, namespaces, repositoryId } = change;
-        const old = saved.get(repositoryId);
-        if (!onlyNarrows(change, old) && observed.get(repositoryId) !== change.repository) {
+      for (const change of changes) {
+        if (
+          !onlyNarrows(change, saved.get(change.repositoryId)) &&
+          observed.get(change.repositoryId) !== change.repository
+        ) {
           throw changed();
         }
-        if (
-          (access === "none" && namespaces.length) ||
-          new Set(namespaces.map((n) => n.namespaceId)).size !== namespaces.length ||
-          namespaces.some(
-            (n) =>
-              (client.namespaceId && n.namespaceId !== client.namespaceId) ||
-              (n.access === "write" && access !== "write") ||
-              !canGrant(installation, n),
-          )
-        ) {
-          throw new ResourceStateConflictError(
-            "Keep each Namespace assignment within the Client scope, approved GitHub permissions and Installation limit.",
-          );
+      }
+      // Capture affected pairs before a denial removes their assignments.
+      // Only a separate Installation edit can write through other Clients.
+      const affected = restrictInstallation
+        ? await store.githubAssignments(ids)
+        : [{ clientId: id, installationId }];
+      if (restrictInstallation) {
+        for (const limit of input.installationLimits) {
+          await store.setGitHubLimit(limit);
         }
-        await store.setGitHubLimit(change);
-        await store.setGitHubAssignments(id, installationId, repositoryId, namespaces);
+      } else {
+        for (const change of input.changes) {
+          const { namespaces, repositoryId } = change;
+          const maximum = saved.get(repositoryId)?.installationLimit;
+          if (
+            (maximum === "none" && namespaces.length) ||
+            new Set(namespaces.map((n) => n.namespaceId)).size !== namespaces.length ||
+            namespaces.some(
+              (n) =>
+                (client.namespaceId && n.namespaceId !== client.namespaceId) ||
+                (n.access === "write" && maximum === "read") ||
+                !canGrant(installation, n),
+            )
+          ) {
+            throw new ResourceStateConflictError(
+              "Keep each Namespace assignment within the Client scope, approved GitHub permissions and Installation limit.",
+            );
+          }
+          await store.setGitHubAssignments(id, installationId, change);
+        }
       }
       // Bound the complete saved catalog, including assignments from earlier edits.
-      if (namespaceIds.size) {
+      if (namespaceIds.length) {
         const assigned = await store.githubPolicy(id, installationId);
         const counts = new Map<string, number>();
         for (const repo of assigned.repositories) {
@@ -291,6 +331,7 @@ export function createGitHubAdministration(
         details: {
           ...audit.details,
           githubInstallationId: installationId,
+          scope: restrictInstallation ? "installation" : "client",
           repositoryIds: ids,
           version,
         },

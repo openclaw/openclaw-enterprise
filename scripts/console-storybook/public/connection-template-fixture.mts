@@ -25,7 +25,12 @@ export function createConnectionTemplateFixture(
     suspended: i === 2,
     tokenUrl: `https://api.github.com/app/installations/${67890 + i}/access_tokens`,
   }));
-  const policy = new Map<string, Record<string, unknown>>();
+  const assignments = new Map<string, unknown[]>();
+  const caps = new Map<string, "read" | "none">();
+  if (mode === "discovery-manage") {
+    caps.set("7102", "none");
+    caps.set("7103", "read");
+  }
   let version = "00000000-0000-4000-8000-000000000001";
   const issuer = "https://identity.example.com";
   const pluginConsent = mode === "plugin-consent" || mode === "plugin-consent-multiple-clients";
@@ -229,12 +234,9 @@ export function createConnectionTemplateFixture(
       ...(openShell && { namespaceId }),
       allowedTokenUrls: [accounts[0]!.tokenUrl],
     });
-    policy.set("67890/7101", {
-      repositoryId: "7101",
-      repository: "acme/site",
-      access: "write",
-      namespaces: [{ namespaceId, access: "read" }],
-    });
+    assignments.set("ccr_00000000-0000-4000-8000-000000000008/67890/7101", [
+      { namespaceId, access: "read" },
+    ]);
   }
   if (mode === "github-app-namespaces") {
     oauthClients.push(
@@ -341,6 +343,7 @@ export function createConnectionTemplateFixture(
         );
       }
       const account = accounts.find((item) => item.installationId === review[2]);
+      const prefix = client.id + "/" + review[2] + "/";
       if (method === "GET") {
         if (!account) {
           return response({
@@ -350,18 +353,21 @@ export function createConnectionTemplateFixture(
             version,
           });
         }
+        const repositories = ["site", "payroll", "handbook"].map((name, i) => ({
+          repositoryId: String(7101 + accounts.indexOf(account) * 10 + i),
+          repository: account.accountLogin + "/" + name,
+        }));
         return response({
           version,
           installation: account,
-          ...(!savedOnly && {
-            repositories: ["site", "payroll"].map((name, i) => ({
-              repositoryId: String(7101 + i),
-              repository: account.accountLogin + "/" + name,
-            })),
+          ...(!savedOnly && { repositories }),
+          limits: repositories.flatMap((item) => {
+            const namespaces = assignments.get(prefix + item.repositoryId) ?? [];
+            const installationLimit = caps.get(item.repositoryId);
+            return namespaces.length || installationLimit
+              ? [{ ...item, namespaces, ...(installationLimit && { installationLimit }) }]
+              : [];
           }),
-          limits: [...policy]
-            .filter(([key]) => key.startsWith(account.installationId + "/"))
-            .map(([, value]) => value),
         });
       }
       if (method === "PUT" && isRecord(body)) {
@@ -375,12 +381,7 @@ export function createConnectionTemplateFixture(
         }
         if (account && Array.isArray(body.changes)) {
           for (const change of body.changes) {
-            const key = account.installationId + "/" + change.repositoryId;
-            if (change.access === "none") {
-              policy.delete(key);
-            } else {
-              policy.set(key, change);
-            }
+            assignments.set(prefix + change.repositoryId, change.namespaces);
           }
           return response({ version });
         }

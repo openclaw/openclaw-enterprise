@@ -13,15 +13,17 @@ Never enter a real key. Repeat the account review and repository edit at phone w
 1. In **Pages / Credentials / Connect a GitHub App**, enter App ID `12345` and
    choose the file. Select **Verify App**. Check that nothing is selected and the
    suspended account is unavailable. Cancel and repeat. Approve only `acme`.
-2. Register the Client. Open `acme/site`, set the Installation limit to Write,
-   assign Engineering Read and save. Reopen the repository to check both levels.
-   Leave `acme/payroll` unassigned.
-3. In **Manage GitHub repositories**, use **All installations → Review installations** to
-   add another account. Check that it has no assigned repositories.
+2. Register the Client for Engineering. Open `acme/site`. Check that only
+   Engineering appears. Select **Write** to see the pull request option, then
+   choose **Read** and save. Leave `acme/payroll` unassigned.
+3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
+   Client. Keep Engineering at **Read**. Check the explanations for read-only
+   `handbook` and blocked `payroll`. Use **All installations → Review installations**
+   to approve another account and check that it starts without assignments.
 4. Try **No GitHub installations**, **GitHub preview failed** and **Verifying a
    GitHub App**. Check retry and cancellation. In **OpenShell discovery
    unavailable**, remove saved access. Check that the empty list describes saved
-   limits and says GitHub was not checked. Open registration and check its Namespace
+   grants and says GitHub was not checked. Open registration and check its Namespace
    choices and reveal warning. **Register a configured GitHub App with OpenShell**
    also limits GitHub Clients to Namespaces. Switch to OAuth to check its own scopes.
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check the account,

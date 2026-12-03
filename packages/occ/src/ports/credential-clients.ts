@@ -1,9 +1,9 @@
 import type {
   CredentialClient,
   GitHubAppInstallation,
+  GitHubInstallationLimitChange,
   GitHubRepositoryChange,
   GitHubRepositoryPolicy,
-  GitHubNamespaceAccess,
 } from "@openclaw-enterprise/contracts";
 
 /** Private custody fields stay out of public Client metadata. */
@@ -36,18 +36,17 @@ export interface CredentialClientRepository extends CredentialClientReadReposito
     clientId: string,
     approvals: readonly GitHubAppInstallation[],
   ): Promise<void>;
-  setGitHubLimit(change: GitHubRepositoryChange): Promise<void>;
+  setGitHubLimit(change: GitHubInstallationLimitChange): Promise<void>;
   setGitHubAssignments(
     clientId: string,
     installationId: string,
-    repositoryId: string,
-    assignments: readonly GitHubNamespaceAccess[],
+    change: GitHubRepositoryChange,
   ): Promise<void>;
   lock(id: string): Promise<Readonly<StoredCredentialClient> | undefined>;
   /** Discovery and edits can withdraw revisions. Lock affected Namespaces before the Client. */
   lockForGitHubReview(
     id: string,
-    changes?: readonly GitHubRepositoryChange[],
+    edit?: { namespaceIds: readonly string[] } | { repositoryIds: readonly string[] },
   ): Promise<Readonly<StoredCredentialClient> | undefined>;
   lockReservation(id: string): Promise<Readonly<StoredCredentialClient> | undefined>;
   publish(id: string, backendRef?: Readonly<Record<string, string>>): Promise<void>;

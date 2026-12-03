@@ -1,14 +1,11 @@
 import type { GitHubAssignment, RepositoryPicker } from "./live-repository-policy.ts";
+import type { GitHubRepositoryUpdate } from "./github-administration.ts";
 import type {
   CredentialSourceManagementMetadata,
   LegacyCredentialSourceMetadata,
 } from "./credential-source-metadata.ts";
 import { ScopeViolationError } from "./errors.ts";
-import type {
-  GitHubAppInstallation,
-  GitHubRepositoryChange,
-  RepositoryNetworkGrant,
-} from "@openclaw-enterprise/contracts";
+import type { GitHubAppInstallation, RepositoryNetworkGrant } from "@openclaw-enterprise/contracts";
 import {
   createControllerComposition,
   type ControllerComposition,
@@ -934,7 +931,7 @@ export class OpenClawController {
     actor: string,
     id: string,
     installationId: string,
-    input: { version: string; changes: readonly GitHubRepositoryChange[] },
+    input: GitHubRepositoryUpdate,
     audit: AuditEvent,
     hold?: (state: PlatformUnitOfWork) => Promise<void>,
   ) {

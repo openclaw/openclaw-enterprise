@@ -210,15 +210,17 @@ Stores each approved GitHub account, permissions and exact mint URL.
 
 ### `github_repository_limits`
 
-Sets the Installation maximum across Clients for one repository ID.
+Stores an optional Installation limit across Clients. The limit follows the
+repository ID if the saved name changes. Clearing a denial restores no grants.
 
 - `repository_id`, `repository`, `access`
 
 ### `github_repository_assignments`
 
-Grants a Namespace access within its Client, approved account and repository limit.
+Records the repository path and access approved for a Namespace through one
+Client and GitHub installation.
 
-- `client_id`, `installation_id`, `repository_id`, `namespace_id`, `access`, `publish_pull_request`
+- `client_id`, `installation_id`, `repository_id`, `repository`, `namespace_id`, `access`, `publish_pull_request`
 
 ### `connection_token_custody`
 

@@ -1548,7 +1548,7 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   );
 });
 
-test("Console approves a discovered GitHub account and saves only assigned repositories by stable identity", async (t) => {
+async function discoveryConsole(t: TestContext) {
   const clock = createControlledClock();
   const tls = await createTlsMaterial(t);
   const github = createGitHubProtocol({
@@ -1571,6 +1571,12 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     live: true,
     issuer: { apiOrigin, ca: tls.cert, clock },
   });
+  return { ...setup, github, githubServer, apiOrigin };
+}
+
+test("Console approves a discovered GitHub account and saves only assigned repositories by stable identity", async (t) => {
+  const setup = await discoveryConsole(t);
+  const { github, githubServer, apiOrigin } = setup;
   const { fixture, namespaceId } = setup;
   const { page } = await newPage(t, fixture);
   await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
@@ -1625,7 +1631,8 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.deepEqual(clients[0].allowedTokenUrls, [
     apiOrigin + "/app/installations/" + fixtureInstallationId + "/access_tokens",
   ]);
-  await access.getByLabel("Installation limit").selectOption("write");
+  assert.equal(clients[0].namespaceId, namespaceId);
+  assert.equal(await access.getByRole("combobox").count(), 1);
   await access.getByLabel("Repository grants", { exact: true }).selectOption("read");
   await access.getByRole("button", { name: "Save repository access" }).click();
   await access.getByText("Saved access for acme/site.").waitFor();
@@ -1711,23 +1718,116 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(update.status(), 200, await update.text());
   assert.deepEqual((await update.json()).data.repositoryAccess, agent.repositoryAccess);
 
-  // Stop the GitHub endpoint. The administrator must still be able to
-  // remove the saved Installation limit and account approval independently.
+  // The old assignment was withdrawn. Explicitly approve the renamed path.
+  const manage = page.getByRole("button", { name: /Manage repositories for/ });
+  await manage.click();
+  await access.getByRole("button", { name: /acme\/renamed/ }).click();
+  const level = access.getByLabel("Repository grants", { exact: true });
+  assert.equal(await level.inputValue(), "none");
+  await level.selectOption("read");
+  await access.getByRole("button", { name: "Save repository access" }).click();
+  await access.getByText("Saved access for acme/renamed.").waitFor();
+  await access.getByRole("button", { name: "Close" }).click();
+
+  // Stop GitHub. Remove the Namespace grant and account approval independently.
   githubServer.close();
   githubServer.closeAllConnections();
-  await page.getByRole("button", { name: /Manage repositories for/ }).click();
+  await manage.click();
   await access.getByRole("button", { name: "Review saved access" }).click();
   await access.getByText(/GitHub was not checked/).waitFor();
-  await access.getByRole("button", { name: /acme\/site/ }).click();
-  await access.getByLabel("Installation limit").selectOption("none");
+  await access.getByRole("button", { name: /acme\/renamed/ }).click();
+  await level.selectOption("none");
   await access.getByRole("button", { name: "Save repository access" }).click();
-  await access.getByText("No repository limits are saved.").waitFor();
+  await access.getByText("No Namespace access is saved for this account.").waitFor();
   await access.getByRole("button", { name: "All installations" }).click();
   await access.getByRole("button", { name: "Review installations" }).click();
   await access.getByRole("button", { name: "Review saved access" }).click();
   await access.getByLabel("acme installation " + fixtureInstallationId).uncheck();
   await access.getByRole("button", { name: "Save installations" }).click();
   await access.getByText("This Client has no approved GitHub installations.").waitFor();
+});
+
+test("Shared GitHub Client edits preserve other grants and respect a separate Installation limit", async (t) => {
+  const { fixture, namespaceId, github } = await discoveryConsole(t);
+  const operations = await fixture.createNamespace("Operations", { ready: true });
+  const key = {
+    appId: fixtureAppId,
+    privateKey: github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+  const preview = await fixture.request("POST", "/credential-clients/github-app/preview", {
+    body: key,
+  });
+  assert.equal(preview.status, 200);
+  async function register(displayName: string, scope?: string) {
+    const result = await fixture.request("POST", "/credential-clients", {
+      body: {
+        kind: "github-app",
+        displayName,
+        namespaceId: scope,
+        ...key,
+        registrationId: crypto.randomUUID(),
+        installations: [preview.data.installations[0]],
+      },
+    });
+    assert.equal(result.status, 201);
+    return `/credential-clients/${result.data.id}/github-app/installations/${fixtureInstallationId}/repositories`;
+  }
+  const scoped = await register("Scoped", namespaceId);
+  const shared = await register("Shared");
+  const site = { repositoryId: "73", repository: "acme/site" };
+  const payroll = { repositoryId: "74", repository: "acme/payroll" };
+  const read = async (path: string) =>
+    (await fixture.request("GET", path + "?savedOnly=true")).data;
+  // An existing Client grants Write on site. A separate administrator action
+  // limits payroll to Read. The shared Client must not change either decision.
+  const original = { ...site, namespaces: [{ namespaceId, access: "write" }] };
+  const grant = await fixture.request("PUT", scoped, {
+    body: { version: (await read(scoped)).version, changes: [original] },
+  });
+  assert.equal(grant.status, 200);
+  const cap = await fixture.request("PUT", scoped, {
+    body: { version: grant.data.version, installationLimits: [{ ...payroll, access: "read" }] },
+  });
+  assert.equal(cap.status, 200);
+
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
+  await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
+  const access = page.getByRole("dialog", { name: "GitHub repository access" });
+  const assign = access.getByLabel("Assign a Namespace");
+  const engineering = access.getByLabel("Repository grants", { exact: true });
+  const save = access.getByRole("button", { name: "Save repository access" });
+  await access.getByRole("button", { name: /acme\/site.*No access/ }).click();
+  await assign.selectOption(namespaceId);
+  await engineering.selectOption("read");
+  await assign.selectOption(operations.id);
+  await access.getByLabel("Operations", { exact: true }).selectOption("write");
+  await access.getByLabel("Allow creating pull requests for Operations").check();
+  await save.click();
+  await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
+  await engineering.selectOption("none");
+  await save.click();
+  await access.getByRole("button", { name: /acme\/payroll/ }).click();
+  await access.getByText(/Installation policy limits this repository to Read/).waitFor();
+  await assign.selectOption(namespaceId);
+  assert.deepEqual(await engineering.locator("option").allTextContents(), ["No access", "Read"]);
+
+  // The saved view lists this Client's grants. A limit alone gives it no access.
+  await access.getByRole("button", { name: "Back to repositories" }).click();
+  await access.getByRole("button", { name: "Review saved access" }).click();
+  await access.getByRole("button", { name: /acme\/site.*Operations.*Saved only/ }).waitFor();
+  assert.equal(await access.getByRole("button", { name: /acme\/payroll/ }).count(), 0);
+  const restricted = { ...payroll, installationLimit: "read", namespaces: [] };
+  assert.deepEqual((await read(scoped)).limits, [original, restricted]);
+  assert.deepEqual((await read(shared)).limits, [
+    {
+      ...site,
+      namespaces: [
+        { namespaceId: operations.id, access: "write", apiLimits: { pull_requests: "write" } },
+      ],
+    },
+    restricted,
+  ]);
 });
 
 test("Create Agent saves a Source-backed draft when eligible GitHub repositories stay unchecked", async (t) => {

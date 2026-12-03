@@ -173,8 +173,8 @@ on its OIDC gateway; these permissions are separate from OCE resource authority.
 ## Repository network policy
 
 For [Console-managed Git](repository-credentials/access-levels.md#console-managed-access),
-omit `repositoryNetworkPolicyCeiling`. The Installation administrator sets
-repository limits in the Console. Keep the separate Sandbox network ceiling.
+omit `repositoryNetworkPolicyCeiling`. The Installation administrator grants
+Namespace access in the Console. Keep the separate Sandbox network ceiling.
 
 For configured repository policy, set `repositoryNetworkPolicyCeiling` on the Installation to delegate at most
 32 named repositories, each with `read` or `write` access. Use lowercase

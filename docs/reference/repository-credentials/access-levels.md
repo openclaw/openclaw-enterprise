@@ -11,15 +11,16 @@ protected profiles documented below are outside 1.0.
 
 Without a [configured registry](../backends.md#github-repository-credentials),
 an Installation administrator approves GitHub installations on each Client.
-Listing accounts or repositories grants no access. The administrator sets
-one Installation limit per repository ID across Clients, then assigns access
-within it to each Namespace. Reducing a limit also reduces existing assignments.
-Raising it never restores them. Pull request creation needs a separate assignment.
+Listing accounts or repositories grants no access. The administrator grants
+each Namespace Read or Write through that Client and GitHub account. Write
+can include pull request creation if the administrator explicitly allows it.
+Changing a grant here leaves other Clients alone.
 
 Assign at most 1,000 repositories per Namespace for a Client and GitHub account.
 The administrator assigns one Client and GitHub installation to the Agent.
 An editor can select up to 16 eligible repositories by name. Use one Git access
-level for the revision. GitHub applies token permissions across the whole set.
+level for the revision. With Write, the pull request permission must also match.
+GitHub applies token permissions across the whole set.
 OCC checks the saved IDs, names and permissions on use. Review changed choices
 again, even if a replacement repository has the same name.
 
@@ -28,6 +29,30 @@ repository IDs. OCC checks that policy stays current during enrollment.
 A Source grants no additional
 Agent access. See [assignment](../../guides/repository-credentials.md#assign-repositories)
 and [withdrawal](../credential-sources/withdrawal.md).
+
+### Optional Installation limit across Clients
+
+By default there is no additional limit. An Installation administrator can
+restrict a repository across all Clients through the API. The Client form
+shows a restriction when it applies. It cannot change it.
+
+Read `GET /credential-clients/:credentialClientId/github-app/installations/:installationId/repositories`.
+Send a separate `PUT` to the same path. Copy the current `version`, repository
+ID and name from the response. For example, to limit all grants to Read, send
+the following body with your values.
+
+```json
+{
+  "version": "<current version>",
+  "installationLimits": [{ "repositoryId": "123", "repository": "acme/site", "access": "read" }]
+}
+```
+
+Use `none` to deny access. That denial follows the repository ID across renames
+and persists even with no grants. Use `null` to remove the limit. A reduction
+narrows existing grants and can trigger withdrawal. Raising or clearing a
+limit restores nothing automatically. Submit Namespace edits in a separate
+request with `changes`.
 
 ## Registry profiles
 

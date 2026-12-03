@@ -2900,7 +2900,7 @@ export const githubRepositoryLimits = occSchema.table(
       "github_repository_limits_repository_check",
       sql`length(${t.repository}) BETWEEN 3 AND 140`,
     ),
-    check("github_repository_limits_access_check", sql`${t.access} IN ('read','write')`),
+    check("github_repository_limits_access_check", sql`${t.access} IN ('none','read','write')`),
   ],
 );
 
@@ -2909,9 +2909,8 @@ export const githubRepositoryAssignments = occSchema.table(
   {
     clientId: text("client_id").notNull(),
     installationId: text("installation_id").notNull(),
-    repositoryId: text("repository_id")
-      .notNull()
-      .references(() => githubRepositoryLimits.repositoryId, { onDelete: "cascade" }),
+    repositoryId: text("repository_id").notNull(),
+    repository: text("repository").notNull(),
     namespaceId: text("namespace_id")
       .notNull()
       .references(() => namespaces.id, { onDelete: "cascade" }),
@@ -2924,6 +2923,14 @@ export const githubRepositoryAssignments = occSchema.table(
       columns: [t.clientId, t.installationId],
       foreignColumns: [githubInstallations.clientId, githubInstallations.installationId],
     }).onDelete("cascade"),
+    check(
+      "github_repository_assignments_repository_id_check",
+      sql`${t.repositoryId} ~ '^[1-9][0-9]{0,15}$'`,
+    ),
+    check(
+      "github_repository_assignments_repository_check",
+      sql`length(${t.repository}) BETWEEN 3 AND 140`,
+    ),
     check("github_repository_assignments_access_check", sql`${t.access} IN ('read','write')`),
     check(
       "github_repository_assignments_check",

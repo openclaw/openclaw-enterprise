@@ -1669,17 +1669,20 @@ test(
     assert.deepEqual(limits, []);
     const grant = {
       ...repositories[0],
-      access: "write",
       namespaces: [{ namespaceId, access: "write" }],
     };
     const save = await inject("PUT", path, { version, changes: [grant] });
     assert.equal(save.statusCode, 200, save.body);
     assert.equal((await inject("PUT", path, { version, changes: [grant] })).statusCode, 409);
+    const peer = await inject("POST", "/namespaces", { name: `Release ${randomUUID()}` });
+    assert.equal(peer.statusCode, 201, peer.body);
+    const peerId: string = peer.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, peerId, "ready");
     const other = await inject("POST", root, {
       ...request,
       installations: [inventory.installations[0]],
       registrationId: randomUUID(),
-      namespaceId,
+      namespaceId: peerId,
     });
     assert.equal(other.statusCode, 201, other.body);
     const otherPath =
@@ -1691,26 +1694,70 @@ test(
       "/repositories";
     const otherView = await inject("GET", otherPath);
     assert.equal(otherView.statusCode, 200, otherView.body);
-    assert.deepEqual(otherView.json().data.limits, [{ ...grant, namespaces: [] }]);
-    // Lowering the shared ceiling with GitHub offline must narrow the first Client too.
-    github.setIssueStatus(503);
-    const narrowed = await inject("PUT", otherPath, {
+    assert.deepEqual(otherView.json().data.limits, []);
+    const peerGrant = { ...repositories[0], namespaces: [{ namespaceId: peerId, access: "read" }] };
+    const initial = await inject("PUT", otherPath, {
       version: otherView.json().data.version,
-      changes: [{ ...grant, access: "read", namespaces: [] }],
+      changes: [peerGrant],
     });
+    assert.equal(initial.statusCode, 200, initial.body);
+
+    // The second Client discovers a rename. Approving the new name and then
+    // removing it must never retarget or delete the first Client's saved grant.
+    const renamed = { ...repositories[0], repository: original.account.login + "/renamed" };
+    github.setRepositories([renamed]);
+    const moved = await inject("GET", otherPath);
+    assert.equal(moved.statusCode, 200, moved.body);
+    assert.deepEqual(moved.json().data.limits, []);
+    const reviewed = await inject("PUT", otherPath, {
+      version: moved.json().data.version,
+      changes: [{ ...peerGrant, ...renamed }],
+    });
+    assert.equal(reviewed.statusCode, 200, reviewed.body);
+    github.setIssueStatus(503);
+    const cleared = await inject("PUT", otherPath, {
+      version: reviewed.json().data.version,
+      changes: [{ ...renamed, namespaces: [] }],
+    });
+    assert.equal(cleared.statusCode, 200, cleared.body);
+    const untouched = await inject("GET", path + "?savedOnly=true");
+    assert.deepEqual(untouched.json().data.limits, [grant]);
+
+    // Only a separate Installation request can narrow all Clients. A mixed
+    // request or the old combined form must fail without changing either.
+    const current = cleared.json().data.version;
+    const installationLimits = [{ ...repositories[0], access: "read" }];
+    for (const input of [
+      { changes: [grant], installationLimits },
+      { changes: [{ ...grant, access: "none" }] },
+    ]) {
+      const refused = await inject("PUT", path, { version: current, ...input });
+      assert.equal(refused.statusCode, 400, refused.body);
+    }
+    const narrowed = await inject("PUT", path, { version: current, installationLimits });
     assert.equal(narrowed.statusCode, 200, narrowed.body);
     const saved = await inject("GET", path + "?savedOnly=true");
     assert.equal(saved.statusCode, 200, saved.body);
     assert.ok(!("repositories" in saved.json().data));
     assert.deepEqual(saved.json().data.limits, [
-      { ...grant, access: "read", namespaces: [{ namespaceId, access: "read" }] },
+      { ...grant, installationLimit: "read", namespaces: [{ namespaceId, access: "read" }] },
     ]);
-    assert.equal(
-      (await inject("PUT", path, { version: saved.json().data.version, changes: [grant] }))
-        .statusCode,
-      503,
+    // PostgreSQL also enforces the shared limit for direct application writes.
+    await assert.rejects(
+      pool.query(
+        "UPDATE occ.github_repository_assignments SET access='write' WHERE client_id=$1 AND repository_id=$2",
+        [client.id, grant.repositoryId],
+      ),
+      { code: "23514" },
     );
+    github.setRepositories(repositories);
     github.setIssueStatus(201);
+    // Even after a fresh successful lookup, this Client cannot raise the cap.
+    const overLimit = await inject("PUT", path, {
+      version: saved.json().data.version,
+      changes: [grant],
+    });
+    assert.equal(overLimit.statusCode, 409, overLimit.body);
     // A Namespace Source creator cannot read Installation policy. OCC must
     // capture its version and refuse publication if it changes during discovery.
     const credentials = { email: `creator-${randomUUID()}@example.test`, password: randomUUID() };
@@ -1880,7 +1927,7 @@ test(
         const assign = (items: typeof available) =>
           inject("PUT", otherPath, {
             version,
-            changes: items.map((repo) => ({ ...grant, ...repo })),
+            changes: items.map((repo) => ({ ...peerGrant, ...repo })),
           });
         // Separate valid requests can exceed the built-in policy's total capacity.
         for (let i = 0; i < 1000; i += 250) {
