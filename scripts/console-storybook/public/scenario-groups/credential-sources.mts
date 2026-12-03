@@ -70,10 +70,10 @@ const registeringGitHubSource = {
   state: "registering",
   ref: { kind: "credential_source", namespaceId, id: gitHubId },
   createdAt: "2026-09-01T12:00:00.000Z",
-  clientId: "ccr_00000000-0000-4000-8000-000000000007",
+  clientId: "ccr_00000000-0000-4000-8000-000000000008",
   scope: {
-    appId: "123",
-    installationId: "12345",
+    appId: "12345",
+    installationId: "67890",
     repositories: [{ repository: "example/widgets", repositoryId: "42" }],
     permissions: { metadata: "read", contents: "read" },
   },
