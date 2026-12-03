@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 
+import type { V1ConfigMap } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
@@ -3385,6 +3386,19 @@ const boxGitOptions = {
 
 const boxGitCases = [
   [
+    "Strands Box whole-Agent deployment releases Git without a GitHub API endpoint",
+    {
+      kind: "rotation",
+      during: "maintenance",
+      reason: "REVISION_INCOMPLETE",
+      omit: "api.github.com",
+    },
+  ],
+  [
+    "Strands Box whole-Agent deployment refuses Git without its HTTPS endpoint",
+    { kind: "missing-git", omit: "github.com" },
+  ],
+  [
     "Strands Box whole-Agent deployment admits GitHub Git + PR publication and offline renewal authorization",
     { kind: "renewal" },
   ],
@@ -3525,6 +3539,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         envoyNamespace: "envoy",
       },
     });
+    const omit = "omit" in scenario ? scenario.omit : undefined;
     const boxOptions = boxSelection(k8sNamespace, "amd64");
     const makeBoxRuntime = async (agentGrant: {
       profile: "openai-responses";
@@ -3566,7 +3581,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                     { host: "api.openai.com", ports: [443] },
                     { host: "github.com", ports: [443] },
                     { host: "api.github.com", ports: [443] },
-                  ],
+                  ].filter(({ host }) => host !== omit),
                 },
               },
             },
@@ -3692,6 +3707,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       allowRepositoryAccess: true,
     });
     const deployed = await active.request("POST", `${base}/agents/${agentId}/deploy`, {});
+    if (scenario.kind === "missing-git") {
+      assert.equal(deployed.statusCode, 409, deployed.body);
+      assert.equal(deployed.json().error.code, "RESOURCE_CONFLICT");
+      assert.match(deployed.json().error.message, /network policy cannot be enforced/u);
+      const saved = await state.read((view) => view.revisions.listRevisions(namespaceId, agentId));
+      assert.deepEqual(saved, []);
+      return;
+    }
     assert.equal(deployed.statusCode, 202, deployed.body);
     const revisionId: string = deployed.json().data.id;
 
@@ -3706,30 +3729,33 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       "model",
       "repository",
     ]);
-    // Every single network & injection match uses whole-Agent subject without binary mixing.
-    assert.ok(
-      deployment.networkAccessPolicy.allowed.every(
-        (m) => m.subject === "agent" && m.binary === undefined,
-      ),
-    );
-    assert.ok(
-      deployment.networkAccessPolicy.allowed.some(
-        (m) =>
-          m.host === "api.github.com" &&
-          m.requestPolicy?.type === "http" &&
-          m.requestPolicy.method === "POST" &&
-          m.requestPolicy.path === `/repos/${fixtureRepository}/pulls`,
-      ),
-    );
-    assert.ok(
-      deployment.networkAccessPolicy.allowed.some(
-        (m) =>
-          m.host === "api.github.com" &&
-          m.requestPolicy?.type === "http" &&
-          m.requestPolicy.method === "GET" &&
-          m.requestPolicy.path === `/repos/${fixtureRepository}`,
-      ),
-    );
+    // The Source can publish. Only the configured API endpoint admits REST on this revision.
+    const api = omit !== "api.github.com";
+    const request = (host: string, method: "GET" | "POST", path: string) => ({
+      subject: "agent",
+      host,
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method, path },
+    });
+    const modelRoute = request("api.openai.com", "POST", "/v1/responses");
+    const gitPath = `/${fixtureRepository}.git`;
+    const repository = [
+      request("github.com", "GET", `${gitPath}/info/refs`),
+      request("github.com", "POST", `${gitPath}/git-upload-pack`),
+      request("github.com", "POST", `${gitPath}/git-receive-pack`),
+      ...(api ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)] : []),
+    ];
+    const metadata = api ? [request("api.github.com", "GET", `/repos/${fixtureRepository}`)] : [];
+    const expected = [modelRoute, ...metadata, ...repository];
+    assert.deepEqual(deployment.networkAccessPolicy.allowed, expected);
+    const authenticated = (match: ReturnType<typeof request>) => ({
+      ...match,
+      presentation: { header: "authorization" },
+    });
+    assert.deepEqual(deployment.injectionPolicies, [
+      { bindingRef: "model", allowedRequests: [authenticated(modelRoute)] },
+      { bindingRef: "repository", allowedRequests: repository.map(authenticated) },
+    ]);
 
     // Stored revision passes Compute execution admission validation cleanly.
     active.runtime.computeDriver.validateExecutionAdmission!(revision, "stored");
@@ -3762,12 +3788,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         };
       };
     };
-    assert.ok(projected.nativeConfiguration.skills?.load?.extraDirs?.length);
-    assert.equal(projected.nativeConfiguration.skills?.entries?.github?.enabled, false);
-    assert.notEqual(
-      projected.nativeConfiguration.skills?.entries?.["github-repository-rest"]?.enabled,
-      false,
-    );
+    const skills = projected.nativeConfiguration.skills;
+    assert.equal(skills?.entries?.github?.enabled, false);
+    const restSkill = "/usr/local/lib/oce/skills/github-repository-rest";
+    assert.equal(skills?.load?.extraDirs?.includes(restSkill) ?? false, api);
+    assert.equal(skills?.entries?.["github-repository-rest"]?.enabled !== false, api);
 
     const sandbox = active.runtime.sandboxDriver;
     assert.ok(sandbox instanceof StrandsBoxSandboxDriver);
@@ -3862,6 +3887,49 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const seedUid = materialUid();
           assert.ok(releaseUid && seedUid);
           assertSeed();
+          const readConfig = () => harness.getObject<V1ConfigMap>("ConfigMap", name)?.data;
+          const config = { ...readConfig() };
+          if (!api) {
+            assert.equal(github.issuesOfTokens.at(-1)?.permissions.pull_requests, "write");
+            // Git-only admission needs exactly one connect and request permit per allowed host.
+            const policy = config["policy.dw"]!;
+            assert.ok(policy.includes(`${gitPath}/git-receive-pack`));
+            const endpoint =
+              /^permit \(principal, action == Box::Action::"([^"]+)", resource\)\nwhen \{ context\.input\.host == "([^"]+)" && context\.input\.port == (\d+)(?= && | \})/mu;
+            const permits = policy
+              .split(";")
+              .filter((rule) => /net:connect|http:request|context\.input\.host/u.test(rule))
+              .map((rule) => {
+                assert.equal(rule.match(/context\.input\.host/gu)?.length, 1);
+                return endpoint.exec(rule)?.slice(1);
+              });
+            assert.deepEqual(permits, [
+              ["net:connect", "api.openai.com", "443"],
+              ["http:request", "api.openai.com", "443"],
+              ["net:connect", "github.com", "443"],
+              ["http:request", "github.com", "443"],
+            ]);
+            const toml = config["box.toml"]!;
+            const destinations = repository.map(
+              ({ host, requestPolicy }) => `${host}:443${requestPolicy.path}`,
+            );
+            const egressField = /^[ \t]*(?:\[egress\b|destinations\s*=|secret\.ref\s*=).*$/gmu;
+            assert.deepEqual(toml.match(egressField), [
+              "[egress.model]",
+              'destinations = ["api.openai.com:443/v1/responses"]',
+              'secret.ref = "env://OPENAI_API_KEY"',
+              "[egress.github_git]",
+              `destinations = ${JSON.stringify(destinations)}`,
+              'secret.ref = "credsd://github_git"',
+            ]);
+            assert.equal(toml.includes("github_api"), false);
+            const manifest = asRecord(JSON.parse(config["workload.json"]!));
+            const sources = asRecord(manifest?.stockStaged)?.sources;
+            assert.ok(Array.isArray(sources));
+            const descriptor = sources.map(asRecord).find((entry) => entry?.sourceId === sourceId);
+            assert.equal(descriptor?.rotating, true);
+            assert.deepEqual(descriptor?.credsd, ["github_git"]);
+          }
           const listener = harness.getObject("ConfigMap", `${name}-listener`);
           assert.ok(listener && "data" in listener);
           assert.equal(asRecord(listener.data)?.podUid, harness.podUid);
@@ -4002,6 +4070,12 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assertSeed();
           assert.equal(harness.releaseCreates(), 1);
           assert.equal(github.issuesOfTokens.length, mints + 1);
+          // Rotation replaced only the credential. The saved and rendered grants stayed frozen.
+          const after = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, agentId, revisionId),
+          );
+          assert.deepEqual(after?.credentialDeployment, deployment);
+          assert.deepEqual(readConfig(), config);
         } finally {
           await worker.stop();
         }

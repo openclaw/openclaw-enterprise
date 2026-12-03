@@ -108,7 +108,7 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC checks Source readiness, ownership, Namespace and both caller and Agent permissions. Saved grants or derived [model requests](../reference/credential-sources/managed-static.md#native-model-requests) must fit the Installation ceiling. Models need a preset or Static Template. Plugin requests must match current Template policy. OCC saves the integration’s [credential header](../reference/drivers/credential-proxy.md#properties) on each approved request and keeps the network grants separate. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies.
+OCC checks Source readiness, ownership, Namespace and both caller and Agent permissions. Saved grants or derived [model requests](../reference/credential-sources/managed-static.md#native-model-requests) must fit the Installation ceiling. Models need a preset or Static Template. Plugin requests must match current Template policy. OCC saves the integration’s [credential header](../reference/drivers/credential-proxy.md#properties) on each approved request and keeps the network grants separate. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies; for each GET, a Static Template or a manual OAuth Template with methods must also allow HEAD on the same host, port and path.
 
 [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model’s Static Template version through commit or returns `409`. The revision records the version and exact POST.
 
@@ -180,7 +180,9 @@ Delivery failure leaves committed material in custody. PATCH audits the update a
 
 `apps/controller/src/drivers/token-service/occ/driver.ts:createGitHubAppSource`, `apps/controller/src/drivers/token-service/github-app-issuer.ts:mintInstallationToken`, `apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance`
 
-OCC TokenService reads the registered GitHub App Client and checks Namespace readiness, registry grants, and the Installation `repositoryNetworkPolicyCeiling`, pinning any ceiling-qualified owner onto short-name selections. It releases the database connection before GitHub enrollment. If registry IDs are missing, the issuer checks the installation account with a signed App request, refuses an owner mismatch before requesting a token, and otherwise mints by repository name; with IDs it mints by ID. Both requests use verified HTTPS. TokenService verifies exact repository scope, IDs, permissions, expiry, and the Installation ceiling against GitHub's returned `owner/name` identities before saving the Source and private token under the Namespace and Client locks. If an unexpected response falls outside the ceiling or a known save failure occurs, TokenService attempts best-effort token revocation and persists no Source; an unknown commit outcome skips revocation. Deployment preparation skips reusable Sources whose full scope exceeds the ceiling and retires any newly enrolled Source whose verified scope does not match the Agent's admitted grants.
+OCC TokenService checks the GitHub App Client, Namespace readiness, registry grants and Installation `repositoryNetworkPolicyCeiling`. It pins any required owner for short names and releases the database connection. The issuer uses verified HTTPS and mints by repository ID. Without IDs, it first verifies the installation owner with a signed App request, rejecting mismatches before minting by name.
+
+TokenService checks returned `owner/name` identities, IDs, exact scope, permissions, expiry and ceiling before saving the Source and private token under Namespace and Client locks. A ceiling violation or known save failure leaves no Source and triggers best-effort token revocation. An unknown commit outcome skips revocation. Deployment skips Sources whose full scope exceeds the ceiling and retires newly enrolled Sources whose scope differs from the Agent’s grants.
 
 The API scans ready GitHub App Sources every five seconds. When a token is within 45 seconds of expiry, TokenService rechecks the registry and Installation ceiling, mints using verified IDs under the Source lock, commits a replacement, and notifies Proxy. Before renewal is due, a pending delivery record retries the same committed version across API restarts. The [OAuth scan](connection-templates.md#5-renew-the-grant) runs independently. Shutdown drains both scans before closing PostgreSQL.
 
@@ -202,7 +204,7 @@ OCC returns `409` while Agent, revision, deployment, provisioning or Plugin slot
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`, `packages/occ/src/plugin-discovery.ts:withPluginDiscoveryCredential`, `apps/controller/src/drivers/plugin/hosted-catalog.ts`
 
-A caller enrolls the PAT as a static Source with the `codex-pat` preset. OCC uses the ordinary Source creation grant, and TokenService stores the material. Hosted Apps resolves the authorized Source and the Plugin Driver verifies the account with the issuer. Agent admission records the Source for selected Proxy delivery. See [Enroll a Codex PAT Source](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source).
+[Enroll the PAT](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source) as a static `codex-pat` Source with ordinary creation permission. TokenService stores it. Hosted Apps resolves the Source and the Plugin Driver verifies the account with the issuer. Admission records the Source for Proxy delivery.
 
 ## Debugging and Verification
 
@@ -236,9 +238,13 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 
 - 2026-12-02 09:27: Rename Static Templates. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
 
+- 2026-12-02 01:03: Distinguish model Template approval from the OpenShell HEAD check for Plugin reads. (authoring-run/7a73c64c-33e4-4a1c-9a7f-66e264012154 - 838ec3f027c91a84615b33f7f358c2add3d2fec9)
+
 - 2026-12-01 19:31: Check model Template versions. (authoring-run/c448e5dd-0e62-4da9-a453-19e3e8bf47b9 - b0c2443501edaa95cab35a2506ba73bd905c6b49)
 
 - 2026-12-01 19:12: Distinguish Template admission from whole-Agent grants. (authoring-run/3bc4e7cf-4800-4f1d-8562-da2aa8c04d2b - 31fc7480fd7f7a6d378938f41959ef417135a58e)
+
+- 2026-12-01 18:34: Check HEAD on manual OAuth Plugin reads. (authoring-run/45787d12-90c0-4770-80a2-b6254774e5cd - c75fc2d18ec32c5bc1ffddf214fc1b615a56e1d4)
 
 - 2026-11-30 23:35: Admit `static_bearer` Connection Template Sources for Dedicated Codex and Dedicated OpenClaw model authentication, pinning the approved Template version and narrowing to the exact inference request within the Installation ceiling. (authoring-run/2ae7ef4c-6245-41d1-846c-78ff86110d42 - bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db)
 

@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 
@@ -1117,9 +1118,17 @@ test("the same local candidate is explained by plan and apply without printing i
   const receipt = join(f.rendered, "compatibility.json");
   const password = randomBytes(24).toString("hex");
   const proxy = syntheticCredentialUrl({ username: "test", password, host: "proxy.example" });
+  await writeFile(
+    join(f.directory, f.input.kubeconfig),
+    JSON.stringify(kubeconfigFor(f.input.context, { "proxy-url": proxy })),
+  );
+  const helmCanary = randomBytes(24).toString("hex");
+  const auth = { baseUrl: `https://${helmCanary}.example.com` };
+  await writeFile(join(f.rendered, "values.yaml"), JSON.stringify({ auth }));
   const candidate = JSON.stringify({
+    auth,
     database: { upgradeMigration: "separate" },
-    api: { channelDirectoryProxyUrl: proxy },
+    api: {},
     installation: { secretName: "occ-staged" },
   });
   await writeFile(values, candidate, { mode: 0o600 });
@@ -1155,6 +1164,8 @@ test("the same local candidate is explained by plan and apply without printing i
   ];
   const plan = run("plan", f, options);
   const apply = run("apply", f, options, { automaticEvidence: true });
+  const output = plan.stdout + plan.stderr + apply.stdout + apply.stderr;
+  assert.ok(!output.includes(helmCanary));
   assert.equal(plan.status, 0, plan.stderr);
   assert.equal(apply.status, 2);
   assert.match(apply.stderr, /--auto-approve/);
@@ -1165,7 +1176,7 @@ test("the same local candidate is explained by plan and apply without printing i
     plan.stdout,
     /If apply reports a separate migration pause \(exit 3\), confirm both writers are stopped.*resume the original run/,
   );
-  assert.match(plan.stdout, /Helm values change: Slack directory proxy/);
+  assert.match(plan.stdout, /Helm values change: migration mode/);
   assert.match(plan.stdout, /Candidate Installation Secret: occ-staged/);
   assert.match(plan.stdout, /Installation change: Plugin Driver registration/);
   assert.match(plan.stdout, /overwrite values.yaml and submit a Helm upgrade/);
@@ -1185,7 +1196,6 @@ test("the same local candidate is explained by plan and apply without printing i
     /migrator must accept the upgraded history.*controller must be able to read later writes/,
   );
   assert.ok(plan.stdout.includes(f.input.images.controller));
-  const output = plan.stdout + plan.stderr + apply.stdout + apply.stderr;
   assert.doesNotMatch(output, /rejected the candidate migration history/);
   for (const withheld of [password, proxy, receiptCanary, receipt, releasedController]) {
     assert.ok(!output.includes(withheld));
@@ -1339,7 +1349,7 @@ test("the same local candidate is explained by plan and apply without printing i
 
   const privateValue = randomBytes(32).toString("hex");
   for (const [file, invalid, description] of [
-    [values, { deployment: { internalField: privateValue } }, "Helm values"],
+    [values, { auth, deployment: { internalField: privateValue } }, "Helm values"],
     [installation, { auth: { extra: true } }, "Installation"],
     [
       installation,
@@ -1379,6 +1389,67 @@ test("the same local candidate is explained by plan and apply without printing i
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /candidate Helm values must contain one readable YAML mapping/);
   assert.equal(invalid.stdout, "");
+});
+
+test("fresh image upgrades refuse retired channel settings before dispatch", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const baseline = join(f.rendered, "values.yaml");
+  const candidate = join(f.rendered, "candidate-values.yaml");
+  const before = (await readdir(f.directory)).sort();
+  const password = randomBytes(24).toString("hex");
+  const proxy = syntheticCredentialUrl({ username: "test", password, host: "proxy.example" });
+  const directoryKey = "api.channelDirectoryProxyUrl";
+
+  // An ordinary upgrade cannot transition an installed proxy, even by omitting it.
+  for (const [installed, proposed, source, key] of [
+    [{ api: { channelDirectoryProxyUrl: null } }, undefined, "baseline", directoryKey],
+    [{ api: { channelDirectoryProxyUrl: proxy } }, {}, "baseline", directoryKey],
+    [{ slackProxy: { enabled: false } }, undefined, "baseline", "slackProxy"],
+    [{}, { api: { channelDirectoryProxyUrl: "" } }, "candidate", directoryKey],
+    [{}, { api: { channelDirectoryProxyUrl: proxy } }, "candidate", directoryKey],
+    [{}, { slackProxy: null }, "candidate", "slackProxy"],
+  ] as const) {
+    await writeFile(baseline, JSON.stringify(installed));
+    const options = proposed === undefined ? [] : ["--", "--candidate-values", candidate];
+    if (proposed !== undefined) {
+      await writeFile(candidate, JSON.stringify(proposed), { mode: 0o600 });
+    }
+    for (const action of ["plan", "apply", "preflight"]) {
+      const result = run(action, f, options, {
+        automaticEvidence: true,
+        env: { OCC_URL: "http://127.0.0.1:9" },
+      });
+      const label = `${action} ${source} ${key}`;
+      assert.equal(result.status, 2, `${label} exit status`);
+      assert.ok(result.stdout === "", `${label} unexpected stdout`);
+      assert.ok(
+        result.stderr.includes(`${source} Helm values contain retired ${key}`),
+        `${label} missing refusal`,
+      );
+      assert.ok(
+        result.stderr.includes(
+          source === "baseline" ? "one-off-upgrades.md" : "Remove it from the candidate",
+        ),
+        `${label} missing recovery guidance`,
+      );
+      assert.ok(!result.stderr.includes(password), `${label} password in stderr`);
+      assert.ok(
+        (await readFile(baseline, "utf8")) === JSON.stringify(installed),
+        `${label} baseline changed`,
+      );
+      if (proposed !== undefined) {
+        assert.ok(
+          (await readFile(candidate, "utf8")) === JSON.stringify(proposed),
+          `${label} candidate changed`,
+        );
+      }
+      assert.ok(
+        isDeepStrictEqual((await readdir(f.directory)).sort(), before),
+        `${label} directory contents changed`,
+      );
+    }
+  }
 });
 
 test("fresh upgrade operations refuse preprovisioned Namespace baselines before preview", async (t) => {

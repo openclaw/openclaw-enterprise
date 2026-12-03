@@ -1156,6 +1156,28 @@ test(
       undefined,
     );
 
+    // The same approved Gmail GET cannot be admitted when the Template excludes HEAD:
+    // OpenShell would send the Plugin credential for both methods. An explicit HEAD grant
+    // makes this same saved Agent deployable again without changing its original consent.
+    const getOnly = await inject("PATCH", starterPath, {
+      ...googleSettings,
+      destinations: [{ ...gmail, methods: ["GET"] }],
+    });
+    assert.equal(getOnly.statusCode, 200, getOnly.body);
+    const refused = await inject("POST", `${url}/deploy`, {}, app);
+    assert.equal(refused.statusCode, 409, refused.body);
+    assert.match(
+      refused.json().error.message,
+      /cannot enforce the Plugin credential policy\. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path\./,
+    );
+    const withHead = await inject("PATCH", starterPath, {
+      ...googleSettings,
+      destinations: [{ ...gmail, methods: ["GET", "HEAD"] }],
+    });
+    assert.equal(withHead.statusCode, 200, withHead.body);
+    const allowed = await inject("POST", `${url}/deploy`, {}, app);
+    assert.equal(allowed.statusCode, 202, allowed.body);
+
     // Restore the starter destinations and also approve Google's public discovery endpoint.
     // The admin changes only destinations. The existing account keeps its original grant.
     const discovery = { host: "www.googleapis.com", port: 443, path: "/discovery/v1/apis" };
@@ -1165,7 +1187,7 @@ test(
     });
     assert.equal(broadened.statusCode, 200, broadened.body);
     const nextVersion = broadened.json().data.current.version;
-    assert.equal(nextVersion, gmailConsent.version + 1);
+    assert.equal(nextVersion, withHead.json().data.current.version + 1);
     const redeployed = await inject("POST", `${url}/deploy`, {}, app);
     assert.equal(redeployed.statusCode, 202, redeployed.body);
     const next = await readRevision(redeployed.json().data.id);

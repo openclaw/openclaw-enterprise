@@ -54,11 +54,15 @@ import { cancelledDeviceAuthorization } from "../device-authorization.ts";
 import { repositoryRemovalWorkKey } from "../repository-withdrawal.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   isCanonicalRepositoryGrantList,
+  isDirectCredentialSourceRequest,
   assertExecutionAdmission,
   validateConnectionTemplateDestinations,
   MAX_AGENT_CREDENTIAL_SOURCES,
   normalizeAgentNetworkProxy,
+  validRequestPath,
 } from "@openclaw-enterprise/contracts";
 import { memoryEgressSendReceipts } from "./egress-send-receipts.ts";
 import type { StoredSendReceipt } from "../egress-send-receipts.ts";
@@ -719,6 +723,7 @@ export function validStandaloneCredentialDeployment(
   let modelBindings = 0;
   let repositoryBinding = false;
   const pluginConsumers = new Set<string>();
+  const credentialSourceConsumers = new Set<string>();
   for (const binding of policy.bindings) {
     const snapshot = snapshots.find(({ sourceId }) => sourceId === binding.sourceRef.id);
     if (
@@ -761,6 +766,29 @@ export function validStandaloneCredentialDeployment(
         return false;
       }
       pluginConsumers.add(key);
+    } else if (binding.consumer.kind === "credential_source") {
+      const injection = policy.injectionPolicies.find(
+        ({ bindingRef }) => bindingRef === binding.bindingRef,
+      );
+      if (
+        (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
+        !snapshot.connectionTemplate ||
+        binding.consumer.sourceId !== snapshot.sourceId ||
+        (auth.method === "credential_source" && snapshot.sourceId === auth.sourceId) ||
+        binding.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(binding.projection.environment) ||
+        credentialSourceConsumers.has(binding.consumer.sourceId) ||
+        !injection ||
+        injection.allowedRequests.length === 0 ||
+        injection.allowedRequests.some(
+          (request) =>
+            !isDirectCredentialSourceRequest(request) ||
+            !validRequestPath(request.requestPolicy?.path ?? "", true),
+        )
+      ) {
+        return false;
+      }
+      credentialSourceConsumers.add(binding.consumer.sourceId);
     } else if (binding.consumer.kind === "repository") {
       repositoryBinding = true;
     } else {

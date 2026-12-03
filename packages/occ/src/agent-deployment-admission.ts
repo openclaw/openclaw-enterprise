@@ -196,6 +196,14 @@ interface PreparedModelCredentialDeployment {
   readonly sandbox: SandboxDriver;
 }
 
+export type SupportsCredentialDeployment = (input: {
+  readonly sandbox: SandboxDriver;
+  readonly proxy: CredentialProxyDriver;
+  readonly policy: DeploymentPolicy;
+  /** Current Source Templates supplied at admission; required when native qualification depends on Template method bounds (for example OpenShell GET-implies-HEAD). */
+  readonly templates?: ReadonlyMap<string, ConnectionTemplateVersion>;
+}) => boolean;
+
 export interface DeploymentAdmissionDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authority: Pick<
@@ -275,13 +283,7 @@ export interface DeploymentAdmissionDependencies {
   readonly modelCredentialPreset:
     ((input: ModelCredentialPresetInput) => ModelCredentialPreset | undefined) | undefined;
   readonly agentModelGrant: AgentModelGrant | undefined;
-  readonly supportsCredentialDeployment:
-    | ((input: {
-        readonly sandbox: SandboxDriver;
-        readonly proxy: CredentialProxyDriver;
-        readonly policy: DeploymentPolicy;
-      }) => boolean)
-    | undefined;
+  readonly supportsCredentialDeployment: SupportsCredentialDeployment | undefined;
   readonly workRecorder: Pick<ControllerWorkRecorder, "record">;
 }
 
@@ -714,6 +716,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           sandbox: delivery.sandbox,
           proxy: delivery.proxy,
           policy,
+          templates,
         }) === true;
     } catch {
       // Qualification failure has the same fixed admission refusal as an unsupported pair.
@@ -721,7 +724,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     if (!supported) {
       throw new ResourceStateConflictError(
         descriptions.size > 0
-          ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy."
+          ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path."
           : "The staged model credential and network policy cannot be enforced.",
       );
     }

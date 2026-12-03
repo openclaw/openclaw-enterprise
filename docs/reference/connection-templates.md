@@ -99,6 +99,8 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   saving. OCC uses the URLs you supply, which can include private HTTPS endpoints.
   Supply scopes and a nonempty `destinations` array. Each entry needs a host, port and path,
   such as `{"host":"mail.example.test","port":443,"path":"/inbox/**"}`.
+  An optional `methods` list limits each destination; omitting `methods` keeps all
+  methods allowed, and an update replaces the full list.
   Only manual settings accept `useSharedCallback`. It defaults to `false`.
   Check [the provider requirements](#register-the-callback) before enabling it.
 - With `mode: mcp_discovery`, preview metadata with
@@ -108,6 +110,8 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   selected issuer and allowed scopes. OCC repeats discovery, verifies the
   issuer's endpoints and records the issuer, resource and exact server URL.
   Register the Client separately even if discovery reports a registration endpoint.
+
+OpenShell treats GET as also allowing HEAD. On OpenShell, a Static Template or a manual OAuth Template with `methods` that permits GET for a Plugin must also permit HEAD for the same host, port and path, or deployment is refused.
 
 Use `GET /connection-templates` to list Templates and
 `GET /connection-templates/{connectionTemplateId}` to read one. Use

@@ -2960,7 +2960,7 @@ export const oauthConnectionTemplateVersions = occSchema.table(
     ),
     check(
       "oauth_connection_template_versions_destinations_valid",
-      sql`occ.valid_connection_destinations(${table.destinations})`,
+      sql`occ.valid_connection_destinations(${table.mode}, ${table.destinations})`,
     ),
     index("oauth_template_callback_idx").on(table.callbackPath),
     check(

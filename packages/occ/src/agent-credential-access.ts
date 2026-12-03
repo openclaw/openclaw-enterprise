@@ -8,6 +8,7 @@ import {
 import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   MAX_AGENT_CREDENTIAL_SOURCES,
+  isAllowedDirectCredentialEnvironment,
   isSecretHarnessAuth,
   type AccessBinding,
   type Agent,
@@ -66,22 +67,37 @@ export function parseAgentCredentialSources(
     return undefined;
   }
   const seen = new Set<string>();
+  const seenEnvironments = new Set<string>();
   if (!Array.isArray(value) || value.length > MAX_AGENT_CREDENTIAL_SOURCES) {
     throw new ScopeViolationError("The Agent credential sources are invalid.");
   }
   return Object.freeze(
     value.map((entry: unknown) => {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        throw new ScopeViolationError("The Agent credential sources are invalid.");
+      }
+      const record = entry as Record<string, unknown>;
+      const keys = Object.keys(record);
       if (
-        typeof entry !== "object" ||
-        entry === null ||
-        Object.keys(entry).length !== 1 ||
-        !isNonEmptyString((entry as { sourceId?: unknown }).sourceId) ||
-        seen.has((entry as { sourceId: string }).sourceId)
+        keys.some((key) => key !== "sourceId" && key !== "environment") ||
+        !isNonEmptyString(record.sourceId) ||
+        seen.has(record.sourceId)
       ) {
         throw new ScopeViolationError("The Agent credential sources are invalid.");
       }
-      const sourceId = (entry as { sourceId: string }).sourceId;
+      const sourceId = record.sourceId;
       seen.add(sourceId);
+      if (record.environment !== undefined) {
+        if (
+          typeof record.environment !== "string" ||
+          !isAllowedDirectCredentialEnvironment(record.environment) ||
+          seenEnvironments.has(record.environment)
+        ) {
+          throw new ScopeViolationError("The Agent credential sources are invalid.");
+        }
+        seenEnvironments.add(record.environment);
+        return Object.freeze({ sourceId, environment: record.environment });
+      }
       return Object.freeze({ sourceId });
     }),
   );
@@ -242,6 +258,12 @@ export function createAgentCredentialAccess({
       sources.push(source);
     }
     assertHarnessSourceListed(bindings, harnessAuth);
+    // TODO: Validate environments per Source when direct template admission is available.
+    if (bindings.some(({ environment }) => environment !== undefined)) {
+      throw new ResourceStateConflictError(
+        "Custom environment variables require direct template-associated credential sources.",
+      );
+    }
     return sources;
   }
 

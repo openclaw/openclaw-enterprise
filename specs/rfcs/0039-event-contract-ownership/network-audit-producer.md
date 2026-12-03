@@ -59,7 +59,7 @@ full exporter queue can cause loss.
   maintenance does not reprovision—to runtime audit (for example after audit is
   re-enabled). It resolves without effect when audit is off.
 - **`occ.sandbox_runtime_audit_bindings`:** PostgreSQL table
-  (`migrations/0111_sandbox_audit.sql`) mapping `sandbox_id uuid PRIMARY KEY` to
+  (`migrations/0112_sandbox_audit.sql`) mapping `sandbox_id uuid PRIMARY KEY` to
   `(namespace_id, agent_id, revision_id)` with a unique constraint on
   `(namespace_id, agent_id, revision_id)` and a foreign key to
   `occ.gateway_runtime_audit_grants(namespace_id, agent_id, revision_id) ON DELETE CASCADE ON UPDATE RESTRICT`.
@@ -68,7 +68,7 @@ full exporter queue can cause loss.
   Gateway Secret rotation, and `appendSandboxRuntimeAudit` locks the active
   Agent and binding `FOR SHARE` before batch-inserting rows.
 - **`openshell_audit_headroom` trigger (75 % tier):** PostgreSQL `BEFORE INSERT`
-  trigger on `occ.audit_events` (`migrations/0111_sandbox_audit.sql`) that calls
+  trigger on `occ.audit_events` (`migrations/0112_sandbox_audit.sql`) that calls
   `occ.guard_audit_append_headroom('75', 'openshell_audit_capacity')` when
   `kind = 'runtime_activity'` and `details->>'runtimeSource' = 'openshell'`.
   Refused batches return HTTP `503` (`AUDIT_HEADROOM_EXCEEDED`), keeping
