@@ -1491,15 +1491,36 @@ process.exit(1);
   const context = await preparedHarness();
   const { deployment } = render(context);
   const customController = "system:serviceaccount:kube-system:custom-replicaset";
-  const piped = spawnSync(process.execPath, [script, customController], {
-    input: JSON.stringify(deployment),
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
-    },
+  // kubectl may not have produced the manifest when the checker first reads its pipe.
+  const piped = await new Promise<{ stdout: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [script, customController], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+      },
+      timeout: 10_000,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.stdin.on("error", reject);
+    child.stdin.write(" ");
+    const timer = setTimeout(() => child.stdin.end(JSON.stringify(deployment)), 250);
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      if (status === 0) {
+        resolve({ stdout });
+      } else {
+        reject(new Error(`check.mjs exited with ${status}: ${stderr}`));
+      }
+    });
   });
-  assert.equal(piped.status, 0, piped.stderr);
   assert.match(piped.stdout, /^rendered Agent approved$/mu);
   assert.match(piped.stdout, /^wrong creator denied$/mu);
   assert.match(piped.stdout, /^ordinary tenant enforcement denied$/mu);

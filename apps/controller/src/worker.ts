@@ -40,7 +40,11 @@ import {
   DriverConfigurationRegistry,
   type DriverConfigurationRegistration,
 } from "@openclaw-enterprise/occ";
-import { reconcileSandboxPolicy, failAbandonedSandboxPolicies } from "./worker/sandbox-policy.ts";
+import {
+  reconcileSandboxPolicy,
+  failAbandonedSandboxPolicies,
+  type SandboxPolicyCompletion,
+} from "./worker/sandbox-policy.ts";
 import { timerDelayMs } from "./worker/timer-settings.ts";
 import {
   isSecretHarnessAuth,
@@ -543,7 +547,11 @@ function primaryFailureLogFields(error: unknown): {
   if (error instanceof ActivationFailedError && error.permissionDenials !== undefined) {
     return { cause: errorClass, failure: error.permissionDenials.join("_") };
   }
-  if (error instanceof DependencyUnavailableError && error.requestDiagnostic !== undefined) {
+  if (
+    (error instanceof DependencyUnavailableError ||
+      error instanceof SandboxRevisionUnsupportedError) &&
+    error.requestDiagnostic !== undefined
+  ) {
     const { method, grpcStatus, validationCategory } = error.requestDiagnostic;
     return { cause: errorClass, method, grpcStatus, validationCategory };
   }
@@ -3351,6 +3359,7 @@ export class ControllerWorker {
       return;
     }
     if (claim.agentTarget === "sandbox_policy") {
+      let completed: SandboxPolicyCompletion | undefined;
       this.passOutcome = await reconcileSandboxPolicy(
         {
           state: this.state,
@@ -3365,9 +3374,22 @@ export class ControllerWorker {
           maxAttempts: this.maxAttempts,
           deadlineMs: this.convergenceTimeoutMs,
           leaseDurationMs: this.leaseDurationMs,
+          onComplete(result) {
+            completed = result;
+          },
         },
         claim,
       );
+      if (completed !== undefined) {
+        this.emit({
+          event: "worker.completed",
+          ...agentWorkLogFields(claim),
+          ...(completed.revisionId === undefined ? {} : { revisionId: completed.revisionId }),
+          outcome: completed.outcome,
+          ...(completed.code === undefined ? {} : { code: completed.code }),
+          ...(completed.failure === undefined ? {} : primaryFailureLogFields(completed.failure)),
+        });
+      }
       return;
     }
     if (isRepositoryCleanupWork(claim)) {
