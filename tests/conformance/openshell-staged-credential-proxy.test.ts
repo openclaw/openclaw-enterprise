@@ -5680,6 +5680,146 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
   );
 });
 
+test("OpenShell staged saved rules: a route for every executable replaces each exact rule on its host, a route for one executable replaces only that executable's one rule", () => {
+  const authorization = { header: "authorization" as const };
+  const directBinding: DeploymentCredentialBinding = {
+    bindingRef: "credential_source:cs_reports",
+    sourceRef: { kind: "credential_source", id: "cs_reports", namespaceId: namespace.id },
+    consumer: { kind: "credential_source", sourceId: "cs_reports" },
+    projection: { environment: "REPORTS_TOKEN" },
+  };
+  const reports = "reports.example.com";
+  const daily: DeploymentRequestMatch = {
+    binary: ANY_EXECUTABLE,
+    host: reports,
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/v1/daily" },
+  };
+  const exact = (id: string, binary: string, host: string, from = 443, to = from) => ({
+    id,
+    binary,
+    host,
+    ports: [{ from, to }],
+  });
+  const render = (
+    additions: readonly SandboxNetworkGrant[],
+    options: { direct?: boolean; publicRequests?: readonly DeploymentRequestMatch[] } = {},
+  ) => {
+    const direct = options.direct ?? true;
+    const revision = {
+      ...completeSandboxRevision({
+        id: "rev_staged_replacement",
+        namespaceId: namespace.id,
+        agentId: "agent_staged_replacement",
+        sandboxDriverId: "sandbox",
+        harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
+      }),
+      executionAdmission: { version: 8 as const, mode: "standalone" as const },
+      sandboxPolicy: {
+        driverId: "sandbox",
+        implementation: "openshell",
+        version: 1,
+        defaults: {},
+        additions: [...additions],
+      },
+      credentialDeployment: {
+        networkAccessPolicy: {
+          allowed: [request, ...(direct ? [daily] : []), ...(options.publicRequests ?? [])],
+        },
+        bindings: [binding, ...(direct ? [directBinding] : [])],
+        injectionPolicies: [
+          injection,
+          ...(direct
+            ? [
+                {
+                  bindingRef: directBinding.bindingRef,
+                  allowedRequests: [{ ...daily, presentation: authorization }],
+                },
+              ]
+            : []),
+        ],
+        driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+        proxyDriverId: "sandbox",
+      },
+    };
+    return Object.values(
+      record(
+        stagedCredentialPolicies(
+          { version: 1, network_policies: {} },
+          revision,
+          revision.sandboxPolicy,
+        ).admitted.network_policies,
+      ),
+    )
+      .map((value) => {
+        const rule = record(value);
+        const endpoint = record((rule.endpoints as Wire[])[0]);
+        return JSON.stringify([
+          rule.binaries,
+          endpoint.host,
+          endpoint.ports,
+          endpoint.path ?? null,
+        ]);
+      })
+      .sort();
+  };
+  const rendered = (rules: readonly (readonly unknown[])[]) =>
+    rules.map((rule) => JSON.stringify(rule)).sort();
+  const overlap = /overlap a staged credential route/;
+
+  // Two exact rules for other programs on the direct host: each loses port 443 to the direct
+  // route, whatever its executable, and keeps its other ports. No count applies.
+  assert.deepEqual(
+    render([
+      exact("wget", "/usr/bin/wget", reports),
+      exact("curl", "/usr/bin/curl", reports, 443, 444),
+      exact("tools", "/usr/bin/*", "tools.example.com"),
+    ]),
+    rendered([
+      [[{ path: ANY_EXECUTABLE }], reports, [443], "/v1/daily"],
+      [[{ path: request.binary }], request.host, [443], "/v1/responses"],
+      [[{ path: "/usr/bin/curl" }], reports, [444], null],
+      [[{ path: "/usr/bin/*" }], "tools.example.com", [443], null],
+    ]),
+  );
+  // A wildcard rule over the direct host is still refused, as admission refuses it.
+  assert.throws(() => render([exact("wild", "/usr/bin/curl", "*.example.com")]), overlap);
+
+  // The model route names one executable: it replaces that executable's one exact rule ...
+  assert.deepEqual(
+    render([exact("model", request.binary, request.host)], { direct: false }),
+    rendered([[[{ path: request.binary }], request.host, [443], "/v1/responses"]]),
+  );
+  // ... and refuses a second exact rule of that executable on the same host and port ...
+  assert.throws(
+    () =>
+      render(
+        [
+          exact("model", request.binary, request.host),
+          exact("model-range", request.binary, request.host, 443, 444),
+        ],
+        { direct: false },
+      ),
+    overlap,
+  );
+  // ... and a rule that a public route of the same executable on that host would also cover.
+  assert.throws(
+    () =>
+      render([exact("model", request.binary, request.host)], {
+        direct: false,
+        publicRequests: [
+          {
+            binary: request.binary,
+            host: request.host,
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy: { type: "http", method: "GET", path: "/v1/status" },
+          },
+        ],
+      }),
+    overlap,
+  );
+});
+
 function observeConfiguredPolicy(f: Awaited<ReturnType<typeof fixture>>, baseline: Wire) {
   // observeServing installs a model-only policy. Save the configured revision first, then
   // keep the creation baseline, loaded revision and credentialed serving copy separate.

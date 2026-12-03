@@ -52,6 +52,7 @@ import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
 import {
   admitRepositoryNetworkPolicy,
+  ANY_EXECUTABLE,
   type AgentRevision,
   type ConnectionEndpoint,
   type ConnectionTemplateVersion,
@@ -930,6 +931,117 @@ export async function verifyStagedModelPolicyObservation(
     assert.deepEqual(
       (loaded.network_policies as Record<string, unknown>)[modelRuleBeforeDirectWithdraw[0]],
       modelRuleBeforeDirectWithdraw[1],
+    );
+
+    // 8. A direct route for every executable replaces each saved exact rule on its host and
+    // port, whatever the rule's executable and however many there are: deploy, a live edit
+    // that adds one more, and withdrawal all keep the rules' other ports and nothing else.
+    const anyRequest = { ...directRequest, binary: ANY_EXECUTABLE };
+    const onDirectHost = (id: string, binary: string, from = 443, to = from) => ({
+      id,
+      binary,
+      host: directGrant.host,
+      ports: [{ from, to }],
+    });
+    const anySaved = [
+      multiPortGrant,
+      onDirectHost("direct-wget", "/usr/bin/wget"),
+      onDirectHost("direct-curl", "/usr/bin/curl", 443, 444),
+    ];
+    const anyRevision: AgentRevision = {
+      ...directRevision,
+      id: "rev_00000000-0000-4000-8000-000000000097",
+      sandboxPolicy: driver.admitNetworkPolicy(anySaved, 1, revision.sandboxPolicy!.defaults),
+      credentialDeployment: {
+        ...directRevision.credentialDeployment!,
+        networkAccessPolicy: {
+          allowed: [
+            ...multiPortRevision.credentialDeployment!.networkAccessPolicy.allowed,
+            anyRequest,
+          ],
+        },
+        injectionPolicies: [
+          ...multiPortRevision.credentialDeployment!.injectionPolicies,
+          {
+            bindingRef: directBinding.bindingRef,
+            allowedRequests: [{ ...anyRequest, presentation: { header: "authorization" } }],
+          },
+        ],
+      },
+    };
+    const anyContext = { ...context, revision: anyRevision };
+    gateway.sandboxes.clear();
+    await driver.provisionStagedHarness(anyContext);
+    const anySandbox = [...gateway.sandboxes.values()][0]!;
+    gateway.sandboxes.set(anySandbox.name, {
+      ...anySandbox,
+      spec: { ...anySandbox.spec!, providers: [provider, directProvider] },
+      resourceVersion: "1",
+    });
+    loaded = structuredClone(anySandbox.spec!.policy as Record<string, unknown>);
+    // Each rule on the direct host as [executable, ports, credentialed].
+    const directHostRules = () =>
+      Object.values(loaded.network_policies as Record<string, Record<string, unknown>>)
+        .flatMap((rule) =>
+          (
+            rule.endpoints as {
+              host: string;
+              ports: number[];
+              credential_binding?: unknown;
+            }[]
+          )
+            .filter((endpoint) => endpoint.host === directGrant.host)
+            .map((endpoint) => [
+              (rule.binaries as { path: string }[])[0]!.path,
+              endpoint.ports,
+              endpoint.credential_binding !== undefined,
+            ]),
+        )
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    await driver.applyNetworkPolicy(anyContext, {
+      snapshot: anyRevision.sandboxPolicy!,
+      expectedProviderVersion: "1",
+      operationId: anyRevision.id,
+    });
+    assert.deepEqual(directHostRules(), [
+      [ANY_EXECUTABLE, [443], true],
+      ["/usr/bin/curl", [444], false],
+    ]);
+    const anyEdited = driver.admitNetworkPolicy(
+      [...anySaved, onDirectHost("direct-python", "/usr/bin/python3", 443, 445)],
+      2,
+      revision.sandboxPolicy!.defaults,
+    );
+    await driver.applyNetworkPolicy(anyContext, {
+      snapshot: anyEdited,
+      expectedProviderVersion: "1",
+      operationId: randomUUID(),
+    });
+    assert.deepEqual(directHostRules(), [
+      [ANY_EXECUTABLE, [443], true],
+      ["/usr/bin/curl", [444], false],
+      ["/usr/bin/python3", [444, 445], false],
+    ]);
+    const anyModelRule = Object.entries(
+      loaded.network_policies as Record<string, Record<string, unknown>>,
+    ).find(([, rule]) =>
+      (rule.endpoints as { credential_binding?: { provider?: string } }[])?.some(
+        (endpoint) => endpoint.credential_binding?.provider === provider,
+      ),
+    );
+    assert.ok(anyModelRule);
+    await driver.withdrawStagedCredentialRoute(
+      anyContext,
+      anySandbox.id!,
+      directBinding.bindingRef,
+    );
+    assert.deepEqual(directHostRules(), [
+      ["/usr/bin/curl", [444], false],
+      ["/usr/bin/python3", [444, 445], false],
+    ]);
+    assert.deepEqual(
+      (loaded.network_policies as Record<string, unknown>)[anyModelRule[0]],
+      anyModelRule[1],
     );
     if (previousGetSandboxConfig === undefined) {
       delete gateway.getSandboxConfig;
