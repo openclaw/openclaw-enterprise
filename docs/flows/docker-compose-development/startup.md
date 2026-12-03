@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-03 13:36"
-last_updated_session: "authoring-run/bade86cc-99e2-4021-a996-402f57d52c3b"
+updated: "2026-12-03 21:36"
+last_updated_session: "authoring-run/d297cde1-2a2d-4691-aeb0-72dd622aeb40"
 ---
 
 # Compose development startup
@@ -80,7 +80,7 @@ publications and resolves Docker runtime image selection. The final `compose.pod
 mounts Podman's reported API socket at `/var/run/docker.sock` in the worker.
 Docker Compute disables worker SELinux process labeling to avoid socket relabeling;
 other services retain confinement. Migration, bootstrap, API, and worker share one image. `dev-up` builds through migration,
-uses `--no-build`; Docker uses `up --build`. Configuration and credentials remain private.
+uses `--no-build`; Docker uses `up --build`. Configuration/credentials remain private.
 `command.go` and `k3d_import.go` report monotonic durations through `timing.go`. See
 [local command diagnostics](../../reference/cli/local-development.md);
 concurrent durations can overlap.
@@ -88,7 +88,7 @@ concurrent durations can overlap.
 `dev-up` builds missing default `openclaw-enterprise-runtime:quickstart` images from
 `deploy/runtime/Dockerfile`. Custom images must exist; partial selection fails.
 [Rebuild and verify](../../../deploy/runtime/README.md#rebuild-an-existing-image)
-after recipe edits: tags survive changes. The recipe owns plugin and gateway/Codex compatibility. Startup proves no model turns.
+after recipe edits: tags survive changes. The recipe controls plugin/gateway/Codex compatibility. Startup proves no model turns.
 
 ### 2. compose.yaml:services.postgres and services.migrate
 
@@ -113,8 +113,7 @@ resolve Compose password precedence before preparation. `prepareBootstrapMounts`
 Compose bootstrap UID and assigns private mount copies before startup. Originals remain host-owned `0600` recovery inputs.
 Compose projects bootstrap-only copies; Kubernetes-only setup precreates its
 Secret with a random default password before Helm. Migration, API and
-worker receive neither credential. API and worker load committed state after
-initializer success. The
+worker receive neither credential. API/worker load committed state after initialization. The
 [bootstrap flow](../local-password-authentication.md) owns credentials, concurrent
 attempts, and failure recovery.
 
@@ -243,7 +242,7 @@ validates publications; `internal/occdev/up.go:validateResourceOwnership` reject
 external or unscoped networks and volumes. Exclusive `0700` state creation
 precedes resources. `setKubernetesBridgeGateway` preserves an explicit gateway
 or selects the subnet's first usable address. A private Compose snapshot pins
-startup and cleanup against later `.env` edits. The provider validates the snapshot before creating resources. Podman's `x-podman.in_pod: false`
+startup and cleanup against later `.env` edits. The provider validates snapshots before creating resources. Podman's `x-podman.in_pod: false`
 keeps containers out of an unlabelled Pod.
 
 `internal/occdev/compose.go:prepareComposeBootstrapSQL` snapshots default SQL as
@@ -288,7 +287,7 @@ Without OpenShell, `OCC_DEVELOPMENT_K3S_IMAGE` selects the node
 image; its default `+v1.35` resolves the latest 1.35 patch. An explicit
 image skips lookup. OpenShell uses its pinned image in both control-plane modes.
 Cluster creation binds the API to loopback and preserves the default kubeconfig
-and current context. Both Kubernetes profiles use
+and current context. Both profiles use
 `internal/occdev/kubernetes.go:developmentImageGCArgs` to retain local images
 (high threshold 100, low threshold 99). Disk-pressure eviction stays enabled.
 
@@ -313,8 +312,8 @@ resolves cluster digests. Both paths call
 CIDR and returns `/32`. Errors or cancellation prevent Installation writing and trigger cleanup.
 
 `internal/occdev/kubernetes.go:writeInstallation` selects Kubernetes Compute,
-Configuration, Secret Drivers, and native IAM. Without OpenShell, it adds both
-Presets and the Codex Plugin Driver after the sandbox check. Runtime settings
+Configuration, Secret Drivers, and native IAM. Without OpenShell, it adds
+Presets and Codex Plugin Driver after sandbox validation. Runtime settings
 include the transport Secret prefix, gateway storage class, and memory limits:
 4 GiB per gateway and 6 GiB per Harness.
 
@@ -360,13 +359,12 @@ Kubernetes profiles set `k3d cluster create --timeout` from
 If chmod, writing or closing fails, `internal/occdev/state.go:exclusiveWrite` removes
 only new files (including partial external keys), reporting removal failures.
 
-Shutdown validates marker, state and Compose snapshot, stops API/worker, and
-removes owned resources through the recorded engine. k3d preserves saved contexts
-with temporary kubeconfigs. Podman retries direct removal by exact project labels
+Shutdown checks marker, state and snapshot before stopping API/worker and
+removing owned resources through the recorded engine. Temporary kubeconfigs preserve saved k3d contexts. Podman retries direct removal by exact project labels
 as dependencies disappear, verifying container/volume/network absence without
-cascades or image pruning. Both engines verify recorded k3d image volume absence
+cascades or image pruning. Shutdown and rollback verify recorded k3d image volume absence
 before discarding state. Shutdown, including verification: five minutes;
-rollback: two minutes. Cleanup continues after errors, retaining failed state. Changing
+rollback: two minutes. Cleanup errors retain recovery state. Changing
 `TMPDIR` preserves the retry command's original state directory. Success removes
 state and the helper-owned key, preserving external `--key-output` files.
 Startup rollback attempts to remove newly exported keys.
@@ -417,6 +415,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 21:36: Reconcile rollback verification with the shared cleanup helper and deadlines. (authoring-run/d297cde1-2a2d-4691-aeb0-72dd622aeb40 - 3f0f98a29a5a52b980a7c26e0f20d6d4604fdfc3)
 
 - 2026-12-03 13:36: Reconcile TypeScript worker startup and Podman deadlines. (authoring-run/bade86cc-99e2-4021-a996-402f57d52c3b - 501749052cd04e81555a8b3e22e35c448e266568)
 
