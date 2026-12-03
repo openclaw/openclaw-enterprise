@@ -721,13 +721,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
         elif check_compatibility:
             try:
                 evidence = runpy.run_path("scripts/upgrade-evidence.py")
-                if evidence["validate_compatibility_preview"](content, controller):
-                    effects.extend([
-                        "The released controller rejected the upgraded migration history in at least one reported check.",
-                        "Helm rollback leaves committed migrations in place. Restoring an earlier backup can discard later writes.",
-                        "Before maintenance, test the recovery controller. Its migrator must accept the upgraded "
-                        "history, and the controller must be able to read later writes.",
-                    ])
+                effects.extend(evidence["validate_compatibility_preview"](content, controller))
             except (OSError, AttributeError, TypeError, ValueError, RecursionError):
                 parser.error(
                     "Supply a passing PostgreSQL compatibility report for the selected controller and retry."
