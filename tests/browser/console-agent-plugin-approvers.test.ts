@@ -3465,7 +3465,8 @@ async function savedReconnectBrowser(t: TestContext, stateOwnedIAM = false) {
   }
   const url = new URL(path, fixture.origin).href;
   const patches = () => pathRequests(requests, "PATCH", path);
-  const read = async () => record(responseData(await fixture.request("GET", path)).plugins);
+  const readAgent = async () => responseData(await fixture.request("GET", path));
+  const read = async () => record((await readAgent()).plugins);
   async function expectAttached(source: string) {
     await dialog.getByText("Account attached.", { exact: true }).waitFor();
     assert.equal(
@@ -3509,6 +3510,7 @@ async function savedReconnectBrowser(t: TestContext, stateOwnedIAM = false) {
     start,
     patches,
     read,
+    readAgent,
     expectAttached,
     hasOperateGrant,
   };
@@ -3586,23 +3588,40 @@ async function holdAttachmentWithManagedGrants(t: TestContext) {
     method: "GET",
     afterServer: true,
   });
+  const waiting = ui.dialog.getByText("Finish sign-in in the new tab");
+  await waiting.waitFor();
   await finish.click();
   assert.equal((await held.requested)?.status(), 200);
   assert.equal(await ui.hasOperateGrant(ui.newSource), false);
-  return { ui, held };
+  return { ui, held, provider: finish.page(), waiting };
 }
 
 test("Retrying and canceling before attachment does not grant the earlier account", async (t) => {
-  const { ui, held } = await holdAttachmentWithManagedGrants(t);
+  const { ui, held, provider, waiting } = await holdAttachmentWithManagedGrants(t);
+  if (!provider.isClosed()) {
+    await provider.waitForEvent("close");
+  }
   await ui.dialog.getByRole("button", { name: "Try again", exact: true }).click();
-  const consent = ui.page.getByRole("dialog", { name: "Connect an account", exact: true });
+  const consent = ui.page.getByRole("dialog", {
+    name: "Connect an account",
+    exact: true,
+    includeHidden: true,
+  });
   await consent.getByRole("button", { name: "Cancel", exact: true }).click();
+  await consent.waitFor({ state: "detached" });
+  const connect = ui.dialog.getByRole("button", { name: /^(Connect account|Try again)$/u });
+  const isFocused = (node: Element) => node === node.ownerDocument.activeElement;
+  assert.equal(await connect.evaluate(isFocused), true);
+  const waitingAfterCancel = await waiting.isVisible();
   held.release();
   await waitForIdleFetches(ui.page);
   await settlePageRequests(ui.page);
   assert.equal(await ui.hasOperateGrant(ui.newSource), false);
   assert.equal(ui.patches().length, 0);
   assert.deepEqual(await ui.read(), ui.initial);
+  assert.equal(waitingAfterCancel, false);
+  assert.equal(await waiting.isVisible(), false);
+  assert.equal(await connect.evaluate(isFocused), true);
 });
 
 async function changeAccountDuringAttachment(t: TestContext) {
@@ -3650,6 +3669,51 @@ test("Saving no account during attachment keeps the explicit save", async (t) =>
   assert.deepEqual(await ui.read(), expected);
   assert.equal(await ui.hasOperateGrant(ui.newSource), false);
   await ui.page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+});
+
+test("Saving only default approvers during attachment keeps the saved account and the new approvers", async (t) => {
+  const { ui, held } = await holdAttachmentWithManagedGrants(t);
+  const prior = await ui.readAgent();
+  assert.equal(prior.pluginApprovers, undefined);
+  await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
+  const approvers = ui.page.getByLabel("Default plugin approvers mode", { exact: true });
+  await approvers.selectOption("none");
+
+  // Only the Agent defaults changed. The pending account still matches the saved Plugin draft.
+  assert.deepEqual(JSON.parse(await ui.page.locator("#agent-plugins").inputValue()), ui.initial);
+  const saving = await holdRequests(t, ui.page, ui.url, {
+    once: true,
+    method: "PATCH",
+    afterServer: true,
+  });
+  await ui.page.getByRole("button", { name: "Save plugin selections", exact: true }).press("Enter");
+  assert.equal((await saving.requested)?.status(), 200);
+  assert.deepEqual(lastBody(ui.patches()), {
+    configurationId: prior.configurationId,
+    plugins: ui.initial,
+    pluginApprovers: [],
+  });
+  const accepted = await ui.readAgent();
+  assert.deepEqual(accepted.plugins, ui.initial);
+  assert.deepEqual(accepted.pluginApprovers, []);
+
+  // Deliver the old read while the successful explicit Save is still waiting for its response.
+  const path = new URL(ui.url).pathname;
+  const before = await settledFetches(ui.page, path);
+  held.release();
+  await waitForSettledFetches(ui.page, path, before + 1);
+  saving.release();
+  await waitForIdleFetches(ui.page);
+  await settlePageRequests(ui.page);
+  assert.equal(ui.patches().length, 1);
+  const persisted = await ui.readAgent();
+  assert.deepEqual(persisted.plugins, ui.initial);
+  assert.deepEqual(persisted.pluginApprovers, []);
+  assert.equal(await ui.hasOperateGrant(ui.newSource), false);
+  assert.equal(await ui.hasOperateGrant(ui.oldSource), true);
+  await ui.page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  await waitForEnabled(ui.page.getByRole("button", { name: "Configure plugins", exact: true }));
+  assert.equal(await approvers.inputValue(), "none");
 });
 
 test("Plugin details refresh preserves the user's current keyboard focus", async (t) => {

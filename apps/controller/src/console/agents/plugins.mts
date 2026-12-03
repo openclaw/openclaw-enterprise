@@ -310,6 +310,11 @@ export function renderAgentPlugins(
       };
       discovery.fields.refresh();
     },
+    clearPendingFeedback() {
+      if (connectionNotice?.retry) {
+        connectionNotice = undefined;
+      }
+    },
     unavailable() {
       if (updateDenied || pending || outcomeUnknown || reloadRequired) {
         return "Reload this Agent and check your update access before connecting an account.";
@@ -434,11 +439,7 @@ export function renderAgentPlugins(
     },
   };
   // Retire before the picker renders this edit, even if a later edit restores the same account.
-  input.addEventListener("input", () => {
-    if (retireChangedPluginConsent(slotConnection) && connectionNotice?.retry) {
-      connectionNotice = undefined;
-    }
-  });
+  input.addEventListener("input", () => retireChangedPluginConsent(slotConnection));
   const discovery = createPluginDiscovery({
     context,
     input,
@@ -676,10 +677,7 @@ export function renderAgentPlugins(
     }
     const plugins = diagnostic.value;
     // Save claims the whole plugin plan before its first read. A pending sign-in cannot amend it.
-    if (retirePluginConsent(slotConnection) && connectionNotice?.retry) {
-      connectionNotice = undefined;
-      discovery.fields.refresh();
-    }
+    retirePluginConsent(slotConnection);
     pending = true;
     saveError.textContent = "";
     feedback.textContent = "Checking saved plugin selections…";

@@ -51,6 +51,7 @@ export interface SlotConnection {
   readonly grantOnCreate?: boolean;
   feedback?(slot: PluginAccountSlot): { message: string; retry?: boolean } | undefined;
   report(slot: PluginAccountSlot, message: string, retry?: boolean): void;
+  clearPendingFeedback?(): void;
   unavailable?(slot: PluginAccountSlot): string | undefined;
   refreshSlot(
     slot: PluginAccountSlot,
@@ -65,18 +66,25 @@ export interface SlotConnection {
 }
 const pendingConsents = new WeakMap<
   SlotConnection,
-  { controller: AbortController; canStage: () => boolean }
+  { controller: AbortController; canStage: () => boolean; resetControl?: () => void }
 >();
 
 // A lost catalog invalidates the return to this draft, but the user can finish in the provider tab.
 export function retirePluginConsent(connections: SlotConnection) {
-  return pendingConsents.delete(connections);
+  const pending = pendingConsents.get(connections);
+  if (pending) {
+    pendingConsents.delete(connections);
+    connections.clearPendingFeedback?.();
+    pending.resetControl?.();
+  }
 }
 
 // Retire on the edit itself, even if the user later switches back to the original account.
 export function retireChangedPluginConsent(connections: SlotConnection) {
   const pending = pendingConsents.get(connections);
-  return pending !== undefined && !pending.canStage() && retirePluginConsent(connections);
+  if (pending && !pending.canStage()) {
+    retirePluginConsent(connections);
+  }
 }
 
 export function pluginConnectionControl(
@@ -93,13 +101,22 @@ export function pluginConnectionControl(
   const notice = element("p", { className: "hint", role: "status" }, feedback?.message ?? "");
   const root = element("div", { className: "stack" }, notice);
   let attempt: AbortController | undefined;
-  const open = button(feedback?.retry ? "Try again" : "Connect account", () => choose(), {
+  const connectLabel = "Connect account";
+  const open = button(feedback?.retry ? "Try again" : connectLabel, () => choose(), {
     size: "sm",
   });
   root.prepend(open);
+  const pending = pendingConsents.get(connections);
+  if (pending && feedback?.retry && connections.clearPendingFeedback) {
+    // Each redraw replaces this control. Reset the current one without detaching the dialog opener.
+    pending.resetControl = () => {
+      notice.textContent = "";
+      open.textContent = connectLabel;
+    };
+  }
   function choose() {
     pendingConsents.get(connections)?.controller.abort();
-    pendingConsents.delete(connections);
+    retirePluginConsent(connections);
     attempt?.abort();
     attempt = undefined;
     const unavailable = connections.unavailable?.(slot);
