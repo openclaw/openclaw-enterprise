@@ -24,7 +24,7 @@ import {
   ModelProviderListResponse,
 } from "./model-providers.ts";
 import { Type } from "typebox";
-import { AgentAuditQuery, AgentAuditResponse } from "./agent-audit.ts";
+import { AgentAuditMessageResponse, AgentAuditQuery, AgentAuditResponse } from "./agent-audit.ts";
 import {
   AgentAutomationParams,
   CreateAgentAutomationBody,
@@ -46,18 +46,21 @@ import {
   ConnectionTemplateParams,
   ConnectionTemplateResponse,
   CreateConnectionTemplateBody,
-  RotateCredentialClientBody,
-  CredentialClientParams,
-  CreateCredentialClientBody,
-  CredentialClientListResponse,
-  CredentialClientResponse,
   DiscoverTemplateBody,
   DiscoverTemplateResponse,
   UpdateConnectionTemplateBody,
 } from "./connection-templates.ts";
+import {
+  CreateCredentialClientBody,
+  CredentialClientListResponse,
+  CredentialClientParams,
+  CredentialClientResponse,
+  RotateCredentialClientBody,
+} from "./credential-clients.ts";
 
 import {
   AgentParams,
+  AuditId,
   FirstDeploymentIntent,
   AgentDeploymentBody,
   AgentStopQuery,
@@ -2280,6 +2283,25 @@ export const occApiRoutes = [
       params: AgentParams,
       querystring: AgentAuditQuery,
       response: { 200: AgentAuditResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getAgentAuditEventMessage",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/:agentId/audit-events/:auditEventId/message",
+    action: "openclaw.audit.agent.message.read",
+    iamAction: "read_audit_content",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read the message or tool details linked to an Agent audit event",
+    tags: ["Agents"],
+    schema: {
+      params: Type.Object(
+        { ...AgentParams.properties, auditEventId: AuditId },
+        { additionalProperties: false },
+      ),
+      querystring: EmptyQuery,
+      response: { 200: AgentAuditMessageResponse, ...readErrors, 501: ErrorResponseRef },
     },
   },
   {

@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-11-26"
-last_updated_session: "01a1cb1a-b03e-7380-9b34-1a7470a05f64"
+updated: "2026-12-03"
+last_updated_session: "authoring-run/a7b0b5a4-b492-4692-af5e-247e04dd7c68"
 ---
 
 # Agent sandbox policy flow
@@ -101,13 +101,17 @@ omitting records with Unicode control characters.
 
 `packages/occ/src/agent-deployment-admission.ts` reads the persisted ceiling
 inside deployment admission, while the shared ceiling lock is held.
-`admitCredentialPolicy` checks executable-scoped additions, automatic model routes
-and Plugin requests against those rules. Model admission uses saved grants or
+`admitCredentialPolicy` checks executable-scoped additions, automatic model routes,
+Plugin requests and direct Template Source requests against those rules. Model admission uses saved grants or
 exact preset requests for one approved executable. The [managed Strands Box Source](../reference/drivers/strands-box.md#use-a-managed-openai-source)
 uses separate exact Agent/Source authority for whole-Agent requests; executable
 rules cannot authorize that subject. Generated repository requests keep their
 separate repository ceiling and Namespace authority checks; the complete policy
-still requires Driver qualification. Revisions store separate network and injection
+still requires Driver qualification. Direct Template Sources use the admitted
+Template destinations. On OpenShell, each destination requires one exact
+executable grant on port 443; admission replaces that L4 grant with HTTP rules
+and rejects overlapping binding paths. Whole-Agent Sandbox requests use their
+separate Driver-approved grants. Revisions store separate network and injection
 policies. See [Source status](../reference/credential-sources.md#implementation-status).
 
 `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent
@@ -120,7 +124,7 @@ Managed credential revisions block live policy application. Protected dedicated 
 version and empty additions before credential provisioning. That snapshot
 cannot be applied live. Unreadable scoped revisions report `protectedExecution: null`.
 
-Both protected Codex compilers validate revision artifacts. `openshell-codex-artifacts.ts`
+Both protected Codex compilers validate revision artifacts. `apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts`
 excludes ambient defaults. Sandbox checks Agent-owned workspace enrollment and returns
 immutable `SandboxResourceRef.proxyWiring`. Proxy checks the map, auxiliary rule and loaded
 policy. Binding, deploy and provisioning reject general network grants targeting
@@ -131,7 +135,7 @@ a separate repository network policy before Source enrollment. OCC derives
 Repository grants from Agent selections, the registry, the repository ceiling,
 and verified Source identities. `admitCredentialPolicy` saves public requests
 separately from credential injection when the persisted Installation ceiling permits
-`/usr/bin/curl` to reach `api.github.com:443`. `openshell-staged-credential-policy.ts:stagedCredentialPolicies`
+`/usr/bin/curl` to reach `api.github.com:443`. `apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
 enforces `GET /repos/{owner}/{repository}` for each covered grant. The Worker
 retains this public rule during Git Source withdrawal.
 [Public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
@@ -197,7 +201,7 @@ provider effects. One pass records the provider CAS version; a later pass
 can mutate with that fixed version and operation ID. Provider reads and effects
 are bounded by the claim lease. Database and audit failures roll back the pass.
 
-`apps/controller/src/drivers/sandbox/openshell.ts` verifies exact provider
+`apps/controller/src/drivers/sandbox/openshell/driver.ts` verifies exact provider
 ownership, preserves the Sandbox's static policy and generated access, and uses
 native status/UpdateConfig RPCs. A full candidate match plus loaded active version
 is required for `applied`. If the current resource version already differs from the
@@ -215,7 +219,7 @@ not deploy another revision. Last confirmed live evidence is retained separately
 
 ### 4. Read contextual evidence
 
-`openshell-log-decisions.ts:openShellLogDecision` decorates recognized provider
+`apps/controller/src/drivers/sandbox/openshell/log-decisions.ts:openShellLogDecision` decorates recognized provider
 records. `packages/occ/src/runtime-logs/sandbox.ts` validates them;
 `runtime-logs/sanitize.ts` redacts metadata and raw text through the existing
 bounded log path. See [runtime logs](agent-runtime-logs.md).
@@ -306,6 +310,8 @@ counters, controls and empty rows.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-03 09:02: Preserve saved ceiling admission while merging direct Template Source policy and current OpenShell source paths. (authoring-run/a7b0b5a4-b492-4692-af5e-247e04dd7c68 - 9983aafc15c00a64b695ac280f4da2fe167f5741)
 
 - 2026-11-26 04:30: Trace public metadata routes derived from Repository grants. (authoring-run/7d89351c-291e-4e5a-828d-3c7c81cdb253 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
 

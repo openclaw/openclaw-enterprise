@@ -47,6 +47,9 @@ test("OpenShell observes canonical staged model and exact Repository policies", 
   for (const mode of ["service", "legacy"] as const) {
     await t.test(mode, (t) => verifyStagedModelPolicyObservation(t, mode));
   }
+  await t.test("service with OpenShell TokenService", (t) =>
+    verifyStagedModelPolicyObservation(t, "service", true),
+  );
 });
 
 test("OpenShell qualifies and stages the managed MCP session and selected tool policy", async (t) => {

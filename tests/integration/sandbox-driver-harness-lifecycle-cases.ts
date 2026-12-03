@@ -8,8 +8,8 @@ import type {
   OpenShellSandboxCreateRequest,
   OpenShellSandboxResponse,
   OpenShellServiceResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { reservePort } from "../helpers/available-port.ts";
 import {
   completeSandboxRevision,

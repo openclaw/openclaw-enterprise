@@ -66,6 +66,14 @@ bounds future network additions and pending applications. Startup seeds absent
 state once; Installation administrators manage saved rules through Settings or
 the owner API. It grants no access and does not revoke running access.
 
+For direct Template-associated Credential Sources, OpenShell requires exactly one
+matching executable grant for each Template destination on port 443. It rejects
+wildcard hosts, IPv4 literals, ambiguous executable matches and overlapping binding
+paths. It replaces the L4 grant with explicit HTTP rules and adds `HEAD`
+`deny_rules` when `GET` is allowed without `HEAD`. Repository routes can coexist
+on disjoint paths. See [direct Source bindings](credential-sources.md#bind-a-source-to-an-agent)
+for supported Sources, admission requirements and runtime limits.
+
 ## Desired and applied versions
 
 Saving additions requires `expectedVersion` and advances the desired policy

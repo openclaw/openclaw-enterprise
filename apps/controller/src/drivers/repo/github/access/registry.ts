@@ -15,6 +15,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type {
   AdmittedRepositoryBinding,
+  CredentialInjectionRule,
   DeploymentRequestMatch,
   GitHubAppInstallationCredentialSource,
   githubInstallationProfile as installationProfile,
@@ -542,6 +543,10 @@ function scopedRestPermissions(policy: GitHubRepositoryRegistration["namespaces"
     ...(pulls !== "none" && { readPullRequests: true as const }),
     ...(pulls === "write" && { createPullRequests: true as const }),
   };
+}
+
+export function githubCredentialRule(request: DeploymentRequestMatch): CredentialInjectionRule {
+  return { ...request, presentation: { header: "authorization" } };
 }
 
 /** The exact request used by stock gh for publication in an authorized repository. */

@@ -317,10 +317,11 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     if (activeRevision !== undefined) {
       return !unprotectedPolicyRevision(activeRevision);
     }
-    const stagedModel =
-      agent.harnessAuth?.method === "credential_source" &&
-      dependencies.hasCredentialProxyDelivery();
-    return dependencies.hasCredentialProxy() && !stagedModel;
+    const stagedCredential =
+      dependencies.hasCredentialProxyDelivery() &&
+      (agent.harnessAuth?.method === "credential_source" ||
+        (agent.credentialSources?.some(({ environment }) => environment !== undefined) ?? false));
+    return dependencies.hasCredentialProxy() && !stagedCredential;
   }
 
   async function authorizePolicyEdit(principalId: string, namespaceId: string, agentId: string) {

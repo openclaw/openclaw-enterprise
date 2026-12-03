@@ -2,9 +2,12 @@ import {
   migrationEntry,
   selectedImageMigrationEntry,
 } from "../../scripts/lib/selected-image-migration.ts";
-import type { Agent } from "../../packages/contracts/src/index.ts";
-import { imageReferenceProblem } from "../../packages/occ/src/index.ts";
-import { sha256Hex } from "../../packages/utils/src/index.ts";
+import { ConnectionTemplateId, type Agent } from "../../packages/contracts/src/index.ts";
+import {
+  imageReferenceProblem,
+  validRuntimeLogFrontierTime,
+} from "../../packages/occ/src/index.ts";
+import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
 import assert from "node:assert/strict";
 import { chmod, copyFile, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -536,6 +539,123 @@ type Api = (
   body?: object,
   expected?: number,
 ) => Promise<unknown>;
+
+const templatePath = "/connection-templates";
+const templateDestination = { host: "api.rehearsal.test", port: 443, path: "/profile" };
+const getOnlyDestination = { ...templateDestination, methods: ["GET"] };
+
+// Select the write before sending it. A rejected request must never trigger
+// a weaker retry, and the static-key and discovery branches do not apply.
+function candidateSupportsTemplateMethods(contract: unknown, body: object) {
+  const invalid = "unrecognized candidate manual connection template POST contract";
+  function field(value: unknown, ...keys: string[]): unknown {
+    return keys.reduce<unknown>((parent, key) => asRecord(parent)?.[key], value);
+  }
+  const post = field(contract, "paths", templatePath, "post");
+  const branches = field(post, "requestBody", "content", "application/json", "schema", "anyOf");
+  assert.ok(
+    field(post, "operationId") === "createConnectionTemplate" && Array.isArray(branches),
+    invalid,
+  );
+  const manual = branches.filter(
+    (branch) => field(branch, "properties", "mode", "const") === "manual",
+  );
+  assert.ok(manual.length === 1, invalid);
+  const item = field(manual[0], "properties", "destinations", "items");
+  const fields = asRecord(field(item, "properties"));
+  assert.ok(fields && field(item, "additionalProperties") === false, invalid);
+  if (Object.hasOwn(fields, "methods")) {
+    assert.ok(Check(manual[0], body), invalid);
+    return true;
+  }
+  // Older candidates declare only host, path and port and reject the same
+  // request with a methods field. Unknown or unusable contracts fail the run.
+  assertProtectedEqual(Object.keys(fields).sort(), ["host", "path", "port"], invalid);
+  assert.ok(
+    Check(manual[0], { ...body, destinations: [templateDestination] }) && !Check(manual[0], body),
+    invalid,
+  );
+  return false;
+}
+
+// The shared API reports failed status assertions with the response body. Keep
+// only the operation and numeric status when checking potentially sensitive rows.
+async function templateRequest(api: Api, method: "GET" | "POST", path: string, body?: object) {
+  let status: unknown;
+  try {
+    return await api(method, path, body, method === "POST" ? 201 : 200);
+  } catch (error) {
+    if (error instanceof assert.AssertionError) {
+      status = error.actual;
+    } else if (error instanceof ProductionTuiRequestError) {
+      status = error.status;
+    }
+  }
+  throw new Error(
+    `${method} ${path} failed${typeof status === "number" ? ` (HTTP ${status})` : ""}`,
+  );
+}
+
+function checkReturnTemplate(value: unknown, id: string, namespaceId: string) {
+  const template = asRecord(value);
+  const current = asRecord(template?.current);
+  assert.ok(
+    template?.id === id &&
+      template.namespaceId === namespaceId &&
+      current?.mode === "manual" &&
+      current.templateId === id &&
+      current.version === 1,
+    "missing or changed scoped manual connection template",
+  );
+  assertProtectedEqual(
+    current.destinations,
+    [getOnlyDestination],
+    "changed GET-only template destination",
+  );
+}
+
+export async function readReturnTemplate(api: Api, id: string, namespaceId: string) {
+  checkReturnTemplate(
+    await templateRequest(api, "GET", `${templatePath}/${encodeURIComponent(id)}`),
+    id,
+    namespaceId,
+  );
+  const list = await templateRequest(api, "GET", templatePath);
+  assert.ok(
+    Array.isArray(list) && list.every((row) => Check(ConnectionTemplateId, asRecord(row)?.id)),
+    "invalid connection template list",
+  );
+  const matches = list.filter((value) => asRecord(value)?.id === id);
+  assert.ok(matches.length === 1, "expected the acknowledged template exactly once in the list");
+  checkReturnTemplate(matches[0], id, namespaceId);
+}
+
+export async function createReturnTemplate(api: Api, namespaceId: string, contract: unknown) {
+  const issuer = "https://issuer.rehearsal.test";
+  const body = {
+    namespaceId,
+    displayName: "Controller return rehearsal",
+    mode: "manual",
+    issuer,
+    authorizationUrl: issuer + "/authorize",
+    tokenUrl: issuer + "/token",
+    scopes: [],
+    destinations: [getOnlyDestination],
+  };
+  if (!candidateSupportsTemplateMethods(contract, body)) {
+    return {
+      status: "not-exercised",
+      reason: "candidate manual POST excludes destination methods",
+    } as const;
+  }
+  const created = await templateRequest(api, "POST", templatePath, body);
+  const id = asRecord(created)?.id;
+  assert.ok(Check(ConnectionTemplateId, id), "invalid acknowledged connection template ID");
+  checkReturnTemplate(created, id, namespaceId);
+  await readReturnTemplate(api, id, namespaceId);
+  return { status: "acknowledged", id, namespaceId, destination: getOnlyDestination } as const;
+}
+
 type Kubectl = (...args: string[]) => Promise<string>;
 type ExternalRequest = (
   method: "GET",
@@ -895,12 +1015,14 @@ const runningContainer = Type.Object({
   imageID: Type.String(),
   containerID: Type.Optional(Type.String()),
   ready: Type.Boolean(),
+  state: Type.Optional(Type.Unknown()),
 });
 const controllerPod = Type.Object({
   metadata: Type.Object({
     name: Type.String(),
     uid: Type.String(),
     labels,
+    creationTimestamp: Type.Optional(Type.Unknown()),
     deletionTimestamp: Type.Optional(Type.String()),
   }),
   spec: Type.Object({
@@ -912,6 +1034,7 @@ const controllerPod = Type.Object({
   status: Type.Object({
     phase: Type.Optional(Type.String()),
     podIP: Type.Optional(Type.String()),
+    conditions: Type.Optional(Type.Unknown()),
     containerStatuses: Type.Optional(Type.Array(runningContainer)),
   }),
 });
@@ -1039,6 +1162,15 @@ export async function verifyCompletedMigrationHistory(
   );
 }
 
+// Timing is optional. Malformed diagnostics must not fail the custody checks.
+const kubeTime = (value: unknown) => (validRuntimeLogFrontierTime(value) ? value : undefined);
+const runningState = Type.Object({ running: Type.Object({ startedAt: Type.Unknown() }) });
+const readyCondition = Type.Object({
+  type: Type.Literal("Ready"),
+  status: Type.Literal("True"),
+  lastTransitionTime: Type.Unknown(),
+});
+
 export function rehearsalPlane({
   kube,
   get,
@@ -1048,12 +1180,29 @@ export function rehearsalPlane({
   kubeconfig,
   context,
   namespace,
-  recordResourceLimits = false,
-}: Pick<Rehearsal, "run" | "release" | "localCluster" | "kubeconfig" | "context" | "namespace"> & {
+  recordRehearsalDetails = false,
+}: Pick<Rehearsal, "run" | "release" | "kubeconfig" | "context" | "namespace"> & {
+  localCluster: Pick<LocalRehearsalCluster, "node" | "nodeUID" | "runningConfigDigest">;
   kube: Kubectl;
   get: (resource: string) => Promise<unknown>;
-  recordResourceLimits?: boolean;
+  recordRehearsalDetails?: boolean;
 }) {
+  const getInitializer = async () => {
+    const job = protectedJSON<V1Job>(
+      await kube("get", `job/${release}-initialization`, "-o", "json"),
+    );
+    const uid = job.metadata?.uid;
+    const observation =
+      typeof uid === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(uid)
+        ? {
+            uid,
+            createdAt: kubeTime(job.metadata?.creationTimestamp),
+            startedAt: kubeTime(job.status?.startTime),
+            completedAt: kubeTime(job.status?.completionTime),
+          }
+        : undefined;
+    return { job, observation };
+  };
   const pods = async () => {
     const listed = protectedJSON<unknown>(
       await kube(
@@ -1163,6 +1312,12 @@ export function rehearsalPlane({
         );
         assert.equal(selectedDatabase.trim(), database, `${component} uses the wrong database`);
         const limits = podContainer?.resources?.limits;
+        const conditions = pod.status.conditions;
+        const ready = Array.isArray(conditions)
+          ? conditions.find((condition): condition is Static<typeof readyCondition> =>
+              Check(readyCondition, condition),
+            )
+          : undefined;
         return {
           component,
           pod: pod.metadata.name,
@@ -1173,14 +1328,19 @@ export function rehearsalPlane({
           containerID: status.containerID,
           imageID: status.imageID,
           imageDigest,
-          ...(recordResourceLimits && {
+          ...(recordRehearsalDetails && {
             limits: { cpu: limits?.cpu ?? null, memory: limits?.memory ?? null },
+            createdAt: kubeTime(pod.metadata.creationTimestamp),
+            containerStartedAt: Check(runningState, status.state)
+              ? kubeTime(status.state.running.startedAt)
+              : undefined,
+            readyTransitionAt: kubeTime(ready?.lastTransitionTime),
           }),
         };
       }),
     );
   };
-  return { pods, verifyPodImage, controlPlane, claimIdentity };
+  return { pods, verifyPodImage, controlPlane, claimIdentity, getInitializer };
 }
 
 export async function rehearsePopulatedReturn({
@@ -1286,7 +1446,7 @@ export async function rehearsePopulatedReturn({
         ),
       ) as unknown[]
     ).map(agentIdentity);
-  const { pods, controlPlane, verifyPodImage, claimIdentity } = rehearsalPlane({
+  const { pods, controlPlane, verifyPodImage, claimIdentity, getInitializer } = rehearsalPlane({
     kube,
     get,
     run,
@@ -1295,7 +1455,7 @@ export async function rehearsePopulatedReturn({
     kubeconfig,
     context,
     namespace,
-    recordResourceLimits: true,
+    recordRehearsalDetails: true,
   });
   const candidateConnections = () =>
     sql(
@@ -1378,9 +1538,8 @@ export async function rehearsePopulatedReturn({
   );
   const writerIdentities = (observed: typeof previousPods) =>
     observed.map(({ deploymentUID, serviceAccountUID }) => ({ deploymentUID, serviceAccountUID }));
-  const getInitializer = async () =>
-    protectedJSON<V1Job>(await kube("get", `job/${release}-initialization`, "-o", "json"));
-  const previousJob = (await getInitializer()).spec?.template;
+  const { job: previousInitializer, observation: previousObservation } = await getInitializer();
+  const previousJob = previousInitializer.spec?.template;
   assert.ok(previousJob?.spec, "previous initializer is missing its Pod template");
   const priorMigration = previousJob.spec.initContainers?.find(({ name }) => name === "migration");
   assert.equal(
@@ -1496,6 +1655,7 @@ export async function rehearsePopulatedReturn({
     postgres: postgresIdentity,
     baseline,
     previousPods,
+    previousInitializer: previousObservation,
     previous,
     candidate,
     runtime,
@@ -1687,7 +1847,7 @@ export async function rehearsePopulatedReturn({
           // A successful Job alone is insufficient: require its owned, successful
           // Pod, then independently check PostgreSQL with the candidate migrator.
           completedPod = await waitFor<Pod>("the interrupted initializer to complete", async () => {
-            const job = await getInitializer();
+            const { job } = await getInitializer();
             const metadata = job.metadata;
             assert.ok(metadata);
             assert.equal(metadata.uid, initializerUID, "initializer Job was replaced");
@@ -1852,7 +2012,7 @@ export async function rehearsePopulatedReturn({
       (details) => record("Forward upgrade API availability observations", details),
     ),
   );
-  const candidateInitializer = await getInitializer();
+  const { job: candidateInitializer, observation: candidateObservation } = await getInitializer();
   const candidateInitializerUID = candidateInitializer.metadata?.uid;
   assert.ok(candidateInitializerUID);
   const candidateRelease = await helmStatus();
@@ -1870,8 +2030,22 @@ export async function rehearsePopulatedReturn({
   await record("Candidate OCC acknowledged the new Agent", {
     accepted,
     candidatePods,
+    candidateInitializer: candidateObservation,
     helmRevision: candidateRelease.version,
   });
+  const connectionTemplate =
+    recovery &&
+    (await phase("Check candidate manual template write coverage", async () => {
+      const contract = protectedJSON<unknown>(
+        await readFile(
+          join(candidate.checkout, "packages/contracts/openapi/occ-api.openapi.json"),
+          "utf8",
+        ),
+      );
+      const result = await createReturnTemplate(api, namespaceId, contract);
+      await record("Candidate manual connection template coverage", { connectionTemplate: result });
+      return result;
+    }));
   const returnHistory = recovery && (await migrationReceipts(originalDatabase));
   if (recovery) {
     await phase("Check current migration history with the recovery controller", async () => {
@@ -2017,7 +2191,7 @@ export async function rehearsePopulatedReturn({
     returned.config.installation.secretName ?? "occ-installation-startup",
     returnedSecret,
   );
-  const returnedInitializer = await getInitializer();
+  const { job: returnedInitializer, observation: returnedObservation } = await getInitializer();
   const returnedTemplate = returnedInitializer.spec?.template.spec;
   assert.ok(returnedTemplate);
   assertInstallationVolume(returnedTemplate, successorName);
@@ -2081,6 +2255,12 @@ export async function rehearsePopulatedReturn({
     },
   );
   if (recovery) {
+    if (connectionTemplate?.status === "acknowledged") {
+      await phase(
+        "Read the candidate GET-only template through the recovery OCC by ID and list",
+        () => readReturnTemplate(api, connectionTemplate.id, namespaceId),
+      );
+    }
     const written = await createAgent("acknowledged-after-return");
     assert.deepEqual(await readAgent(written.id), written);
     assertReturnedAgents(
@@ -2096,9 +2276,17 @@ export async function rehearsePopulatedReturn({
     baseline,
     accepted,
     returnedPods,
+    returnedInitializer: returnedObservation && {
+      ...returnedObservation,
+      retainedFromCandidate: !recovery,
+    },
     ...(recovery
       ? {
           recovery,
+          connectionTemplate:
+            connectionTemplate?.status === "acknowledged"
+              ? { ...connectionTemplate, status: "verified-after-recovery" }
+              : connectionTemplate,
           retainedDatabase: originalDatabase,
           databaseOID: originalDatabaseOID,
           migrationHistoryUnchanged: true,

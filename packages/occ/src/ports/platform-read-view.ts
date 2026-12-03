@@ -66,7 +66,6 @@ export const platformReadMethods = deepFreeze({
   connectionTemplates: [
     "findConnectionTemplate",
     "listConnectionTemplates",
-    "hasOtherConnectionIssuer",
     "countNamespaceConnectionTemplates",
     "findOAuthConnectionTemplateVersion",
   ],

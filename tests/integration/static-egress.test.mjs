@@ -8,12 +8,12 @@ import { EgressSendReceipts } from "../../packages/occ/src/egress-send-receipts.
 import { InMemoryPlatformState } from "../../packages/occ/src/state/platform-state.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { PROXY_REGISTRATION_UNAVAILABLE } from "../helpers/refusal-text.mjs";
-import { OpenShellEgressIdentity } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-identity.ts";
+import { OpenShellEgressIdentity } from "../../apps/controller/src/backends/openshell/supervisor-middleware/identity.ts";
 import { CredentialProxy, egressInjectionDigest } from "../../packages/occ/src/credential-proxy.ts";
 import { deploymentErrorForWork } from "../../packages/occ/src/deployment-work-status.ts";
 import { reconcileSandboxPolicy } from "../../apps/controller/src/worker/sandbox-policy.ts";
 import {} from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
-import { openShellExchangeCapabilities } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-exchange-capabilities.ts";
+import { openShellExchangeCapabilities } from "../../apps/controller/src/backends/openshell/supervisor-middleware/exchange-capabilities.ts";
 import {
   protectedMetadataFixture,
   loadGatewayDefinition,

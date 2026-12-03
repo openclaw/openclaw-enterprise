@@ -137,7 +137,7 @@ revision. Git lookup checks the same startup acknowledgment after observation.
 PostgreSQL checks durable acknowledgment before credential use. Stop withdraws
 the binding.
 
-`openshell-gateway-client.ts:updateSandbox` sends the latest resource version.
+`apps/controller/src/backends/openshell/gateway-client.ts:updateSandbox` sends the latest resource version.
 The Driver verifies the workload and live policy separately before start because
 the specification retains the creation policy.
 

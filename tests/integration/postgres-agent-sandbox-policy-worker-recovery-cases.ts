@@ -5,7 +5,7 @@ import pg, { type Pool } from "pg";
 import { Type, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { reconcileSandboxPolicy } from "../../apps/controller/src/worker/sandbox-policy.ts";
 import {
