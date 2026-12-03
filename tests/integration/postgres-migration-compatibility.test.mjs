@@ -7056,14 +7056,6 @@ test(
     const db = await historyDatabase(context, fixture, "driver_registration_aliases", {
       prefix: 113,
     });
-    assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
-      ok: true,
-      history: "preDriverRegistrationAliases",
-    });
-    assert.deepEqual(await runHistoryMigration(db, "production"), {
-      ok: true,
-      history: "preDriverRegistrationAliases",
-    });
     const stubSandbox = Object.freeze({
       capability: "sandbox",
       id: "openshell-sandbox",
@@ -7091,26 +7083,125 @@ test(
     const canonicalA = {
       integrationMode: "service",
       sandboxNamePrefix: "oc",
+      sandboxDataMount: { subPath: "agents", mountPath: "/sandbox/data-a", readOnly: false },
       endpoint: "https://gw-a.test",
     };
     const fullA = { ...canonicalA, networkPolicies: ["baseline"] };
     const fullB = { ...canonicalA, networkPolicies: ["baseline", "docs-egress"] };
     const canonicalC = {
-      integrationMode: "service",
-      sandboxNamePrefix: "oc",
+      ...canonicalA,
       endpoint: "https://gw-b.test",
     };
     const fullC = { ...canonicalC, networkPolicies: ["baseline"] };
+    const canonicalMountChange = {
+      ...canonicalA,
+      sandboxDataMount: { subPath: "agents", mountPath: "/sandbox/data-b", readOnly: false },
+    };
+    const fullMountChange = { ...canonicalMountChange, networkPolicies: ["baseline"] };
 
+    const preUpgradeOwnerA = new InstalledDriver(
+      { id: "openshell-sandbox", implementation: "openshell", configuration: fullA },
+      { capabilities: { sandbox: stubSandbox } },
+    );
     const ownerA = makeOwner(canonicalA, fullA);
     const ownerB = makeOwner(canonicalA, fullB);
     const ownerC = makeOwner(canonicalC, fullC);
-    const legacyRefA = {
-      ...ownerA.ref,
-      configurationId: ownerA.localCompatibleConfigurationIds()[0],
-    };
+    const ownerMountChange = makeOwner(canonicalMountChange, fullMountChange);
+    const legacyRefA = preUpgradeOwnerA.ref;
+    assert.equal(legacyRefA.configurationId, ownerA.localCompatibleConfigurationIds()[0]);
     assert.equal(ownerA.matchesRef(legacyRefA), true);
     assert.equal(ownerB.matchesRef(legacyRefA), false);
+
+    // Seed a real pre-0114 staged AgentRevision pinned to the pre-normalization full-config
+    // digest before migrating prefix 113 -> 0114.
+    const namespaceId = await seedCanonicalData(db, {
+      preset: true,
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    const {
+      rows: [original],
+    } = await db.app.query(
+      "SELECT id, agent_id, admitted_spec FROM occ.agent_revisions WHERE namespace_id = $1",
+      [namespaceId],
+    );
+    const sourceId = `cs_${randomUUID()}`;
+    const instanceId = randomUUID();
+    const legacyRevisionId = `rev_${randomUUID()}`;
+    const sourceSnapshot = {
+      sourceId,
+      sourceType: "static",
+      tokenServiceInstanceId: instanceId,
+    };
+    await db.app.query(
+      `INSERT INTO occ.token_service_instances(installation_id, id, driver_id, store_identity)
+       SELECT id, $1, 'fixture-token-service', 'fixture-store' FROM occ.installation`,
+      [instanceId],
+    );
+    await db.app.query(
+      `INSERT INTO occ.credential_sources
+       (id, namespace_id, name, type, config, owner_capability, token_service_instance_id, state, created_at)
+       VALUES ($1, $2, 'Model key', 'static', '{"provider_preset":"openai"}', 'token_service', $3, 'ready', now())`,
+      [sourceId, namespaceId, instanceId],
+    );
+    await db.app.query(
+      "UPDATE occ.agents SET harness_auth = $1::jsonb, credential_sources = $2::jsonb WHERE id = $3",
+      [
+        JSON.stringify({ method: "credential_source", sourceId }),
+        JSON.stringify([{ sourceId }]),
+        original.agent_id,
+      ],
+    );
+    const allowedRequest = {
+      binary: "/usr/bin/model-client",
+      host: "api.openai.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+    };
+    const preUpgradeSpec = withRequestHeaders({
+      ...original.admitted_spec,
+      execution_admission: { version: 8, mode: "standalone" },
+      sandbox_driver_id: "openshell-sandbox",
+      harness_auth: { method: "credential_source", ...sourceSnapshot },
+      credential_sources: [sourceSnapshot],
+      credential_deployment: {
+        driver: legacyRefA,
+        proxyDriverId: "openshell-sandbox",
+        networkAccessPolicy: {
+          allowed: [allowedRequest],
+        },
+        bindings: [
+          {
+            bindingRef: "model",
+            sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
+            consumer: { kind: "model", providerId: "openai" },
+            projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+          },
+        ],
+        injectionPolicies: [{ bindingRef: "model", allowedRequests: [allowedRequest] }],
+      },
+    });
+    await db.app.query(
+      `INSERT INTO occ.agent_revisions
+       (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, admitted_at)
+       SELECT $1, namespace_id, agent_id, 2, backend_id, $2::jsonb, now()
+       FROM occ.agent_revisions WHERE id = $3`,
+      [legacyRevisionId, JSON.stringify(preUpgradeSpec), original.id],
+    );
+    await db.app.query("UPDATE occ.agents SET active_revision_id = $1 WHERE id = $2", [
+      legacyRevisionId,
+      original.agent_id,
+    ]);
+
+    assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
+      ok: true,
+      history: "preDriverRegistrationAliases",
+    });
+    assert.deepEqual(await runHistoryMigration(db, "production"), {
+      ok: true,
+      history: "preDriverRegistrationAliases",
+    });
 
     const application = new URL(db.migrationUrl);
     application.username = "occ_app";
@@ -7118,20 +7209,34 @@ test(
     const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
     try {
       const state = new PostgresPlatformState(pool);
+      const persisted = await state.execute({
+        mode: "read",
+        work: (repositories) =>
+          repositories.revisions.findRevision(namespaceId, original.agent_id, legacyRevisionId),
+      });
+      assert.ok(persisted?.credentialDeployment);
+      assert.deepEqual(persisted.credentialDeployment.driver, legacyRefA);
+      const persistedRef = persisted.credentialDeployment.driver;
+
       // 0. Upgrading and editing in one step starts on Config B only: nothing verifies Config A's
-      // full digest, so a revision pinned to it stays refused instead of being silently accepted.
+      // full digest, so the persisted pre-upgrade revision stays refused instead of being accepted.
       const oneStepOwner = makeOwner(canonicalA, fullB);
       await state.syncDriverRegistrationAliases([oneStepOwner]);
-      assert.equal(oneStepOwner.matchesRef(legacyRefA), false);
-      // 1. Upgrading on Config A persists the verified legacy -> canonical cutover alias.
+      assert.equal(oneStepOwner.matchesRef(persistedRef), false);
+      // 1. Upgrading on unchanged Config A persists the verified legacy -> canonical cutover alias.
       await state.syncDriverRegistrationAliases([ownerA]);
-      // 2. Restarting on operationally edited Config B loads the verified alias from PostgreSQL.
+      assert.equal(ownerA.matchesRef(persistedRef), true);
+      // 2. Restarting on operationally edited Config B loads the verified alias from PostgreSQL
+      // and keeps matching the persisted pre-upgrade revision.
       await state.syncDriverRegistrationAliases([ownerB]);
-      assert.equal(ownerB.matchesRef(legacyRefA), true);
-      // 3. Changing endpoint to Config C produces a different canonical digest and fails closed.
+      assert.equal(ownerB.matchesRef(persistedRef), true);
+      // 3. Changing endpoint or sandboxDataMount produces a different canonical digest and fails closed.
       await state.syncDriverRegistrationAliases([ownerC]);
-      assert.equal(ownerC.matchesRef(legacyRefA), false);
+      assert.equal(ownerC.matchesRef(persistedRef), false);
       assert.equal(ownerC.matchesRef(ownerA.ref), false);
+      await state.syncDriverRegistrationAliases([ownerMountChange]);
+      assert.equal(ownerMountChange.matchesRef(persistedRef), false);
+      assert.equal(ownerMountChange.matchesRef(ownerA.ref), false);
     } finally {
       await pool.end();
     }
