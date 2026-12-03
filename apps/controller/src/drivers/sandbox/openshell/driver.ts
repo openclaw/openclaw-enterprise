@@ -3760,23 +3760,38 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(
-    context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
+    context: Parameters<NonNullable<SandboxDriver["activateStagedHarness"]>>[0],
   ): Promise<void> {
     this.requireStagedRevision(context);
     const ref = this.sandboxRef(context);
+    // ExecSandbox can start a prepared Harness. Only the Worker may authorize that send.
+    if (
+      context.revision.credentialDeployment?.bindings.some(
+        ({ consumer }) => consumer.kind === "repository",
+      ) &&
+      typeof context.withRepositoryRelease !== "function"
+    ) {
+      throw new OpenShellSandboxConfigurationFailure(
+        "A repository release requires the Worker's authorization guard.",
+      );
+    }
     // TODO: ExecSandbox selects by name and can reach a same-name replacement. Remove when
     // OpenShell supports atomic Sandbox identity preconditions: https://github.com/ai-openshell/openshell/issues/5872
-    const exit = await this.gatewayClientForNamespace(ref.namespaceName).execSandbox(
-      {
-        workspace: workspaceName(context.namespace),
-        sandbox: ref.resourceName,
-        command: ["/usr/local/bin/node", "-e", STAGED_HARNESS_ACTIVATE],
-        environment: { HOME: this.harnessHome },
-        stdin: "",
-        timeoutSeconds: 30,
-      },
-      context.signal,
-    );
+    const activate = () =>
+      this.gatewayClientForNamespace(ref.namespaceName).execSandbox(
+        {
+          workspace: workspaceName(context.namespace),
+          sandbox: ref.resourceName,
+          command: ["/usr/local/bin/node", "-e", STAGED_HARNESS_ACTIVATE],
+          environment: { HOME: this.harnessHome },
+          stdin: "",
+          timeoutSeconds: 30,
+        },
+        context.signal,
+      );
+    const exit = await (context.withRepositoryRelease
+      ? context.withRepositoryRelease(activate)
+      : activate());
     if (exit !== 0) {
       throw new OpenShellSandboxConfigurationFailure("The staged Harness activation failed.");
     }

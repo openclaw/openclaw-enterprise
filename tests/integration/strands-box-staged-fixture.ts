@@ -258,6 +258,7 @@ export async function attachStagedBoxKubernetesHarness(
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
   let releaseCreates = 0;
+  let materialCreates = 0;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     async read(ref: KubernetesObject) {
       const stored = transport.objects.get(objectKey(ref));
@@ -273,6 +274,9 @@ export async function attachStagedBoxKubernetesHarness(
       return deserializeStoredObject(stored);
     },
     async create(ref: KubernetesObject) {
+      if (ref.kind === "Secret" && ref.metadata?.name === `${harnessName}-material`) {
+        materialCreates++;
+      }
       if (ref.kind === "ConfigMap" && ref.metadata?.name === `${harnessName}-release`) {
         releaseCreates++;
       }
@@ -585,6 +589,7 @@ export async function attachStagedBoxKubernetesHarness(
     },
     retainedObjects: transport.objects,
     releaseCreates: () => releaseCreates,
+    materialCreates: () => materialCreates,
     firstGatewayStart: () => firstGatewayStart?.(),
     getObject: <T extends KubernetesObject>(kind: string, name: string) =>
       transport.objects.get(transport.key(kind, name)) as T | undefined,

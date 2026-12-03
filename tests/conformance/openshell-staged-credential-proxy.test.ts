@@ -3231,7 +3231,11 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
   };
   assert.ok(isNativeStagedRepositoryRevision(revision));
   Object.assign(revision.compute, { admission: compute.admitRevision(revision) });
-  const context = { ...f.context, revision };
+  const context = {
+    ...f.context,
+    revision,
+    withRepositoryRelease: <T>(send: () => Promise<T>) => send(),
+  };
   const target = f.sandbox;
   target.metadata.name = sandbox.harnessResource(context).resourceName;
   target.spec.policy = structuredClone(baseline);
@@ -3239,6 +3243,15 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
     revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
     active_version: 1,
   };
+  const exec = t.mock.method(f.client, "execSandbox", async () => 0);
+  await assert.rejects(
+    sandbox.activateStagedHarness({ ...context, kubernetes: {}, withRepositoryRelease: undefined }),
+    /requires the Worker's authorization guard/,
+  );
+  assert.equal(exec.mock.callCount(), 0);
+  await sandbox.activateStagedHarness({ ...context, kubernetes: {} });
+  assert.equal(exec.mock.callCount(), 1);
+  exec.mock.restore();
   await proxy.configureDeployment(context, {
     ...configuration,
     bindings: [
@@ -3514,6 +3527,7 @@ async function repositoryDelivery(t: TestContext) {
   const policy = admitRepositoryNetworkPolicy(grants, grants)!;
   const context: CredentialDeploymentContext = {
     ...f.context,
+    withRepositoryRelease: async (send) => send(),
     revision: {
       ...f.context.revision,
       sandboxPolicy: {
@@ -3614,14 +3628,31 @@ async function nativeRepositoryDelivery(t: TestContext) {
 test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider without reading a token", async (t) => {
   const { f, proxy, repository, optionalPlugin, pluginInjection, context, input, resolutions } =
     await nativeRepositoryDelivery(t);
+  const unguarded = { ...context, withRepositoryRelease: undefined };
+  await assert.rejects(
+    proxy.configureDeployment(unguarded, input),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+  assert.equal(f.state.attaches.length, 0);
+  assert.equal(f.state.policyUpdates.length, 0);
+  assert.equal(resolutions(), 0);
   // Keep the plugin attached too, so composing the repository policy must preserve its native name.
-  const configured = await proxy.configureDeployment(context, {
+  const full = {
     ...input,
     bindings: [
       ...input.bindings,
       { binding: optionalPlugin, resolveCredential: f.suppliedBinding.resolveCredential },
     ],
-  });
+  };
+  const configured = await proxy.configureDeployment(context, full);
+  assert.ok(f.state.policyStatus);
+  const loaded = record(f.state.policyStatus.revision);
+  loaded.status = "POLICY_STATUS_LOADED";
+  f.state.policyStatus.active_version = loaded.version;
+  assert.deepEqual(await proxy.configureDeployment(unguarded, full), configured);
+  assert.equal(f.state.attaches.length, 2);
+  assert.equal(f.state.policyUpdates.length, 1);
+
   assert.equal(resolutions(), 0);
   assert.equal(f.resolutions(), 0);
   assert.equal(f.state.creates.length, 0);
@@ -3841,6 +3872,16 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   assert.equal(f.state.policyUpdates.length, 0);
   initial.status = "POLICY_STATUS_LOADED";
   f.state.policyStatus.active_version = 1;
+  const unguarded = { ...context, withRepositoryRelease: undefined };
+  await assert.rejects(
+    f.proxy.configureDeployment(unguarded, input),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+  assert.equal(resolutions(), 0);
+  assert.equal(f.state.profile, undefined);
+  assert.equal(f.state.creates.length, 0);
+  assert.equal(f.state.attaches.length, 0);
+  assert.equal(f.state.policyUpdates.length, 0);
   const configured = await configure();
   assert.deepEqual(configured.credentialProjections, [
     { bindingRef: "repository", environment: "GITHUB_TOKEN", placeholder: { kind: "runtime" } },
@@ -3856,6 +3897,21 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   combined.status = "POLICY_STATUS_LOADED";
   await assert.rejects(configure, pending);
   f.state.policyStatus.active_version = 2;
+  // A retained Provider alone is insufficient when the combined policy still needs publication.
+  const loadedPolicy = combined.policy;
+  combined.policy = baseline;
+  await assert.rejects(
+    f.proxy.configureDeployment(unguarded, input),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+  assert.equal(f.state.policyUpdates.length, 1);
+  assert.equal(f.state.deletes.length, 0);
+  combined.policy = loadedPolicy;
+  assert.deepEqual(
+    await f.proxy.configureDeployment(unguarded, input),
+    configured,
+    "read-only recovery of an already attached, loaded delivery",
+  );
   assert.deepEqual(await configure(), configured);
   assert.equal(resolutions(), 1);
   assert.equal(f.state.creates.length, 1);
@@ -4182,6 +4238,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
     })),
   };
   const peerContext: CredentialDeploymentContext = {
+    withRepositoryRelease: async (send) => send(),
     ...peerBase,
     revision: {
       ...peerBase.revision,
@@ -5340,6 +5397,7 @@ test("OpenShell supports direct credential_source coexistence with repository, l
   const baseline = { version: 1, network_policies: { baseline: baselineRule } };
   const repoPolicy = admitRepositoryNetworkPolicy(grants, grants)!;
   const context: CredentialDeploymentContext = {
+    withRepositoryRelease: async (send) => send(),
     ...f.context,
     revision: {
       ...f.context.revision,
@@ -5658,6 +5716,7 @@ test("OpenShell supports direct credential_source coexistence with repository, l
   f2.sourceVersions.set(repository.sourceRef.id, "gh-v1");
   f2.sourceVersions.set(directSourceId, "direct-v1");
   const context2: CredentialDeploymentContext = {
+    withRepositoryRelease: async (send) => send(),
     ...f2.context,
     revision: {
       ...f2.context.revision,

@@ -1731,6 +1731,8 @@ test(
       workspace,
       namespaceId,
       binding: gitBinding,
+      // This fixture directly seeds the existing copy for the subsequent renewal checks.
+      withRepositoryRelease: (send) => send(),
       requireCurrentVersion: false,
       resolveCredential: () => owner.resolveCredential(installedSource, t.signal),
       signal: t.signal,
@@ -3590,6 +3592,43 @@ const boxGitOptions = {
 
 const boxGitCases = [
   [
+    "Strands Box refuses stale Git delivery after Agent Source IAM removal during material",
+    { kind: "downgrade", during: "material", revoke: "agent" },
+  ],
+  [
+    "Strands Box refuses stale Git delivery after Agent Source IAM removal during activation",
+    { kind: "downgrade", during: "activation", revoke: "agent" },
+  ],
+  [
+    "Strands Box refuses stale Git delivery after deployer Source IAM removal during material",
+    { kind: "downgrade", during: "material", revoke: "actor" },
+  ],
+  [
+    "Strands Box refuses stale Git delivery after deployer Source IAM removal during activation",
+    { kind: "downgrade", during: "activation", revoke: "actor" },
+  ],
+  [
+    "Strands Box refuses stale Git delivery after a queued downgrade",
+    { kind: "downgrade", during: "queued" },
+  ],
+  [
+    "Strands Box refuses stale Git delivery after a material downgrade",
+    { kind: "downgrade", during: "material" },
+  ],
+  [
+    "Strands Box refuses stale Git delivery after an activation downgrade and restore",
+    { kind: "downgrade", during: "restore" },
+  ],
+  [
+    "Strands Box refuses stale Git delivery after a superseding deploy",
+    { kind: "downgrade", during: "supersede" },
+  ],
+  ["Strands Box refuses stale Git delivery after Stop", { kind: "downgrade", during: "stop" }],
+  [
+    "Strands Box refuses stale Git delivery after an activation downgrade",
+    { kind: "downgrade", during: "activation" },
+  ],
+  [
     "Strands Box whole-Agent deployment releases Git without a GitHub API endpoint",
     {
       kind: "rotation",
@@ -3851,6 +3890,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.ok(owner);
       const app = createApp(boxed);
       return {
+        app,
         runtime,
         boxConfig: installation.drivers.sandbox.configuration,
         boxed,
@@ -3919,7 +3959,86 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       allowRepositoryAccess: true,
     } as const;
     const active = await makeBoxRuntime(agentGrant);
-    const deployed = await active.request("POST", `${base}/agents/${agentId}/deploy`, {});
+    // Only the Source operate binding will be removed. Keep the delegate's deploy,
+    // configuration, policy, client creation and model permissions independent.
+    let deployer = principal.id;
+    const deploy = async () => {
+      if (!("revoke" in scenario) || scenario.revoke !== "actor") {
+        return active.request("POST", `${base}/agents/${agentId}/deploy`, {});
+      }
+      const roleId = `role-${randomUUID()}`;
+      await pool.query("INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)", [
+        roleId,
+        "Staged deployment delegate",
+        JSON.stringify([
+          { action: "create", resourceKind: "credential_source" },
+          { action: "deploy", resourceKind: "agent" },
+          { action: "read", resourceKind: "agent" },
+          { action: "operate", resourceKind: "agent" },
+          { action: "update", resourceKind: "agent" },
+          { action: "manage_policy", resourceKind: "agent" },
+          { action: "read", resourceKind: "namespace" },
+          { action: "read", resourceKind: "sandbox_policy" },
+          { action: "update", resourceKind: "sandbox_policy" },
+          { action: "read", resourceKind: "configuration" },
+        ]),
+      ]);
+      const credentials = {
+        email: `issue-deployer-${randomUUID()}@example.test`,
+        password: randomUUID(),
+      };
+      const account = await inject("POST", "/api/auth/accounts", {
+        ...credentials,
+        name: "Issue deployment delegate",
+        roleId,
+      });
+      assert.equal(account.statusCode, 201, account.body);
+      deployer = account.json().data.principalId;
+      await pool.query(
+        "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+        [`binding-${randomUUID()}`, namespaceId, deployer, roleId],
+      );
+      const role = await active.request("POST", `${base}/iam/roles`, {
+        name: "Use model for staged deployment",
+        permissions: [{ action: "operate", resourceKind: "credential_source" }],
+      });
+      assert.equal(role.statusCode, 201, role.body);
+      const grant = await active.request("POST", `${base}/iam/access-bindings`, {
+        subjectKind: "identity",
+        subjectId: deployer,
+        roleId: role.json().data.id,
+        resourceKind: "credential_source",
+        resourceId: modelSourceId,
+      });
+      assert.equal(grant.statusCode, 201, grant.body);
+      // Provision the finite Source through the same real saved deployment, then give this
+      // delegate exactly that Source. The second deployment supersedes the first queued revision.
+      const admitted = await active.request("POST", `${base}/agents/${agentId}/deploy`, {});
+      assert.equal(admitted.statusCode, 202, admitted.body);
+      const first = await state.read(({ revisions }) =>
+        revisions.findRevision(namespaceId, agentId, admitted.json().data.id),
+      );
+      const git = first?.credentialDeployment?.bindings.find(
+        ({ consumer }) => consumer.kind === "repository",
+      );
+      assert.ok(git);
+      const gitGrant = await active.request("POST", `${base}/iam/access-bindings`, {
+        subjectKind: "identity",
+        subjectId: deployer,
+        roleId: role.json().data.id,
+        resourceKind: "credential_source",
+        resourceId: git.sourceRef.id,
+      });
+      assert.equal(gitGrant.statusCode, 201, gitGrant.body);
+      const session = await signInToControllerApp(active.app, credentials);
+      return active.app.inject({
+        method: "POST",
+        url: `${base}/agents/${agentId}/deploy`,
+        headers: { host: new URL(session.origin).host, ...authenticatedHeaders(session) },
+        payload: {},
+      });
+    };
+    const deployed = await deploy();
     if (scenario.kind === "missing-git") {
       assert.equal(deployed.statusCode, 409, deployed.body);
       assert.equal(deployed.json().error.code, "RESOURCE_CONFLICT");
@@ -4070,13 +4189,145 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(model?.expiresAt, undefined);
         return { data, payload, seed, git };
       };
+      let changed = false;
+      const settledAfterChange = callbackGate<Readonly<Record<string, unknown>>>(
+        "Worker observed the changed recipient",
+      );
       const worker = createControllerWorker({
         pool: new pg.Pool({ connectionString: databaseUrl }),
         drivers: withInstallationSecret(active.runtime, driver),
         pollIntervalMs: 15,
         maxAttempts: 5,
-        emit() {},
+        emit(event) {
+          if (changed && event.event === "worker.completed" && event.revisionId === revisionId) {
+            settledAfterChange.resolve(event);
+          }
+        },
       });
+      if (scenario.kind === "downgrade") {
+        const downgrade = async () => {
+          if (changed) {
+            return;
+          }
+          if ("revoke" in scenario) {
+            const subjectId = scenario.revoke === "actor" ? deployer : revision.servicePrincipalId;
+            const grants = await state.read(({ iamPolicy }) =>
+              iamPolicy.listAccessBindings(namespaceId),
+            );
+            const exact = grants.filter(
+              (g) =>
+                g.subjectId === subjectId &&
+                g.resourceKind === "credential_source" &&
+                g.resourceId === sourceId,
+            );
+            assert.equal(exact.length, 1, "one exact repository Source grant");
+            const can = async (principalId: string, id: string) =>
+              (
+                await active.boxed.selectedDriver("iam").authorize({
+                  principalId,
+                  action: "operate",
+                  resource: { kind: "credential_source", id, namespaceId },
+                })
+              ).allowed;
+            assert.equal(await can(subjectId, sourceId), true);
+            const revoked = await active.request(
+              "DELETE",
+              `${base}/iam/access-bindings/${exact[0]!.id}`,
+            );
+            assert.equal(revoked.statusCode, 204, revoked.body);
+            assert.equal(await can(subjectId, sourceId), false);
+            assert.equal(await can(subjectId, modelSourceId), true);
+            assert.equal(
+              await can(
+                scenario.revoke === "actor" ? revision.servicePrincipalId : deployer,
+                sourceId,
+              ),
+              true,
+            );
+            changed = true;
+            return;
+          }
+          if (scenario.during === "supersede" || scenario.during === "stop") {
+            const next =
+              scenario.during === "stop"
+                ? await active.request("POST", `${base}/agents/${agentId}/stop`)
+                : await active.request("POST", `${base}/agents/${agentId}/deploy`, {});
+            assert.equal(next.statusCode, 202, next.body);
+            changed = true;
+            return;
+          }
+          const updated = await active.request("PATCH", `${base}/agents/${agentId}`, {
+            configurationId: configRes.json().data.id,
+            repositoryAccess: repositoryAccess("read"),
+          });
+          assert.equal(updated.statusCode, 200, updated.body);
+          if (scenario.during === "restore") {
+            const restored = await active.request("PATCH", `${base}/agents/${agentId}`, {
+              configurationId: configRes.json().data.id,
+              repositoryAccess: repositoryAccess("write"),
+            });
+            assert.equal(restored.statusCode, 200, restored.body);
+          }
+          changed = true;
+        };
+        const activation = sandbox.activateStagedHarness.bind(sandbox);
+        if (scenario.during === "queued") {
+          await downgrade();
+        }
+        if (
+          scenario.during !== "queued" &&
+          scenario.during !== "material" &&
+          scenario.during !== "supersede"
+        ) {
+          t.mock.method(
+            sandbox,
+            "activateStagedHarness",
+            async (...args: Parameters<typeof activation>) => {
+              await settledAfterChange.run(downgrade);
+              return activation(...args);
+            },
+          );
+        }
+        if (scenario.during === "material" || scenario.during === "supersede") {
+          const proxy = active.boxed.selectedDriver("credential_proxy_delivery");
+          assert.ok(proxy instanceof StrandsBoxCredentialProxyDriver);
+          const configure = proxy.configureDeployment.bind(proxy);
+          t.mock.method(
+            proxy,
+            "configureDeployment",
+            async (...[context, input]: Parameters<typeof configure>) => {
+              return configure(context, {
+                ...input,
+                bindings: input.bindings.map((entry) => ({
+                  ...entry,
+                  resolveCredential: async () => {
+                    const value = await entry.resolveCredential();
+                    if (entry.binding.consumer.kind === "repository") {
+                      await settledAfterChange.run(downgrade);
+                    }
+                    return value;
+                  },
+                })),
+              });
+            },
+          );
+        }
+        try {
+          await worker.start();
+          const settled = await settledAfterChange.reached();
+          assert.equal(settled.revisionId, revisionId);
+          assert.ok(changed, "the real saved Agent must change before this release");
+          if (scenario.during === "queued" || scenario.during === "material") {
+            assert.equal(harness.materialCreates(), 0, "stale repository material CREATE");
+            assert.equal(materialUid(), undefined, "stale repository material was staged");
+          }
+          assert.equal(harness.releaseCreates(), 0, "stale Git authority reached the workload");
+          assert.equal(release(), undefined);
+        } finally {
+          await worker.stop();
+        }
+        return;
+      }
       if (scenario.kind === "rotation") {
         const proxy = active.boxed.selectedDriver("credential_proxy_delivery");
         assert.ok(proxy instanceof StrandsBoxCredentialProxyDriver);

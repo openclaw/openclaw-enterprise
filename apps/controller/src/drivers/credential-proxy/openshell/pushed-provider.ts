@@ -260,6 +260,8 @@ export async function retireOccTokenServiceProviderCopy(input: {
 
 /** Reuse the Proxy's Provider copy, or initialize it from an authorized OCC TokenService Source. */
 export async function prepareOccTokenServiceProviderCopy(input: {
+  readonly withRepositoryRelease?: CredentialDeploymentContext["withRepositoryRelease"];
+  readonly reuseOnly?: boolean;
   readonly client: Pick<
     OpenShellGatewayClient,
     | "getWorkspace"
@@ -295,6 +297,13 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   }
   const profile = profileFor(binding);
   const existing = await client.getProvider(workspace, profile.id, signal);
+  if (
+    !existing &&
+    (input.reuseOnly ||
+      (binding.consumer.kind === "repository" && typeof input.withRepositoryRelease !== "function"))
+  ) {
+    refuse();
+  }
   let stored = await client.getProviderProfile(workspace, profile.id, signal);
   if (!stored && !existing) {
     try {
@@ -359,7 +368,8 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   };
   let provider: OpenShellProviderResponse | undefined;
   try {
-    provider = await client.createProvider(transfer, signal);
+    const create = () => client.createProvider(transfer, signal);
+    provider = await (input.withRepositoryRelease ? input.withRepositoryRelease(create) : create());
   } catch (error) {
     if (!(error instanceof OpenShellProviderAlreadyExistsError)) {
       signal.throwIfAborted();

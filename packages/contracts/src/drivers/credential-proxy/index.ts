@@ -534,6 +534,8 @@ export interface LegacyEgressProxyDriver extends Driver {
 
 /** Trusted, material-free context for a staged credential deployment. */
 export interface CredentialDeploymentContext {
+  /** Serialize the final recipient-specific write with edits to the Agent's saved repository access. */
+  readonly withRepositoryRelease?: (<T>(release: () => Promise<T>) => Promise<T>) | undefined;
   readonly namespace: Readonly<Namespace>;
   readonly revision: Readonly<AgentRevision>;
   readonly signal: AbortSignal;

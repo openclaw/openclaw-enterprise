@@ -1,3 +1,4 @@
+import { withRepositoryTransportFence } from "./admission/repository-release.ts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
   admitStrandsBoxRepositoryCredentials,
@@ -7,6 +8,7 @@ import {
 import {
   admitOpenShellRepositoryCredentials,
   stagedRepositoryRequestsApproved,
+  resolveOpenShellRepositoryBinding,
 } from "./composition/openshell-credential-admission.ts";
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
 import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
@@ -15,6 +17,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
 import {
   namespaceCleanupPlan,
+  repositoryAccessAuthorizesStagedRevision,
   participantCleanupSkippedDetail,
   reduceCredentialPolicy,
   supportsScopedRepositoryHistory,
@@ -2251,30 +2254,45 @@ export class ControllerWorker {
     if (!isScopedDeployment(claim, revision)) {
       return this.withClaimHeartbeat(claim, effect);
     }
-    return this.withClaimHeartbeat(claim, async (signal) => {
-      // Hand off under the same IAM, Namespace, Agent and claim locks as the
-      // decision. Keep the Driver in its original context and await it after release.
-      const dispatch = AsyncLocalStorage.bind(async () => effect());
-      let pending: Promise<T> | undefined;
-      try {
-        await this.state.transactWithQueue(
-          async (unit, queue) => {
-            await this.fenceScopedDeployment(unit, claim, revision);
-            requireClaimRenewal(await queue.heartbeat(claim));
-            signal.throwIfAborted();
-            this.untouchedCandidate = undefined;
-            pending = dispatch();
-            // The Driver can reject while the transaction is finishing.
-            void pending.catch(() => {});
-          },
-          { ...this.queueOptions, readCommitted: true },
-        );
-      } catch (error) {
-        await pending?.catch(() => {});
-        throw error;
-      }
-      return pending!;
-    });
+    return this.withClaimHeartbeat(claim, (signal) =>
+      this.dispatchFencedRevisionWrite(claim, revision, effect, signal),
+    );
+  }
+
+  private async dispatchFencedRevisionWrite<T>(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+    effect: () => Promise<T>,
+    signal?: AbortSignal,
+    check?: (
+      unit: PlatformUnitOfWork,
+      queue: Pick<PostgresWorkQueue, "repositoryExpiryState">,
+      agent: Readonly<Agent>,
+    ) => Promise<void>,
+  ): Promise<T> {
+    // Hand off under the same IAM, Namespace, Agent and claim locks as the
+    // decision. Keep the Driver in its original context and await it after release.
+    const dispatch = AsyncLocalStorage.bind(async () => effect());
+    let pending: Promise<T> | undefined;
+    try {
+      await this.state.transactWithQueue(
+        async (unit, queue) => {
+          const agent = await this.fenceScopedDeployment(unit, claim, revision);
+          await check?.(unit, queue, agent);
+          requireClaimRenewal(await queue.heartbeat(claim));
+          signal?.throwIfAborted();
+          this.untouchedCandidate = undefined;
+          pending = dispatch();
+          // The Driver can reject while the transaction is finishing.
+          void pending.catch(() => {});
+        },
+        { ...this.queueOptions, readCommitted: true },
+      );
+    } catch (error) {
+      await pending?.catch(() => {});
+      throw error;
+    }
+    return pending!;
   }
 
   private async stagedRevision(
@@ -2411,10 +2429,10 @@ export class ControllerWorker {
   private async assertCurrentRepositoryAuthority(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (revision.executionAdmission.mode !== "standalone") {
       await this.assertRepositoryAuthority(claim, revision);
-      return;
+      return false;
     }
     if (!isNativeStagedRepositoryRevision(revision)) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
@@ -2425,9 +2443,10 @@ export class ControllerWorker {
     if (backend !== undefined) {
       throw new RepositoryCredentialAuthorityError(backend.code);
     }
-    await this.withClaimHeartbeat(claim, (signal) =>
+    const authorized = await this.withClaimHeartbeat(claim, (signal) =>
       this.authorizedCredentialDeployment(claim, revision, signal),
     );
+    return !authorized.bindings.some(({ consumer }) => consumer.kind === "repository");
   }
 
   private async prepareRevision(
@@ -2643,11 +2662,12 @@ export class ControllerWorker {
     context: ComputeRevisionContext,
   ): Promise<{ readonly observation: ComputeReadiness; readonly context: ComputeRevisionContext }> {
     let prepared = context;
+    let repositoryAlreadyRevoked = false;
     if (revision.repositoryCredentials !== undefined) {
       if (revision.executionAdmission.mode === "standalone") {
         // This recipient never opens a repository session. It must independently satisfy
         // the current Repo, issuer, Source, IAM and frozen native policy checks first.
-        await this.assertCurrentRepositoryAuthority(claim, revision);
+        repositoryAlreadyRevoked = await this.assertCurrentRepositoryAuthority(claim, revision);
       } else {
         const repositoryCredentials = await this.repositoryCredentials.prepare(claim, revision);
         prepared = {
@@ -2674,6 +2694,12 @@ export class ControllerWorker {
       }
       prepared = {
         ...prepared,
+        withRepositoryRelease: this.repositoryReleaseFence(
+          claim,
+          revision,
+          true,
+          repositoryAlreadyRevoked,
+        ),
         configureCredentialDeployment: (expected, signal) =>
           this.configureCredentialDeployment(claim, revision, expected, signal),
       };
@@ -6881,7 +6907,14 @@ export class ControllerWorker {
         !grants ||
         source?.ownerCapability !== "token_service" ||
         source.type !== "github-app-installation" ||
-        !(owner instanceof OCCTokenServiceDriver || owner instanceof OpenShellTokenServiceDriver)
+        !(owner instanceof OCCTokenServiceDriver || owner instanceof OpenShellTokenServiceDriver) ||
+        !repositoryAccessAuthorizesStagedRevision(
+          agent.repositoryAccess,
+          revision,
+          source,
+          (input) =>
+            resolveOpenShellRepositoryBinding(this.tokenServiceDrivers?.repositoryRegistry, input),
+        )
       ) {
         throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
       }
@@ -6911,6 +6944,84 @@ export class ControllerWorker {
     }
     signal.throwIfAborted();
     return { namespace, owner, instanceId, sources, policy, bindings };
+  }
+
+  // The outer Compute dispatch precedes asynchronous material and target checks. Fence
+  // the final external write too. As in withRevisionDispatch, start it under the locks,
+  // then await its reply outside the transaction and in the Driver's original context.
+  private repositoryReleaseFence(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+    activating: boolean,
+    alreadyRevoked: boolean,
+  ): CredentialDeploymentContext["withRepositoryRelease"] {
+    const binding = revision.credentialDeployment?.bindings.find(
+      ({ consumer }) => consumer.kind === "repository",
+    );
+    if (!binding) {
+      return undefined;
+    }
+    const fence: NonNullable<CredentialDeploymentContext["withRepositoryRelease"]> = (release) =>
+      this.dispatchFencedRevisionWrite(
+        claim,
+        revision,
+        release,
+        undefined,
+        async (unit, queue, agent) => {
+          const { namespaceId, agentId, id: revisionId } = revision;
+          const newest = (await unit.revisions.listRevisionMetadata(namespaceId, agentId)).at(-1);
+          const snapshot = revisionCredentialSourceSnapshot(revision, binding.sourceRef.id);
+          if (
+            !snapshot ||
+            newest?.id !== revisionId ||
+            claim.revisionId !== revisionId ||
+            (activating && agent.activeRevisionId !== revisionId)
+          ) {
+            throw new DependencyUnavailableError(
+              "The staged Repository revision is no longer current.",
+            );
+          }
+          const { source, withdrawal } = await resolveRevisionCredentialSource(
+            this.state,
+            revision,
+            snapshot,
+            unit,
+          );
+          const removal = await queue.repositoryExpiryState({ namespaceId, agentId, revisionId });
+          // A confirmed withdrawal has already detached Git. It must not prevent
+          // maintenance of the remaining non-repository routes.
+          if (
+            removal === "retiring" ||
+            (!(alreadyRevoked && withdrawal?.state === "revoked") &&
+              (removal !== undefined ||
+                !repositoryAccessAuthorizesStagedRevision(
+                  agent.repositoryAccess,
+                  revision,
+                  source,
+                  (input) =>
+                    resolveOpenShellRepositoryBinding(
+                      this.tokenServiceDrivers?.repositoryRegistry,
+                      input,
+                    ),
+                )))
+          ) {
+            throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
+          }
+          if (source) {
+            // A Namespace IAM edit can revoke just this Source during target or
+            // transport preparation without changing the Agent or its saved grants.
+            for (const principalId of [claim.actorId, revision.servicePrincipalId]) {
+              const denied = await this.checkGrant(this.iam, {
+                principalId,
+                action: "operate",
+                resource: binding.sourceRef,
+              });
+              this.requireDeploymentAuthorization(claim, revision, denied);
+            }
+          }
+        },
+      );
+    return (release) => fence(() => withRepositoryTransportFence(fence, release));
   }
 
   private async configureCredentialDeployment(
@@ -7000,7 +7111,17 @@ export class ControllerWorker {
         }
       }
       const result = await proxy.configureDeployment(
-        { namespace, revision, signal } satisfies CredentialDeploymentContext,
+        {
+          namespace,
+          revision,
+          signal,
+          withRepositoryRelease: this.repositoryReleaseFence(
+            claim,
+            revision,
+            false,
+            !current.bindings.some(({ consumer }) => consumer.kind === "repository"),
+          ),
+        } satisfies CredentialDeploymentContext,
         {
           ...expected,
           injectionPolicies: current.policy.injectionPolicies,

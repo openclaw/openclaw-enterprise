@@ -1,3 +1,7 @@
+import {
+  withRepositoryTransportFence,
+  withRepositoryTransportCheck,
+} from "../../apps/controller/src/admission/repository-release.ts";
 import assert from "node:assert/strict";
 import { copyFile } from "node:fs/promises";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
@@ -397,6 +401,102 @@ test("runtime status readback through the production client keeps 200 and 404 an
   assert.equal(await statusReadback(authentication, target), undefined);
   assert.deepEqual(api.requests, [statusRequest, statusRequest]);
   t.diagnostic("200 returned parsed status; 404 returned no status");
+});
+
+test("Kubernetes staged release checks authority after SDK authentication and before the actual create", async (t) => {
+  const directory = await temporaryDirectory(t, "occ-kubernetes-release-");
+  const received: string[] = [];
+  const api = await recordingApiServer(t, directory, (req, res) => {
+    res.writeHead(req.method === "POST" ? 201 : 200, { "content-type": "application/json" });
+    if (req.method === "POST") {
+      received.push(req.url!);
+      res.end(
+        JSON.stringify({
+          kind: "ConfigMap",
+          apiVersion: "v1",
+          metadata: { name: "release", namespace: "tenant" },
+        }),
+      );
+    } else {
+      res.end(
+        JSON.stringify({
+          kind: "APIResourceList",
+          apiVersion: "v1",
+          groupVersion: "v1",
+          resources: [
+            {
+              name: "configmaps",
+              singularName: "",
+              namespaced: true,
+              kind: "ConfigMap",
+              verbs: ["create"],
+            },
+          ],
+        }),
+      );
+    }
+  });
+  const { sdk, clientConfiguration, kubeConfig } = await createKubernetesClientConfiguration(
+    await writeKubeconfig(directory, api, "fixture-token"),
+    (m) => new Error(m),
+  );
+  const client = new sdk.KubernetesObjectApi(clientConfiguration);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const authenticate = kubeConfig.applySecurityAuthentication.bind(kubeConfig);
+  t.mock.method(
+    kubeConfig,
+    "applySecurityAuthentication",
+    async (...args: Parameters<typeof authenticate>) => {
+      await authenticate(...args);
+      if (args[0].getHttpMethod().toString() === "POST") {
+        entered.resolve();
+        await resume.promise;
+      }
+    },
+  );
+  let allowed = true;
+  const fence = async <T>(send: () => Promise<T>) => {
+    if (!allowed) {
+      throw new Error("staged authority changed");
+    }
+    return send();
+  };
+  let exactOwner = true;
+  const create = () =>
+    fence(() =>
+      withRepositoryTransportFence(fence, () =>
+        withRepositoryTransportCheck(
+          () => {
+            if (!exactOwner) {
+              throw new Error("Box material expired");
+            }
+          },
+          () =>
+            client.create({
+              apiVersion: "v1",
+              kind: "ConfigMap",
+              metadata: { name: "release", namespace: "tenant" },
+            }),
+        ),
+      ),
+    );
+  const pending = create();
+  await Promise.race([
+    entered.promise,
+    pending.then(() => assert.fail("create returned before authentication")),
+  ]);
+  allowed = false;
+  resume.resolve();
+  await assert.rejects(pending, /staged authority changed/);
+  assert.deepEqual(received, []);
+  allowed = true;
+  exactOwner = false;
+  await assert.rejects(create(), /Box material expired/);
+  assert.deepEqual(received, []);
+  exactOwner = true;
+  await create();
+  assert.equal(received.length, 1);
 });
 
 test("Kubernetes API clients do not follow a redirect from the API server (finding 1347)", async (t) => {

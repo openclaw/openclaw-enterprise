@@ -1,3 +1,4 @@
+import { dispatchRepositoryTransport } from "../../admission/repository-release.ts";
 import {
   ADMISSION_LIMIT_DETAILS,
   POD_LABELS_NOT_PERMITTED_DETAILS,
@@ -1772,6 +1773,17 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     signal.throwIfAborted();
     const headers = await openShellGatewayGrpcMetadata(grpc, this.options.auth);
     signal.throwIfAborted();
+    return dispatchRepositoryTransport(() =>
+      this.sendExec({ grpc, client, headers }, message, request.timeoutSeconds, signal),
+    );
+  }
+
+  private sendExec(
+    { grpc, client, headers }: OpenShellGrpcRequestContext,
+    message: RecordValue,
+    timeoutSeconds: number,
+    signal: AbortSignal,
+  ): Promise<number> {
     return new Promise<number>((resolve, reject) => {
       let call: ClientReadableStream<RecordValue> | undefined;
       let exitCode: number | undefined;
@@ -1801,7 +1813,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       }
       try {
         call = client.ExecSandbox(message, headers, {
-          deadline: deadline((request.timeoutSeconds + 5) * 1000),
+          deadline: deadline((timeoutSeconds + 5) * 1000),
         });
         call.on("data", (event: unknown) => {
           if (settled) {
@@ -3269,6 +3281,21 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       }
       throw canDispatch === undefined ? error : unsent();
     }
+    const send = () => this.sendUnary(context, method, request, signal, timeoutMs);
+    return method === "CreateProvider" ||
+      method === "AttachSandboxProvider" ||
+      method === "UpdateConfig"
+      ? dispatchRepositoryTransport(send)
+      : send();
+  }
+
+  private sendUnary(
+    context: OpenShellGrpcRequestContext,
+    method: OpenShellMethod,
+    request: RecordValue,
+    signal: AbortSignal,
+    timeoutMs: number,
+  ): Promise<RecordValue> {
     const { grpc, client, headers } = context;
     return new Promise<RecordValue>((resolve, reject) => {
       let call: ClientUnaryCall | undefined;

@@ -8824,6 +8824,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private async activateCredentialDeployment(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
+    withRepositoryRelease: ComputeRevisionContext["withRepositoryRelease"],
   ): Promise<void> {
     const target = await this.credentialDeploymentTarget(
       revision,
@@ -8856,6 +8857,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     await sandbox.activateStagedHarness!({
       ...sandboxContext,
+      withRepositoryRelease,
       revision,
     });
   }
@@ -8935,7 +8937,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const sandboxDriver = this.sandboxDriverForRevision(revision);
     const providerOwnsHarnessEndpoint = sandboxDriver?.harnessEndpoint !== undefined;
     if (revision.credentialDeployment !== undefined) {
-      await this.activateCredentialDeployment(revision, namespace);
+      await this.activateCredentialDeployment(revision, namespace, context?.withRepositoryRelease);
       // Enrollment and the Gateway's node binding depend on the launched Harness. Reconcile
       // them after activation while keeping public Agent routes unpublished.
       const observation = await this.prepareRevisionWorkloads(revision, context, true);

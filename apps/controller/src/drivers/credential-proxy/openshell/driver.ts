@@ -657,6 +657,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     )
       ? await this.repositoryPolicyBeforeDelivery(context, input, initialTarget, selectedRoutes)
       : undefined;
+    // An unguarded caller can reconcile an already-complete delivery by readback only.
+    const reuseOnly =
+      input.bindings.some(({ binding }) => binding.consumer.kind === "repository") &&
+      typeof context.withRepositoryRelease !== "function";
     const prepared: DeploymentCredentialBinding[] = [];
     try {
       for (const supplied of input.bindings) {
@@ -665,6 +669,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           ? await this.readDeploymentProvider(context, initialTarget, binding)
           : await prepareOccTokenServiceProviderCopy({
               client: initialTarget.client,
+              reuseOnly,
+              withRepositoryRelease:
+                binding.consumer.kind === "repository" ? context.withRepositoryRelease : undefined,
               workspace: initialTarget.workspace,
               namespaceId: context.namespace.id,
               binding,
@@ -693,7 +700,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               },
               signal: context.signal,
             });
-        if (!this.nativeSourceOwner) {
+        if (!this.nativeSourceOwner && !reuseOnly) {
           prepared.push(binding);
         }
         const target = await this.readSandboxTarget(context, input);
@@ -702,18 +709,26 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           throw new DependencyUnavailableError("The native Sandbox has no Provider membership.");
         }
         if (!providers?.includes(deliveryProvider.name)) {
+          if (reuseOnly) {
+            throw new OpenShellCredentialDeliveryRefusedError();
+          }
           if (typeof target.client.attachSandboxProviderWithReceipt !== "function") {
             throw new DependencyUnavailableError("Native credential attachment is unavailable.");
           }
           // TODO(CP2): accepted race: a same-name replacement can reuse this version. Remove when
           // Gateway atomically enforces the expected Sandbox ID: https://github.com/NVIDIA/OpenShell/issues/5794
-          const attached = await target.client.attachSandboxProviderWithReceipt(
-            target.workspace,
-            target.name,
-            deliveryProvider.name,
-            context.signal,
-            { expectedResourceVersion: target.sandbox.resourceVersion, requestId: randomUUID() },
-          );
+          const attach = () =>
+            target.client.attachSandboxProviderWithReceipt!(
+              target.workspace,
+              target.name,
+              deliveryProvider.name,
+              context.signal,
+              { expectedResourceVersion: target.sandbox.resourceVersion, requestId: randomUUID() },
+            );
+          const attached = await (binding.consumer.kind === "repository" &&
+          context.withRepositoryRelease
+            ? context.withRepositoryRelease(attach)
+            : attach());
           if (
             !attached ||
             attached.providerId !== deliveryProvider.id ||
@@ -764,21 +779,28 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         );
         requireLoadedRepositoryPolicy(status, repositoryPolicy);
         if (!sameOpenShellPolicy(status.policy, repositoryPolicy.combined)) {
+          if (reuseOnly) {
+            throw new OpenShellCredentialDeliveryRefusedError();
+          }
           if (!target.sandbox.resourceVersion || !target.client.updatePolicy) {
             throw new DependencyUnavailableError(
               "The combined credential policy cannot be applied.",
             );
           }
-          await target.client.updatePolicy(
-            {
-              workspace: target.workspace,
-              sandbox: target.name,
-              policy: repositoryPolicy.combined,
-              expectedResourceVersion: target.sandbox.resourceVersion,
-              requestId: randomUUID(),
-            },
-            context.signal,
-          );
+          const publish = () =>
+            target.client.updatePolicy!(
+              {
+                workspace: target.workspace,
+                sandbox: target.name,
+                policy: repositoryPolicy.combined,
+                expectedResourceVersion: target.sandbox.resourceVersion,
+                requestId: randomUUID(),
+              },
+              context.signal,
+            );
+          await (context.withRepositoryRelease
+            ? context.withRepositoryRelease(publish)
+            : publish());
         }
       }
       return {

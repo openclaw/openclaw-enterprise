@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-03
-last_updated_session: authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff
+last_updated_session: authoring-run/e4cbdbeb-9e58-4dc9-9423-e0c57407418b
 ---
 
 # Controller Worker Flow
@@ -185,12 +185,10 @@ Results join claim-protected audit evidence. Version dispatch can bind the Agent
 before passing its snapshot to `prepareRevision`. Invalid observations fail.
 Pending observations defer convergence.
 
-`ControllerWorker.withRevisionDispatch` locks IAM configuration, the Namespace
-and Agent for scoped binding, preparation and activation. PostgreSQL Read
-Committed lets the worker see IAM changes committed during the lock wait. It
-rechecks authority and running state, renews the claim, and starts the Driver
-call. It awaits the call after releasing the locks. The Driver owns effects the
-transaction cannot roll back.
+`ControllerWorker.withRevisionDispatch` locks IAM, Namespace and Agent under
+Read Committed, rechecks authority and running state, and renews the claim.
+For initial repository delivery and activation, Drivers recheck Worker authorization
+after transport preparation, before dispatch to the recipient. Replies settle outside the locks.
 
 For [exclusive replacement](../reference/drivers/compute.md#production-revision-stages)
 (`requiresStoppedPredecessors`), `apps/controller/src/worker.ts:ControllerWorker.prepareRevision`
@@ -428,6 +426,7 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-03 19:34: Trace staged repository handoff authorization. (authoring-run/e4cbdbeb-9e58-4dc9-9423-e0c57407418b - 0d18f1ce731931d96ebadc470c56305eee2801be)
 - 2026-12-03 07:40: Trace shutdown during claims. (authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff - c1b01649de7a52fa9aa0d9d04cb9d23fe2391d18)
 - 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
 - 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
