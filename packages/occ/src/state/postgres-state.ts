@@ -91,6 +91,8 @@ import type {
   ServicePrincipal,
 } from "@openclaw-enterprise/contracts";
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   normalizePluginDesiredState,
   normalizePluginApprovers,
   normalizeHarnessAuthBinding,
@@ -601,19 +603,42 @@ function agentCredentialSourcesFromJson(
   if (value == null) {
     return undefined;
   }
-  if (
-    !Array.isArray(value) ||
-    !value.every(
-      (entry: unknown) =>
-        typeof entry === "object" &&
-        entry !== null &&
-        Object.keys(entry).length === 1 &&
-        isNonEmptyString((entry as { sourceId?: unknown }).sourceId),
-    )
-  ) {
+  if (!Array.isArray(value)) {
     throw new Error("Persisted Agent credential sources are invalid.");
   }
-  return Object.freeze(value.map(({ sourceId }: { sourceId: string }) => ({ sourceId })));
+  const seenIds = new Set<string>();
+  const seenEnvironments = new Set<string>();
+  const parsed: AgentCredentialSourceBinding[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new Error("Persisted Agent credential sources are invalid.");
+    }
+    const record = entry as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (
+      keys.some((key) => key !== "sourceId" && key !== "environment") ||
+      !isNonEmptyString(record.sourceId) ||
+      seenIds.has(record.sourceId)
+    ) {
+      throw new Error("Persisted Agent credential sources are invalid.");
+    }
+    seenIds.add(record.sourceId);
+    if (Object.hasOwn(record, "environment")) {
+      if (
+        typeof record.environment !== "string" ||
+        record.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(record.environment) ||
+        seenEnvironments.has(record.environment)
+      ) {
+        throw new Error("Persisted Agent credential sources are invalid.");
+      }
+      seenEnvironments.add(record.environment);
+      parsed.push({ sourceId: record.sourceId, environment: record.environment });
+    } else {
+      parsed.push({ sourceId: record.sourceId });
+    }
+  }
+  return Object.freeze(parsed);
 }
 
 function agentForBrowsingFromRow(row: PostgresRow): Readonly<AgentRead> {
@@ -4927,6 +4952,35 @@ export class PostgresPlatformState implements PlatformStateStore {
           if (pinned.rowCount !== 1) {
             throw new ResourceStateConflictError(
               "The model Connection Template changed or is being edited. Review the current Template before deploying.",
+            );
+          }
+        }
+        // Hold the direct and Plugin Template versions the same way, in ID order, without waiting.
+        const frozenTemplates = new Map<string, number>();
+        for (const { connectionTemplate } of revision.credentialSources ?? []) {
+          if (connectionTemplate === undefined) {
+            continue;
+          }
+          const { id, version } = connectionTemplate;
+          if ((frozenTemplates.get(id) ?? version) !== version) {
+            throw new ResourceStateConflictError(
+              "A Connection Template changed during deployment. Review the Agent before deploying.",
+            );
+          }
+          frozenTemplates.set(id, version);
+        }
+        if (frozenTemplates.size > 0) {
+          const ids = [...frozenTemplates.keys()].sort();
+          const pinned = await client.query(
+            `SELECT t.id FROM occ.connection_templates AS t
+               JOIN unnest($1::text[], $2::int[]) AS frozen(id, version)
+                 ON frozen.id = t.id AND frozen.version = t.current_version
+              ORDER BY t.id COLLATE "C" FOR SHARE OF t SKIP LOCKED`,
+            [ids, ids.map((id) => frozenTemplates.get(id))],
+          );
+          if (pinned.rowCount !== ids.length) {
+            throw new ResourceStateConflictError(
+              "A Connection Template changed or is being edited. Retry, or review the Agent before deploying.",
             );
           }
         }

@@ -3717,6 +3717,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
           ...(runtimeEnvironment !== undefined && binding.consumer.kind === "plugin"
             ? { plugin: true }
             : {}),
+          ...(binding.consumer.kind === "credential_source" ? { direct: true } : {}),
         };
       },
     );
@@ -4022,6 +4023,10 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       ...this.gitScopeAnnotations(context.revision),
     };
     const selector = { name: sandbox.resourceName, workspace };
+    const directBindings =
+      context.revision.credentialDeployment?.bindings.filter(
+        ({ consumer }) => consumer.kind === "credential_source",
+      ) ?? [];
     const providerEnvironment = new Set([
       WORKSPACE_NODE_SETUP_ENVIRONMENT,
       WORKSPACE_NODE_CA_ENVIRONMENT,
@@ -4032,6 +4037,12 @@ export class OpenShellSandboxDriver implements SandboxDriver {
             ({ credentials }) => Object.values(credentials).map((slot) => slot.delivery.env),
           )
         : []),
+      ...directBindings.flatMap((binding) => [
+        binding.projection.environment,
+        ...(this.nativeSourceOwner
+          ? [openShellSourceCredentialEnvironment(binding.sourceRef.id)]
+          : []),
+      ]),
       ...(context.requirements.loginMode === "chatgptAuthTokens" ? ["CODEX_ACCESS_TOKEN"] : []),
       ...Object.keys(runtimeCredentialMaterial.credentials),
       ...(git ? ["GITHUB_TOKEN"] : []),
@@ -4062,6 +4073,8 @@ export class OpenShellSandboxDriver implements SandboxDriver {
                   !codex && stagedRepository
                     ? repositoryPolicy!.grants.map(({ repository }) => repository)
                     : undefined,
+                  // Adoption compares the immutable command, even after a Provider detaches.
+                  !codex && directBindings.length > 0,
                 ),
               ),
             ],

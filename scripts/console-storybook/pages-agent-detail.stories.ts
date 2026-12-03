@@ -111,6 +111,7 @@ export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeed
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
 export const PluginsSearchWhileLoading = story("pluginsSearchWhileLoading");
 export const PluginsConfiguredWhileLoading = story("pluginsConfiguredWhileLoading");
+export const PluginsAvailableWhileLoading = story("pluginsAvailableWhileLoading");
 export const PluginsUpdateDenied = story("pluginsUpdateDenied");
 export const DraftReader = story("draftReader");
 export const DraftSourcesOperateDenied = story("draftSourcesOperateDenied");
