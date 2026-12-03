@@ -9,6 +9,7 @@ import { sanitizeRuntimeLogChunk } from "../../packages/occ/src/runtime-logs/san
 import {
   OPTIONAL_BOOTSTRAP_FILES,
   RETIRED_OPENCLAW_SETTINGS,
+  UTILITY_MODEL_KEYS,
 } from "../../packages/occ/src/configuration-settings.ts";
 import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.ts";
 import {
@@ -217,7 +218,7 @@ for (let attempt = 0; attempt < 3; attempt++) {
 );
 
 test(
-  "runtime image accepts exactly the optional bootstrap files Configuration save accepts and none of the retired settings",
+  "runtime image schema matches Configuration save's optional bootstrap files, retired settings, and utilityModel",
   imageTestOptions,
   async () => {
     // Configuration save refuses skipOptionalBootstrapFiles names outside OCE's list, which
@@ -270,6 +271,43 @@ test(
       assert.ok(lastKey);
       assert.equal(properties[lastKey], undefined, `the image schema has no ${setting}`);
     }
+    const checkUtilityModelSchema = (node: unknown, label: string) => {
+      const variants = asRecord(node)?.anyOf;
+      assert.ok(Array.isArray(variants), `${label} uses anyOf`);
+      assert.equal(variants.length, 2, `${label} has string and object variants only`);
+      const stringVariant = asRecord(
+        variants.find((variant) => asRecord(variant)?.type === "string"),
+      );
+      const objectVariant = asRecord(
+        variants.find((variant) => asRecord(variant)?.type === "object"),
+      );
+      assert.ok(stringVariant, `${label} accepts a string`);
+      assert.equal(stringVariant.minLength, undefined, `${label} accepts empty string ""`);
+      assert.ok(objectVariant, `${label} accepts an object`);
+      assert.equal(objectVariant.required, undefined, `${label} accepts empty object {}`);
+      assert.equal(objectVariant.additionalProperties, false, `${label} rejects unknown keys`);
+      const objectProperties = requiredRecord(objectVariant.properties);
+      assert.deepEqual(
+        Object.keys(objectProperties).sort(),
+        [...UTILITY_MODEL_KEYS].sort(),
+        `${label} object keys match UTILITY_MODEL_KEYS`,
+      );
+      assert.equal(asRecord(objectProperties.primary)?.type, "string");
+      assert.equal(asRecord(objectProperties.primary)?.minLength, undefined);
+      assert.equal(asRecord(objectProperties.fallbacks)?.type, "array");
+      assert.equal(asRecord(asRecord(objectProperties.fallbacks)?.items)?.type, "string");
+    };
+    checkUtilityModelSchema(
+      ["agents", "defaults", "utilityModel"].reduce<unknown>(schemaProperty, schema),
+      "agents.defaults.utilityModel",
+    );
+    const entrySchema = asRecord(
+      ["agents", "entries"].reduce<unknown>(schemaProperty, schema),
+    )?.additionalProperties;
+    checkUtilityModelSchema(
+      schemaProperty(entrySchema, "utilityModel"),
+      "agents.entries.*.utilityModel",
+    );
   },
 );
 
