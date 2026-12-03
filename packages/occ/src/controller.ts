@@ -30,6 +30,7 @@ import type {
   CreateCredentialClientInput,
   RotateCredentialClientInput,
 } from "./credential-client-administration.ts";
+import type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 import {
   type CompleteNamespaceConnectionInput,
   type StartNamespaceConnectionInput,
@@ -476,11 +477,29 @@ export class OpenClawController {
     holdSession: AuthorityFence,
     disclosure: (count: number, decision: DeployAgentAuthorization) => AuditEvent,
   ) {
-    return this.composition.readAgentAuditEvents(
+    return this.composition.agentAuditReader.listAgentAuditEvents(
       principalId,
       namespaceId,
       agentId,
       selection,
+      holdSession,
+      disclosure,
+    );
+  }
+
+  async selectAgentAuditMessage(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    auditEventId: string,
+    holdSession: AuthorityFence,
+    disclosure?: (decision: DeployAgentAuthorization) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.selectAgentAuditMessage(
+      principalId,
+      namespaceId,
+      agentId,
+      auditEventId,
       holdSession,
       disclosure,
     );
@@ -782,12 +801,13 @@ export class OpenClawController {
       principalId,
       input,
       discover,
+      "configured",
       audit,
       holdSession,
     );
   }
 
-  /** Bootstrap can seed a starter without contacting an external issuer. */
+  /** An administrator must save the starter settings before anyone can connect an account. */
   async seedBootstrapConnectionTemplate(
     principalId: string,
     input: CreateConnectionTemplateInput,
@@ -797,9 +817,7 @@ export class OpenClawController {
       principalId,
       input,
       discover,
-      undefined,
-      undefined,
-      false,
+      "starter",
     );
   }
 
@@ -885,7 +903,7 @@ export class OpenClawController {
     );
   }
 
-  async cleanupCredentialClients(): Promise<void> {
+  async cleanupCredentialClients(): Promise<readonly ClientCleanupWarning[]> {
     return this.composition.credentials.credentialClientAdministration.cleanupCredentialClients();
   }
 

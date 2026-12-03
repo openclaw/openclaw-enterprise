@@ -124,11 +124,17 @@ Revoking one account's cookies needs no rotation: reset its password.
 
 ### Control Plane audit
 
-Control Plane audit is off by default. Restrict API access to approved clients and
-[check ledger capacity](../../guides/topics/audit-log.md) before enabling it.
-Rejected requests can fill the ledger and block audited actions.
-Set Helm `controlPlaneAudit.enabled: true` or set
-`OCC_CONTROL_PLANE_AUDIT_ENABLED=true` on the API and worker.
+Audit is off by default. Set Helm `controlPlaneAudit.enabled: true` or
+`OCC_CONTROL_PLANE_AUDIT_ENABLED=true` on both the API and worker.
+Restrict API access. [Check ledger capacity](../../guides/topics/audit-log.md)
+before enablement. Rejected requests can fill the ledger.
+
+With Helm-managed routing and Control Plane audit enabled, Helm sets
+`OCC_CHART_RUNTIME_AUDIT` on the API and worker with the private runtime
+audit listener's service identity and ports. Not an operator input.
+Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed
+or redeployed. See
+[Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
 
 ### External sign-in and trusted proxies
 

@@ -311,6 +311,10 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/openshell",
+                    "label": "OpenShell Custody Preview"
+                  },
+                  {
                     "page": "guides/credential-proxy",
                     "label": "Set Up Credential Proxy"
                   },
@@ -486,6 +490,10 @@
                   {
                     "group": "Sandbox",
                     "pages": [
+                      {
+                        "page": "guides/integrations/build-strands-box-companion",
+                        "label": "Build Strands Box Companion"
+                      },
                       {
                         "page": "reference/drivers/openshell-sandbox",
                         "label": "OpenShell"

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -20,21 +19,23 @@ import {
   httpDestinations,
   responsesRoute,
   workspacePolicy,
-} from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
-import { supportsStockPolicy } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/config.ts";
+import { supportsStockPolicy } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
   strandsBoxResources,
   strandsBoxResourceInputs,
-} from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import {
   StrandsBoxSandboxDriver,
   validateConfiguration,
-} from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {
+  credsdClient,
+  credsdSocketPath,
   preparedHarness,
   preparedHarnessFixture,
   selection,
@@ -619,7 +620,17 @@ test("a held stock revision projects material only on its launcher and refuses m
   ]) {
     for (const override of [
       { networkAccessPolicy: { allowed: grants } },
-      { injectionPolicies: [{ bindingRef: "model", allowedRequests: grants }] },
+      {
+        injectionPolicies: [
+          {
+            bindingRef: "model",
+            allowedRequests: grants.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        ],
+      },
     ]) {
       const revision = { ...staged.revision, credentialDeployment: { ...deployment, ...override } };
       assert.throws(() => render({ ...staged, revision }, stagedOptions), refused);
@@ -896,13 +907,20 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
         consumer: { kind: "repository" as const },
         projection: {
           environment: "GITHUB_TOKEN",
-          presentation: "github_repository" as const,
         },
       },
     ],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
-      { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload, gitReceive, ghPrCreate] },
+      {
+        bindingRef: "repository",
+        allowedRequests: [
+          { ...gitInfo, presentation: { header: "authorization" } },
+          { ...gitUpload, presentation: { header: "authorization" } },
+          { ...gitReceive, presentation: { header: "authorization" } },
+          { ...ghPrCreate, presentation: { header: "authorization" } },
+        ],
+      },
     ],
     networkAccessPolicy: {
       allowed: [
@@ -1037,12 +1055,15 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
           requirement: "api-key",
           connection: "default",
         },
-        projection: { environment: "VENDOR_API_KEY", presentation: "bearer" as const },
+        projection: { environment: "VENDOR_API_KEY" },
       },
     ],
     injectionPolicies: [
       ...repoDeployment.injectionPolicies,
-      { bindingRef: "plugin:vendor:api-key", allowedRequests: [vendorRequest] },
+      {
+        bindingRef: "plugin:vendor:api-key",
+        allowedRequests: [{ ...vendorRequest, presentation: { header: "authorization" } }],
+      },
     ],
     networkAccessPolicy: {
       allowed: [...repoDeployment.networkAccessPolicy.allowed, vendorRequest],
@@ -1060,55 +1081,157 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   );
 });
 
+test("stock-credsd never restores a superseded token across Git and draft lookups", async (t) => {
+  const dir = await temporaryDirectory(t, "strands-expiry-");
+  const socketPath = await credsdSocketPath(t);
+  const refreshPath = join(dir, "tokens.json");
+  let now = Date.parse("2026-12-01T00:00:00Z");
+  const initial = { version: "seed", value: "seed-token", expiresAt: "2026-12-01T02:00:00Z" };
+  const replacement = { version: "alpha", value: "short-token", expiresAt: "2026-12-01T01:00:00Z" };
+  const server = await startStockCredsd({
+    socketPath,
+    refreshPath,
+    now: () => now,
+    credentials: [
+      { credential: "github_git", sourceId: "repo", format: "github_basic", initial },
+      { credential: "github_api", sourceId: "repo", format: "bearer", initial },
+      { credential: "other", sourceId: "other", format: "bearer", initial },
+    ],
+  });
+  t.after(() => server.close());
+  const rpc = credsdClient(socketPath);
+  const get = (credential: string) => rpc({ method: "credential/get", params: { credential } });
+  const project = (token: typeof initial) =>
+    writeFile(refreshPath, JSON.stringify({ tokens: { repo: token } }));
+  const refused = async (credential: string) => {
+    const reply = await get(credential);
+    assert.equal(reply.result, undefined);
+    assert.deepEqual(reply.error, {
+      code: -32000,
+      message: "Credential expired",
+      data: { code: "REAUTH_REQUIRED" },
+    });
+  };
+  const expectToken = async (credential: string, token: string, expiresAt: string) => {
+    assert.deepEqual((await get(credential)).result, {
+      material: { type: "access_token", token, token_type: "Bearer" },
+      expires_at: expiresAt,
+    });
+  };
+
+  // A same-version projection with an earlier deadline cannot displace the admitted copy.
+  await project({ ...initial, expiresAt: replacement.expiresAt });
+  await expectToken("github_git", "x-access-token:seed-token", initial.expiresAt);
+  await project(replacement);
+  await expectToken("github_git", "x-access-token:short-token", replacement.expiresAt);
+
+  // The draft alias has never seen the replacement. Losing the projection must still close it.
+  await rm(refreshPath);
+  await refused("github_api");
+  await project(replacement);
+  // Neither alias may fall back to the unexpired seed at the exact expiry boundary.
+  now = Date.parse(replacement.expiresAt);
+  await refused("github_api");
+  await refused("github_git");
+  await expectToken("other", initial.value, initial.expiresAt);
+  const next = { version: "later", value: "third-token", expiresAt: "2026-12-01T03:00:00Z" };
+  await project(next);
+  await expectToken("github_api", next.value, next.expiresAt);
+  const extended = { ...next, expiresAt: "2026-12-01T04:00:00Z" };
+  await project(extended);
+  await expectToken("github_api", extended.value, extended.expiresAt);
+  await project(next);
+  await refused("github_git");
+
+  // Losing the live projection or seeing a retired version cannot re-enable an old credential.
+  await rm(refreshPath);
+  await refused("github_git");
+  await writeFile(refreshPath, "{");
+  await refused("github_api");
+  await writeFile(refreshPath, JSON.stringify({ tokens: { repo: { version: "incomplete" } } }));
+  await refused("github_git");
+  await project(initial);
+  await refused("github_api");
+  await project(extended);
+  await expectToken("github_git", "x-access-token:third-token", extended.expiresAt);
+});
+
+test("stock-credsd checks the projected version on the first lookup, even when already expired", async (t) => {
+  const dir = await temporaryDirectory(t, "strands-first-");
+  const socketPath = await credsdSocketPath(t);
+  const refreshPath = join(dir, "tokens.json");
+  const initial = { version: "seed", value: "seed-token", expiresAt: "2026-12-01T02:00:00Z" };
+  const fresh = { version: "different", value: "fresh-token", expiresAt: "2026-12-01T01:30:00Z" };
+  await writeFile(
+    refreshPath,
+    JSON.stringify({
+      tokens: { live: fresh, expired: { ...fresh, expiresAt: "2026-12-01T00:59:59Z" } },
+    }),
+  );
+  const server = await startStockCredsd({
+    socketPath,
+    refreshPath,
+    now: () => Date.parse("2026-12-01T01:00:00Z"),
+    credentials: [
+      { credential: "live", sourceId: "live", format: "bearer", initial },
+      { credential: "expired", sourceId: "expired", format: "bearer", initial },
+    ],
+  });
+  t.after(() => server.close());
+  const rpc = credsdClient(socketPath);
+  assert.deepEqual(
+    (await rpc({ method: "credential/get", params: { credential: "live" } })).result,
+    {
+      material: { type: "access_token", token: fresh.value, token_type: "Bearer" },
+      expires_at: fresh.expiresAt,
+    },
+  );
+  const refused = await rpc({ method: "credential/get", params: { credential: "expired" } });
+  assert.equal(refused.result, undefined);
+  assert.deepEqual(refused.error, {
+    code: -32000,
+    message: "Credential expired",
+    data: { code: "REAUTH_REQUIRED" },
+  });
+});
+
 test("stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json", async (t) => {
   const dir = await temporaryDirectory(t, "strands-credsd-");
-  const socketPath = join(dir, "credsd.sock");
+  const socketPath = await credsdSocketPath(t);
   const refreshPath = join(dir, "tokens.json");
   let nowMs = Date.parse("2026-12-01T00:00:00.000Z");
+  const initial = {
+    version: "v1",
+    value: "ghs_initialtoken1234567890",
+    expiresAt: "2026-12-01T01:00:00.000Z",
+  };
+  const renewed = {
+    version: "v2",
+    value: "ghs_renewedtoken0987654321",
+    expiresAt: "2026-12-01T02:00:00.000Z",
+  };
   const server = await startStockCredsd({
     socketPath,
     refreshPath,
     now: () => nowMs,
     credentials: [
-      {
-        credential: "github_git",
-        sourceId: "src-gh",
-        format: "github_basic",
-        initial: {
-          version: "v1",
-          value: "ghs_initialtoken1234567890",
-          expiresAt: "2026-12-01T01:00:00.000Z",
-        },
-      },
-      {
-        credential: "github_api",
-        sourceId: "src-gh",
-        format: "bearer",
-        initial: {
-          version: "v1",
-          value: "ghs_initialtoken1234567890",
-          expiresAt: "2026-12-01T01:00:00.000Z",
-        },
-      },
+      { credential: "github_git", sourceId: "src-gh", format: "github_basic", initial },
+      { credential: "github_api", sourceId: "src-gh", format: "bearer", initial },
     ],
   });
-
-  const rpc = (payload: Record<string, unknown>) =>
-    new Promise<Record<string, unknown>>((resolve, reject) => {
-      const client = createConnection(socketPath);
-      let buf = "";
-      client.setEncoding("utf8");
-      client.on("error", reject);
-      client.on("data", (chunk) => {
-        buf += chunk;
-        const idx = buf.indexOf("\n");
-        if (idx !== -1) {
-          client.end();
-          resolve(JSON.parse(buf.slice(0, idx)));
-        }
-      });
-      client.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, ...payload })}\n`);
+  const rpc = credsdClient(socketPath);
+  const get = (credential: string) => rpc({ method: "credential/get", params: { credential } });
+  const expectToken = async (credential: string, token: string, expiresAt: string) => {
+    assert.deepEqual((await get(credential)).result, {
+      material: { type: "access_token", token, token_type: "Bearer" },
+      expires_at: expiresAt,
     });
+  };
+  const expired = {
+    jsonrpc: "2.0",
+    id: 1,
+    error: { code: -32000, message: "Credential expired", data: { code: "REAUTH_REQUIRED" } },
+  };
 
   try {
     assert.deepEqual((await rpc({ method: "system/health" })).result, { protocol: 1 });
@@ -1118,65 +1241,27 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
         { credential: "github_api", kind: "access_token" },
       ],
     });
-    assert.deepEqual(
-      (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
-      {
-        material: {
-          type: "access_token",
-          token: "x-access-token:ghs_initialtoken1234567890",
-          token_type: "Bearer",
-        },
-        expires_at: "2026-12-01T01:00:00.000Z",
-      },
-    );
-    assert.deepEqual(
-      (await rpc({ method: "credential/get", params: { credential: "github_api" } })).result,
-      {
-        material: {
-          type: "access_token",
-          token: "ghs_initialtoken1234567890",
-          token_type: "Bearer",
-        },
-        expires_at: "2026-12-01T01:00:00.000Z",
-      },
-    );
+    await expectToken("github_git", `x-access-token:${initial.value}`, initial.expiresAt);
+    await expectToken("github_api", initial.value, initial.expiresAt);
 
-    // Renewed token written to tokens.json is immediately picked up.
-    await writeFile(
-      refreshPath,
-      JSON.stringify({
-        tokens: {
-          "src-gh": {
-            version: "v2",
-            value: "ghs_renewedtoken0987654321",
-            expiresAt: "2026-12-01T02:00:00.000Z",
-          },
-        },
-      }),
-    );
-    assert.deepEqual(
-      (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
-      {
-        material: {
-          type: "access_token",
-          token: "x-access-token:ghs_renewedtoken0987654321",
-          token_type: "Bearer",
-        },
-        expires_at: "2026-12-01T02:00:00.000Z",
-      },
-    );
-
-    // Unknown credential returns CREDENTIAL_NOT_FOUND.
-    const missing = await rpc({ method: "credential/get", params: { credential: "nope" } });
+    await writeFile(refreshPath, JSON.stringify({ tokens: { "src-gh": renewed } }));
+    await expectToken("github_git", `x-access-token:${renewed.value}`, renewed.expiresAt);
+    const missing = await get("nope");
     assert.equal(
       (missing.error as { data?: { code?: string } }).data?.code,
       "CREDENTIAL_NOT_FOUND",
     );
 
-    // Expired credential returns REAUTH_REQUIRED.
-    nowMs = Date.parse("2026-12-01T02:00:01.000Z");
-    const expired = await rpc({ method: "credential/get", params: { credential: "github_api" } });
-    assert.equal((expired.error as { data?: { code?: string } }).data?.code, "REAUTH_REQUIRED");
+    // The first draft lookup after renewal must still work once the seed has expired.
+    nowMs = Date.parse(initial.expiresAt) + 1;
+    await expectToken("github_api", renewed.value, renewed.expiresAt);
+    await expectToken("github_git", `x-access-token:${renewed.value}`, renewed.expiresAt);
+
+    nowMs = Date.parse(renewed.expiresAt);
+    assert.deepEqual(await get("github_git"), expired);
+    assert.deepEqual(await get("github_api"), expired);
+    nowMs += 1000;
+    assert.deepEqual(await get("github_api"), expired);
   } finally {
     server.close();
   }

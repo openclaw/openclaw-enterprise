@@ -178,6 +178,26 @@ test("live workspace drafts survive navigation, stay Agent-scoped, and clear on 
     .getByRole("combobox", { name: "Workspace file", exact: true })
     .selectOption("AGENTS.md");
   assert.equal(await file.inputValue(), draft);
+  // The closed phone picker can clip the state even when its option has the full text.
+  await page.setViewportSize({ width: 320, height: 800 });
+  const panel = page.getByRole("tabpanel", { name: "Instructions · AGENTS.md", exact: true });
+  const unsaved = panel.getByText("Unsaved", { exact: true });
+  assert.equal(await unsaved.isVisible(), true, "Show the reselected file's unsaved state");
+  const label = await panel.getByText("AGENTS.md", { exact: true }).boundingBox();
+  const badge = await unsaved.boundingBox();
+  assert.ok(label && badge);
+  assert.ok(badge.x >= label.x + label.width && badge.y < label.y + label.height);
+  assert.ok(
+    await unsaved.evaluate(
+      (node) =>
+        node.scrollWidth <= node.clientWidth &&
+        node.getBoundingClientRect().right <= document.documentElement.clientWidth,
+    ),
+    "The full word Unsaved fits beside the filename",
+  );
+  await file.fill(originalText);
+  assert.equal(await unsaved.isVisible(), false);
+  await file.fill(draft);
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.getByRole("tab", { name: "Workspace files", exact: true }).click();
@@ -895,10 +915,38 @@ test("a Workspace reread keeps the caret and scroll of a focused, unedited edito
   await waitForSettledFetches(page, filePath("SOUL.md"), 2);
   assert.deepEqual(await editorState(), { ...shown, focused: true });
 
-  // The next key replaces the selection where the reader left it, and the editor stays put.
+  // Centre the editor before measuring so the first key needn't scroll the page to the caret.
+  const soulTab = page.getByRole("tab", { name: /SOUL\.md/ });
+  await soulTab.waitFor();
+  await soul.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+  const unsaved = page
+    .getByRole("tab")
+    .getByText("Unsaved", { exact: true })
+    .filter({ visible: true });
+  assert.equal(await unsaved.count(), 0);
+  const position = async () => {
+    const { focused, scrollTop } = await editorState();
+    return {
+      focused,
+      scrollTop,
+      editorTop: await soul.evaluate((node) => node.getBoundingClientRect().top),
+      tabTop: await soulTab.evaluate((node) => node.getBoundingClientRect().top),
+    };
+  };
+  const clean = await position();
+  assert.equal(clean.focused, true);
+  assert.equal(clean.scrollTop, shown.scrollTop);
+
+  // The first unsaved file and the last badge disappearing on undo must both leave the editor in place.
   await page.keyboard.type("Q");
+  await soulTab.getByText("Unsaved", { exact: true }).waitFor();
   assert.equal(await soul.inputValue(), `${after.slice(0, start)}Q${after.slice(start + 4)}`);
-  assert.equal((await editorState()).scrollTop, shown.scrollTop);
+  assert.deepEqual(await position(), clean, "The first unsaved edit moved the editor");
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await unsaved.waitFor({ state: "hidden" });
+  assert.equal(await soul.inputValue(), after);
+  assert.deepEqual(await position(), clean, "Undoing the last unsaved edit moved the editor");
 });
 
 test("a Workspace version change during a Reload or Save rereads the file once it settles", async (t) => {
@@ -1086,7 +1134,9 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
     { times: 1 },
   );
   await login(page, fixture, url);
-  const attention = section.getByText("Needs attention", { exact: true });
+  const attention = section
+    .getByRole("tablist", { name: "Workspace file" })
+    .getByText("Needs attention", { exact: true });
   const user = page.getByRole("tab", { name: /USER\.md/ });
   const limited = form("USER.md").getByText(tooManyRequestsIn(30), { exact: false });
   const hasFocus = (locator: Locator) =>

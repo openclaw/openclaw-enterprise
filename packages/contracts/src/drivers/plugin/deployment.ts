@@ -6,7 +6,8 @@ import type {
   PluginToolPolicy,
 } from "../../index.ts";
 import type {
-  BearerCredentialProjection,
+  CredentialPresentation,
+  DeploymentCredentialBinding,
   DeploymentWorkloadRequirement,
   DeploymentRequestMatch,
 } from "../../credential-deployment.ts";
@@ -79,10 +80,13 @@ export interface PluginDeploymentNetworkRequirement {
 
 export interface PluginCredentialConnection {
   readonly sourceRef: CredentialSourceReference;
-  readonly projection: BearerCredentialProjection;
+  readonly projection: DeploymentCredentialBinding["projection"];
   readonly toolIds: readonly string[];
   /** Invocation requirements eligible to receive this connection's credential. */
-  readonly networkRequirementIds: readonly string[];
+  readonly requests: readonly {
+    readonly networkRequirementId: string;
+    readonly presentation: CredentialPresentation;
+  }[];
 }
 
 /** For one plugin. An empty connection map preserves a declared, unconnected requirement. */

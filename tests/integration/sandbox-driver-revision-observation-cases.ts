@@ -3,8 +3,8 @@ import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,
   OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 type GatewayMethods = Pick<OpenShellGatewayClient, "createSandbox" | "getSandbox">;

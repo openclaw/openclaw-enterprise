@@ -375,7 +375,7 @@ export function createPluginFields({
       );
     }
   }
-  let waitingForCatalog = false;
+  let pendingCatalogTab: "available" | "configured" | null = null;
   const search = element("input", {
     type: "search",
     id: "plugin-search",
@@ -483,7 +483,7 @@ export function createPluginFields({
     workspace,
   );
   dialog.addEventListener("close", () => {
-    waitingForCatalog = false;
+    pendingCatalogTab = null;
     onCancelDiscovery?.();
     if (mayReturnFocus(dialog)) {
       configure.focus();
@@ -532,12 +532,13 @@ export function createPluginFields({
     if (catalog.canLoad) {
       loadPage("refresh");
     } else {
-      waitingForCatalog = true;
+      pendingCatalogTab =
+        configuredOnly && (tabState().query || tabState().activeId) ? "configured" : "available";
     }
   }
 
   function showConfigured(value: boolean) {
-    waitingForCatalog = false;
+    pendingCatalogTab = null;
     rememberExpandedTools();
     configuredOnly = value;
     search.value = tabState().query;
@@ -552,7 +553,15 @@ export function createPluginFields({
     render();
   }
 
+  // Even clearing the filter is a choice to keep working in Configured.
+  function keepConfigured() {
+    if (configuredOnly && pendingCatalogTab) {
+      pendingCatalogTab = "configured";
+    }
+  }
+
   function showPlugin(entry: CatalogEntry) {
+    keepConfigured();
     if (tabState().activeId !== entry.id) {
       clearDetails(tabState());
       tabState().activeId = entry.id;
@@ -2236,6 +2245,7 @@ export function createPluginFields({
   }
   input.addEventListener("input", () => render());
   search.addEventListener("input", () => {
+    keepConfigured();
     tabState().query = search.value;
     if (configuredOnly || !onLoadPlugins) {
       render();
@@ -2291,10 +2301,16 @@ export function createPluginFields({
         dialog.open &&
         value.canLoad &&
         value.status === "idle" &&
-        (waitingForCatalog || resumeSearch);
+        (pendingCatalogTab !== null || resumeSearch);
       catalog = value;
       if (load) {
-        showConfigured(false);
+        const keepTab = pendingCatalogTab === "configured";
+        pendingCatalogTab = null;
+        if (keepTab) {
+          render();
+        } else {
+          showConfigured(false);
+        }
         loadOrWaitForCatalog();
       } else {
         render(transition === "refusal", previousCatalog);

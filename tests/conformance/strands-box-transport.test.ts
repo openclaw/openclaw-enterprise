@@ -27,6 +27,7 @@ import {
 import { connect as tlsConnect } from "node:tls";
 import { bindReservedPortInProcess, reservePort } from "../helpers/available-port.ts";
 import { writeCommand } from "../helpers/fake-commands.ts";
+import { socketDirectory } from "../helpers/socket-directory.ts";
 import { requireStockVersion } from "../../deploy/runtime/strands-box/stock-guard.mjs";
 import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import {
@@ -1003,9 +1004,9 @@ test(
   "stock control connection honors AbortSignal without waiting for timeout",
   { timeout: 5000 },
   async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), "stock-abort-"));
-    t.after(() => rm(directory, { recursive: true, force: true }));
-    const path = join(directory, "missing-control.sock");
+    const missing = "missing-control.sock";
+    const directory = await socketDirectory(t, "stock-abort-", { longest: missing });
+    const path = join(directory, missing);
 
     const preAborted = new AbortController();
     const initialCause = new Error("already stopped");
