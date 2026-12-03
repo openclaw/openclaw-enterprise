@@ -37,10 +37,12 @@ jq -er '.data.key | select(type == "string")
   | select(test("\\S") and (test("[\\r\\n]") | not))
   | "x-api-key: " + .' \
   "$OCC_SERVICE_KEY_FILE" |
-  curl --fail-with-body --silent --show-error --header @- \
+  curl -q --fail-with-body --silent --show-error --header @- \
     --header 'content-type: application/json' --data-binary @preset.json \
     "$OCC_URL/namespaces/$OCC_PRESET_NAMESPACE_ID/presets"
 ```
+
+Keep `-q` first so curl ignores its default configuration file, which can enable redirects.
 
 Success returns HTTP `201` with the Preset in `data`, including its `pre_` ID.
 The example supplies a name and execution mode. It leaves model, credentials,
@@ -106,12 +108,14 @@ selected runtime before relying on it.
    the rendered copy. To load the installed `default-codex` copy, select **Start with default Preset**.
    To create an Agent without a saved setup, select **Start without Preset** instead.
 3. Review the model, execution mode, native Configuration JSON, authentication,
-   plugin selections, and workspace files under Advanced settings. Configure Slack
+   **Direct API credentials**, plugin selections, and workspace files under Advanced settings. Configure Slack
    Secrets in its channel drawer. Edit any copied setting and fill
    missing values. Enter credentials only in password variables or credential
    fields; never in ordinary variables or native JSON.
 4. Select **Create Agent**. Supported Dedicated runtimes start first-time
-   provisioning and deployment. For an ordinary draft, follow
+   provisioning and deployment unless the draft includes **Direct API credentials**
+   (including from a Preset's `agent.credentialSources`), which saves an ordinary
+   Agent draft through `POST /agents`. For an ordinary draft, follow
    [credentials and deployment](../../reference/console/create-and-deploy.md#initial-runtime-credentials)
    for that saved Agent; saving a draft alone does not start a workload.
 

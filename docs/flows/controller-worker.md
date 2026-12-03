@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-11-22
-last_updated_session: authoring-run/1addf51b-6904-4124-bfe7-9e103a974c29
+updated: 2026-12-03
+last_updated_session: authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec
 ---
 
 # Controller Worker Flow
@@ -15,14 +15,13 @@ See the [controller reference](../reference/controller.md) and
 
 ## Entry Points
 
-- Trigger: Compose or Helm starts `apps/controller/src/worker.mjs`; an
-  authenticated API mutation commits Namespace, Agent lifecycle, or Agent revision work.
-- Source: `apps/controller/src/worker.mjs:configuration`,
+- Trigger: Compose or Helm starts `apps/controller/src/worker.mjs`.
+  Authenticated API mutations enqueue Namespace and Agent work.
+- Source: `apps/controller/src/worker-startup.ts:startWorker`,
   `apps/controller/src/worker.ts:ControllerWorker.start`, and
   `packages/occ/src/state/postgres-state.ts:operations.append`.
-- Assumptions: The initialized database contains the singleton Installation; the
-  API and worker share its application role and selected Drivers. Production
-  supplies trusted Installation YAML.
+- Assumptions: The database holds the Installation. API and worker share its
+  application role and Drivers. Production supplies trusted Installation YAML.
 
 ## Flow
 
@@ -60,16 +59,15 @@ graph TD
 
 ### 1. Initialize the independent worker process
 
-`apps/controller/src/worker.mjs:configuration`,
+`apps/controller/src/worker-startup.ts:startWorker`,
 `apps/controller/src/worker.ts:ControllerWorker.start`
 
-The [entrypoint](../../apps/controller/src/worker.mjs) validates configuration,
-removes stale readiness, and constructs `ControllerWorker` with an
-application-role pool. Development without `OCC_CONFIG_PATH` preflights Docker;
-production requires explicit configuration.
+`startWorker` validates settings, clears stale readiness and creates `ControllerWorker`
+with an application-role pool. Development without `OCC_CONFIG_PATH` preflights
+Docker. Production requires explicit configuration.
 
-`start()` loads the Installation, validates IAM, attaches lifecycle hooks, and
-preflights Compute before `worker.started`. Unsupported selections stop startup.
+`start()` loads the Installation, validates IAM, attaches lifecycle hooks and
+checks Compute support before `worker.started`. Unsupported selections abort.
 
 `packages/occ/src/state/postgres-metrics.ts:PostgresMetricsSnapshot.collect`
 reads lifecycle and backlog metrics without runtime probes. The
@@ -229,8 +227,11 @@ Health updates do not delay renewal. Health failure does not prove lease loss.
 
 [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
 and [Docker](docker-compose-development.md) own infrastructure and Sandbox dispatch.
-Compute checks Namespace deletion eligibility before hooks and retains unclaimed
-external namespaces without invoking them. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box.ts)
+An active setup claim blocks teardown for that Namespace. Compute checks
+deletion eligibility before participant cleanup. Unclaimed external namespaces
+stay intact (`compute-unclaimed`). If Compute setup never completed for an
+OCC-owned Namespace, OCC records `never-ready` and Compute deletes the backing
+namespace without participant cleanup. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
 completes after 403/404 only when the same Kubernetes client confirms the exact
 backing Namespace's core-v1 `NotFound` (404). Later participants, including Compute,
 still run.
@@ -352,7 +353,8 @@ successor is harmless. Outages do not retire the serving version.
 
 `worker.completed` reports the target, outcome, and code. On `namespace.ensure`
 and `namespace.delete`, it can report a [Kubernetes access hint](../reference/drivers/kubernetes-compute.md#failure-conditions)
-from the current pass, outside the Driver observation.
+from the current pass, outside the Driver observation. A failed pass also reports
+its bounded `reason`; the audit keeps it and any `participantCleanupSkipped` source.
 A result links to its claim attempt; repeated pending state can use
 `controller_work.deferred` instead of another `reconcile` event. Scoped IAM
 refusals append a claim-protected `authorization_denial` event for Agent deploy;
@@ -424,17 +426,13 @@ a failed retry keeps the active runtime) or whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
+- 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
 - 2026-11-22 23:55: Remove unrelated retry edge. (authoring-run/1addf51b-6904-4124-bfe7-9e103a974c29 - 003f7f0740756b4d685b5d737f6203a626dcd16a)
 - 2026-11-22 10:47: Trace repository cleanup settlement and metrics. (authoring-run/18e09cc2-273a-4950-b512-3648f405ac27 - f31e3395fff2f025a36a31e8b7bcca31d5d45938)
 - 2026-11-22 10:32: Trace revision finalization through the committed result. (authoring-run/07ab0ce1-dc1f-41fa-99cb-21af375ac8cb - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 - 2026-11-22 10:30: Trace shared Agent Stop and Delete settlement. (authoring-run/e04921d4-0e64-4748-963f-ea2bdbee1215 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 - 2026-11-22 09:29: Trace Read Committed for scoped deployment. (authoring-run/a23751cb-afdb-4ffa-88ca-2294ad51d576 - db0227da135c6bf5e437038ec1fdbbfcc46ba548)
-- 2026-11-21 10:28: Trace scoped dispatch admission and recovery in the accompanying change. (authoring-run/3f3abf26-0aec-43e5-aa36-3aa72b38cf4a - a450dc92242a9d2e9f87da7e4fe8f8ea9dcd5e30)
-- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
-- 2026-11-19 14:03: Trace stopped revision cleanup in the accompanying change. (authoring-run/49c681f2-4814-4313-b061-284d2b23891c - 4bfefb4bf60b43dfb2e6fcc010be60270474e726)
-- 2026-11-14 12:25: Document the TypeScript worker probe. (authoring-run/1be06605-515e-4261-8b21-d0d796809916 - f0bfd8b1834a7a07fc008fa822fed9035f12ffbe)
 - 2026-11-14 10:00: Hint tenant access on delete. (fix-4929)
-- 2026-11-12 14:03: Save development claim evidence. (authoring-run/b3f389f0-d5ed-434d-930a-11b1f97eef2d - 8658496ea654b960bebabca40d18c7d71994db50)
-- 2026-11-11 01:50: Share the predecessor stop boundary. (authoring-run/01a17edc-73a7-74a3-86e5-aa8c53bfb1b9)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.

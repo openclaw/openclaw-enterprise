@@ -56,6 +56,7 @@ export type PluginFieldCatalog = (
   reloadRequired?: boolean;
   access?: "denied" | "checking" | "deleting";
   canRecheck?: boolean;
+  accountsAvailable?: boolean;
   message?: string;
 };
 
@@ -375,7 +376,7 @@ export function createPluginFields({
       );
     }
   }
-  let waitingForCatalog = false;
+  let pendingCatalogTab: "available" | "configured" | null = null;
   const search = element("input", {
     type: "search",
     id: "plugin-search",
@@ -483,7 +484,7 @@ export function createPluginFields({
     workspace,
   );
   dialog.addEventListener("close", () => {
-    waitingForCatalog = false;
+    pendingCatalogTab = null;
     onCancelDiscovery?.();
     if (mayReturnFocus(dialog)) {
       configure.focus();
@@ -532,12 +533,13 @@ export function createPluginFields({
     if (catalog.canLoad) {
       loadPage("refresh");
     } else {
-      waitingForCatalog = true;
+      pendingCatalogTab =
+        configuredOnly && (tabState().query || tabState().activeId) ? "configured" : "available";
     }
   }
 
   function showConfigured(value: boolean) {
-    waitingForCatalog = false;
+    pendingCatalogTab = !value && pendingCatalogTab ? "available" : null;
     rememberExpandedTools();
     configuredOnly = value;
     search.value = tabState().query;
@@ -552,7 +554,15 @@ export function createPluginFields({
     render();
   }
 
+  // Even clearing the filter is a choice to keep working in Configured.
+  function keepConfigured() {
+    if (configuredOnly && pendingCatalogTab) {
+      pendingCatalogTab = "configured";
+    }
+  }
+
   function showPlugin(entry: CatalogEntry) {
+    keepConfigured();
     if (tabState().activeId !== entry.id) {
       clearDetails(tabState());
       tabState().activeId = entry.id;
@@ -1264,8 +1274,10 @@ export function createPluginFields({
     }
     if (reviewerAtPluginScope) {
       fields.controls.append(
-        button("Set reviewer for all tools", () =>
-          defaultReviewer?.querySelector("select")?.focus(),
+        button(
+          "Set reviewer for all tools",
+          () => defaultReviewer?.querySelector("select")?.focus(),
+          { "data-tool-control": "reviewer-jump" },
         ),
       );
     }
@@ -1348,6 +1360,9 @@ export function createPluginFields({
     const focusedTool = active?.closest<HTMLElement>("[data-tool]")?.dataset.tool;
     const focusedHeading = active?.matches(".plugin-detail h3");
     const focusedBack = active?.matches(".plugin-back");
+    // Discovery can rename the plugin while its Enable checkbox has focus.
+    const enableSelector = ".plugin-controls > .plugin-toggle > input:enabled";
+    const focusedEnable = !focusRefusal && active?.matches(enableSelector);
     const focusedToolDisclosure = active?.matches(".plugin-tool-row > summary");
     const focusedToolControl = active?.getAttribute("data-tool-control");
     const focusedToolSwitch = focusedToolControl === "switch";
@@ -1589,7 +1604,8 @@ export function createPluginFields({
           const stale =
             typeof current === "string" &&
             selected.driverPolicy?.releaseSha256 !== slot.releaseSha256;
-          const sources = catalog?.access ? [] : slot.sources;
+          const accountsAvailable = !catalog?.access && catalog?.accountsAvailable !== false;
+          const sources = accountsAvailable ? slot.sources : [];
           const boundOnly =
             savedAgent &&
             !stale &&
@@ -1603,6 +1619,8 @@ export function createPluginFields({
           ];
           if (boundOnly) {
             options.push([current, "Current account (Agent access only)", true, false]);
+          } else if (!savedAgent && !accountsAvailable && !stale && typeof current === "string") {
+            options.push([current, current, true, false]);
           }
           if (stale) {
             options.push(["stale", "Release changed — select an account again", true]);
@@ -1627,10 +1645,12 @@ export function createPluginFields({
               stale ? "stale" : typeof current === "string" ? current : "",
               options,
               setAccount,
-              !catalog?.access,
+              accountsAvailable,
+              undefined,
+              savedAgent ? undefined : "No account selected",
             ),
           );
-          if (!catalog?.access && !stale && renderAccountConnection) {
+          if (accountsAvailable && !stale && renderAccountConnection) {
             const connection = renderAccountConnection(slot, setAccount);
             if (connection) {
               details.append(connection);
@@ -1644,7 +1664,7 @@ export function createPluginFields({
                 `This Agent retains access to its bound account.${slot.toolDiscovery ? " It can use that grant to load tools." : ""} You need credential access to select this account for another binding.`,
               ),
             );
-          } else if (!catalog?.access && !sources.length) {
+          } else if (accountsAvailable && !sources.length) {
             const canRecheck = catalog?.canRecheck && slot.toolDiscovery && onRecheckAccess;
             details.append(
               element(
@@ -2191,6 +2211,14 @@ export function createPluginFields({
       }
     } else if ((focusedHeading || focusedBack) && focusedPlugin === tabState().activeId) {
       detail.querySelector<HTMLElement>(focusedBack ? ".plugin-back" : "h3")?.focus();
+    } else if (focusedEnable && focusedPlugin === tabState().activeId) {
+      const control = detail.querySelector<HTMLInputElement>(enableSelector);
+      if (
+        control?.checkVisibility({ visibilityProperty: true }) &&
+        !control.closest("[hidden], [inert]")
+      ) {
+        control.focus();
+      }
     } else if (
       (focused || focusedToolDisclosure || focusedToolControl) &&
       !retainedApprovers?.contains(active)
@@ -2199,7 +2227,7 @@ export function createPluginFields({
       const selector = focusedToolDisclosure
         ? ".plugin-tool-row:not([hidden]) > summary"
         : focusedToolControl
-          ? "input.plugin-tool-switch:enabled, .plugin-tool-row[open] select[data-tool-control]:enabled"
+          ? "input.plugin-tool-switch:enabled, .plugin-tool-row[open] [data-tool-control]:enabled"
           : "[aria-label]";
       const control = [...detail.querySelectorAll<HTMLElement>(selector)].find(
         (node) =>
@@ -2234,6 +2262,7 @@ export function createPluginFields({
   }
   input.addEventListener("input", () => render());
   search.addEventListener("input", () => {
+    keepConfigured();
     tabState().query = search.value;
     if (configuredOnly || !onLoadPlugins) {
       render();
@@ -2289,10 +2318,16 @@ export function createPluginFields({
         dialog.open &&
         value.canLoad &&
         value.status === "idle" &&
-        (waitingForCatalog || resumeSearch);
+        (pendingCatalogTab !== null || resumeSearch);
       catalog = value;
       if (load) {
-        showConfigured(false);
+        const keepTab = pendingCatalogTab === "configured";
+        pendingCatalogTab = null;
+        if (keepTab) {
+          render();
+        } else {
+          showConfigured(false);
+        }
         loadOrWaitForCatalog();
       } else {
         render(transition === "refusal", previousCatalog);

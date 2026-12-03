@@ -23,6 +23,7 @@ startup configuration; Source creation does not change that configuration.
 Open **Pages/Credentials → Credentials**. The **Credentials** inventory shows readable static, OAuth, and protected Proxy Source metadata.
 Until all consumer workflows support Sources, the page also retains Namespace Secret controls.
 Confirm that the inventory does not show Proxy configuration or credential values.
+Check that **Support OAuth** shows **Reconnect required** and still offers **Disconnect**.
 Open **Create Credential Source** with the keyboard. If you Tab to **Cancel** while templates load,
 focus should stay on **Cancel** when the form appears. Press Enter to close the dialog.
 If you leave focus on the heading, **Preset or Connection Template** should receive focus instead. The

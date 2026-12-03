@@ -117,6 +117,7 @@ true
 {{- end -}}
 {{- if hasKey .Values "integrations" -}}{{- fail "integrations is retired; configure ChatGPT packaging under backend.chatgpt" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
+{{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
 {{- range $name, $image := .Values.images -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}
 {{- end -}}
@@ -457,6 +458,12 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-ca" -}}
 {{- end -}}
 {{- end -}}
+{{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}
+{{- $reservedCaMounts = concat $reservedCaMounts (list "/etc/openclaw/runtime-audit-tls" "/etc/openclaw/runtime-audit-ca") -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell-audit" -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.backend.chatgpt.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/chatgpt" -}}
 {{- end -}}
@@ -707,6 +714,13 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $routing := .Values.gatewayRouting -}}
 {{- $roles := list -}}
 {{- $roles = append $roles (list "backend.openshell.clientSecretName" .Values.backend.openshell.clientSecretName) -}}
+{{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}
+{{- $roles = append $roles (list "the generated runtime audit root" "openclaw-enterprise-runtime-audit-root") -}}
+{{- $roles = append $roles (list "the generated runtime audit TLS Secret" "openclaw-enterprise-runtime-audit-tls") -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}
+{{- $roles = append $roles (list "controlPlaneAudit.openShellExporterSecret" .Values.controlPlaneAudit.openShellExporterSecret) -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.egressAuthority.enabled -}}
 {{- $roles = concat $roles (list (list "egressAuthority.tlsSecretName" .Values.egressAuthority.tlsSecretName) (list "egressAuthority.issuerSecretName" .Values.egressAuthority.issuerSecretName)) -}}
 {{- end -}}
@@ -887,6 +901,25 @@ capabilities:
 {{- $raw -}}
 {{- end -}}
 
+{{/* A revision stores its destination once. Only the Pod listener can move on upgrade. */}}
+{{- define "openclaw.runtimeAuditServicePort" -}}10445{{- end -}}
+
+{{- define "openclaw.runtimeAuditListenerPort" -}}
+{{- $ports := list (int .Values.api.port) -}}
+{{- if .Values.metrics.enabled -}}
+{{- $ports = append $ports (int .Values.metrics.port) -}}
+{{- end -}}
+{{- if .Values.egressAuthority.enabled -}}
+{{- $ports = append $ports (int .Values.egressAuthority.port) -}}
+{{- end -}}
+{{- range $candidate := list 10445 10446 10447 10448 -}}
+{{- if not (has $candidate $ports) -}}
+{{- $candidate -}}
+{{- break -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Each listener the chart routes through a Service: its port, or disabled. API and worker
      startup and the upgrade check refuse an Installation listener on another port, not on
      all addresses, without the chart listener (finding 2213), or naming TLS or issuer files
@@ -897,6 +930,8 @@ capabilities:
 - name: {{ $listener.name }}
   value: {{ if $listener.values.enabled }}{{ include "openclaw.positiveSafeInteger" (dict "name" $listener.label "value" $listener.values.port "port" true) | quote }}{{ else }}"disabled"{{ end }}
 {{- end }}
+- name: OCC_CHART_STRANDS_BOX_WORKER_READINESS
+  value: {{ if and .Values.strandsBox.workerReadiness .Values.gatewayRouting.enabled }}"enabled"{{ else }}"disabled"{{ end }}
 {{- if .Values.gatewayRouting.enabled }}
 - name: OCC_CHART_GATEWAY_ROUTING
   value: {{ dict "gatewayName" (include "openclaw.gatewayRouting.gatewayName" .) "gatewayNamespace" .Release.Namespace "envoyNamespace" .Values.gatewayRouting.envoyNamespace "hostname" (include "openclaw.gatewayRouting.hostname" .) "defaultHostname" (include "openclaw.gatewayRouting.defaultHostname" .) | toJson | quote }}

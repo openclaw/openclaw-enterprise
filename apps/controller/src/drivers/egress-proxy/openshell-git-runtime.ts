@@ -1,5 +1,5 @@
-import type { InspectedWorkspaceNodeRoute } from "../sandbox/openshell-workspace-node-policy.ts";
-import { openShellGitNetworkDefaults } from "../sandbox/openshell-git-network-policy.ts";
+import type { InspectedWorkspaceNodeRoute } from "../sandbox/openshell/workspace-node-policy.ts";
+import { openShellGitNetworkDefaults } from "../sandbox/openshell/git-network-policy.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -29,7 +29,7 @@ import {
 import type { EgressAuthorityConfiguration } from "../../composition/egress-authority.ts";
 import type { RepositoryTransportEmit } from "../../composition/repository-credentials/contracts.ts";
 import { REPOSITORY_CLIENT_BIN } from "../compute/kubernetes/repository-native-configuration.ts";
-import { openShellGitOriginRefusal } from "../sandbox/openshell-git-network-policy.ts";
+import { openShellGitOriginRefusal } from "../sandbox/openshell/git-network-policy.ts";
 import type {
   RepositoryGitDeliveryResolver,
   RepositoryGitDeliveryBinding,
@@ -42,7 +42,7 @@ import {
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxResponse,
-} from "../sandbox/openshell-gateway-client.ts";
+} from "../../backends/openshell/gateway-client.ts";
 import {
   type OpenShellGitMaterialReference,
   type OpenShellGitRouteSnapshot,
@@ -2541,7 +2541,7 @@ export class OpenShellGitRuntime {
     const [{ createOpenShellOnlineGitAuthority }, { bindOpenShellEgressAuthority }] =
       await Promise.all([
         import("./openshell-online-git-authority.ts"),
-        import("../sandbox/openshell-middleware/openshell-authority.ts"),
+        import("../../backends/openshell/supervisor-middleware/authority.ts"),
       ]);
     const config = this.configuration.authority;
     const [certificate, privateKey, publicKey] = await Promise.all([
@@ -2560,7 +2560,7 @@ export class OpenShellGitRuntime {
       },
       ...{
         previewDenial: (
-          q: import("../sandbox/openshell-middleware/openshell-online-authority.ts").OpenShellOnlineHttpRequest,
+          q: import("../../backends/openshell/supervisor-middleware/online-authority.ts").OpenShellOnlineHttpRequest,
         ) => {
           for (const { entry } of this.states.values()) {
             if (
