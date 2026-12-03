@@ -165,20 +165,21 @@ deletion steps.
 
 ## Stock launcher preview
 
-Build and verify the matching image with [Build the stock Strands Box companion](../../guides/integrations/build-strands-box-companion.md).
+Use a separate, operator-controlled installation. The launcher accepts one
+Kubernetes namespace and rejects others (`SANDBOX_HARNESS_UNSUPPORTED`).
+In managed Source mode, `agentGrants` allows **one Agent per installation**,
+even if Agents share a Source.
 
-Use a separate, operator-controlled installation for this preview. The stock
-launcher binds one Kubernetes namespace and refuses revisions in any other
-namespace (`SANDBOX_HARNESS_UNSUPPORTED`).
-
-The Worker must be running to create a managed tenant. During setup, restrict
-access to the operator, block deployments and leave the RuntimeClass exemption off.
+[Build and verify the companion](../../guides/integrations/build-strands-box-companion.md).
+Run the Worker to create a managed tenant. During setup, allow only operator
+access, block deployments and keep the RuntimeClass exemption off.
 
 [Install](../../guides/deploy/production-installation.md) with the stock settings
-below. For `stockLauncher.namespace`, pick an unused name outside `oce-`, distinct
-from the control-plane namespace. Never create or adopt it. Omit `agentGrants`,
-the GitHub Backend, `repository` and its ceiling. Allow only `api.openai.com:443`.
-This selects dedicated-key mode. For managed Sources, select the `occ` TokenService now.
+below. For `stockLauncher.namespace`, choose an unused name outside `oce-`
+that differs from the control-plane namespace. Never create or adopt it.
+Start in dedicated-key mode. Omit `agentGrants`, the GitHub Backend,
+`repository` and its ceiling. Allow only `api.openai.com:443`.
+For managed Sources, select the `occ` TokenService now.
 
 1. Find the exact Kubernetes namespace name:
    - OCE-managed Namespace: [look up the generated name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace) (`oce-<15-hex>`).
@@ -241,7 +242,7 @@ Only the named Agent uses this Source under `v8` `standalone` admission. Leave `
 - **Git.** Set `allowRepositoryAccess: true`, add `github.com:443` to `policy.network.endpoints`, configure the GitHub Backend (`repository.id`), registry and `repositoryNetworkPolicyCeiling`, then configure the stopped Agent's `repositoryAccess` (never attach installation Sources directly). See [Remove Git write access](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
 - **GitHub API.** Adding `api.github.com:443` allows credentialless metadata reads (`GET /repos/{owner}/{repo}`) and `write` PR creation (`POST /repos/{owner}/{repo}/pulls`) when authorized across Source and Namespace.
 - **No repository access.** Omit `allowRepositoryAccess` and leave `repositoryNetworkPolicyCeiling` empty.
-- **Direct API Sources.** Attach `static` or configured `manual` OAuth Sources in `agent.credentialSources` with safe placeholder names, list each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards), and keep prefixes disjoint across bindings and public routes (including `github.com`/`api.github.com`; prefer Repository Access for repository workflows). Box admits `/usr/bin/curl` only with direct API or repository bindings and serves each over `credsd://api_<N>` (`secret-sources = true`), never the launcher environment. Static keys omit `expires_at` and `-refresh` (verified via `materialProof`); OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh on running revisions until redeploy.
+- **Direct API Sources.** Attach `static` or configured `manual` OAuth Sources in `agent.credentialSources` with safe placeholder names, list each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards), and make sure no path covers another binding's path or a public route on the same host, including `github.com`/`api.github.com` (prefer Repository Access for repository workflows); sibling paths such as `/v1/reports/**` and `/v1/reports-archive/**` do not overlap. Box admits `/usr/bin/curl` only with direct API or repository bindings and serves each over `credsd://api_<N>` (`secret-sources = true`), never the launcher environment. Static keys omit `expires_at` and `-refresh` (verified via `materialProof`); OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh on running revisions until redeploy.
 - **Node seccomp profile.** Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md) with `seccomp.py`; stock requires the private PID namespace and `0x1026` remount for `git`, `gh` and `curl`.
 
 #### Rotation and retirement limits

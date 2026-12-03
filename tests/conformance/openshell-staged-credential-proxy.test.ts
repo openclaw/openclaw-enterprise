@@ -34,6 +34,7 @@ import {
   openShellRepositoryDeploymentPolicy,
 } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
 import { isNativeStagedRepositoryRevision } from "../../packages/contracts/src/credential-deployment.ts";
+import { isAllowedDirectCredentialEnvironment } from "../../packages/contracts/src/secret-bindings.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
@@ -4703,20 +4704,26 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
       /staged native credential policy is unsupported/i,
     );
   }
-  assert.throws(
-    () =>
-      compileOpenShellCredentialPolicy({
-        ...basePolicy,
-        bindings: [
-          modelBinding,
-          {
-            ...directBinding,
-            projection: { environment: "OCE_RESERVED" },
-          },
-        ],
-      }),
-    /staged native credential policy is unsupported/i,
+  // A saved policy is checked by name shape only. Admission refuses a reserved name; one that a
+  // later rule reserves must not make a running revision's policy unreadable.
+  assert.equal(isAllowedDirectCredentialEnvironment("OCE_RESERVED"), false);
+  assert.doesNotThrow(() =>
+    compileOpenShellCredentialPolicy({
+      ...basePolicy,
+      bindings: [modelBinding, { ...directBinding, projection: { environment: "OCE_RESERVED" } }],
+    }),
   );
+  for (const environment of ["lower", "1TOKEN", `A${"B".repeat(128)}`]) {
+    assert.throws(
+      () =>
+        compileOpenShellCredentialPolicy({
+          ...basePolicy,
+          bindings: [modelBinding, { ...directBinding, projection: { environment } }],
+        }),
+      /staged native credential policy is unsupported/i,
+      environment,
+    );
+  }
 
   // Two direct Sources cannot cover the same path, even with different methods.
   const overlapBinding = {

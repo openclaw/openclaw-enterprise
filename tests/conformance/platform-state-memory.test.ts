@@ -189,11 +189,24 @@ test("validStandaloneCredentialDeployment accepts valid credential_source bindin
     assert.equal(validStandaloneCredentialDeployment(candidate), false, rejectedHost);
   }
 
-  // Reject names the direct name rule reserves, not only malformed names
-  for (const reserved of ["PATH", "LD_PRELOAD", "GITHUB_TOKEN", "OPENCLAW_STATE_DIR", "lower"]) {
+  // Reject malformed names
+  for (const malformed of ["lower", "1TOKEN", `T${"A".repeat(128)}`]) {
+    const candidate = structuredClone(validRevision);
+    candidate.credentialDeployment.bindings[1]!.projection.environment = malformed;
+    assert.equal(validStandaloneCredentialDeployment(candidate), false, malformed);
+  }
+
+  // A stored name that the reserved-name rule refuses today still decodes: the rule follows
+  // the OpenClaw pin, and admission, not the stored-revision reader, applies it.
+  for (const reserved of ["PATH", "LD_PRELOAD", "GITHUB_TOKEN", "OPENCLAW_STATE_DIR"]) {
     const candidate = structuredClone(validRevision);
     candidate.credentialDeployment.bindings[1]!.projection.environment = reserved;
-    assert.equal(validStandaloneCredentialDeployment(candidate), false, reserved);
+    assert.equal(validStandaloneCredentialDeployment(candidate), true, reserved);
+    assert.throws(
+      () => parseAgentCredentialSources([{ sourceId: directSourceId, environment: reserved }]),
+      AgentCredentialSourceBindingError,
+      reserved,
+    );
   }
 });
 
