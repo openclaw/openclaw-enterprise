@@ -12,7 +12,8 @@ import {
 
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
-import { limitRepositoryApi, repositoryRequestDestinations } from "../../repo/access/delivery.ts";
+import { limitRepositoryApi } from "../../repo/access/delivery.ts";
+import { repositoryRequestDestinations } from "./repository-requests.ts";
 import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,

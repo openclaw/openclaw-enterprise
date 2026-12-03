@@ -15,10 +15,8 @@ import {
   prepareOpenShellRepositorySource,
   resolveOpenShellRepositoryBinding,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
-import {
-  frozenRepositoryRequestsApproved,
-  restrictRepositoryPullRequestCreation,
-} from "../../apps/controller/src/drivers/repo/access/delivery.ts";
+import { frozenRepositoryRequestsApproved } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-requests.ts";
+import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
   githubPullRequestCreationRequest,
   resolveGitHubRepositoryBinding,
