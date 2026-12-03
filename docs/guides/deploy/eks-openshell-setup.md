@@ -164,16 +164,26 @@ For a new installation, the EKS template uses `API_CIDRS` for Helm
 `controlPlane.clusterCidrs` to the same list.
 
 For an installed release, compare `API_CIDRS` with `cluster.cidrs` in
-`helm get values`. If the addresses differ, schedule maintenance and update
-only `cluster.cidrs` in a copy of the full deployed values. Run the
-[`helm upgrade` step](production-installation-changes.md) for your release,
-namespace and context with the installed chart and unchanged images. This
-values change needs no Installation Secret or checksum edit. Helm still runs
-the chart's upgrade hooks. Verify the live NetworkPolicies and
+`helm get values`. If the addresses differ, schedule maintenance. For recovery, save
+the deployed values and any existing protected `values.yaml` in separate
+owner-only files.
+Change only `cluster.cidrs` in a copy of the full deployed values. Pass that
+copy to the [`helm upgrade` step](production-installation-changes.md) for
+your release, namespace and context with the installed chart and unchanged
+images. This change needs no Installation Secret or checksum edit. Helm
+still runs the chart's upgrade hooks.
+
+After Helm succeeds, verify the live NetworkPolicies. Save the values you
+applied as `<installationDirectory>/values.yaml`, owned by the upgrade
+operator with mode `0600`. Resolve a relative `installationDirectory` from
+the upgrade profile's directory. Use that file when you
 [record the matching baseline](upgrade-baseline.md#record-the-release-and-its-configuration)
 before the next [image upgrade](production-upgrade-command.md). Live preflight
 rejects a baseline that differs from the release, and `--candidate-values`
 cannot change `cluster.cidrs`.
+
+Before reusing a [quickstart session](quickstart-session.md), update
+`cluster.cidrs` in its JSON `VALUES_FILE` too. Preserve pending edits.
 
 ### Authenticate the image builder to ECR
 
