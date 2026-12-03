@@ -61,41 +61,51 @@ function endpoints(policy: unknown) {
   return networkEntries(policy).map(({ endpoint }) => endpoint);
 }
 
-// kubectl exec starts outside the native worker's environment. Read the worker's
-// generated configuration and issued placeholder inside the same Sandbox so the
-// direct CLI checks exercise real package and request policy behavior.
+// kubectl exec starts outside the native worker's environment. Read the
+// prepared worker configuration, proxy settings, and issued placeholder from
+// the real Pod so direct CLI checks exercise the installed package and Sandbox
+// request policy.
 const jiraCliProbe = String.raw`
 const fs = require("node:fs");
-const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const [site, binary, ...args] = process.argv.slice(1);
-const configPath = path.join(process.env.OPENCLAW_NODE_STATE_DIR, "openclaw.json");
-const vars = JSON.parse(fs.readFileSync(configPath, "utf8")).env?.vars ?? {};
+const vars = JSON.parse(process.env.OPENCLAW_NATIVE_INFERENCE_CONFIG ?? "{}").env?.vars ?? {};
 for (const name of ["JIRA_SERVER", "JIRA_LOGIN", "JIRA_AUTH_TYPE", "JIRA_CONFIG_FILE"]) {
   if (typeof vars[name] !== "string" || vars[name].trim() === "") {
     throw new Error("The native worker lacks a required Jira setting.");
   }
 }
-const markers = new Set();
+const workers = [];
+const proxyNames = new Set(["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"]);
 for (const pid of fs.readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name))) {
   try {
     const entries = fs.readFileSync("/proc/" + pid + "/environ", "utf8").split("\0");
     const marker = entries.find((entry) => entry.startsWith("JIRA_API_TOKEN="))?.slice(15);
     if (/^openshell:resolve:env:s[0-9a-f]{64}_JIRA_API_TOKEN$/.test(marker ?? "")) {
-      markers.add(marker);
+      const proxy = Object.fromEntries(entries.filter((entry) => proxyNames.has(entry.split("=", 1)[0])).map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)]));
+      workers.push({ marker, proxy });
     }
   } catch (error) {
     if (error.code !== "ENOENT" && error.code !== "EACCES") throw error;
   }
 }
+const markers = new Set(workers.map(({ marker }) => marker));
 if (markers.size !== 1) throw new Error("The native worker lacks one issued Jira placeholder.");
+// OpenShell can enforce either explicit proxy egress or transparent egress. Only
+// copy proxy settings when this worker has them; the Sandbox still enforces the
+// selected Jira host and request rules in either mode.
+const network = workers.find(({ proxy }) => proxy.HTTPS_PROXY || proxy.https_proxy)?.proxy ?? {};
 const result = spawnSync(binary, args, {
-  env: { ...process.env, ...vars, ...(site && { JIRA_SERVER: site }), JIRA_API_TOKEN: [...markers][0] },
+  env: { ...process.env, ...vars, ...network, ...(site && { JIRA_SERVER: site }), JIRA_API_TOKEN: [...markers][0] },
   encoding: "utf8",
   timeout: 20_000,
 });
 if (result.error || result.status !== 0) {
-  process.stderr.write("Jira CLI request failed.\n");
+  const detail = String(result.stderr || result.stdout || result.error?.message || "")
+    .replace(/openshell:resolve:env:s[0-9a-f]{64}_JIRA_API_TOKEN/g, "[Jira placeholder]")
+    .replace(/(Bearer|Basic)\s+[^\s]+/gi, "$1 [redacted]")
+    .replace(/[A-Za-z0-9+/=]{80,}/g, "[long value]");
+  process.stderr.write("Jira CLI request failed: " + detail.trim().slice(-500) + "\n");
   process.exit(13);
 }
 process.stdout.write(result.stdout);
@@ -319,9 +329,16 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const app = createApp(native);
   const request = async (method: string, path: string, body?: unknown, expected = 200) => {
     const response = await inject(method, path, body, app);
-    // Never print an API response body. Credential Source and plugin requests can carry secrets.
-    assert.equal(response.statusCode, expected, `${method} ${path} returned an unexpected status`);
-    return response.json().data;
+    const responseBody = response.json();
+    const apiError = asRecord(asRecord(responseBody)?.error);
+    const errorCode = apiError?.code;
+    // Include only the stable error code; response bodies can contain credential details.
+    assert.equal(
+      response.statusCode,
+      expected,
+      `${method} ${path} returned an unexpected status (${String(errorCode ?? "unknown")})`,
+    );
+    return responseBody?.data;
   };
   const base = `/namespaces/${namespace.id}`;
   const model = await request(
@@ -560,6 +577,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     },
   });
   await request("PATCH", `${agentPath}/sandbox-policy/networking/editing`, { enabled: true });
+  // Jira's selected Credential Template supplies its restricted routes. A broad
+  // host-only grant would conflict with those method and path limits.
   await request("PUT", `${agentPath}/sandbox-policy/networking`, {
     expectedVersion: 1,
     additions: [modelGrant, independent],
@@ -624,23 +643,36 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     revision: admitted,
   });
   const submit = (method: string, path: string, body: unknown) => inject(method, path, body, app);
-  const cliForPod = (pod: string, site: string | undefined, ...args: string[]) =>
-    fixture.kubectl(
-      "exec",
-      "-n",
-      tenantNamespace,
-      pod,
-      "-c",
-      "agent",
-      "--",
-      "node",
-      "-e",
-      jiraCliProbe,
-      "--",
-      site ?? "",
-      jira.binaryPath,
-      ...args,
-    );
+  const cliForPod = async (pod: string, site: string | undefined, ...args: string[]) => {
+    try {
+      return await fixture.kubectl(
+        "exec",
+        "-n",
+        tenantNamespace,
+        pod,
+        "-c",
+        "agent",
+        "--",
+        "node",
+        "-e",
+        jiraCliProbe,
+        "--",
+        site ?? "",
+        jira.binaryPath,
+        ...args,
+      );
+    } catch (error) {
+      if (error instanceof Error) {
+        const output = "stderr" in error ? String(error.stderr ?? "") : error.message;
+        const safe = output
+          .replace(/openshell:resolve:env:s[0-9a-f]{64}_JIRA_API_TOKEN/gu, "[Jira placeholder]")
+          .replace(/(Bearer|Basic)\s+[^\s]+/giu, "$1 [redacted]")
+          .replace(/[A-Za-z0-9+/=]{80,}/gu, "[long value]");
+        error.message = `Jira CLI probe failed: ${safe.trim().slice(-500)}`;
+      }
+      throw error;
+    }
+  };
   await t.test("Jira CLI reads and changes work within its selected site and routes", async () => {
     const pod = await fixture.waitForProviderHarnessPod(tenantNamespace, admitted);
     const workerName = asRecord(asRecord(pod)?.metadata)?.name;

@@ -443,6 +443,11 @@ RUN --mount=type=bind,from=openclaw-source,source=/source/scripts,target=/verifi
     && node /verification/scripts/check-package-dist-imports.mjs /source \
     && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts /tmp/openclaw-source.json
 
+FROM scratch AS managed-cli-installers
+COPY deploy/runtime/google/install-gog.mts /install-gog.mts
+COPY deploy/runtime/jira/install-jira.mts /install-jira.mts
+COPY scripts/ci/download-pinned.sh /download-pinned.sh
+
 FROM node-runtime-base AS runtime
 
 ARG TARGETARCH
@@ -497,16 +502,16 @@ COPY apps/controller/plugins/oce-jira/ai.openclaw.oce/release.json /usr/local/li
 COPY apps/controller/plugins/oce-jira/config.yml /usr/local/lib/oce/plugins/jira/config.yml
 
 RUN --mount=type=secret,id=build-ca,required=false \
-    --mount=type=bind,source=deploy/runtime/google/install-gog.mts,target=/tmp/install-gog.mts \
-    --mount=type=bind,source=scripts/ci/download-pinned.sh,target=/tmp/download-pinned.sh \
+    --mount=type=bind,from=managed-cli-installers,source=/install-gog.mts,target=/tmp/install-gog.mts \
+    --mount=type=bind,from=managed-cli-installers,source=/download-pinned.sh,target=/tmp/download-pinned.sh \
     set -eu; \
     if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
     mkdir -p /usr/local/lib/oce/plugins/google/bin; \
     node /tmp/install-gog.mts /usr/local/lib/oce/plugins/google "linux-${TARGETARCH:-amd64}" /usr/local/lib/oce/plugins/google/bin /tmp/download-pinned.sh
 
 RUN --mount=type=secret,id=build-ca,required=false \
-    --mount=type=bind,source=deploy/runtime/jira/install-jira.mts,target=/tmp/install-jira.mts \
-    --mount=type=bind,source=scripts/ci/download-pinned.sh,target=/tmp/download-pinned.sh \
+    --mount=type=bind,from=managed-cli-installers,source=/install-jira.mts,target=/tmp/install-jira.mts \
+    --mount=type=bind,from=managed-cli-installers,source=/download-pinned.sh,target=/tmp/download-pinned.sh \
     set -eu; \
     if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
     mkdir -p /usr/local/lib/oce/plugins/jira/bin; \

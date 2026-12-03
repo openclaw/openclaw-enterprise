@@ -230,12 +230,12 @@ function serve(recordCall) {
 export async function startImportedMcpEndpoint(context, kubectl, image, { jira = false } = {}) {
   const suffix = randomUUID().slice(0, 8);
   const namespace = "oce-import-mcp-" + suffix;
-  // OpenShell checks public DNS before its corporate CONNECT. The IANA example host
-  // resolves publicly, while this release's proxy connects only to the in-Pod receiver.
+  // OpenShell checks public DNS before its corporate CONNECT. Use resolvable Cloud
+  // hostnames while the release's proxy connects only to the in-Pod receiver.
   const host = "example.com";
   const token = ["fixture-user", "fixture-grant", randomUUID()].join(":");
-  const jiraHost = jira ? "example.atlassian.net" : undefined;
-  const jiraWrongHost = jira ? "other.atlassian.net" : undefined;
+  const jiraHost = jira ? "jira.atlassian.net" : undefined;
+  const jiraWrongHost = jira ? "test.atlassian.net" : undefined;
   const jiraLogin = jira ? "reader@example.test" : undefined;
   const jiraToken = jira ? randomUUID() : undefined;
   const jiraMarker = jira ? "JIRA_ISSUE_" + randomUUID() : undefined;
