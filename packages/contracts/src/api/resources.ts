@@ -775,11 +775,17 @@ export const CredentialSourceStatusSchema = Type.Object(
   },
 );
 
+const CredentialSourceState = Type.Union([
+  Type.Literal("registering"),
+  Type.Literal("ready"),
+  Type.Literal("deleting"),
+]);
+
 const CredentialSourceCommon = {
   id: CredentialSourceId,
   namespaceId: NamespaceId,
   name: Name,
-  state: Type.Union([Type.Literal("ready"), Type.Literal("deleting")]),
+  state: CredentialSourceState,
   createdAt: Type.String({ format: "date-time" }),
   ref: CredentialSourceReference,
   status: Type.Optional(CredentialSourceStatusSchema),
@@ -848,6 +854,7 @@ export const OAuthSourceConsentSchema = Type.Union([
 export const StaticCredentialSourceSchema = Type.Object(
   {
     ...CredentialSourceCommon,
+    state: Type.Union([Type.Literal("ready"), Type.Literal("deleting")]),
     type: Type.Literal("static"),
     connectionTemplateId: Type.Optional(ConnectionTemplateId),
     config: CredentialSourceConfig,
@@ -906,7 +913,7 @@ export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   {
     $id: "GitHubAppInstallationCredentialSource",
     additionalProperties: false,
-    description: "GitHub App installation Source metadata with the verified finite token scope.",
+    description: "GitHub App installation Source metadata and requested repository permissions.",
   },
 );
 
@@ -947,11 +954,7 @@ const LegacyCredentialSourceSchema = Type.Object(
       ),
     ),
     secrets: CredentialSourceSecrets,
-    state: Type.Union([
-      Type.Literal("registering"),
-      Type.Literal("ready"),
-      Type.Literal("deleting"),
-    ]),
+    state: CredentialSourceState,
     ref: CredentialSourceReference,
     status: Type.Optional(CredentialSourceStatusSchema),
   },

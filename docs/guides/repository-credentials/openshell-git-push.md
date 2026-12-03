@@ -11,20 +11,25 @@ Agent to an approved test repository. TokenService holds the GitHub App signing
 key and installation token. OpenShell Credential Proxy injects the token for
 requests allowed by the Agent's saved repository policy.
 
-An isolated run at `a009380c` verified write access, denied a push from a
-read-only Agent using the same Source, and removed the test branch. The merged
-revision has no fresh live deployment result. [Verification record](https://github.com/openclaw/openclaw-enterprise/pull/7224)
+An [isolated run](https://github.com/openclaw/openclaw-enterprise/pull/7224)
+at `a009380c` with OCC custody verified write access, denied a push from a
+read-only Agent using the same Source, and removed the test branch. A live push
+with OpenShell custody remains unverified.
 
 ## Before you start
 
-- Use matching controller, runtime, CLI, and Helm artifacts.
-  [Configure managed credential delivery](../integrations/drivers.md#configure-managed-credential-delivery).
+- Use matching controller, runtime, CLI, and Helm artifacts. For OCC custody,
+  [configure managed credential delivery](../integrations/drivers.md#configure-managed-credential-delivery).
+  For the OpenShell development preview, follow the
+  [Workspace setup](../../reference/credential-sources/openshell.md#configure-the-installation)
+  and keep OpenShell selected as TokenService. In both cases the Sandbox
+  supplies the Credential Proxy. Leave `drivers.credential_proxy` unset.
 - Use a dedicated Codex Agent draft in a ready Namespace. Set up the
   [managed model Source](../deploy/deploy-first-agent.md#1-select-or-register-the-model-credential)
   before deploying. Save repository policy before the first deployment.
 - Use an approved test repository with an initial commit. Install a GitHub App
   with **Contents write** and **Metadata read** on that repository. Keep its
-  App ID, installation ID, and PEM signing key ready for Client registration.
+  App and installation IDs for the registry and its PEM signing key for registration.
 - Use an Installation administrator for setup. In the operator shell, check
   `gh auth status` with a GitHub account approved to read the test repository.
 
@@ -33,25 +38,58 @@ revision has no fresh live deployment result. [Verification record](https://gith
 ## 1. Configure Source-backed repository access
 
 Select the GitHub Backend with `repository.id` and
-`repository.configuration.sessionDurationSeconds`. Use the test repository's
-short name in the approved registry and grant its Namespace access. In the
+`repository.configuration.sessionDurationSeconds`. Set `appId` and
+`githubInstallationId` once in the registry. They apply to all its repositories.
+In Helm, set `repositoryCredentials.registryConfigMapName` to the registry
+ConfigMap. Set the Backend's `registryPath` to
+`/etc/openclaw/repository-registry/registry.json`.
+
+You can configure repositories now or register the key first. To start without
+repository access, set `"repositories": []` and omit `installationAccess`.
+Start the API and Worker with the same registry.
+
+### Register the Client
+
+As Installation administrator, open **Credentials → Credential clients → Register
+client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
+you can also choose **Installation-wide**. Check the App ID and installation
+token URL from the registry, then select the PEM signing key. TokenService
+verifies the key and saves the approved URL on the Client.
+
+Use **Rotate GitHub App key** to replace the key for the same App and installation.
+Rotation preserves the allowed URLs. If the App or installation changes, or if
+the Client lacks the configured token URL, register a new Client. Select it on
+each affected Agent and redeploy before the current tokens expire.
+
+For API registration, read `meta.githubAppRegistration` from
+`GET /credential-clients`. Send its `appId` and, optionally, its `tokenUrl`
+as `expectedTokenUrl` on `POST /credential-clients`. The Console sends both.
+OCC rejects a mismatch before verifying or storing the key.
+
+### Configure the repository
+
+With OpenShell custody, set `repository` to
+`OWNER/REPO` and `repositoryId` to the numeric ID as a string in the approved
+registry. Run `gh api repos/OWNER/REPO --jq .id` to find it. OCC custody also
+supports short names. Grant the Namespace access. In the
 Namespace entry, use `github-repository` with `nativeGit: "v1"`, `contents: write`,
 and `metadata: read`. Set `access: write` in the
 [Installation ceiling](../../reference/repository-credentials/access-levels.md#tokenservice-registry-example).
 
-In Helm, set `repositoryCredentials.registryConfigMapName` to the approved
-registry ConfigMap. Set the Backend's `registryPath` to
-`/etc/openclaw/repository-registry/registry.json`.
+If you changed the registry or ceiling, restart the API and Worker to load the settings.
+You can keep the same Client.
 
-As Installation administrator, open **Credentials → Credential clients → Register
-client**. Select **GitHub App**, choose **Installation-wide** or the Agent's
-Namespace, enter the App ID, and select its PEM signing key. TokenService verifies
-the key and keeps it private. Use **Rotate GitHub App key** on the same Client to
-replace it later; existing installation tokens keep their own expiry.
+Check the Sandbox's default network rules. Remove any rule that overlaps
+the managed GitHub routes, such as an unrestricted grant for `/usr/bin/git`
+on `github.com:443`. OCC rejects the deployment if it cannot enforce the
+Agent's repository policy.
 
 <a id="2-bind-the-agent-and-deploy-once"></a>
 
 ## 2. Grant the Agent access and deploy
+
+Before you select **Read/write Git**, check whether this grant also lets the
+Agent [open pull requests](../../reference/repository-credentials/access-levels.md#pull-request-creation).
 
 1. In the Agent draft's **Repositories** settings, choose the registered
    Client and approved test repository. Select **Read/write Git**. Selecting
@@ -102,9 +140,7 @@ the admitted target and confirm the returned pull request number.
 /usr/local/bin/gh api --hostname github.com --method POST "repos/$repo/pulls" --input pull.json
 ```
 
-The managed Codex environment supplies the binding placeholder. Review the
-[publication requirements](../../reference/repository-credentials/access-levels.md#pull-request-creation)
-before you grant this access.
+The managed Codex environment supplies the binding placeholder.
 
 ## 4. Verify the remote ref
 

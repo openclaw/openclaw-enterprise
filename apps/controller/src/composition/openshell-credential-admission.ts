@@ -1,8 +1,15 @@
-import type {
-  AdmittedRepositoryBinding,
-  GitHubAppInstallationCredentialSource,
-  RepositoryNetworkGrant,
-  RepositoryNetworkPolicyCeiling,
+import { isDeepStrictEqual } from "node:util";
+import {
+  injectionRequestMatch,
+  pathCovered,
+  type AdmittedRepositoryBinding,
+  type AgentRevision,
+  type ConnectionTemplateVersion,
+  type CredentialInjectionRule,
+  type DeploymentRequestMatch,
+  type GitHubAppInstallationCredentialSource,
+  type RepositoryNetworkGrant,
+  type RepositoryNetworkPolicyCeiling,
 } from "@openclaw-enterprise/contracts";
 import {
   repositoryNetworkLimitForSelection,
@@ -10,8 +17,8 @@ import {
   type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
 
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
-import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell-repository-policy.ts";
+import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
+import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
 import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
@@ -24,15 +31,43 @@ import {
   resolveSelectedRepositoryScope,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
-import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell.ts";
-import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell-credential-policy.ts";
-import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell-git-network-policy.ts";
+import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
+import {
+  compileOpenShellCredentialPolicy,
+  openShellCredentialPathsOverlap,
+  openShellHostedPluginMethodLimits,
+} from "../drivers/sandbox/openshell/credential-policy.ts";
+import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
 import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
+
+function templateAllowsRouteMethod(
+  template: ConnectionTemplateVersion,
+  route: { readonly host: string; readonly port: number; readonly path: string },
+  method: "HEAD",
+): boolean {
+  const routeHost = route.host.toLowerCase();
+  if (template.mode === "static") {
+    return template.destinations.some(
+      ({ host, port, path, method: allowed }) =>
+        host.toLowerCase() === routeHost &&
+        port === route.port &&
+        pathCovered(route.path, path) &&
+        allowed === method,
+    );
+  }
+  return template.destinations.some(
+    ({ host, port, path, methods }) =>
+      host.toLowerCase() === routeHost &&
+      port === route.port &&
+      pathCovered(route.path, path) &&
+      (methods === undefined || methods.includes(method)),
+  );
+}
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
 export const supportsOpenShellCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }): boolean => {
+> = ({ sandbox, proxy, policy, templates }): boolean => {
   if (
     !(sandbox instanceof OpenShellSandboxDriver) ||
     !(proxy instanceof OpenShellCredentialProxyDriver) ||
@@ -47,11 +82,48 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
     return false;
   }
   try {
-    compileOpenShellCredentialPolicy(
+    const { credentialRoutes } = compileOpenShellCredentialPolicy(
       policy,
       sandbox.admitNetworkPolicy([], 1).defaults,
       proxy.nativeSourceOwner,
     );
+    // OpenShell also accepts HEAD for a GET rule unless deny_rules explicitly blocks HEAD.
+    // Direct credential_source GET-only routes emit explicit HEAD deny_rules via
+    // openShellHostedPluginMethodLimits; check any remaining GET route against the Source's Template.
+    for (const route of credentialRoutes) {
+      if (
+        (route.binding.consumer.kind !== "plugin" &&
+          route.binding.consumer.kind !== "credential_source") ||
+        route.protocol !== "rest" ||
+        !route.rules.some(({ allow }) => allow.method === "GET")
+      ) {
+        continue;
+      }
+      const { deny_rules } = openShellHostedPluginMethodLimits(route);
+      if (deny_rules) {
+        // A deny wins across matching endpoints, even when a narrower route grants HEAD.
+        // Only fresh admissions must reject this. Withdrawal still compiles saved policies.
+        if (
+          credentialRoutes.some(
+            (grant) =>
+              grant.protocol === "rest" &&
+              grant.binding.bindingRef === route.binding.bindingRef &&
+              grant.binary === route.binary &&
+              grant.host.toLowerCase() === route.host.toLowerCase() &&
+              grant.port === route.port &&
+              grant.rules.some(({ allow }) => allow.method === "HEAD") &&
+              deny_rules.some((deny) => pathCovered(grant.path, deny.path)),
+          )
+        ) {
+          return false;
+        }
+        continue;
+      }
+      const template = templates?.get(route.binding.sourceRef.id);
+      if (!template || !templateAllowsRouteMethod(template, route, "HEAD")) {
+        return false;
+      }
+    }
     // TODO(1.0 strict policy): require HTTPS and exact executable matching when native support is available.
     return true;
   } catch {
@@ -100,25 +172,32 @@ export function resolveOpenShellRepositoryBinding(
 }
 
 /** Qualify Installation limits using only GitHub identities in this authorized Source. */
+function applyInstallationCeiling(
+  selected: RepositoryNetworkPolicyCeiling,
+  ceiling: RepositoryNetworkPolicyCeiling,
+): RepositoryNetworkPolicyCeiling {
+  return selected.flatMap((repository) => {
+    const configured = ceiling.filter((limit) =>
+      matchesConfiguredGitHubRepository(limit, repository),
+    );
+    if (!configured.length) {
+      return [];
+    }
+    return [
+      {
+        repository: repository.repository,
+        access: configured.every(({ access }) => access === "write") ? repository.access : "read",
+      },
+    ];
+  });
+}
+
 export function openShellRepositorySourceCeiling(
   registry: GitHubRepositoryRegistry,
   input: OpenShellRepositorySourceSelection,
 ): RepositoryNetworkPolicyCeiling {
   try {
-    return selectedSourceRepositories(registry, input).flatMap((selected) => {
-      const configured = input.ceiling.filter((limit) =>
-        matchesConfiguredGitHubRepository(limit, selected),
-      );
-      if (!configured.length) {
-        return [];
-      }
-      return [
-        {
-          repository: selected.repository,
-          access: configured.every(({ access }) => access === "write") ? selected.access : "read",
-        },
-      ];
-    });
+    return applyInstallationCeiling(selectedSourceRepositories(registry, input), input.ceiling);
   } catch {
     return [];
   }
@@ -155,10 +234,30 @@ export function prepareOpenShellRepositorySource(
     if (requested.length !== bindings.length || requested.length !== access.repositories.length) {
       return undefined;
     }
+    // GitHub takes one permission map for the entire selection. The Sandbox
+    // continues to enforce each repository's individual read and write rules.
+    const write = requested.some(({ access }) => access === "write");
+    const publish = requested.some(
+      ({ repository, access }) =>
+        access === "write" &&
+        selected.scopedRest.some(
+          (rule) => rule.repository === repository.repository && rule.createPullRequests,
+        ),
+    );
+    const permissions = {
+      metadata: "read",
+      contents: write ? "write" : "read",
+      ...(write && selected.permissions.workflows === "write" && { workflows: "write" }),
+      ...(publish && { pull_requests: "write" }),
+    };
     return {
       appId: registry.appId,
       installationId: registry.githubInstallationId,
+      permissions,
       resolveGrants(source) {
+        if (!isDeepStrictEqual(source.scope.permissions, permissions)) {
+          return undefined;
+        }
         const verified = selectedSourceRepositories(registry, {
           namespaceId,
           source,
@@ -199,7 +298,10 @@ export function resolveStagedRepositoryEligibility(
   }
   const { namespaceId, source, bindings, grants } = input;
   const scope = resolveSelectedRepositoryScope(registry, namespaceId, bindings);
-  const selected = selectedSourceRepositories(registry, input, scope);
+  const selected = applyInstallationCeiling(
+    selectedSourceRepositories(registry, input, scope),
+    input.ceiling,
+  );
   if (
     !grants.every((grant) =>
       selected.some(
@@ -258,4 +360,64 @@ export function admitOpenShellRepositoryCredentials(
   } catch {
     return undefined;
   }
+}
+
+/** Every frozen Git and publication route must still be approved. Newly eligible
+ * publication routes do not change an existing revision. */
+export function stagedRepositoryRequestsApproved(
+  policy: NonNullable<AgentRevision["credentialDeployment"]>,
+  bindingRef: string,
+  matches: readonly CredentialInjectionRule[] | undefined,
+): boolean {
+  const injections = policy.injectionPolicies.filter((entry) => entry.bindingRef === bindingRef);
+  const frozen = injections[0]?.allowedRequests ?? [];
+  const targetsGitHost = ({ host, ports }: DeploymentRequestMatch) =>
+    host.toLowerCase() === "github.com" && ports.some(({ from, to }) => from <= 443 && 443 <= to);
+  if (injections.length !== 1 || !matches?.some(targetsGitHost)) {
+    return false;
+  }
+  const approved = matches.filter(
+    (request) =>
+      targetsGitHost(request) || frozen.some((saved) => isDeepStrictEqual(saved, request)),
+  );
+  if (!isDeepStrictEqual(frozen, approved)) {
+    return false;
+  }
+
+  // A direct Source may share github.com with Git. Exclude only its exact
+  // requests, and only when their paths are disjoint from every Git route.
+  const directBindings = new Set(
+    policy.bindings
+      .filter(({ consumer }) => consumer.kind === "credential_source")
+      .map(({ bindingRef }) => bindingRef),
+  );
+  const direct = policy.injectionPolicies
+    .filter(({ bindingRef }) => directBindings.has(bindingRef))
+    .flatMap(({ allowedRequests }) =>
+      allowedRequests.filter(targetsGitHost).map(injectionRequestMatch),
+    );
+  const git = frozen.filter(targetsGitHost);
+  for (const { requestPolicy, ports } of direct) {
+    if (
+      requestPolicy?.type !== "http" ||
+      ports.length !== 1 ||
+      ports[0]?.from !== 443 ||
+      ports[0].to !== 443 ||
+      git.some(
+        (rule) =>
+          !rule.requestPolicy ||
+          openShellCredentialPathsOverlap(requestPolicy.path, rule.requestPolicy.path),
+      )
+    ) {
+      return false;
+    }
+  }
+
+  const requestedNetwork = frozen.map(injectionRequestMatch);
+  const network = policy.networkAccessPolicy.allowed.filter(
+    (request) =>
+      (targetsGitHost(request) && !direct.some((saved) => isDeepStrictEqual(saved, request))) ||
+      requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
+  );
+  return isDeepStrictEqual(network, requestedNetwork);
 }

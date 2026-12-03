@@ -85,7 +85,12 @@ unsupported constraints. Policy documents allow at most 32 grants and 16 ranges
 per grant. OpenShell additionally limits each grant to 1024 distinct ports.
 
 Default rules, generated workspace access, model credential delivery, and Compute
-isolation remain controlled by their existing owners. Users cannot submit
+isolation remain controlled by their existing owners. Direct template-associated Credential
+Sources on OpenShell intersect each Template destination (`host:443`) with exactly one exact
+`(binary, host, 443)` addition (rejecting wildcard hosts, IPv4 literals, multi-binary matches,
+and cross-binding path overlaps), replace that L4 grant with explicit HTTP rules (emitting
+explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`), and preserve coexistence
+with `repository` routes on disjoint paths. Users cannot submit
 arbitrary provider policy YAML, alter defaults, share policies, or change their
 Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
 Policies are created and removed with the Agent; there is no standalone

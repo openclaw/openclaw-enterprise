@@ -6,10 +6,9 @@ in this folder to its build context with `git apply`, before it installs
 dependencies. The upstream files in the repository stay unchanged, so upstream
 syncs never conflict with these fixes.
 
-| Patch                                     | Image          | Drop when                                      |
-| ----------------------------------------- | -------------- | ---------------------------------------------- |
-| `cross-spawn-7.1.2-cve-2026-137199.patch` | oce-controller | Upstream main locks cross-spawn 7.1.x (#7801). |
-| `ws-8.23.0-cve-2026-140009.patch`         | oce-controller | Upstream main locks ws 8.23.x or newer.        |
+| Patch                             | Image          | Drop when                               |
+| --------------------------------- | -------------- | --------------------------------------- |
+| `ws-8.23.0-cve-2026-140009.patch` | oce-controller | Upstream main locks ws 8.23.x or newer. |
 
 The runtime image does not apply these patches. It installs the OCE workspace
 dependencies only to compile the repository-credentials client, and it ships

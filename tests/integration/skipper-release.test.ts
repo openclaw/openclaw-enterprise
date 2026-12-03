@@ -179,6 +179,10 @@ test("aggregate qualifies only the independently selected Skipper image set with
   await assert.rejects(readFile(summary), { code: "ENOENT" });
   await assert.rejects(readFile(exported), { code: "ENOENT" });
   const args = ["scripts/ci/run-tests.ts", "aggregate", lane, "--results-dir", directory];
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, GITHUB_SHA: sourceSha };
+  if (!process.env.NODE_DISABLE_COMPILE_CACHE && !process.env.NODE_V8_COVERAGE) {
+    env.NODE_COMPILE_CACHE = join(directory, "node-compile-cache");
+  }
   async function aggregate(evidence: unknown, expected: unknown = selection, mode = "qualify") {
     await writeFile(join(directory, lane + ".json"), JSON.stringify(evidence));
     if (mode !== "produced") {
@@ -195,7 +199,7 @@ test("aggregate qualifies only the independently selected Skipper image set with
       {
         encoding: "utf8",
         timeout: 30_000,
-        env: { PATH: process.env.PATH, GITHUB_SHA: sourceSha },
+        env,
       },
     );
     assert.equal(result.error, undefined);
@@ -492,6 +496,7 @@ test("private Git installer retains its process exit through wrapper cleanup", a
   await cp("scripts/ci", join(checkout, "scripts/ci"), { recursive: true });
   for (const path of [
     "scripts/lib",
+    "scripts/first-agent-model.ts",
     "apps",
     "packages",
     "tests",
