@@ -218,10 +218,12 @@ recognized pending history. The separate Helm hook requires completed history.
 Pods retain chart security and NetworkPolicy labels. Cleanup confirms Jobs and
 Pods disappear before Secrets and NetworkPolicies.
 
-After checks and cleanup, control-plane preflight exits 1 if a retained
-revision requires its original worker. The upgrade remains blocked.
-Stop and settle affected Agents in an authorized interruption or plan a revision
-replacement. With `--verify-agent`, preflight observes the workload before the upgrade.
+Control-plane rehearsal lists up to ten blockers. Check `inventory/deployment-inventory.json`.
+Missing or unknown restart assessments prevent startup and migration checks.
+With only `original-worker-required` blockers, successful checks and cleanup still
+leave the upgrade blocked (exit 1).
+
+Stop and settle affected Agents during authorized downtime or plan [replacement](#upgrade-agent-runtimes).
 
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.
@@ -283,17 +285,17 @@ Repository-enabled releases also require immutable `--broker-image "$BROKER_IMAG
 Keep protected values equal to live values. The helper preserves the broker hostname,
 qualifies the pair before mutation, and verifies deployment and capability.
 
-To check one running Agent, add `--verify-agent AGENT_ID --verify-agent-namespace NAMESPACE_ID`.
-Before shutdown, verify [runtime inspection](../../reference/cli.md#runtime-status-and-logs),
+Check a running Agent before upgrade with `--verify-agent AGENT_ID --verify-agent-namespace NAMESPACE_ID`
+(incompatible with `--runtime-image`). Before shutdown, verify [runtime inspection](../../reference/cli.md#runtime-status-and-logs),
 exact Agent `read`/`operate` and active AgentRevision `read`. Freeze its deployment,
-stop and deletion through verification. This option cannot accompany `--runtime-image`.
+stop and deletion through verification.
 
 Completion requires the original active revision, Ready workload roles and any
 observed provider Harness still running; replacement Pod UIDs are allowed. Readiness
 does not prove routing, model or channel availability. A final-check failure leaves no
 `completed` marker; follow [recovery](production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
 
-Initial preflight failure leaves writers serving; inspect `preflight-<api|worker|migration>.log`.
+Initial preflight keeps writers serving. Inspect any `preflight-<api|worker|migration>.log`.
 [Identity checks](../../flows/coordinated-production-upgrade.md) reject missing, different or unreadable Installations before further shutdown.
 Failed resume stops further shutdown; writers may already be stopped. Preserve the lock and
 current `upgrade-preflight-resume.*` evidence; follow [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources).
