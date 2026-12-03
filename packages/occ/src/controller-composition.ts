@@ -74,7 +74,6 @@ import type {
   ConfigurationValidationOptions,
   CredentialProxyDriver,
   CredentialSourceReference,
-  DeploymentPolicy,
   HarnessAuthSnapshot,
   Installation,
   InstallationCapabilities,
@@ -101,6 +100,7 @@ import type {
   AgentModelGrant,
   ModelCredentialPreset,
   ModelCredentialPresetInput,
+  SupportsCredentialDeployment,
 } from "./agent-deployment-admission.ts";
 import type { DeployAgentInput } from "./deployment-authorization.ts";
 import { createAgentDraftOperations } from "./agent-drafts.ts";
@@ -196,11 +196,7 @@ export interface ControllerOptions {
   /** Qualify the exact selected native recipient without extending a Driver contract. */
   readonly supportsStagedRepositoryRecipient?: SupportsStagedRepositoryRecipient;
   /** Composition qualifies the selected implementations against the complete deployment policy. */
-  readonly supportsCredentialDeployment?: (input: {
-    readonly sandbox: SandboxDriver;
-    readonly proxy: CredentialProxyDriver;
-    readonly policy: DeploymentPolicy;
-  }) => boolean;
+  readonly supportsCredentialDeployment?: SupportsCredentialDeployment;
   readonly driverConfigurations?: readonly DriverConfigurationRegistration[];
   readonly stagedRepositoryCeiling?: import("./repository-policy.ts").StagedRepositoryCeiling;
   readonly prepareStagedRepositorySource?: import("./repository-policy.ts").PrepareStagedRepositorySource;

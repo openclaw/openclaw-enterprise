@@ -983,6 +983,23 @@
                                   "additionalProperties": false,
                                   "properties": {
                                     "host": { "type": "string" },
+                                    "methods": {
+                                      "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                                      "items": {
+                                        "anyOf": [
+                                          { "const": "GET", "type": "string" },
+                                          { "const": "POST", "type": "string" },
+                                          { "const": "PUT", "type": "string" },
+                                          { "const": "PATCH", "type": "string" },
+                                          { "const": "DELETE", "type": "string" },
+                                          { "const": "HEAD", "type": "string" }
+                                        ]
+                                      },
+                                      "maxItems": 6,
+                                      "minItems": 1,
+                                      "type": "array",
+                                      "uniqueItems": true
+                                    },
                                     "path": { "type": "string" },
                                     "port": { "type": "integer" }
                                   },
@@ -1641,6 +1658,23 @@
               "additionalProperties": false,
               "properties": {
                 "host": { "type": "string" },
+                "methods": {
+                  "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                  "items": {
+                    "anyOf": [
+                      { "const": "GET", "type": "string" },
+                      { "const": "POST", "type": "string" },
+                      { "const": "PUT", "type": "string" },
+                      { "const": "PATCH", "type": "string" },
+                      { "const": "DELETE", "type": "string" },
+                      { "const": "HEAD", "type": "string" }
+                    ]
+                  },
+                  "maxItems": 6,
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
                 "path": { "type": "string" },
                 "port": { "type": "integer" }
               },
@@ -12662,6 +12696,23 @@
                           "additionalProperties": false,
                           "properties": {
                             "host": { "maxLength": 253, "minLength": 1, "type": "string" },
+                            "methods": {
+                              "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                              "items": {
+                                "anyOf": [
+                                  { "const": "GET", "type": "string" },
+                                  { "const": "POST", "type": "string" },
+                                  { "const": "PUT", "type": "string" },
+                                  { "const": "PATCH", "type": "string" },
+                                  { "const": "DELETE", "type": "string" },
+                                  { "const": "HEAD", "type": "string" }
+                                ]
+                              },
+                              "maxItems": 6,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "path": {
                               "maxLength": 512,
                               "minLength": 1,
@@ -13499,6 +13550,23 @@
                           "additionalProperties": false,
                           "properties": {
                             "host": { "maxLength": 253, "minLength": 1, "type": "string" },
+                            "methods": {
+                              "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                              "items": {
+                                "anyOf": [
+                                  { "const": "GET", "type": "string" },
+                                  { "const": "POST", "type": "string" },
+                                  { "const": "PUT", "type": "string" },
+                                  { "const": "PATCH", "type": "string" },
+                                  { "const": "DELETE", "type": "string" },
+                                  { "const": "HEAD", "type": "string" }
+                                ]
+                              },
+                              "maxItems": 6,
+                              "minItems": 1,
+                              "type": "array",
+                              "uniqueItems": true
+                            },
                             "path": {
                               "maxLength": 512,
                               "minLength": 1,
@@ -17832,10 +17900,17 @@
                                 "type": "string"
                               },
                               "credentialSources": {
-                                "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                                "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                                 "items": {
                                   "additionalProperties": false,
                                   "properties": {
+                                    "environment": {
+                                      "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "pattern": "^[A-Z][A-Z0-9_]*$",
+                                      "type": "string"
+                                    },
                                     "sourceId": {
                                       "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                       "type": "string"
@@ -18338,10 +18413,17 @@
                     "type": "string"
                   },
                   "credentialSources": {
-                    "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                    "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
+                        "environment": {
+                          "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Z][A-Z0-9_]*$",
+                          "type": "string"
+                        },
                         "sourceId": {
                           "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -18670,10 +18752,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -22656,10 +22745,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -23096,10 +23192,17 @@
                               "type": "string"
                             },
                             "credentialSources": {
-                              "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                              "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                               "items": {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "environment": {
+                                    "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "pattern": "^[A-Z][A-Z0-9_]*$",
+                                    "type": "string"
+                                  },
                                   "sourceId": {
                                     "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -23626,10 +23729,17 @@
                     "type": "string"
                   },
                   "credentialSources": {
-                    "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                    "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
+                        "environment": {
+                          "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^[A-Z][A-Z0-9_]*$",
+                          "type": "string"
+                        },
                         "sourceId": {
                           "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
@@ -23959,10 +24069,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -28058,10 +28175,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -35561,10 +35685,17 @@
                               "type": "string"
                             },
                             "credentialSources": {
-                              "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                              "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                               "items": {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "environment": {
+                                    "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                    "maxLength": 128,
+                                    "minLength": 1,
+                                    "pattern": "^[A-Z][A-Z0-9_]*$",
+                                    "type": "string"
+                                  },
                                   "sourceId": {
                                     "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -38554,10 +38685,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -39294,10 +39432,17 @@
                           "type": "string"
                         },
                         "credentialSources": {
-                          "description": "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+                          "description": "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "environment": {
+                                "description": "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "pattern": "^[A-Z][A-Z0-9_]*$",
+                                "type": "string"
+                              },
                               "sourceId": {
                                 "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                 "type": "string"
@@ -42652,6 +42797,23 @@
                                               "additionalProperties": false,
                                               "properties": {
                                                 "host": { "type": "string" },
+                                                "methods": {
+                                                  "description": "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+                                                  "items": {
+                                                    "anyOf": [
+                                                      { "const": "GET", "type": "string" },
+                                                      { "const": "POST", "type": "string" },
+                                                      { "const": "PUT", "type": "string" },
+                                                      { "const": "PATCH", "type": "string" },
+                                                      { "const": "DELETE", "type": "string" },
+                                                      { "const": "HEAD", "type": "string" }
+                                                    ]
+                                                  },
+                                                  "maxItems": 6,
+                                                  "minItems": 1,
+                                                  "type": "array",
+                                                  "uniqueItems": true
+                                                },
                                                 "path": { "type": "string" },
                                                 "port": { "type": "integer" }
                                               },

@@ -525,6 +525,90 @@ test("a template needs an explicit availability when the administrator has no Na
   assert.equal(await reopened.getByLabel("Allowed OAuth scopes").inputValue(), "tools.read");
 });
 
+test("editing a manual OAuth template in Console preserves saved destination HTTP methods", async (t) => {
+  const fixture = await clientConsoleFixture(t);
+  const namespace = await fixture.createNamespace("Manual OAuth methods", { ready: true });
+  const created = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Read-only API",
+      namespaceId: namespace.id,
+      mode: "manual",
+      issuer: "https://identity.example.test",
+      authorizationUrl: "https://identity.example.test/authorize",
+      tokenUrl: "https://identity.example.test/token",
+      scopes: [],
+      destinations: [{ host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] }],
+    },
+  });
+  assert.equal(created.status, 201);
+  const template = created.data;
+  assert.equal(template.current.version, 1);
+  assert.deepEqual(template.current.destinations, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+  ]);
+
+  const { page } = await newPage(t, fixture, { browser });
+  await login(
+    page,
+    fixture,
+    `/console/credentials/connection-templates?namespace=${encodeURIComponent(namespace.id)}`,
+  );
+  const requests = apiRequests(page, fixture.origin);
+  await page.getByRole("button", { name: "Edit Read-only API" }).click();
+  const editor = dialog(page, "Edit connection template");
+
+  // Renaming only the display name must preserve destination methods and keep version 1.
+  await editor.getByLabel("Template name").fill("Renamed read-only API");
+  const renamedPatch = responseTo(
+    page,
+    "PATCH",
+    `${fixture.origin}/connection-templates/${template.id}`,
+  );
+  await editor.getByRole("button", { name: "Save new version" }).click();
+  const renamedResponse = await renamedPatch;
+  assert.equal(renamedResponse.status(), 200, await renamedResponse.text());
+  const renamedPayload = pathRequests(requests, "PATCH", `/connection-templates/${template.id}`)[0]
+    ?.body as { destinations?: unknown };
+  assert.deepEqual(renamedPayload?.destinations, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+  ]);
+  const renamedSaved = (await renamedResponse.json()).data;
+  assert.equal(renamedSaved.displayName, "Renamed read-only API");
+  assert.equal(renamedSaved.current.version, 1);
+  assert.deepEqual(renamedSaved.current.destinations, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+  ]);
+  await page.getByText("Saved Renamed read-only API, version 1.", { exact: true }).waitFor();
+
+  // Editing an unrelated OAuth setting that bumps the version must still preserve methods.
+  await page.getByRole("button", { name: "Edit Renamed read-only API" }).click();
+  const secondEditor = dialog(page, "Edit connection template");
+  await secondEditor
+    .getByLabel("OAuth scope limit")
+    .selectOption({ label: "Limit to allowed scopes" });
+  await secondEditor.getByLabel("Allowed OAuth scopes").fill("items.read");
+  const scopedPatch = responseTo(
+    page,
+    "PATCH",
+    `${fixture.origin}/connection-templates/${template.id}`,
+  );
+  await secondEditor.getByRole("button", { name: "Save new version" }).click();
+  const scopedResponse = await scopedPatch;
+  assert.equal(scopedResponse.status(), 200, await scopedResponse.text());
+  const scopedSaved = (await scopedResponse.json()).data;
+  assert.equal(scopedSaved.current.version, 2);
+  assert.deepEqual(scopedSaved.current.scopes, ["items.read"]);
+  assert.deepEqual(scopedSaved.current.destinations, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+  ]);
+  const persisted = await fixture.request("GET", `/connection-templates/${template.id}`);
+  assert.equal(persisted.status, 200);
+  assert.equal(persisted.data.current.version, 2);
+  assert.deepEqual(persisted.data.current.destinations, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+  ]);
+});
+
 test("an administrator registers independent OAuth clients with exact availability", async (t) => {
   const fixture = await clientConsoleFixture(t, { publicOrigin: true });
   const namespace = await fixture.createNamespace("OAuth client owners", { ready: true });
