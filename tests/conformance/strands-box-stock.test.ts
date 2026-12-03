@@ -2052,7 +2052,7 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
 
 test("stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties", async (t) => {
   const dir = await temporaryDirectory(t, "strands-credsd-proto-");
-  const socketPath = join(dir, "credsd.sock");
+  const socketPath = await credsdSocketPath(t);
   const refreshPath = join(dir, "tokens.json");
   await writeFile(refreshPath, JSON.stringify({ tokens: {} }));
   const nowMs = Date.parse("2026-12-01T00:00:00.000Z");
