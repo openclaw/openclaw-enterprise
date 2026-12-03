@@ -9,8 +9,10 @@ import { NotImplementedError } from "../../packages/occ/src/index.ts";
 import type {
   ConnectionTemplateVersion,
   CredentialSource,
+  OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
 import { context } from "./plugin-driver-fixtures.ts";
+import { pluginCredentialRequests } from "../../packages/occ/src/plugin-credential-bindings.ts";
 
 import "./plugin-driver-openclaw-policy-cases.ts";
 import "./plugin-driver-openclaw-tool-denial-cases.ts";
@@ -178,6 +180,164 @@ test("Google deployment describes only exact reviewed credential requests", asyn
         !match.requestPolicy.path.includes("*") &&
         match.requestPolicy.path !== "/gmail/v1/users/me/not-a-google-operation",
     ),
+  );
+});
+
+test("Jira Basic binding covers the pinned CLI routes and respects Template limits", async () => {
+  const driver = new OCCPluginDriver();
+  const slot = driver.credentials
+    .choices([])
+    .find(({ pluginId }) => pluginId === "occ-plugin:jira@1.0.0");
+  assert.ok(slot);
+  const source: CredentialSource = {
+    id: "cs_jira",
+    name: "Jira test account",
+    namespaceId: "ns_team",
+    type: "static",
+    ownerCapability: "token_service",
+    tokenServiceInstanceId: "ts_test",
+    connectionTemplateId: "ctp_jira",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    state: "ready",
+    config: {},
+  };
+  const reviewedRequests = [
+    ["GET", "/rest/api/2/**"],
+    ["GET", "/rest/api/3/**"],
+    ["GET", "/rest/agile/1.0/**"],
+    ["POST", "/rest/api/2/**"],
+    ["POST", "/rest/api/3/**"],
+    ["POST", "/rest/agile/1.0/**"],
+    ["PUT", "/rest/api/2/**"],
+    ["PUT", "/rest/api/3/**"],
+    ["PUT", "/rest/agile/1.0/**"],
+    ["DELETE", "/rest/api/2/**"],
+  ];
+  const template: ConnectionTemplateVersion = {
+    templateId: source.connectionTemplateId!,
+    version: 1,
+    createdAt: source.createdAt,
+    mode: "static",
+    destinations: reviewedRequests.map(([method, path]) => ({
+      method: method!,
+      host: "example.atlassian.net",
+      port: 443,
+      path: path!,
+    })),
+  };
+  const selection = {
+    enabled: true,
+    driverPolicy: {
+      releaseSha256: slot.releaseSha256,
+      site: "https://example.atlassian.net",
+      credentials: { account: source.id },
+    },
+  };
+  const selections = { [slot.pluginId]: selection };
+  const sourceRef = {
+    kind: "credential_source",
+    namespaceId: source.namespaceId,
+    id: source.id,
+  } as const;
+  const description = await driver.describeDeployment({
+    plugin: { catalog: "driver", pluginId: slot.pluginId },
+    selection,
+    connections: { account: { default: sourceRef } },
+  });
+  const account = description.credentials.account?.default;
+  assert.ok(account);
+  assert.deepEqual(account.projection, {
+    environment: "JIRA_API_TOKEN",
+    authorizationStyle: "basic",
+  });
+  assert.deepEqual(
+    pluginCredentialRequests(description, account, template).map(({ host, requestPolicy }) => [
+      host,
+      requestPolicy?.type === "http" && requestPolicy.method,
+      requestPolicy?.type === "http" && requestPolicy.path,
+    ]),
+    reviewedRequests.map(([method, path]) => ["example.atlassian.net", method, path]),
+  );
+  await driver.credentials.validate(
+    selections,
+    [source],
+    undefined,
+    new Map([[source.id, template]]),
+  );
+  const restricted = {
+    ...template,
+    destinations: [
+      { method: "GET", host: "example.atlassian.net", port: 443, path: "/rest/api/3/issue/**" },
+    ],
+  };
+  assert.deepEqual(
+    pluginCredentialRequests(description, account, restricted).map(({ requestPolicy }) => [
+      requestPolicy?.type === "http" && requestPolicy.method,
+      requestPolicy?.type === "http" && requestPolicy.path,
+    ]),
+    [["GET", "/rest/api/3/issue/**"]],
+  );
+  await driver.credentials.validate(
+    selections,
+    [source],
+    undefined,
+    new Map([[source.id, restricted]]),
+  );
+  await assert.rejects(
+    async () =>
+      driver.credentials.validate(
+        selections,
+        [source],
+        undefined,
+        new Map([
+          [
+            source.id,
+            {
+              ...template,
+              destinations: [{ ...template.destinations[0]!, host: "other.atlassian.net" }],
+            },
+          ],
+        ]),
+      ),
+    /Select a ready Jira Cloud account/,
+  );
+  assert.throws(
+    () =>
+      driver.validatePolicies({
+        [slot.pluginId]: {
+          ...selection,
+          driverPolicy: {
+            ...selection.driverPolicy,
+            site: "https://example.atlassian.net.evil.test",
+          },
+        },
+      }),
+    /Select one exact Jira Cloud site/,
+  );
+  const config = (vars: Record<string, string>) =>
+    ({ env: { vars } }) as OpenClawConfigurationDocument;
+  const settings = {
+    JIRA_SERVER: "https://example.atlassian.net",
+    JIRA_LOGIN: "reader@example.test",
+    JIRA_AUTH_TYPE: "basic",
+    JIRA_CONFIG_FILE: "/usr/local/lib/oce/plugins/jira/config.yml",
+  };
+  driver.validateAgentConfiguration(selections, config(settings));
+  assert.throws(
+    () =>
+      driver.validateAgentConfiguration(
+        selections,
+        config({ ...settings, JIRA_API_TOKEN: "wrong" }),
+      ),
+    /Remove env.vars.JIRA_API_TOKEN/,
+  );
+  assert.throws(
+    () =>
+      driver.validateAgentConfiguration(
+        selections,
+        config({ ...settings, JIRA_SERVER: "https://other.atlassian.net" }),
+      ),
+    /env.vars.JIRA_SERVER/,
   );
 });
 

@@ -22,6 +22,8 @@ Run Agent plugin tests for API, Driver, persistence, and runtime behavior from t
 
 The discovery fixture uses simulated provider responses. These checks do not prove a live provider or native runtime.
 
+The `openshell-optional-plugin-withdrawal` QA scenario also selects Jira Cloud on the same dedicated Agent. It runs the pinned `jira-cli` against a synthetic HTTPS Jira receiver, checks Basic substitution for reads and writes, denies a wrong site and path, then withdraws the Jira Source and restarts the worker. See the [QA matrix setup](ci/qa-advisory.md#scenario-details). A live Agent operation still needs an authorized site and account; live writes require a disposable issue.
+
 ### Kubernetes status transport
 
 Prepare a [disposable Kubernetes fixture](kubernetes.md), a worker node, and a migrated `openclaw_k8s_*` database. Set `OCC_TEST_KUBERNETES_KUBECONFIG`, `OCC_TEST_KUBERNETES_CONTEXT`, `OCC_TEST_KUBERNETES_IMAGE`, `OCC_TEST_DATABASE_URL`, and `OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS` to the comma-separated API-server proxy source CIDRs from the [networking reference](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).

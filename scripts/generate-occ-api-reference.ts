@@ -270,8 +270,21 @@ function schemaVariantLabel(schema: unknown, document: unknown): string | undefi
   const required = array(optionalField(resolved, "required") ?? []);
   for (const [name, property] of entries(optionalField(resolved, "properties") ?? {})) {
     const value = resolveSchema(property, document);
-    if (required.includes(name) && Object.hasOwn(fields(value), "const")) {
-      return `\`${name}: ${JSON.stringify(field(value, "const"))}\``;
+    if (required.includes(name)) {
+      if (Object.hasOwn(fields(value), "const")) {
+        return `\`${name}: ${JSON.stringify(field(value, "const"))}\``;
+      }
+      const variants = optionalField(value, "anyOf");
+      if (
+        name === "mode" &&
+        Array.isArray(variants) &&
+        variants.length > 0 &&
+        variants.every((variant) =>
+          Object.hasOwn(fields(resolveSchema(variant, document)), "const"),
+        )
+      ) {
+        return `\`${name}: ${schemaType(value, document)}\``;
+      }
     }
   }
   return undefined;

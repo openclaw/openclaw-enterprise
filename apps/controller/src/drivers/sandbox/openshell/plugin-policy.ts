@@ -6,6 +6,7 @@ import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import {
   openShellProfileEndpoint,
   type OpenShellGatewayClient,
+  type OpenShellProviderProfileEndpoint,
 } from "../../../backends/openshell/gateway-client.ts";
 import {
   eligibleGoogleOperations,
@@ -17,13 +18,41 @@ import { managedPluginGuardVersion } from "../../plugin/managed-request-policies
 import { wirePolicy } from "./wire-policy.ts";
 import {
   managedCredentialBinding,
+  managedJiraInstall,
   managedPluginMiddleware,
   managedPluginMiddlewareAudience,
   managedPluginMiddlewareImplementation,
 } from "../../plugin/managed-catalog.ts";
 import { managedGoogleInstall } from "../../plugin/google-workspace/install.ts";
+import { selectedJiraSiteHost } from "../../plugin/jira/credential-policy.ts";
+import { jiraRequestScope, type JiraRequestScope } from "../../plugin/jira/request-policy.ts";
 
 const googleRequestRuleName = "oce-google-requests";
+
+interface OpenShellPluginPolicyBase {
+  readonly hosts: readonly string[];
+  readonly binaries: readonly { readonly host: string; readonly binary: string }[];
+  readonly endpoint: string;
+  readonly middlewares: Readonly<Record<string, unknown>>;
+  readonly networks: Readonly<Record<string, unknown>>;
+  readonly environment?: string;
+}
+interface GoogleProviderRule {
+  readonly name: string;
+  readonly binaries: readonly { readonly path: string }[];
+  readonly endpoints: readonly OpenShellProviderProfileEndpoint[];
+}
+type OpenShellPluginPolicy =
+  | (OpenShellPluginPolicyBase &
+      ReturnType<typeof googleRequestPolicy> & {
+        readonly kind: "google";
+        readonly endpoint: string;
+        readonly providerRule: GoogleProviderRule;
+      })
+  | (OpenShellPluginPolicyBase & {
+      readonly kind: "jira";
+      readonly jiraScope: JiraRequestScope;
+    });
 
 function unsupported(message: string): never {
   throw new SandboxRevisionUnsupportedError("SANDBOX_HARNESS_UNSUPPORTED", message);
@@ -65,7 +94,27 @@ export function openShellPluginPolicy(
   requirements: HarnessWorkloadRequirements,
   endpoint: string | undefined,
   installationProviders: readonly string[],
-) {
+): OpenShellPluginPolicy | undefined {
+  const jira = managedCredentialBinding(revision.plugins?.plugins, managedJiraInstall);
+  const jiraSlot = jira && managedJiraInstall.credentials[jira.slot];
+  if (jira && jiraSlot?.delivery.presentation === "basic") {
+    if (
+      revision.plugins?.driver.implementation !== "occ/openclaw-plugin" ||
+      revision.harness.id !== "openclaw" ||
+      revision.harness.mode !== "dedicated" ||
+      revision.repositoryCredentials ||
+      requirements.proxyWiring ||
+      revision.egressPlan ||
+      installationProviders.length ||
+      !endpoint
+    ) {
+      unsupported(
+        "Jira Basic credentials require the registered pre-credential HTTPS request guard.",
+      );
+    }
+    return openShellJiraCredentialPolicy(revision, endpoint, jira.sourceId, jiraSlot.delivery.env);
+  }
+
   const binding = managedCredentialBinding(revision.plugins?.plugins, managedGoogleInstall);
   if (!binding) {
     return undefined;
@@ -122,7 +171,100 @@ export function openShellPluginPolicy(
       },
     ],
   };
-  return { ...googleRequestPolicy(scope), endpoint, providerRule };
+  const requestPolicy = googleRequestPolicy(scope);
+  return {
+    kind: "google",
+    ...requestPolicy,
+    binaries: requestPolicy.hosts.map((host) => ({
+      host,
+      binary: managedGoogleInstall.binaryPath,
+    })),
+    endpoint,
+    providerRule,
+    environment: managedGoogleInstall.credentials.account!.delivery.env,
+  };
+}
+
+/** Build a pre-credential HTTPS scope from the Jira binding's saved, Template-limited routes. */
+function openShellJiraCredentialPolicy(
+  revision: Readonly<AgentRevision>,
+  endpoint: string,
+  sourceId: string,
+  credentialEnvironment: string,
+): OpenShellPluginPolicy {
+  const selection = revision.plugins?.plugins?.[managedJiraInstall.id];
+  const deployment = revision.credentialDeployment;
+  if (!selection || !deployment) {
+    unsupported("Jira Basic credentials require one saved credential deployment.");
+  }
+  const host = selectedJiraSiteHost(selection);
+  const bindings = deployment.bindings.filter(
+    (binding) =>
+      binding.consumer.kind === "plugin" &&
+      binding.consumer.pluginId === managedJiraInstall.id &&
+      binding.sourceRef.id === sourceId &&
+      binding.projection.authorizationStyle === "basic" &&
+      binding.projection.environment === credentialEnvironment,
+  );
+  const binding = bindings[0];
+  const policies = deployment.injectionPolicies.filter(
+    (policy) => policy.bindingRef === binding?.bindingRef,
+  );
+  if (bindings.length !== 1 || policies.length !== 1 || !policies[0]?.allowedRequests.length) {
+    unsupported("The Jira credential does not have one exact admitted request policy.");
+  }
+  const requests = policies[0]!.allowedRequests;
+  if (
+    requests.some(
+      (request) =>
+        !("binary" in request) ||
+        request.binary !== managedJiraInstall.binaryPath ||
+        request.host !== host ||
+        request.ports.length !== 1 ||
+        request.ports[0]?.from !== 443 ||
+        request.ports[0]?.to !== 443 ||
+        request.requestPolicy?.type !== "http",
+    )
+  ) {
+    unsupported(
+      "Jira Basic credentials require HTTPS requests from the pinned CLI to the selected site.",
+    );
+  }
+  const scope = jiraRequestScope({
+    host,
+    port: 443,
+    routes: requests.map(({ requestPolicy }) => ({
+      method: requestPolicy!.method,
+      path: requestPolicy!.path,
+    })),
+  });
+  if (!scope) {
+    unsupported("The Jira credential has an unsupported HTTPS route policy.");
+  }
+  const middlewares = {
+    [managedPluginMiddleware]: {
+      name: managedPluginMiddleware,
+      middleware: managedPluginMiddleware,
+      config: {
+        fields: {
+          binding_id: { stringValue: managedJiraInstall.releaseSha256 },
+          request_scope: { stringValue: JSON.stringify(scope) },
+        },
+      },
+      on_error: "fail_closed",
+      endpoints: { include: [host] },
+      order: 2_147_483_647,
+    },
+  };
+  return {
+    kind: "jira",
+    hosts: [host],
+    binaries: [{ host, binary: managedJiraInstall.binaryPath }],
+    endpoint,
+    middlewares,
+    networks: {},
+    jiraScope: scope,
+  };
 }
 
 // Both the authenticated supervisor and OCE see this field. It contains only the source's
@@ -205,7 +347,10 @@ export function googleRequestPolicyFromSandbox(policy: unknown) {
 
 // An IP (including numeric URL spellings), overlapping wildcard or TLS-pass-through grant can
 // send traffic to a protected destination outside HTTP inspection, regardless of its binary.
-export function assertPluginNetworkInspection(rules: unknown, hosts: readonly string[]): void {
+export function assertPluginNetworkInspection(
+  rules: unknown,
+  binaries: readonly { readonly host: string; readonly binary: string }[],
+): void {
   const record = asRecord(rules);
   if (!record) {
     unsupported("OpenShell could not verify the managed plugin network policy.");
@@ -229,16 +374,16 @@ export function assertPluginNetworkInspection(rules: unknown, hosts: readonly st
         continue;
       }
       const host = endpoint.host.toLowerCase().replace(/\.$/, "");
-      const exact = hosts.includes(host);
-      const wildcard = host.startsWith("*.") && hosts.some((h) => h.endsWith(host.slice(1)));
+      const expected = binaries.find(({ host: expectedHost }) => expectedHost === host);
+      const wildcard =
+        host.startsWith("*.") &&
+        binaries.some(({ host: expectedHost }) => expectedHost.endsWith(host.slice(1)));
       if (
         !/^(?:\*\.)?[a-z0-9.-]+$/.test(host) ||
         numericLastLabel(host) ||
         wildcard ||
-        (exact &&
-          (!isDeepStrictEqual(wirePolicy(rule?.binaries), [
-            { path: managedGoogleInstall.binaryPath },
-          ]) ||
+        (expected !== undefined &&
+          (!isDeepStrictEqual(wirePolicy(rule?.binaries), [{ path: expected.binary }]) ||
             endpoint.protocol !== "rest" ||
             (endpoint.tls !== undefined &&
               endpoint.tls !== 0 &&
@@ -278,6 +423,20 @@ export function verifyPluginRequestGuard(
     unsupported(
       "OpenShell has not admitted the authenticated, fail-closed OCE plugin request guard.",
     );
+  }
+  const observedPolicy = asRecord(config.policy);
+  if (expected.kind === "jira") {
+    if (
+      !observedPolicy ||
+      !isDeepStrictEqual(
+        wirePolicy({ network_middlewares: observedPolicy.network_middlewares }),
+        wirePolicy({ network_middlewares: expected.middlewares }),
+      )
+    ) {
+      unsupported("OpenShell has not admitted the pre-credential Jira HTTPS request guard.");
+    }
+    assertPluginNetworkInspection(observedPolicy.network_policies, expected.binaries);
+    return;
   }
   // OpenShell stamps every effective endpoint whose host, port and top-level path
   // are covered by a credential. Our operation paths live under rules; their
@@ -349,5 +508,8 @@ export function assertPluginRequestPolicy(
   ) {
     unsupported("OpenShell has not admitted the pinned Google request routes.");
   }
-  assertPluginNetworkInspection(networks, expected.hosts);
+  assertPluginNetworkInspection(
+    networks,
+    expected.hosts.map((host) => ({ host, binary: managedGoogleInstall.binaryPath })),
+  );
 }

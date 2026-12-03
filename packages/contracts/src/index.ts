@@ -2110,6 +2110,8 @@ export type {
   CredentialDeploymentTarget,
   CredentialDeploymentConfiguration,
   CredentialDeploymentReadiness,
+  CredentialAuthorizationStyle,
+  CredentialEnvironmentProjection,
   DeploymentCredentialBinding,
 } from "./credential-deployment.ts";
 

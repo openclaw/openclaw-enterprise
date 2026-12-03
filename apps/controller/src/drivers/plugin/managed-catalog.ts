@@ -16,16 +16,18 @@ import {
   type PluginDesiredState,
   type PluginDeploymentContract,
   type PluginDriver,
+  type OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { exactDnsName } from "../credential-source-endpoint.ts";
 import { googleWorkspaceCredentialPolicy } from "./google-workspace/credential-policy.ts";
+import { jiraCredentialPolicy } from "./jira/credential-policy.ts";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 
 const httpsEndpoint = Type.String({ pattern: "^https://[a-z0-9.-]+/[a-zA-Z0-9/._~-]+$" });
-const credentialSlot = Type.Object(
+const oauthCredentialSlot = Type.Object(
   {
     label: Type.String({ minLength: 1 }),
     issuer: Type.String({ pattern: "^https://[a-z0-9.-]+$" }),
@@ -41,7 +43,22 @@ const credentialSlot = Type.Object(
   },
   { additionalProperties: false },
 );
-export type ManagedCredentialSlot = Type.Static<typeof credentialSlot>;
+const staticBasicCredentialSlot = Type.Object(
+  {
+    label: Type.String({ minLength: 1 }),
+    delivery: Type.Object(
+      {
+        role: Type.Literal("harness"),
+        env: Type.String({ pattern: "^[A-Z][A-Z0-9_]{0,63}$" }),
+        presentation: Type.Literal("basic"),
+      },
+      { additionalProperties: false },
+    ),
+  },
+  { additionalProperties: false },
+);
+const cliCredentialSlot = Type.Union([oauthCredentialSlot, staticBasicCredentialSlot]);
+export type ManagedCredentialSlot = Type.Static<typeof cliCredentialSlot>;
 export const managedPluginMiddleware = "oce-plugin-requests";
 export const managedPluginMiddlewareImplementation = "oce/managed-plugin-requests";
 export const managedPluginMiddlewareAudience = `urn:openshell:extension:middleware:${managedPluginMiddleware}`;
@@ -127,7 +144,7 @@ function loadManagedCliInstall(install: ReturnType<typeof loadManagedInstall>) {
   if (
     install.policyScope !== "enablement_only" ||
     !Check(
-      Type.Record(Type.String({ pattern: "^[a-z][a-z0-9-]*$" }), credentialSlot, {
+      Type.Record(Type.String({ pattern: "^[a-z][a-z0-9-]*$" }), cliCredentialSlot, {
         minProperties: 1,
         maxProperties: 1,
         additionalProperties: false,
@@ -149,6 +166,21 @@ function loadManagedCliInstall(install: ReturnType<typeof loadManagedInstall>) {
   const skillSha256 = createHash("sha256").update(skillBytes).digest("hex");
   if (skillSha256 !== release.skillSha256) {
     throw new Error(`The managed CLI skill does not match its release: ${install.packageName}.`);
+  }
+  if (release.configFile !== undefined || release.configSha256 !== undefined) {
+    if (
+      typeof release.configFile !== "string" ||
+      !/^[a-z][a-z0-9.-]*\.ya?ml$/.test(release.configFile) ||
+      typeof release.configSha256 !== "string" ||
+      !/^[0-9a-f]{64}$/.test(release.configSha256) ||
+      createHash("sha256")
+        .update(readFileSync(new URL(release.configFile, install.directory)))
+        .digest("hex") !== release.configSha256
+    ) {
+      throw new Error(
+        `The managed CLI configuration does not match its release: ${install.packageName}.`,
+      );
+    }
   }
   const artifacts = asRecord(release.artifacts);
   const binarySha256ByPlatform: Record<string, string> = {};
@@ -179,7 +211,7 @@ const mcpSlot = Type.Object(
   {
     label: Type.String({ minLength: 1 }),
     issuer: Type.String({ minLength: 1 }),
-    delivery: credentialSlot.properties.delivery,
+    delivery: oauthCredentialSlot.properties.delivery,
     mcp: Type.Object({
       server: Type.String({ pattern: "^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$" }),
       resource: Type.String(),
@@ -289,6 +321,11 @@ export const managedInstalls = Object.freeze(
 );
 export const managedCliInstalls = managedInstalls.filter((install) => install.kind === "cli");
 export const managedMcpInstalls = managedInstalls.filter((install) => install.kind === "mcp");
+const jiraInstall = managedCliInstalls.find(({ packageName }) => packageName === "oce-jira");
+if (!jiraInstall) {
+  throw new Error("The managed Jira CLI package is missing.");
+}
+export const managedJiraInstall = jiraInstall;
 
 type Releases = Readonly<Record<string, PluginConnectionRelease>>;
 
@@ -514,16 +551,19 @@ export function deployableManagedMcpToolNames(
 }
 
 // CLI request semantics belong to each reviewed connector; the catalog owns iteration.
-const cliCredentialPolicies = [googleWorkspaceCredentialPolicy];
+const cliCredentialPolicies = [googleWorkspaceCredentialPolicy, jiraCredentialPolicy];
 const cliCredentialPolicy = (install: ManagedCliInstall) =>
   cliCredentialPolicies.find(({ packageName }) => packageName === install.packageName);
 
-export function managedCliDeploymentNetworks(install: ManagedCliInstall) {
+export function managedCliDeploymentNetworks(
+  install: ManagedCliInstall,
+  selection: PluginDesiredSelection,
+) {
   const policy = cliCredentialPolicy(install);
   if (!policy) {
     throw new ConfigurationHarnessError("The selected CLI has no reviewed deployment policy.");
   }
-  return policy.deploymentNetworks(install);
+  return policy.deploymentNetworks(install, selection);
 }
 
 if (
@@ -553,7 +593,16 @@ export function managedCredentialBinding(
       `The ${install.entry.name} release has changed. Select the account again for the current release.`,
     );
   }
-  if (!selection?.enabled || Object.keys(policy).length !== 2 || bindings.length !== 1 || !entry) {
+  const connector = cliCredentialPolicy(install);
+  if (
+    !selection?.enabled ||
+    !connector ||
+    Object.keys(policy).some(
+      (key) => !["releaseSha256", "credentials", ...connector.selectionKeys].includes(key),
+    ) ||
+    bindings.length !== 1 ||
+    !entry
+  ) {
     throw new ConfigurationHarnessError(
       "Enable the plugin and select exactly one credential slot, or clear its credential policy.",
     );
@@ -566,6 +615,7 @@ export function managedCredentialBinding(
       "Select an Agent credential source for a declared plugin slot.",
     );
   }
+  connector.validateSelection(selection);
   return { install, slot, sourceId, credential };
 }
 
@@ -573,6 +623,58 @@ export function managedCliCredentialBindings(selections: PluginDesiredState | un
   return managedCliInstalls
     .map((install) => managedCredentialBinding(selections, install))
     .filter((binding) => binding !== undefined);
+}
+
+/** Refuse Configuration values that replace a projected Plugin placeholder. */
+export function validateManagedCredentialConfiguration(
+  selections: PluginDesiredState,
+  configuration: Readonly<OpenClawConfigurationDocument>,
+): void {
+  const env = asRecord(configuration.env);
+  const vars = asRecord(env?.vars);
+  for (const { install, credential } of managedCliCredentialBindings(selections)) {
+    const name = credential.delivery.env;
+    if (env?.[name] !== undefined || vars?.[name] !== undefined) {
+      throw new ConfigurationHarnessError(
+        `Remove env.vars.${name}; the Plugin credential Source supplies it.`,
+      );
+    }
+    cliCredentialPolicy(install)!.validateConfiguration(selections[install.id]!, configuration);
+  }
+  for (const { install } of managedMcpCredentialBindings(selections)) {
+    const name = install.credentials[install.slotId]!.delivery.env;
+    if (env?.[name] !== undefined || vars?.[name] !== undefined) {
+      throw new ConfigurationHarnessError(
+        `Remove env.vars.${name}; the Plugin credential Source supplies it.`,
+      );
+    }
+  }
+}
+
+/** Project only connector-declared, nonsecret Configuration values to a native CLI worker. */
+export function managedCliWorkerEnvironment(
+  selections: PluginDesiredState | undefined,
+  configuration: Readonly<OpenClawConfigurationDocument>,
+): Readonly<Record<string, string>> {
+  if (selections === undefined) {
+    return {};
+  }
+  validateManagedCredentialConfiguration(selections, configuration);
+  const vars = asRecord(asRecord(configuration.env)?.vars);
+  const environment: Record<string, string> = {};
+  for (const { install, credential } of managedCliCredentialBindings(selections)) {
+    const connector = cliCredentialPolicy(install)!;
+    for (const name of connector.workerEnvironmentNames) {
+      const value = vars?.[name];
+      if (name === credential.delivery.env || typeof value !== "string" || value.trim() === "") {
+        throw new ConfigurationHarnessError(
+          `The selected CLI requires a nonsecret env.vars.${name} value.`,
+        );
+      }
+      environment[name] = value;
+    }
+  }
+  return environment;
 }
 
 /** Upstream tool names belong to one pinned MCP server. */
@@ -729,12 +831,15 @@ function acceptsManagedSource(
   requirement: string,
   source: CredentialSource,
   template?: ConnectionTemplateVersion,
+  selection?: PluginDesiredSelection,
 ): boolean {
   if (install.kind === "mcp") {
     return requirement === install.slotId && managedMcpSlotAcceptsSource(install, source, template);
   }
   const slot = install.credentials[requirement];
-  return !!slot && cliCredentialPolicy(install)?.accepts(slot, source, template) === true;
+  return (
+    !!slot && cliCredentialPolicy(install)?.accepts(slot, source, template, selection) === true
+  );
 }
 
 export function managedPluginCredentials(
@@ -790,27 +895,32 @@ export function managedPluginCredentials(
     },
     choices(sources: readonly CredentialSource[], templates, releases = []) {
       const bundled = managedInstalls.flatMap((install) =>
-        Object.entries(install.credentials).map(([id, slot]) => ({
-          pluginId: install.id,
-          releaseSha256: install.releaseSha256,
-          id,
-          label: slot.label,
-          ...(install.kind === "mcp" && { toolDiscovery: true as const }),
-          issuers: [slot.issuer],
-          recipient:
-            install.kind === "mcp"
-              ? {
-                  mode: "mcp_discovery" as const,
-                  serverUrl: install.url,
-                  resource: slot.mcp.resource,
-                }
-              : { mode: "manual" as const, tokenUrl: slot.tokenEndpoint },
-          sources: sources
-            .filter((source) =>
-              acceptsManagedSource(install, id, source, templates?.get(source.id)),
-            )
-            .map(({ id, name }) => ({ id, name })),
-        })),
+        Object.entries(install.credentials).map(([id, slot]) => {
+          let recipient;
+          if (install.kind === "mcp") {
+            recipient = {
+              mode: "mcp_discovery" as const,
+              serverUrl: install.url,
+              resource: slot.mcp.resource,
+            };
+          } else if ("tokenEndpoint" in slot) {
+            recipient = { mode: "manual" as const, tokenUrl: slot.tokenEndpoint };
+          }
+          return {
+            pluginId: install.id,
+            releaseSha256: install.releaseSha256,
+            id,
+            label: slot.label,
+            ...(install.kind === "mcp" && { toolDiscovery: true as const }),
+            ...("issuer" in slot && { issuers: [slot.issuer] }),
+            ...(recipient && { recipient }),
+            sources: sources
+              .filter((source) =>
+                acceptsManagedSource(install, id, source, templates?.get(source.id)),
+              )
+              .map(({ id, name }) => ({ id, name })),
+          };
+        }),
       );
       const imported = releases.flatMap((release) =>
         release.mcpServers.map((server) => {
@@ -865,7 +975,7 @@ export function managedPluginCredentials(
               !slot ||
               !source ||
               source.id === modelSourceId ||
-              !acceptsManagedSource(install, slot, source, templates?.get(source.id))
+              !acceptsManagedSource(install, slot, source, templates?.get(source.id), selection)
             ) {
               throw unavailable();
             }

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-11-26
-last_updated_session: authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2
+updated: 2026-12-01
+last_updated_session: authoring-run/db947377-388d-49f8-9528-846ff52f35cf
 ---
 
 # Harness Execution Topology Flow
@@ -145,7 +145,9 @@ Renewal and cleanup preserve exact ownership.
 
 `internal/occdev/kubernetes.go:writeInstallation` permits Node and pinned Codex model egress. Native workers connect outbound without an app-server endpoint. Compute binds `dedicated-native` with `inference: "worker"`; a missing or disconnected Harness fails without Gateway inference. Exact callbacks and session admission scope transport to the Agent.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:nativeRuntimeConfiguration`
-projects `models.providers.openai` and an environment SecretRef. It retains
+projects `models.providers.openai` and an environment SecretRef. For a selected
+CLI, `apps/controller/src/drivers/plugin/managed-catalog.ts:managedCliWorkerEnvironment`
+adds only Driver-declared nonsecret Configuration variables. It retains
 normalized model HTTPS endpoints (port 443, paths ending in `/v1`), using the first
 as provider default. Invalid URLs fail admission. The managed Source path
 requires an approved model preset and the corresponding admitted credential
@@ -338,6 +340,7 @@ removal.
 
 ## Changelog
 
+- 2026-12-01 17:08: Trace selected CLI Configuration values into the native worker. (authoring-run/db947377-388d-49f8-9528-846ff52f35cf - a0a6c54e951a2a525a710657f913b4f47e634250)
 - 2026-11-26 04:59: Explain how Strands selects the revision listener. (authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
 
 - 2026-11-26 00:44: Trace Gateway Source admission, Worker resolution and Compute delivery in the accompanying implementation. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)

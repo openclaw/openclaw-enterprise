@@ -290,18 +290,20 @@ export function isOpenShellProviderName(value: string): boolean {
   return OCC_PROVIDER_NAME.test(value);
 }
 
-export function openShellBearerProfile({
+export function openShellCredentialProfile({
   id,
   displayName,
   environment,
   annotations,
   refresh,
+  authorizationStyle = "bearer",
 }: {
   readonly id: string;
   readonly displayName: string;
   readonly environment: string;
   readonly annotations: Readonly<Record<string, string>>;
   readonly refresh?: OpenShellProfileCredentialRefresh;
+  readonly authorizationStyle?: "bearer" | "basic";
 }): OpenShellProviderProfile {
   return {
     id,
@@ -312,7 +314,7 @@ export function openShellBearerProfile({
         name: environment,
         envVars: [environment],
         required: true,
-        authStyle: "bearer",
+        authStyle: authorizationStyle,
         headerName: "authorization",
         // Gateway renewal already preserves the placeholder. OpenShell rejects
         // stablePlaceholder on credentials with Gateway-managed refresh.
@@ -327,8 +329,8 @@ export function openShellBearerProfile({
   };
 }
 
-/** Read the version if the Gateway stored the expected stable-placeholder Bearer profile. */
-export function openShellStaticBearerProfileVersion(
+/** Read the version if the Gateway stored the expected stable-placeholder profile. */
+export function openShellStaticCredentialProfileVersion(
   stored: OpenShellStoredProviderProfile | undefined,
   expected: OpenShellProviderProfile,
 ): string | undefined {

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { OpenShellOnlineHttpRequest } from "../../backends/openshell/supervisor-middleware/online-authority.ts";
 import { googleWorkspaceRequestPolicy } from "./google-workspace/request-policy.ts";
+import { jiraRequestPolicy } from "./jira/request-policy.ts";
+import { managedJiraInstall } from "./managed-catalog.ts";
 
 interface PluginRequestPolicy {
   acceptsScope(scope: string): boolean;
@@ -11,6 +13,7 @@ interface PluginRequestPolicy {
 // by its release digest and supplies the source envelope admitted for that deployment.
 const releasedPolicies = new Map<string, PluginRequestPolicy>([
   [googleWorkspaceRequestPolicy.releaseSha256, googleWorkspaceRequestPolicy],
+  [managedJiraInstall.releaseSha256, jiraRequestPolicy],
 ]);
 
 // The Gateway advertises one implementation version per registration. Pin the whole set

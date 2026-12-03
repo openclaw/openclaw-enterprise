@@ -333,6 +333,7 @@ export function compileOpenShellCredentialPolicy(
   for (const binding of policy.bindings) {
     const environment = binding.projection.environment;
     const requests = injections.get(binding.bindingRef);
+    const authorizationStyle = binding.projection.authorizationStyle ?? "bearer";
     if (
       !binding.bindingRef ||
       !requests?.length ||
@@ -340,6 +341,8 @@ export function compileOpenShellCredentialPolicy(
         binding.consumer.kind !== "plugin" &&
         binding.consumer.kind !== "repository" &&
         binding.consumer.kind !== "credential_source") ||
+      (authorizationStyle !== "bearer" && authorizationStyle !== "basic") ||
+      (authorizationStyle === "basic" && binding.consumer.kind !== "plugin") ||
       binding.sourceRef.kind !== "credential_source" ||
       !binding.sourceRef.id ||
       !binding.sourceRef.namespaceId ||

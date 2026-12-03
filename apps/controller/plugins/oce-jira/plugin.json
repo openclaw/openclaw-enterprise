@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "oce-jira",
+  "version": "1.0.0",
+  "description": "Use the pinned jira-cli to read and manage Jira Cloud work on a dedicated OpenClaw worker.",
+  "author": { "name": "OpenClaw Enterprise" },
+  "repository": "https://github.com/openclaw/openclaw-enterprise",
+  "license": "MIT",
+  "extensions": {
+    "ai.openclaw.oce": {
+      "id": "occ-plugin:jira",
+      "displayName": "Jira Cloud",
+      "policyScope": "enablement_only",
+      "release": "./ai.openclaw.oce/release.json"
+    }
+  }
+}

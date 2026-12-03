@@ -947,7 +947,10 @@ async function fixture(
       suppliedBinding.resolveCredential,
       signal,
     );
-  const observeServing = (endpointPath?: string) => {
+  const observeServing = (
+    requestMatch: DeploymentRequestMatch = request,
+    endpointPath?: string,
+  ) => {
     assert.ok(state.provider);
     const provider = state.provider;
     const policyVersion = 7;
@@ -959,17 +962,28 @@ async function fixture(
     const networkId = "f1d7e6c5-1b2a-4c3d-8e9f-102938475613";
     const time = { seconds: String(Math.floor(Date.now() / 1_000)), nanos: 0 };
     const endpoint = {
-      host: request.host,
+      host: requestMatch.host,
       ...(endpointPath && { path: endpointPath }),
-      ports: [443],
+      ports: requestMatch.ports.map(({ from }) => from),
       protocol: "rest",
       enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-      rules: [{ allow: { method: "POST", path: "/v1/responses" } }],
+      rules: [
+        {
+          allow: {
+            method: requestMatch.requestPolicy?.method ?? "GET",
+            path: requestMatch.requestPolicy?.path,
+          },
+        },
+      ],
       credential_binding: { provider: provider.metadata.name },
       provider_credentialed: true,
     };
     // This is controlled Gateway state installed by the Sandbox owner, not a Proxy policy write.
-    const rule = { name: "model", binaries: [{ path: request.binary }], endpoints: [endpoint] };
+    const rule = {
+      name: "model",
+      binaries: [{ path: requestMatch.binary }],
+      endpoints: [endpoint],
+    };
     const policy = { version: 1, network_policies: { model: rule } };
     sandbox.spec.policy = sourcePolicyFrom(policy);
     sandbox.status = {
@@ -2835,7 +2849,7 @@ test("OpenShell checks the current Source after the first projected Provider bec
       assert.equal(f.state.provider?.config.oce_source_version, expectedVersion);
       assert.equal(f.resolutions(), rotation === "before resolve" ? 1 : 2);
       assert.equal(f.state.creates.length, 1);
-      f.observeServing("/v1/responses");
+      f.observeServing(request, "/v1/responses");
       assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
         state: "ready",
       });
@@ -3431,6 +3445,116 @@ test("Source retirement finds a projected Profile left before Provider creation"
     [profileId],
   );
   assert.equal(f.state.profile, undefined);
+});
+
+test("staged Plugin Basic delivery imports a Basic placeholder profile", async (t) => {
+  const f = await fixture(t);
+  const plugin = {
+    ...binding,
+    bindingRef: "jira-api",
+    consumer: {
+      kind: "plugin" as const,
+      pluginId: "jira",
+      requirement: "account",
+      connection: "default",
+    },
+    projection: { environment: "JIRA_API_TOKEN", authorizationStyle: "basic" as const },
+  };
+  const injectionPolicies = [{ ...injection, bindingRef: plugin.bindingRef }];
+  const context = {
+    ...f.context,
+    revision: {
+      ...f.context.revision,
+      credentialDeployment: {
+        ...f.context.revision.credentialDeployment!,
+        bindings: [plugin],
+        injectionPolicies,
+      },
+    },
+  };
+  await f.proxy.configureDeployment(context, {
+    ...configuration,
+    bindings: [
+      {
+        binding: plugin,
+        resolveCredential: async () => ({ credential: "synthetic-token", version: "source-v1" }),
+      },
+    ],
+    injectionPolicies,
+  });
+  const credential = (f.state.profile?.credentials as Wire[] | undefined)?.[0];
+  assert.ok(credential);
+  assert.deepEqual(
+    [credential.name, credential.auth_style, credential.header_name, credential.stable_placeholder],
+    ["JIRA_API_TOKEN", "basic", "authorization", true],
+  );
+});
+
+test("Jira Source rotation retains its Basic OpenShell placeholder profile", async (t) => {
+  const f = await fixture(t);
+  const jira = {
+    ...binding,
+    bindingRef: "jira-account",
+    consumer: {
+      kind: "plugin" as const,
+      pluginId: "occ-plugin:jira@1.0.0",
+      requirement: "account",
+      connection: "default",
+    },
+    projection: { environment: "JIRA_API_TOKEN", authorizationStyle: "basic" as const },
+  };
+  const jiraRequest: DeploymentRequestMatch = {
+    binary: "/usr/local/bin/jira",
+    host: "example.atlassian.net",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/rest/api/3/issue/QA-1" },
+  };
+  const injectionPolicies = [
+    {
+      bindingRef: jira.bindingRef,
+      allowedRequests: [{ ...jiraRequest, presentation: { header: "authorization" as const } }],
+    },
+  ];
+  const context = {
+    ...f.context,
+    revision: {
+      ...f.context.revision,
+      credentialDeployment: {
+        ...f.context.revision.credentialDeployment!,
+        networkAccessPolicy: { allowed: [jiraRequest] },
+        bindings: [jira],
+        injectionPolicies,
+      },
+    },
+  };
+  await f.proxy.configureDeployment(context, {
+    ...configuration,
+    bindings: [{ binding: jira, resolveCredential: f.suppliedBinding.resolveCredential }],
+    injectionPolicies,
+  });
+  const profile = structuredClone(f.state.profile);
+  assert.equal((profile?.credentials as Wire[] | undefined)?.[0]?.auth_style, "basic");
+  f.proxy.bindSourceRevisionResolver(async (_sourceRef, agentId, revisionId) => {
+    assert.equal(agentId, context.revision.agentId);
+    assert.equal(revisionId, context.revision.id);
+    return {
+      revision: context.revision,
+      activeBindingRefs: new Set([jira.bindingRef]),
+    };
+  });
+  f.observeServing(jiraRequest);
+
+  f.setResolvedCredential("rotated-jira-token", "source-v2");
+  await f.proxy.notifyCredentialUpdated(
+    { sourceRef: jira.sourceRef, version: "source-v2" },
+    f.suppliedBinding.resolveCredential,
+    t.signal,
+  );
+
+  assert.equal(f.state.updates.length, 1);
+  const updated = record(f.state.updates[0]!.provider);
+  assert.deepEqual(updated.credentials, { JIRA_API_TOKEN: "rotated-jira-token" });
+  assert.deepEqual(f.state.profile, profile);
 });
 
 test("deployment cleanup does not swallow an unrelated native failed precondition", async (t) => {

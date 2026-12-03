@@ -2289,6 +2289,20 @@ test(
       true,
       "a mixed policy preserves the exact model/Harness linkage",
     );
+    const basicPlugin = structuredClone(mixedSpec);
+    basicPlugin.credential_deployment.bindings[1].projection.presentation = "basic";
+    assert.equal(
+      await structurallyValid(basicPlugin),
+      true,
+      "a static Plugin Source can use Basic presentation",
+    );
+    const missingPresentation = structuredClone(mixedSpec);
+    delete missingPresentation.credential_deployment.bindings[1].projection.presentation;
+    assert.equal(
+      await structurallyValid(missingPresentation),
+      false,
+      "a Plugin binding cannot omit its credential presentation",
+    );
     const missingReceipt = structuredClone(mixedSpec);
     delete missingReceipt.credential_sources[1].connectionTemplate;
     assert.equal(

@@ -19,11 +19,11 @@ import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
-  openShellBearerProfile,
+  openShellCredentialProfile,
   openShellOwnedBy,
   openShellProviderName,
   openShellSourceCredentialEnvironment,
-  openShellStaticBearerProfileVersion,
+  openShellStaticCredentialProfileVersion,
   openShellWorkspaceName,
   ownedOpenShellWorkspace,
   type OpenShellGateway,
@@ -154,7 +154,7 @@ export class OpenShellProviderStore {
     source: SourceIdentity,
     refresh?: OpenShellProfileCredentialRefresh,
   ): OpenShellProviderProfile {
-    return openShellBearerProfile({
+    return openShellCredentialProfile({
       id: openShellProviderName(source.id),
       displayName: refresh
         ? "OpenClaw Enterprise renewable credential"
@@ -171,7 +171,7 @@ export class OpenShellProviderStore {
   ): OpenShellStoredProviderProfile {
     if (
       !profile ||
-      openShellStaticBearerProfileVersion(profile, this.profile(source)) === undefined
+      openShellStaticCredentialProfileVersion(profile, this.profile(source)) === undefined
     ) {
       throw new ResourceStateConflictError(
         "The OpenShell Source profile uses an unsupported credential format. Enroll a new Source.",

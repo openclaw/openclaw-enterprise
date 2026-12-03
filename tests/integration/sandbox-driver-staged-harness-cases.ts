@@ -75,8 +75,8 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 const SANDBOX_FIXTURE_ID = "11111111-1111-4111-8a11-11111111111a";
 
-// Captured from the pre-direct launcher. Pin the serialized command, including its
-// wrapper and packed arguments, because the Gateway persists those bytes on creation.
+// Pin the serialized command, including its wrapper and packed arguments, because the
+// Gateway persists those bytes on creation.
 function assertRetainedCommand(command: unknown, expected: string): void {
   assert.ok(Array.isArray(command));
   assert.equal(createHash("sha256").update(JSON.stringify(command)).digest("hex"), expected);
@@ -409,7 +409,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   if (mode === "service") {
     assertRetainedCommand(
       repositorySandbox.spec!.command,
-      "d322f829d40f33ca45deb35414a23f1ff19139d5ee0475ed5713a9db1b0ed6e6",
+      "affc9260c07afe24879f3ae477e1b95f74ea2d45193cd1594c6eb3aa3fa29e96",
     );
     assert.deepEqual(await driver.provisionStagedHarness(repositoryContext), repositoryTarget);
     assert.strictEqual(gateway.sandboxes.get(repositorySandboxName), repositorySandbox);
@@ -1848,7 +1848,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   assert.ok(Array.isArray(retainedCommand));
   assertRetainedCommand(
     retainedCommand,
-    "901d7aa193da1648c2c1455c04ccf61e50e46a0c7b0a69b8723d71657fa98013",
+    "e3b555c277d4ea5269c12ef6ad8e44566a40f2dc59f143453c7c84fc4317f466",
   );
   gateway.sandboxes.set(retained.name, {
     ...retained,

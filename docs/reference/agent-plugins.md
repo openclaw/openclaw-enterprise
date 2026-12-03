@@ -7,15 +7,11 @@ checks policy before saving and [at startup](#failures-and-boundaries).
 
 ## Current support
 
-Dedicated OpenClaw on Kubernetes supports both bundled packages together (`plugins[id].enabled`).
-[Google Workspace](../../apps/controller/plugins/oce-google-workspace/plugin.json) installs a Gateway skill and worker CLI.
-[Slack](../guides/topics/plugins-configure.md#configure-a-hosted-mcp-plugin) discovers tools through `tools/list`.
-Agent selections govern worker, Gateway and OpenShell access. Workers advertise 128 MCP tools at most.
+Dedicated OpenClaw on Kubernetes combines bundled packages. [Google Workspace](../../apps/controller/plugins/oce-google-workspace/plugin.json) and [Jira Cloud](../guides/integrations/jira-cli.md) install Gateway skills and worker CLIs; Jira supports reads and writes within its selected Template. [Slack](../guides/topics/plugins-configure.md#configure-a-hosted-mcp-plugin) discovers tools through `tools/list`. Agent selections govern worker, Gateway and OpenShell access. Workers advertise at most 128 MCP tools.
 Gateway approval names the selected MCP server and tool, without arguments. Direct scripts bypass approval.
 Live [Slack OAuth qualification](https://github.com/openclaw/openclaw-enterprise/pull/4673)
 covered a selected search through an Agent and an OpenShell denial for an
-unselected direct tool request. Static Slack MCP and Google OAuth live execution
-remain separate proof boundaries.
+unselected direct tool request. Static Slack MCP, Google OAuth, and Jira Basic live execution remain unverified.
 
 Dedicated OpenClaw accepts [imported skills and hosted MCP servers](namespace-plugin-releases.md). Workspace skills can take precedence.
 

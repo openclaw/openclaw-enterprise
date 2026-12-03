@@ -2553,8 +2553,8 @@ function sandboxLaunchSpec(
   const defaults = revision.sandboxPolicy?.defaults ?? networkPolicies(options);
   const additions = openShellAgentNetworkRules(revision.sandboxPolicy?.additions ?? []);
   if (plugin) {
-    assertPluginNetworkInspection(defaults, plugin.hosts);
-    assertPluginNetworkInspection(additions, plugin.hosts);
+    assertPluginNetworkInspection(defaults, plugin.binaries);
+    assertPluginNetworkInspection(additions, plugin.binaries);
     if (Object.hasOwn(defaults, "oce-google-requests")) {
       throw new OpenShellSandboxConfigurationFailure(
         "The Google plugin network rule name is reserved.",
@@ -2576,7 +2576,7 @@ function sandboxLaunchSpec(
         layout.harnessHome,
       ),
       ...layout.environment,
-      ...(plugin && { [managedCredentialEnvironment]: plugin.environment }),
+      ...(plugin?.environment && { [managedCredentialEnvironment]: plugin.environment }),
     },
     template: {
       image: requirements.image,
@@ -3318,6 +3318,10 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     return this.backend.drivers.token_service !== undefined;
   }
 
+  supportsPreCredentialHttpsRequestGuard(): boolean {
+    return this.options.gateway.managedPluginMiddleware?.startsWith("https://") === true;
+  }
+
   static validateConfiguration(
     configuration: Readonly<OpenShellSandboxDriverOptions>,
   ): readonly ErrorDetail[] {
@@ -3914,14 +3918,12 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     if (staged && context.requirements.credentialAttachments.length > 0) {
       credentialPolicyFailure();
     }
-    const plugin = staged
-      ? undefined
-      : openShellPluginPolicy(
-          context.revision,
-          context.requirements,
-          this.options.gateway.managedPluginMiddleware,
-          this.options.providers ?? [],
-        );
+    const plugin = openShellPluginPolicy(
+      context.revision,
+      context.requirements,
+      this.options.gateway.managedPluginMiddleware,
+      this.options.providers ?? [],
+    );
     if (plugin) {
       await verifyManagedPluginRegistration(client, context.signal);
     }

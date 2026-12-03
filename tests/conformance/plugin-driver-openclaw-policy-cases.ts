@@ -152,10 +152,12 @@ test("OpenClaw Plugin Driver lists the vetted Diffs catalog entry", async () => 
 test("dedicated OpenClaw admits Google and Slack together and validates Slack's reviewed account binding", async () => {
   const driver = new OCCPluginDriver();
   const dedicated = context("dedicated");
-  const [google, slack] = await driver.listCatalog({
+  const catalog = await driver.listCatalog({
     ...dedicated,
     harness: { ...dedicated.harness, id: "openclaw" },
   });
+  const google = catalog.find(({ id }) => id === "occ-plugin:google@1.0.0");
+  const slack = catalog.find(({ id }) => id === "occ-plugin:slack@1.0.0");
   assert.ok(google);
   assert.ok(slack);
   assert.equal(google.id, "occ-plugin:google@1.0.0");

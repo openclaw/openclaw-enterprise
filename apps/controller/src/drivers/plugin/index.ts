@@ -21,6 +21,7 @@ import {
   managedSelectionsForImportedReleases,
   importedSlot,
   managedMcpCredentialBindings,
+  validateManagedCredentialConfiguration,
   deployableManagedMcpToolNames,
 } from "./managed-catalog.ts";
 import { asRecord, deepFreeze, immutableCopy } from "@openclaw-enterprise/utils";
@@ -651,6 +652,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
     selections: PluginDesiredState,
     configuration: Readonly<OpenClawConfigurationDocument>,
   ): void {
+    validateManagedCredentialConfiguration(selections, configuration);
     // The Gateway refuses these settings at every start, before any turn (finding 3091). These
     // plugins run only in an OpenClaw Harness: for another, placement refuses the selection
     // (validatePluginPlacement) and is the refusal to name, since a Codex Configuration's

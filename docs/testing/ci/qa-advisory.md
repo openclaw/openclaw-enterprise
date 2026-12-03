@@ -74,7 +74,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | `openshell-template-resources`         | No                  | Codex           | [Template resource delivery](../openshell-managed.md#template-resource-delivery).                                                                                                |
 | `openshell-provider-replacement`       | No                  | Codex           | [Managed Provider replacement](../openshell-managed.md#provider-replacement), network changes, model turns and peer isolation.                                                   |
 | `openshell-git-replacement`            | No                  | Codex           | [Managed Git recovery](../openshell-git-replacement.md), workspace retention and revision-scoped repository grants.                                                              |
-| `openshell-optional-plugin-withdrawal` | Yes — OpenShell job | OpenClaw        | Withdraw optional Slack while preserving model access, Google, independent policy and Source custody.                                                                            |
+| `openshell-optional-plugin-withdrawal` | Yes — OpenShell job | OpenClaw        | Read and change synthetic Jira work with Basic delivery, refuse another site and unreviewed path, then withdraw Jira and Slack while preserving unrelated access.                |
 | `openshell-token-service-agent`        | No                  | OpenClaw        | Run alone on Kubernetes for a dedicated Agent turn, rotation and withdrawal. The test replaces the key and deletes the [supplied disposable Source](../manual-tests.md).         |
 
 Source: [QA matrix](../../../tests/integration/qa-matrix-real.test.mjs),
@@ -95,6 +95,7 @@ with `OCC_TEST_OPENSHELL_K3D_REAL=1`, `OPENAI_API_KEY` and
 `OCC_TEST_OPENAI_MODEL`. Provide the database, Kubernetes context, images, charts
 and Gateway CA paths required by [scenario selection](../../../tests/helpers/qa-selection.mjs).
 The advisory also selects its native test file independently.
+The Jira test needs an image with pinned `jira-cli` and token-free config. Its synthetic HTTPS receiver checks authenticated reads and comments, then creates, edits, and deletes a disposable issue. Wrong-site and unreviewed-path requests send nothing. The fixture allows proxy and ceiling egress to the wrong site, so missing Plugin host scoping reaches the receiver. This does not prove access to a live Jira Cloud account.
 
 ### Harness destination overrides
 
@@ -129,7 +130,7 @@ Landlock check, Docker daemon, cluster and private state.
 | [Gateway tool policy](../../../tests/integration/openshell-gateway-tool-policy-real.test.ts)               | Gateway model tool restrictions, positive administrator controls, policy replacement.                                                                                            |
 | [Namespace isolation](../../../tests/integration/namespace-driver-openshell-k3d-real.test.ts)              | Bootstrap gateways and Workspaces before Agents; run Agents in both Namespaces.                                                                                                  |
 | [Live credential withdrawal](../../../tests/integration/openshell-withdrawal-real.test.ts)                 | Credential update, revocation without Harness restart, embedded refusal, authenticated native policy scopes.                                                                     |
-| [Optional Plugin withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts) | Optional Slack withdrawal preserves model access, Google, independent policy and Source custody.                                                                                 |
+| [Optional Plugin withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts) | Jira Basic reads, writes, request denial and withdrawal; optional Slack withdrawal preserves unrelated access and Source custody.                                                |
 | [Upstream outages](../../../tests/integration/openshell-upstream-real.test.ts)                             | Untrusted model TLS, tool outages, and model provider outages with recovery.                                                                                                     |
 | [Scratch storage](../../../tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts)            | Real scratch and workspace writes, immutable binding, missing/wrong-UID claim refusal.                                                                                           |
 | [Kubernetes first Agent](../../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs)         | First-Agent and native redeployment workflow with the Kubernetes control plane.                                                                                                  |
