@@ -46,6 +46,7 @@ import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {
   credsdClient,
+  credsdLease,
   credsdSocketPath,
   preparedHarness,
   preparedHarnessFixture,
@@ -1126,7 +1127,7 @@ test("stock-credsd never restores a superseded token across Git and draft lookup
   const expectToken = async (credential: string, token: string, expiresAt: string) => {
     assert.deepEqual((await get(credential)).result, {
       material: { type: "access_token", token, token_type: "Bearer" },
-      expires_at: expiresAt,
+      expires_at: credsdLease(expiresAt, now),
     });
   };
 
@@ -1194,7 +1195,7 @@ test("stock-credsd checks the projected version on the first lookup, even when a
     (await rpc({ method: "credential/get", params: { credential: "live" } })).result,
     {
       material: { type: "access_token", token: fresh.value, token_type: "Bearer" },
-      expires_at: fresh.expiresAt,
+      expires_at: "2026-12-01T01:00:30.000Z",
     },
   );
   const refused = await rpc({ method: "credential/get", params: { credential: "expired" } });
@@ -1246,7 +1247,7 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
   const expectToken = async (credential: string, token: string, expiresAt: string) => {
     assert.deepEqual((await get(credential)).result, {
       material: { type: "access_token", token, token_type: "Bearer" },
-      expires_at: expiresAt,
+      expires_at: credsdLease(expiresAt, nowMs),
     });
   };
   const expired = {
@@ -1342,6 +1343,66 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
   } finally {
     server.close();
   }
+});
+
+test("stock-credsd leases a rotating token for 30 seconds so Box asks again and gets a renewal", async (t) => {
+  const dir = await temporaryDirectory(t, "strands-lease-");
+  const socketPath = await credsdSocketPath(t);
+  const refreshPath = join(dir, "tokens.json");
+  let nowMs = Date.parse("2026-12-01T00:00:00.000Z");
+  const initial = { version: "v1", value: "oauth-first", expiresAt: "2026-12-01T00:10:00.000Z" };
+  const renewed = { version: "v2", value: "oauth-second", expiresAt: "2026-12-01T00:20:00.000Z" };
+  const server = await startStockCredsd({
+    socketPath,
+    refreshPath,
+    now: () => nowMs,
+    credentials: [
+      { credential: "api_oauth", sourceId: "src-oauth", format: "bearer", initial },
+      { credential: "github_git", sourceId: "src-gh", format: "github_basic", initial },
+      {
+        credential: "api_static",
+        sourceId: "src-static",
+        rotating: false,
+        format: "bearer",
+        initial: { version: "v1", value: "static-key" },
+      },
+    ],
+  });
+  t.after(() => server.close());
+  const rpc = credsdClient(socketPath);
+  const get = (credential: string) => rpc({ method: "credential/get", params: { credential } });
+  const answer = (token: string, expiresAt: string) => ({
+    material: { type: "access_token", token, token_type: "Bearer" },
+    expires_at: expiresAt,
+  });
+
+  // Ten minutes of real lifetime, but Box is told to ask again in 30 seconds.
+  assert.deepEqual((await get("api_oauth")).result, answer("oauth-first", "2026-12-01T00:00:30.000Z"));
+  assert.deepEqual(
+    (await get("github_git")).result,
+    answer("x-access-token:oauth-first", "2026-12-01T00:00:30.000Z"),
+  );
+  assert.equal(Object.hasOwn((await get("api_static")).result as object, "expires_at"), false);
+
+  // Custody renews and the refresh file changes: the next lookup serves the new token.
+  await writeFile(refreshPath, JSON.stringify({ tokens: { "src-oauth": renewed } }));
+  nowMs += 24_000;
+  assert.deepEqual((await get("api_oauth")).result, answer("oauth-second", "2026-12-01T00:00:54.000Z"));
+
+  // Within the last 30 seconds the lease is the real expiry, never later.
+  nowMs = Date.parse(renewed.expiresAt) - 10_000;
+  assert.deepEqual((await get("api_oauth")).result, answer("oauth-second", renewed.expiresAt));
+
+  // Once the real token has expired the daemon refuses, whatever lease it handed out before.
+  nowMs = Date.parse(renewed.expiresAt);
+  assert.deepEqual((await get("api_oauth")).error, {
+    code: -32000,
+    message: "Credential expired",
+    data: { code: "REAUTH_REQUIRED" },
+  });
+  assert.deepEqual((await get("api_static")).result, {
+    material: { type: "access_token", token: "static-key", token_type: "Bearer" },
+  });
 });
 
 test("httpDestinations deduplicates trailing-slash equivalent paths and retains the broader path in both orderings", () => {
@@ -2099,7 +2160,7 @@ test("stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores
       token: "initial_valid_token_value_12345",
       token_type: "Bearer",
     },
-    expires_at: "2026-12-01T01:00:00.000Z",
+    expires_at: "2026-12-01T00:00:30.000Z",
   });
 });
 
