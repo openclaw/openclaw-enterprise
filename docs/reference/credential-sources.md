@@ -15,7 +15,7 @@ covers Channel and Gateway Secret delivery. An authorized caller can also select
 ## How Agent credentials work
 
 1. Select a model Source, a direct Template-associated Source in `credentialSources`, a Source in a Plugin connection, or GitHub repositories for the Agent. The selection grants no access by itself.
-2. OCC checks exact Source and repository permissions. It applies the Installation's network ceiling, except to direct routes on OpenShell, which the Template alone approves, and matches the requested operations against a provider preset or the Source's Connection Template, scoped to an executable or to [every process in the Sandbox](drivers/credential-proxy.md#interface). Direct bindings on OpenShell and every binding on a whole-Agent Sandbox use every process.
+2. OCC checks exact Source and repository permissions. It applies the Installation's network ceiling, except to direct routes on OpenShell, which the Template alone approves, and matches the requested operations against a provider preset or the Source's Connection Template, scoped to an executable or to [every process in the Sandbox](drivers/credential-proxy.md#interface). Direct bindings and repository Git routes on OpenShell, and every binding on a whole-Agent Sandbox, use every process.
 3. OCC saves each binding and its approved requests in the Agent revision. Each request names the header chosen by the integration. The Sandbox enforces the network policy, and Credential Proxy injects credentials only for permitted requests. The Harness uses placeholders.
 4. TokenService commits credential replacements. With OCC custody, Proxy updates existing delivery copies. With OpenShell custody, it checks the updated authoritative Provider. A failed delivery can be retried.
 
