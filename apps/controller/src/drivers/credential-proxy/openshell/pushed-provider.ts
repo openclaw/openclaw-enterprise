@@ -80,7 +80,10 @@ function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProf
   if (
     (binding.consumer.kind !== "model" &&
       binding.consumer.kind !== "plugin" &&
-      binding.consumer.kind !== "repository") ||
+      binding.consumer.kind !== "repository" &&
+      binding.consumer.kind !== "credential_source") ||
+    (binding.consumer.kind === "credential_source" &&
+      binding.consumer.sourceId !== binding.sourceRef.id) ||
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.projection.environment)
   ) {
     refuse();
@@ -269,6 +272,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   readonly namespaceId: string;
   readonly binding: DeploymentCredentialBinding;
   readonly requireCurrentVersion: boolean;
+  readonly verifySourceVersion?: (provider: OpenShellPushedProvider) => Promise<void>;
   readonly resolveCredential: () => Promise<ResolvedCredential>;
   readonly signal: AbortSignal;
 }): Promise<OpenShellPushedProvider> {
@@ -315,6 +319,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
       owner.id,
       profileVersion,
     );
+    await input.verifySourceVersion?.(prepared);
     if (
       input.requireCurrentVersion &&
       prepared.sourceVersion !== (await input.resolveCredential()).version
@@ -373,6 +378,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   if (prepared.sourceVersion !== resolved.version) {
     refuse();
   }
+  await input.verifySourceVersion?.(prepared);
   return prepared;
 }
 
@@ -394,7 +400,7 @@ export async function updateOccTokenServiceProviderCopy(
     readonly resolveCredential: () => Promise<ResolvedCredential>;
     readonly signal: AbortSignal;
   },
-  authorizeRecipients: (() => Promise<void>) | undefined,
+  authorizeRecipients: () => Promise<void>,
 ): Promise<
   | {
       readonly provider: OpenShellPushedProvider;
@@ -452,15 +458,12 @@ export async function updateOccTokenServiceProviderCopy(
   if (!client.updateProviderCredentialsConditionally) {
     refuse();
   }
-  let update = client.updateProviderCredentialsConditionally.bind(client);
-  if (authorizeRecipients) {
-    if (client.prepareProviderCredentialUpdate) {
-      update = await client.prepareProviderCredentialUpdate(signal);
-    }
-    // The Provider version does not fence Sandbox attachments or OCC authorization.
-    await authorizeRecipients();
-    signal.throwIfAborted();
-  }
+  const update = client.prepareProviderCredentialUpdate
+    ? await client.prepareProviderCredentialUpdate(signal)
+    : client.updateProviderCredentialsConditionally.bind(client);
+  // The Provider version does not fence Sandbox attachments or OCC authorization.
+  await authorizeRecipients();
+  signal.throwIfAborted();
   const updated = await update(
     {
       workspace,
