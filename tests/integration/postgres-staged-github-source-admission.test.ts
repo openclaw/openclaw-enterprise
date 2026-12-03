@@ -4968,7 +4968,23 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         }
         const corrected = await readReceipt();
         assert.equal(github.issuesOfTokens.length, mints + 1);
-        assert.equal(corrected.expiresAt, new Date(observedAt + usableMs).toISOString());
+        if (usableMs <= 0) {
+          // A reader behind the issuer must never reopen an already terminal grant.
+          const readerNow = Date.now();
+          t.mock.timers.setTime(observedAt - 2_000);
+          try {
+            await assert.rejects(
+              boxOwner.resolveCredential(source, t.signal),
+              /GitHub App Source credential has expired/,
+            );
+          } finally {
+            t.mock.timers.setTime(readerNow);
+          }
+        }
+        assert.equal(
+          corrected.expiresAt,
+          new Date(usableMs > 0 ? observedAt + usableMs : 0).toISOString(),
+        );
         assert.equal(
           corrected.providerExpiresAt,
           new Date(observedAt + 60_000 + usableMs).toISOString(),
@@ -5030,6 +5046,22 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           t.signal,
         );
         assert.deepEqual(checked, { version: "current", expiresAt: corrected.expiresAt });
+        if (usableMs <= 0) {
+          const readerNow = Date.now();
+          t.mock.timers.setTime(observedAt - 2_000);
+          try {
+            assert.deepEqual(
+              await boxOwner.verifySourceProjection(
+                source,
+                { version: corrected.version, credential: projected.value },
+                t.signal,
+              ),
+              checked,
+            );
+          } finally {
+            t.mock.timers.setTime(readerNow);
+          }
+        }
         if (usableMs > 0) {
           assert.ok(projected.value === seed.credential);
         } else {
@@ -5100,7 +5132,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.ok(deadline.signal.aborted);
         const corrected = await readReceipt();
         assert.notEqual(corrected.version, seed.version);
-        assert.equal(corrected.expiresAt, new Date(observedAt + usableMs).toISOString());
+        assert.equal(
+          corrected.expiresAt,
+          new Date(usableMs > 0 ? observedAt + usableMs : 0).toISOString(),
+        );
         assert.equal(
           corrected.providerExpiresAt,
           new Date(observedAt + 60_000 + usableMs).toISOString(),

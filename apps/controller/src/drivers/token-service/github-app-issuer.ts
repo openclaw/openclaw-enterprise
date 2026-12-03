@@ -299,9 +299,8 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
               disposition: "expire" as const,
               reducesLifetime: true,
               credential: projection.credential,
-              expiresAt: new Date(
-                Math.min(result.expired.usableUntil, Date.parse(projection.expiresAt)),
-              ).toISOString(),
+              // A terminal decision must survive readers whose clocks lag the issuer.
+              expiresAt: invalidGitHubGrantExpiry,
               providerExpiresAt: new Date(result.expired.providerExpiresAt).toISOString(),
               repositories: result.expired.repositories,
             };
