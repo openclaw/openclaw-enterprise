@@ -229,18 +229,16 @@ export async function replaceApprovals(
 async function observeInstallations(
   state: PlatformUnitOfWork,
   client: LiveClient,
-  observed: readonly GitHubAppInstallation[],
+  observed: ReadonlyMap<string, GitHubAppInstallation | undefined>,
   fixed: boolean,
-  only?: readonly string[],
 ) {
   const next = client.installations.flatMap((old) => {
-    if (only && !only.includes(old.installationId)) {
+    // Only an exact check can record a missing installation. An unchecked
+    // account keeps its approval, including when a different lookup failed.
+    if (!observed.has(old.installationId)) {
       return [old];
     }
-    const remaining = remainingApproval(
-      old,
-      observed.find((i) => i.installationId === old.installationId),
-    );
+    const remaining = remainingApproval(old, observed.get(old.installationId));
     return remaining ? [remaining] : [];
   });
   if (!isDeepStrictEqual(next, client.installations)) {
@@ -321,36 +319,63 @@ export async function discoverGitHubInstallations(
 ) {
   const { id } = client;
   const { driver, key, fixed } = await stored(state, client, owner);
-  let current: GitHubAppDiscovery;
-  try {
+  const observed = new Map<string, GitHubAppInstallation | undefined>();
+  async function read(selected?: readonly string[]) {
+    signal.throwIfAborted();
     if (!driver.listGitHubInstallations) {
       throw changed();
     }
-    current = await driver.listGitHubInstallations(key, signal, ids);
-    if (current.appId !== client.appId) {
+    const result = await driver.listGitHubInstallations(key, signal, selected);
+    if (result.appId !== client.appId) {
       throw changed();
     }
-    // An account can move to an earlier page during enumeration. Inspect
-    // missing approvals by ID before treating their absence as a removal.
-    if (!ids) {
-      const seen = new Set(current.installations.map((i) => i.installationId));
-      const missing = client.installations
-        .map((i) => i.installationId)
-        .filter((id) => !seen.has(id));
-      if (missing.length) {
-        const checked = await driver.listGitHubInstallations(key, signal, missing);
-        if (checked.appId !== client.appId || checked.installations.length) {
-          throw changed();
+    for (const installationId of selected ?? []) {
+      observed.set(installationId, undefined);
+    }
+    for (const item of result.installations) {
+      observed.set(item.installationId, item);
+    }
+    return result;
+  }
+
+  let result: GitHubAppDiscovery | Error;
+  try {
+    if (ids) {
+      // Check existing approvals independently. A failed check for another
+      // account must never erase evidence of a suspension. New accounts can
+      // share one check because none of them has access yet.
+      const approved = new Set(client.installations.map((i) => i.installationId));
+      const added = ids.filter((id) => !approved.has(id));
+      const groups = ids.filter((id) => approved.has(id)).map((id) => [id]);
+      if (added.length) {
+        groups.push(added);
+      }
+      let app: GitHubAppDiscovery | undefined;
+      for (const group of groups) {
+        app = await read(group);
+      }
+      if (!app) {
+        throw changed();
+      }
+      result = { ...app, installations: [...observed.values()].filter((i) => i !== undefined) };
+    } else {
+      result = await read();
+      // An account can move between pages. Verify each omission directly.
+      for (const { installationId } of client.installations) {
+        if (!observed.has(installationId)) {
+          const checked = await read([installationId]);
+          if (checked.installations.length) {
+            throw changed();
+          }
         }
       }
     }
   } catch (error) {
-    await auditDiscovery(state, actorId, id, true);
-    return unavailable(error, fixed);
+    result = unavailable(error, fixed);
   }
-  await observeInstallations(state, client, current.installations, fixed, ids);
-  await auditDiscovery(state, actorId, id, false);
-  return current;
+  await observeInstallations(state, client, observed, fixed);
+  await auditDiscovery(state, actorId, id, result instanceof Error);
+  return result;
 }
 
 export async function discoverGitHubRepositories(
@@ -387,9 +412,8 @@ export async function discoverGitHubRepositories(
       await observeInstallations(
         state,
         client,
-        error.installation ? [error.installation] : [],
+        new Map([[installationId, error.installation]]),
         fixed,
-        [installationId],
       );
       return changed();
     }

@@ -1818,6 +1818,24 @@ test(
     assert.ok(!("appName" in after.json().data));
     assert.ok(!("installations" in after.json().data));
     assert.deepEqual(after.json().data.approved, [inventory.installations[1]]);
+
+    // A failed exact lookup for a missing account must preserve that account
+    // without undoing a suspension GitHub already confirmed in the same list.
+    original.suspended_at = null;
+    const restored = await inject("PUT", accounts, {
+      version: after.json().data.version,
+      installations: inventory.installations,
+    });
+    assert.equal(restored.statusCode, 200, restored.body);
+    original.suspended_at = new Date().toISOString();
+    const missing = github.installations.pop()!;
+    github.disconnectAfterMutation("GET", `/app/installations/${missing.id}`);
+    const partial = await inject("GET", accounts);
+    assert.equal(partial.statusCode, 503, partial.body);
+    const retained = (await inject("GET", accounts + "?savedOnly=true")).json().data;
+    assert.deepEqual(retained.approved, [inventory.installations[1]]);
+    github.installations.push(missing);
+
     // Pause an actual removal after it locks the Client. A waiting reader must
     // return the new approvals together with the new version.
     const lock = await pool.connect();
@@ -1828,7 +1846,7 @@ test(
       const held = await lock.query(
         "SELECT pg_backend_pid() AS pid FROM occ.installation FOR UPDATE",
       );
-      removal = inject("PUT", accounts, { version: after.json().data.version, installations: [] });
+      removal = inject("PUT", accounts, { version: retained.version, installations: [] });
       const removing = await waitForLockWaiter(
         pool,
         held.rows[0].pid,
@@ -1845,7 +1863,7 @@ test(
     const latest = await reader;
     assert.equal(latest.statusCode, 200, latest.body);
     assert.deepEqual(latest.json().data.approved, []);
-    assert.notEqual(latest.json().data.version, after.json().data.version);
+    assert.notEqual(latest.json().data.version, retained.version);
 
     await t.test(
       "reject a cumulative assignment that would make the entire catalog unusable",
