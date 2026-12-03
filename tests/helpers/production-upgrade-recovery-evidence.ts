@@ -14,6 +14,39 @@ export function evidenceFiles(evidence: string) {
   };
 }
 
+// On failure, report the expected pattern without printing possibly sensitive command output.
+export function matchOutput(output: string, pattern: RegExp) {
+  assert.ok(pattern.test(output), `missing expected output matching ${pattern}`);
+}
+
+export function excludeOutput(output: string, pattern: RegExp) {
+  assert.ok(!pattern.test(output), `unexpected output matching ${pattern}`);
+}
+
+export async function runForFailure(
+  command: Promise<unknown>,
+  message = "expected the upgrade command to reject",
+) {
+  try {
+    await command;
+  } catch (error) {
+    assert.ok(error instanceof Error, "expected an upgrade command error");
+    const { code, signal, stdout, stderr } = asRecord(error) ?? {};
+    assert.ok(
+      signal === null || signal === undefined,
+      "upgrade command was terminated by a signal",
+    );
+    assert.ok(
+      typeof code === "number" && Number.isInteger(code) && code > 0,
+      "expected a positive exit code",
+    );
+    assert.ok(typeof stdout === "string", "expected upgrade command stdout");
+    assert.ok(typeof stderr === "string", "expected upgrade command stderr");
+    return { code, stdout, stderr };
+  }
+  assert.fail(message);
+}
+
 export async function runWithInjectedFault(
   fixture: Pick<RecoveryFixture, "failNext" | "run">,
   name: string,

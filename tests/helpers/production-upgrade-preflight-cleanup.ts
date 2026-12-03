@@ -4,6 +4,7 @@ import { open, readFile, readdir, writeFile, type FileHandle } from "node:fs/pro
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { runForFailure } from "./production-upgrade-recovery-evidence.ts";
 import {
   field,
   list,
@@ -89,19 +90,6 @@ type UpgradeFixture = {
   state(): Promise<RecoveryState>;
   events(): Promise<string[]>;
 };
-
-async function runForFailure(fixture: Pick<UpgradeFixture, "run">, ...args: string[]) {
-  try {
-    await fixture.run(...args);
-  } catch (error) {
-    assert.ok(error instanceof Error);
-    assert.ok("code" in error && typeof error.code === "number");
-    assert.ok("stdout" in error && typeof error.stdout === "string");
-    assert.ok("stderr" in error && typeof error.stderr === "string");
-    return { code: error.code, stdout: error.stdout, stderr: error.stderr };
-  }
-  assert.fail("expected the upgrade command to reject");
-}
 
 function assertPreflightIdentityFields(record: object): asserts record is PreflightIdentity {
   assert.ok(
@@ -239,17 +227,17 @@ export function registerPreflightCleanupTests(
       preflightPolicy: true,
       preflightFault: { target: "secret", mode: "interrupt" },
     });
-    await runForFailure(f, "--preflight-only");
+    await runForFailure(f.run("--preflight-only"));
     const before = f.commands.length;
     const original = await f.state();
     for (const flags of [[], [settlement[0]!], [settlement[1]!], [...settlement, "--resume"]]) {
-      const failure = await runForFailure({ run: (...args) => f.cleanup(...args) }, ...flags);
+      const failure = await runForFailure(f.cleanup(...flags));
       assert.equal(failure.code, 2);
     }
     const kubeconfig = join(f.directory, "kubeconfig");
     const bytes = await readFile(kubeconfig);
     await writeFile(kubeconfig, "different-cluster-config");
-    const failure = await runForFailure({ run: (...args) => f.cleanup(...args) }, ...settlement);
+    const failure = await runForFailure(f.cleanup(...settlement));
     assert.equal(failure.code, 2);
     assert.equal(f.commands.length, before, "invalid local evidence never reaches kubectl");
     assert.deepEqual(await f.state(), original);
@@ -263,7 +251,7 @@ export function registerPreflightCleanupTests(
       preflightPolicy: true,
       preflightFault: { target: "worker", mode: "lost" },
     });
-    await runForFailure(f, "--preflight-only");
+    await runForFailure(f.run("--preflight-only"));
     const original = requireRecoveryPreflight(await f.state());
     const [unknown] = Object.values(preflightInventory(original, "jobs"));
     assert.ok(unknown);
@@ -272,7 +260,7 @@ export function registerPreflightCleanupTests(
     );
     // The earlier EXIT cleanup may already have removed the acknowledged API
     // Job. Neither that absence nor a live GET authorizes adopting the lost ACK.
-    const failure = await runForFailure({ run: (...args) => f.cleanup(...args) }, ...settlement);
+    const failure = await runForFailure(f.cleanup(...settlement));
     assert.equal(failure.code, 1);
     const after = requireRecoveryPreflight(await f.state());
     assert.deepEqual(after.jobs, original.jobs);
@@ -293,12 +281,12 @@ export function registerPreflightCleanupTests(
         preflightPolicy: true,
         preflightFault: { target: "secret", mode: "interrupt" },
       });
-      await runForFailure(f, "--preflight-only");
+      await runForFailure(f.run("--preflight-only"));
       const path = join(f.directory, "state.json");
       const state = record(JSON.parse(await readFile(path, "utf8")), "cleanup fixture state");
       state.preflightFault = { target: "migration", mode };
       await writeFile(path, JSON.stringify(state));
-      const failure = await runForFailure({ run: (...args) => f.cleanup(...args) }, ...settlement);
+      const failure = await runForFailure(f.cleanup(...settlement));
       assert.equal(failure.code, 1, failure.stderr);
       const preflight = requireRecoveryPreflight(await f.state());
       const [replacement] = Object.values(preflightInventory(preflight, "jobs"));
@@ -330,7 +318,7 @@ export function registerPreflightCleanupTests(
     // Normal preflight records the original child before cleanup. The fixture
     // replaces it only after DELETE accepts its owner Job, with a foreign owner
     // and no discovery label, so the saved child name must fail closed on UID.
-    const failure = await runForFailure(f, "--preflight-only");
+    const failure = await runForFailure(f.run("--preflight-only"));
     assert.equal(failure.code, 1);
     assert.match(failure.stderr, /startup preflight cleanup is incomplete/);
     const preflight = requireRecoveryPreflight(await f.state());
@@ -367,7 +355,7 @@ export function registerPreflightCleanupTests(
       preflightFault: { target: "secret", mode: "interrupt" },
       environment: fastCleanupDeadline,
     });
-    await runForFailure(f, "--preflight-only");
+    await runForFailure(f.run("--preflight-only"));
     const path = join(f.directory, "state.json");
     const state = record(JSON.parse(await readFile(path, "utf8")), "cleanup fixture state");
     const api = (await preflightIdentities(f)).find((record) => record.name.includes("-api-"));
@@ -388,7 +376,7 @@ export function registerPreflightCleanupTests(
     delete metadata(pods[childName]).labels;
     state.preflightFault = { target: "api", mode: "retained-child" };
     await writeFile(path, JSON.stringify(state));
-    const failure = await runForFailure({ run: (...args) => f.cleanup(...args) }, ...settlement);
+    const failure = await runForFailure(f.cleanup(...settlement));
     assert.equal(failure.code, 1);
     const preflight = requireRecoveryPreflight(await f.state());
     assert.deepEqual(preflight.jobs, {});
@@ -439,7 +427,7 @@ export function registerPreflightCleanupTests(
       environment: fastCleanupDeadline,
     });
     // The Job's NotFound reply does not establish that its original Pod stopped.
-    const failure = await runForFailure(f, "--preflight-only");
+    const failure = await runForFailure(f.run("--preflight-only"));
     assert.match(failure.stderr, /retained the candidate Secret and NetworkPolicy/);
     const preflight = requireRecoveryPreflight(await f.state());
     assert.deepEqual(preflight.jobs, {});
@@ -481,7 +469,7 @@ export function registerPreflightCleanupTests(
       preflightFault: { target: "secret", mode: "retained-dependency" },
       environment: fastCleanupDeadline,
     });
-    const failure = await runForFailure(f, "--preflight-only");
+    const failure = await runForFailure(f.run("--preflight-only"));
     assert.match(failure.stderr, /startup preflight cleanup is incomplete/);
     const preflight = requireRecoveryPreflight(await f.state());
     assert.deepEqual(preflight.jobs, {});
@@ -514,7 +502,7 @@ export function registerPreflightCleanupTests(
         // Check both a refused UID-guarded DELETE and replacement before the
         // first observation after an accepted DELETE. Neither permits retaining
         // Secret contents in cleanup evidence.
-        const failure = await runForFailure(f, "--preflight-only");
+        const failure = await runForFailure(f.run("--preflight-only"));
         const preflight = requireRecoveryPreflight(await f.state());
         const [replacement] = Object.values(preflightInventory(preflight, "secrets"));
         assert.ok(replacement);
@@ -558,7 +546,7 @@ export function registerPreflightCleanupTests(
         worker: { phase: "Succeeded", log: "installation-startup-ready\n" },
       },
     });
-    const failure = await runForFailure(f);
+    const failure = await runForFailure(f.run());
     assert.equal(failure.code, 143);
     assert.match(failure.stderr, /upgrade interrupted/);
     assert.ok(existsSync(join(f.evidence, ".upgrade-lock")));
@@ -590,7 +578,7 @@ export function registerPreflightCleanupTests(
           preflightPolicy: true,
           preflightFault: { target: "secret", mode },
         });
-        const failure = await runForFailure(f);
+        const failure = await runForFailure(f.run());
         assert.equal(failure.code, 1);
         assert.match(
           failure.stderr,
@@ -673,7 +661,7 @@ export function registerPreflightCleanupTests(
         preflightPolicy: true,
         preflightFault: { target, mode },
       });
-      const failure = await runForFailure(f);
+      const failure = await runForFailure(f.run());
       const preflight = requireRecoveryPreflight(await f.state());
       const jobTarget = target === "api" || target === "worker";
       const inventory = jobTarget
@@ -738,7 +726,7 @@ export function registerPreflightCleanupTests(
       preflightPolicy: true,
       preflightFault: { target: "secret", mode: "decode" },
     });
-    const failure = await runForFailure(f);
+    const failure = await runForFailure(f.run());
     const preflight = requireRecoveryPreflight(await f.state());
     assert.equal(failure.code, 1);
     assert.match(
@@ -769,7 +757,7 @@ export function registerPreflightCleanupTests(
         worker: { phase: "Failed", log: "primary startup failure\n" },
       },
     });
-    const failure = await runForFailure(f);
+    const failure = await runForFailure(f.run());
     const preflight = requireRecoveryPreflight(await f.state());
     const jobs = Object.values(preflightInventory(preflight, "jobs"));
     assert.equal(jobs.length, 1);
@@ -836,7 +824,7 @@ export function registerPreflightCleanupTests(
         worker: { phase: "Failed", log: "primary startup failure\n" },
       },
     });
-    const failure = await runForFailure(f);
+    const failure = await runForFailure(f.run());
     const preflight = requireRecoveryPreflight(await f.state());
     assert.equal(failure.code, 1);
     assert.match(failure.stderr, /primary startup failure/);
@@ -871,7 +859,7 @@ export function registerPreflightCleanupTests(
         worker: { phase: "Failed", log: "primary startup failure\n" },
       },
     });
-    const failure = await runForFailure(f);
+    const failure = await runForFailure(f.run());
     const preflight = requireRecoveryPreflight(await f.state());
     assert.equal(failure.code, 1);
     assert.equal(Object.values(preflightInventory(preflight, "pods")).length, 3);
@@ -906,7 +894,7 @@ export function registerPreflightCleanupTests(
       preflightPolicy: true,
       preflightFault: { target: "api", mode: "foreign-child" },
     });
-    const failure = await runForFailure(f, "--preflight-only");
+    const failure = await runForFailure(f.run("--preflight-only"));
     assert.equal(failure.code, 1);
     assert.match(failure.stderr, /cannot establish the api startup preflight child Pod identity/);
     const preflight = requireRecoveryPreflight(await f.state());
@@ -937,7 +925,7 @@ export function registerPreflightCleanupTests(
       preflightFault: { target: "api", mode: "retained-child" },
       environment: fastCleanupDeadline,
     });
-    const failure = await runForFailure(f, "--preflight-only");
+    const failure = await runForFailure(f.run("--preflight-only"));
     assert.equal(failure.code, 1);
     assert.match(failure.stderr, /startup preflight cleanup is incomplete/);
     assert.match(failure.stderr, /retained the candidate Secret and NetworkPolicy/);
