@@ -139,13 +139,15 @@ grant to remove the rule.
 OCC admits the `github-actions-downloads-v1` bundle by default when the GitHub
 App Source and Namespace repository registry grant `actions: read` or
 `actions: write` and the Namespace and Agent API limits both permit access on
-the same verified repository. This bundle lets the Agent follow a signed
-redirect to storage without attaching GitHub credentials. Finding a failed
-run or job still requires authenticated access to the GitHub API.
+the same verified repository.
 
-The bundle permits HTTPS `GET /**` with no credentials to 141 exact hosts on
-port `443`: `results-receiver.actions.githubusercontent.com` and Azure Blob
-result shards `productionresultssa{0..19, 30..49, 100..199}.blob.core.windows.net`.
+Finding runs and jobs and obtaining a signed download URL require authenticated
+GitHub API access. The bundle permits `GET` on any path on 141 exact hosts on
+TCP port 443, without injecting GitHub credentials. It does not check for a
+preceding redirect or bind the request to a run or repository. GitHub and its
+storage service authorize the download. The hosts are
+`results-receiver.actions.githubusercontent.com` and Azure Blob result shards
+`productionresultssa{0..19, 30..49, 100..199}.blob.core.windows.net`.
 
 Admission verifies that uncredentialed bundle hosts are disjoint from every
 credentialed `(host, port, path)` route before saving the revision, preventing
@@ -155,10 +157,13 @@ into `sandboxNetworkPolicyCeiling`.
 - **OpenShell:** Compiles the 141 hosts into one grouped L7 `GET`-only
   `oce-staged-http-*` rule for `/usr/local/bin/gh` with automatic TLS inspection,
   explicit `HEAD` denial, and no `credential_binding`. The rule stays absent from
-  idle policy and is removed when the `repository` binding is withdrawn. Set
-  `policy.repositoryActionsDownloads: false` to opt out for new revisions;
-  already-saved revisions retain their frozen hosts while live Source and
-  Namespace `actions` permissions remain approved. See
+  idle policy and is removed when the `repository` binding is withdrawn. Use
+  verified HTTPS. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
+  tracks strict transport enforcement because inspected routes can also accept
+  plaintext HTTP on port 443. Set `policy.repositoryActionsDownloads: false` to
+  opt out for new revisions. Saved grants can survive this setting. Recovery
+  still checks current Source and Namespace permissions and requires the
+  Namespace and Agent limits to allow the same verified repository. See
   [OpenShell SandboxDriver](../drivers/openshell-sandbox.md#github-actions-download-egress).
 - **Strands Box:** For the stock launcher, `policy.network.egressMode` defaults
   to `public-https-443` (with built-in RFC1918, CGNAT, loopback, link-local,
@@ -167,10 +172,11 @@ into `sandboxNetworkPolicyCeiling`.
   Sources admit the 141 hosts by default under `subject: "agent"` as one grouped
   Cedar `GET`-only rule with zero `[egress.*]` credential blocks when
   `allowRepositoryAccess: true` is configured. Set `allowActionsDownloads: false`
-  to opt out for new revisions (already-saved revisions retain their frozen hosts
-  while `public-https-443` and live `actions` permissions remain approved), or
-  set `policy.network.egressMode: pinned-endpoints` to restore static-IP L3/L4
-  pinning (which omits Actions downloads). See
+  to opt out for new revisions. Recovery can retain a saved grant in
+  `public-https-443` mode while the Source and Namespace still grant Actions
+  access and the Namespace and Agent limits allow the same verified repository.
+  Set `policy.network.egressMode: pinned-endpoints` to restore static-IP L3/L4
+  pinning and omit Actions downloads. See
   [In-Pod Strands Box](../drivers/strands-box.md#opt-in-github-repository-access).
 
 <a id="api-limits"></a>
