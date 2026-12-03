@@ -164,8 +164,8 @@ name-based deletion/retry. Observation failures preserve the original error.
 `nodeLogExcerpt` orders streams and retry summaries by UTC timestamp and ASCII
 comparison ([CI guide](../testing/ci.md)).
 
-`scripts/ci/run-tests.ts:runFile` waits up to ten seconds per file for initial k3d watch
-bookmarks. Tests need one second before the lane deadline.
+`scripts/ci/run-tests.ts:runFile` waits up to ten seconds per file for initial k3d bookmarks,
+bounded by the lane deadline. Tests need one second left.
 `scripts/ci/k3d-diagnostics.ts:projectAgentNamespaceActivity` keeps 40 `agentNamespaces`
 entries, capped at 200 Pod and 200 Event records per file and cluster. Events require
 namespaces seen by that cluster’s managed Pod watch, including concurrent siblings.
