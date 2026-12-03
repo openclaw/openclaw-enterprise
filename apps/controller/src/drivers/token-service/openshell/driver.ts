@@ -176,6 +176,10 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
   }
 
+  get githubAppRegistration() {
+    return this.clientScopes["github-app"] && this.github.registration;
+  }
+
   private assertDeviceEnrollment(context: TokenServiceDeviceAuthorizationContext) {
     if (
       context.harnessId !== "codex" ||
@@ -382,7 +386,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   ) {
     const source = this.github.source(ref, input);
     const configure = (tx: PlatformUnitOfWork, workspace: string) =>
-      this.github.refresh(source, tx.credentialClients, workspace, signal);
+      this.github.buildRefreshConfig(source, tx.credentialClients, workspace, signal);
     // Commit ownership before enabling background minting. Interrupted registrations
     // are discoverable by the same cleanup sweep as abandoned deployment Sources.
     await this.options.state.transact(async (tx) => {

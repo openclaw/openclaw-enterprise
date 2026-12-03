@@ -39,7 +39,7 @@ export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" |
     | {
         readonly kind: "github-app";
         readonly appId: string;
-        readonly allowedTokenUrls: readonly string[];
+        readonly expectedTokenUrl?: string;
         readonly privateKey: string;
       }
   );
@@ -134,6 +134,7 @@ export function createCredentialClientAdministration({
       createdAt: timestamp(),
       ...(input.namespaceId !== undefined && { namespaceId: input.namespaceId }),
     };
+    const selected = selectedClientOwner(input.kind, input.namespaceId);
     let client: CredentialClient;
     let material: string | undefined;
     if (input.kind === "github-app") {
@@ -143,33 +144,25 @@ export function createCredentialClientAdministration({
       if (!isNonEmptyString(input.privateKey)) {
         throw new ConnectionTemplateValidationError("privateKey", "Provide the App private key.");
       }
-      const urls = input.allowedTokenUrls;
+      const registration = selected.githubAppRegistration;
+      if (!registration) {
+        throw new ResourceStateConflictError(
+          "Configure the GitHub repository registry before registering an App.",
+        );
+      }
       if (
-        !Array.isArray(urls) ||
-        !urls.length ||
-        new Set(urls).size !== urls.length ||
-        urls.some((value) => {
-          const url = URL.parse(value);
-          const id = url?.pathname.match(/^\/app\/installations\/([1-9]\d*)\/access_tokens$/)?.[1];
-          return (
-            !url ||
-            url.protocol !== "https:" ||
-            !id ||
-            !Number.isSafeInteger(Number(id)) ||
-            value !== url.origin + url.pathname
-          );
-        })
+        input.appId !== registration.appId ||
+        (input.expectedTokenUrl !== undefined && input.expectedTokenUrl !== registration.tokenUrl)
       ) {
-        throw new ConnectionTemplateValidationError(
-          "allowedTokenUrls",
-          "Supply distinct HTTPS installation access token URLs with numeric installation IDs.",
+        throw new ResourceStateConflictError(
+          "The GitHub App or installation does not match the repository registry. Reload the Client list and review the configuration.",
         );
       }
       client = {
         ...common,
         kind: "github-app",
-        appId: input.appId,
-        allowedTokenUrls: [...urls],
+        appId: registration.appId,
+        allowedTokenUrls: [registration.tokenUrl],
       };
       material = input.privateKey;
     } else {
@@ -219,7 +212,6 @@ export function createCredentialClientAdministration({
       };
       material = oauth.clientSecret;
     }
-    const selected = selectedClientOwner(client.kind, client.namespaceId);
     const secret = material;
     const registration: StoredCredentialClient =
       secret === undefined

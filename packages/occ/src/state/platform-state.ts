@@ -1,3 +1,4 @@
+import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
@@ -3077,7 +3078,9 @@ function repositories(
           }
           const due =
             snapshot.gitCleanup.get(agentKey(namespaceId, id)) ??
-            (source.state === "registering" ? Date.parse(source.createdAt) + 300_000 : Infinity);
+            (source.state === "registering"
+              ? Date.parse(source.createdAt) + GIT_SOURCE_GRACE_MS
+              : Infinity);
           return due <= Date.parse(now) ? [{ id, namespaceId, due }] : [];
         })
         .sort((a, b) => a.due - b.due || a.id.localeCompare(b.id))
@@ -3088,7 +3091,7 @@ function repositories(
       const due =
         snapshot.gitCleanup.get(key) ??
         (current?.type === "github-app-installation" && current.state === "registering"
-          ? Date.parse(current.createdAt) + 300_000
+          ? Date.parse(current.createdAt) + GIT_SOURCE_GRACE_MS
           : undefined);
       if (due === undefined || (dueBy && due > Date.parse(dueBy))) {
         return false;
@@ -3236,7 +3239,7 @@ function repositories(
       }
       const saved = immutableCopy(source);
       if (deployment) {
-        snapshot.gitCleanup.set(key, Date.now() + 300_000);
+        snapshot.gitCleanup.set(key, Date.now() + GIT_SOURCE_GRACE_MS);
       }
       snapshot.credentialSources.set(key, saved);
       return saved;

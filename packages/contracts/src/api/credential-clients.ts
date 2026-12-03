@@ -40,18 +40,18 @@ const createOAuthClient = Type.Object(
 );
 const appId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
 const privateKey = Type.String({ minLength: 1, maxLength: 20000, writeOnly: true });
-const installationTokenUrls = (minItems: number) =>
-  Type.Array(HttpsUrl, {
-    minItems,
-    uniqueItems: true,
-    description: "Exact GitHub installation access token URLs approved for this signing key.",
-  });
 const createGitHubAppClient = Type.Object(
   {
     kind: Type.Literal("github-app"),
     ...clientRegistration,
     appId,
-    allowedTokenUrls: installationTokenUrls(1),
+    expectedTokenUrl: Type.Optional(
+      Type.String({
+        format: "uri",
+        description:
+          "Reject registration if the configured installation token URL differs from the one reviewed by the caller.",
+      }),
+    ),
     privateKey,
   },
   strict,
@@ -82,7 +82,12 @@ const gitHubAppClientSchema = Type.Object(
     id: CredentialClientId,
     ...clientRegistration,
     appId,
-    allowedTokenUrls: installationTokenUrls(0),
+    allowedTokenUrls: Type.Array(HttpsUrl, {
+      uniqueItems: true,
+      readOnly: true,
+      description:
+        "The installation token URL saved from the repository registry. Re-register a Client with no approved URL.",
+    }),
     createdAt: Type.String(),
   },
   strict,
@@ -91,6 +96,15 @@ const clientMetadata = Type.Union([OAuthClientSchema, gitHubAppClientSchema]);
 
 export const CredentialClientResponse = Type.Object({ data: clientMetadata, meta: Meta }, strict);
 export const CredentialClientListResponse = Type.Object(
-  { data: Type.Array(clientMetadata), meta: Meta },
+  {
+    data: Type.Array(clientMetadata),
+    meta: Type.Object(
+      {
+        ...Meta.properties,
+        githubAppRegistration: Type.Optional(Type.Object({ appId, tokenUrl: HttpsUrl }, strict)),
+      },
+      strict,
+    ),
+  },
   strict,
 );

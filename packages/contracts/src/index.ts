@@ -186,6 +186,7 @@ export {
 export type {
   OAuthClient,
   GitHubAppClient,
+  GitHubAppRegistration,
   CredentialClient,
   OAuthClientAuthMethod,
 } from "./credential-clients.ts";

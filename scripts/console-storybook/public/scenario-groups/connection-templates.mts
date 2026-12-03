@@ -146,9 +146,9 @@ export const connectionTemplateScenarios = {
       { selector: "#credential-client-kind", value: "github-app" },
     ],
     description:
-      "The App ID and approved installation access token URLs stay fixed. The key is write-only.",
+      "The repository registry supplies the App ID and installation token URL. The key is write-only.",
     steps: [
-      "Choose Namespace · Engineering in Availability. Enter a sample name, App ID and installation IDs. Check the exact token URLs, select an inert .pem file, and register.",
+      "Choose Namespace · Engineering in Availability. Enter a sample name. Review the configured App and installation token URL, select an inert .pem file, and register.",
       "Confirm the catalog shows Namespace · Engineering for the new GitHub App Client.",
     ],
   },
@@ -164,7 +164,7 @@ export const connectionTemplateScenarios = {
     description:
       "The simulated verifier refuses registration and leaves the form open for correction.",
     steps: [
-      "Enter a sample client name, App ID and installation ID. Select an inert .pem file and choose Register client.",
+      "Enter a sample client name and review the configured App and installation. Select an inert .pem file and choose Register client.",
       "Read the verification message. The form stays open and clears the file before retry.",
     ],
   },

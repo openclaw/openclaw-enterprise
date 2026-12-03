@@ -17,6 +17,11 @@ export interface OAuthClient extends CredentialClientRegistration {
   readonly tokenEndpointAuthMethod: OAuthClientAuthMethod;
 }
 
+export interface GitHubAppRegistration {
+  readonly appId: string;
+  readonly tokenUrl: string;
+}
+
 /** The signing key is used only within the selected TokenService. */
 export interface GitHubAppClient extends CredentialClientRegistration {
   readonly kind: "github-app";

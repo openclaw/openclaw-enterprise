@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
+import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
@@ -47,9 +48,6 @@ function appInput({ github, namespaceId }: Fixture) {
     namespaceId,
     displayName: "Controlled GitHub App",
     appId: fixtureAppId,
-    allowedTokenUrls: [
-      `${github.issuerOptions.apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`,
-    ],
     privateKey: github.github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
   };
 }
@@ -64,7 +62,9 @@ async function registerApp(t: TestContext, fixture: Fixture) {
   assert.ok(!registered.body.includes("PRIVATE KEY") && !registered.body.includes("backendRef"));
   const secret = await creation.mock.calls[0]?.result;
   assert.ok(secret);
-  assert.deepEqual(secret.allowedEndpoints, input.allowedTokenUrls);
+  const endpoint = `${fixture.github.issuerOptions.apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`;
+  assert.deepEqual(registered.json().data.allowedTokenUrls, [endpoint]);
+  assert.deepEqual(secret.allowedEndpoints, [endpoint]);
   // A PEM includes line breaks. Check the exact stored bytes without printing the key on failure.
   assert.ok((await verifier.revealSecret(workspace, secret.name, t.signal)) === input.privateKey);
   const clientId: string = registered.json().data.id;
@@ -125,7 +125,7 @@ test(
       workspace,
       secret.name,
       app.privateKey,
-      app.allowedTokenUrls,
+      secret.allowedEndpoints,
       secret.labels,
       t.signal,
     );
@@ -267,43 +267,68 @@ test(
 );
 
 test(
-  "The signing key authorizes only named installations, including after rotation",
+  "GitHub registration pins the configured installation through rotation and registry changes",
   options,
   async (t) => {
     const fixture = await createFixture(t);
-    const { github, inject, client, workspace, namespaceId } = fixture;
+    const { github, inject, client, workspace, namespaceId, backend, controller, owner, state } =
+      fixture;
     const app = appInput(fixture);
     const origin = github.issuerOptions.apiOrigin;
-    for (const path of [
-      "/app/installations/*/access_tokens",
-      "/app/installations/0/access_tokens",
-      "/app/installations/1/access_tokens?extra=1",
-    ]) {
-      assert.equal(
-        (await inject("POST", "/credential-clients", { ...app, allowedTokenUrls: [origin + path] }))
-          .statusCode,
-        400,
-      );
-    }
-    const allowedTokenUrls = [origin + "/app/installations/9999999/access_tokens"];
-    const saved = await inject("POST", "/credential-clients", { ...app, allowedTokenUrls });
-    assert.equal(saved.statusCode, 201, saved.body);
-    const clientId = saved.json().data.id;
+    const tokenUrl = `${origin}/app/installations/${fixtureInstallationId}/access_tokens`;
+    const other = origin + "/app/installations/9999999/access_tokens";
+    const catalog = await inject("GET", "/credential-clients");
+    assert.deepEqual(catalog.json().meta.githubAppRegistration, { appId: fixtureAppId, tokenUrl });
+    const before = github.github.trace.length;
+    assert.equal(
+      (await inject("POST", "/credential-clients", { ...app, allowedTokenUrls: [other] }))
+        .statusCode,
+      400,
+    );
+    assert.equal(
+      (await inject("POST", "/credential-clients", { ...app, expectedTokenUrl: other })).statusCode,
+      409,
+    );
+    assert.equal(
+      (await inject("POST", "/credential-clients", { ...app, appId: "987654" })).statusCode,
+      409,
+    );
+    assert.equal(github.github.trace.length, before);
+    const { clientId } = await registerApp(t, fixture);
     const rotated = await inject("POST", `/credential-clients/${clientId}/rotate`, {
       kind: "github-app",
       privateKey: app.privateKey,
     });
     assert.equal(rotated.statusCode, 200, rotated.body);
-    assert.deepEqual(rotated.json().data.allowedTokenUrls, allowedTokenUrls);
-    const reveal = t.mock.method(client, "revealSecret");
-    const refused = await inject("POST", `/namespaces/${namespaceId}/credential-sources`, {
-      name: "Unapproved installation",
-      type: "github-app-installation",
-      clientId,
-      repositoryRefs: ["selected"],
+    assert.deepEqual(rotated.json().data.allowedTokenUrls, [tokenUrl]);
+
+    // Reload the same store with a different registry installation. Existing keys stay pinned.
+    const changed = new OpenShellTokenServiceDriver({
+      driverId: owner.id,
+      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+      backend,
+      storeIdentity: await OpenShellTokenServiceDriver.readStoreIdentity(backend, t.signal),
+      state,
+      resolveNamespace: async (namespace) => ({ ...namespace, name: workspace }),
+      githubAppIssuerOptions: github.issuerOptions,
+      githubApp: {
+        registry: { ...github.registry, githubInstallationId: "9999999" },
+        repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
+      },
     });
-    assert.equal(refused.statusCode, 409, refused.body);
-    assert.equal(reveal.mock.callCount(), 0);
+    await assert.rejects(
+      changed.createSource(
+        {
+          namespaceId,
+          name: "Unapproved installation",
+          type: "github-app-installation",
+          clientId,
+          repositoryRefs: ["selected"],
+        },
+        t.signal,
+      ),
+      /allows this installation access token URL/,
+    );
     assert.equal(github.github.issuesOfTokens.length, 0);
     assert.deepEqual(await client.listProviders(workspace, t.signal), []);
     assert.equal((await inject("DELETE", "/credential-clients/" + clientId)).statusCode, 204);

@@ -39,6 +39,10 @@ export class OpenShellGitHub {
     this.issuer = createGitHubAppSourceIssuer(options.githubAppIssuerOptions);
   }
 
+  get registration() {
+    return this.options.githubApp && this.issuer.registration(this.options.githubApp.registry);
+  }
+
   async verifyKey(appId: string, key: string, signal: AbortSignal) {
     try {
       await this.issuer.verifySigningKey(appId, key, signal);
@@ -103,16 +107,19 @@ export class OpenShellGitHub {
       }
       return { repository, repositoryId };
     });
-    return {
-      ...buildGitHubAppSource(input, ref, this.options.tokenServiceInstanceId, {
+    return buildGitHubAppSource(
+      input,
+      ref,
+      this.options.tokenServiceInstanceId,
+      {
         ...scope,
         repositories,
-      }),
-      state: "registering",
-    };
+      },
+      "registering",
+    );
   }
 
-  async refresh(
+  async buildRefreshConfig(
     source: Source,
     clients: PlatformUnitOfWork["credentialClients"],
     workspace: string,

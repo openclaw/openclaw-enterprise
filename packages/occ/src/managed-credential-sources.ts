@@ -1,3 +1,4 @@
+import { GIT_SOURCE_GRACE_MS } from "./ports/credential-sources.ts";
 import { driverOperation } from "./driver-operation.ts";
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
@@ -370,9 +371,12 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     const client = draftState
       ? await draftState.credentialClients.lock(clientId)
       : await dependencies.transactions.read((state) => state.credentialClients.find(clientId));
+    const registration = ownedTokenServiceDriver().githubAppRegistration;
     if (
       client?.kind !== "github-app" ||
-      client.allowedTokenUrls.length === 0 ||
+      !registration ||
+      client.appId !== registration.appId ||
+      !client.allowedTokenUrls.includes(registration.tokenUrl) ||
       (appId !== undefined && client.appId !== appId) ||
       (client.namespaceId !== undefined && client.namespaceId !== namespaceId) ||
       client.tokenServiceInstanceId !== currentTokenServiceInstanceId()
@@ -431,7 +435,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
           await state.credentialSources.deferGitSourceCleanup(
             namespaceId,
             source.id,
-            new Date(Date.now() + 300_000).toISOString(),
+            new Date(Date.now() + GIT_SOURCE_GRACE_MS).toISOString(),
           );
           return true;
         });

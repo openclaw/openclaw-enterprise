@@ -615,7 +615,6 @@ test(
     const appKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const client = await request("POST", "/credential-clients", {
       kind: "github-app",
-      allowedTokenUrls: [`${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`],
       displayName: "GitHub App for Agent repositories",
       appId: fixtureAppId,
       privateKey: appKey,
@@ -626,7 +625,6 @@ test(
     const registerScopedClient = (displayName: string, scope: string) =>
       request("POST", "/credential-clients", {
         kind: "github-app",
-        allowedTokenUrls: [`${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`],
         displayName,
         namespaceId: scope,
         appId: fixtureAppId,
@@ -867,7 +865,6 @@ test(
       headers: delegateHeaders,
       payload: {
         kind: "github-app",
-        allowedTokenUrls: [`${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`],
         displayName: "Not an Installation administrator",
         namespaceId,
         appId: fixtureAppId,
@@ -3077,7 +3074,6 @@ test(
     const appKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const client = await request("POST", "/credential-clients", {
       kind: "github-app",
-      allowedTokenUrls: [`${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`],
       displayName: "GitHub App on org-b",
       appId: fixtureAppId,
       privateKey: appKey,
@@ -3773,7 +3769,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const appKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const client = await bootstrap.request("POST", "/credential-clients", {
       kind: "github-app",
-      allowedTokenUrls: [`${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`],
       displayName: "Strands Box GitHub App",
       appId: fixtureAppId,
       privateKey: appKey,
@@ -4693,7 +4688,6 @@ test(
     const appKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const client = await request("POST", "/credential-clients", {
       kind: "github-app",
-      allowedTokenUrls: [`${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`],
       displayName: "Pre-change upgrade GitHub App",
       appId: fixtureAppId,
       privateKey: appKey,

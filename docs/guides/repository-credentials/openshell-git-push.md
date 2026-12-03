@@ -29,7 +29,7 @@ with OpenShell custody remains unverified.
   before deploying. Save repository policy before the first deployment.
 - Use an approved test repository with an initial commit. Install a GitHub App
   with **Contents write** and **Metadata read** on that repository. Keep its
-  App ID, installation ID, and PEM signing key ready for Client registration.
+  App and installation IDs for the registry and its PEM signing key for registration.
 - Use an Installation administrator for setup. In the operator shell, check
   `gh auth status` with a GitHub account approved to read the test repository.
 
@@ -51,16 +51,24 @@ the managed GitHub routes, such as an unrestricted grant for `/usr/bin/git`
 on `github.com:443`. OCC rejects the deployment if it cannot enforce the
 Agent's repository policy.
 
-In Helm, set `repositoryCredentials.registryConfigMapName` to the approved
-registry ConfigMap. Set the Backend's `registryPath` to
+Set `appId` and `githubInstallationId` once in the registry. They apply to all
+its repositories. In Helm, set `repositoryCredentials.registryConfigMapName`
+to the approved registry ConfigMap. Set the Backend's `registryPath` to
 `/etc/openclaw/repository-registry/registry.json`.
 
 As Installation administrator, open **Credentials → Credential clients → Register
 client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
-you can also choose **Installation-wide**. Enter the App ID and installation IDs. Check the
-installation access token URLs, then select the PEM signing key. TokenService verifies the key and keeps it private. Use **Rotate GitHub App
-key** on the same Client to replace it later. Existing installation tokens keep
-their own expiry.
+you can also choose **Installation-wide**. Check the App ID and installation
+token URL from the registry, then select the PEM signing key. TokenService
+verifies the key and saves the approved URL on the Client.
+
+Use **Rotate GitHub App key** to replace the key for the same App and installation.
+Register a new Client if either changes. Existing tokens keep their own expiry.
+
+For API registration, read `meta.githubAppRegistration` from
+`GET /credential-clients`. Send its `appId` and, optionally, its `tokenUrl`
+as `expectedTokenUrl` on `POST /credential-clients`. The Console sends both.
+OCC rejects a mismatch before verifying or storing the key.
 
 <a id="2-bind-the-agent-and-deploy-once"></a>
 

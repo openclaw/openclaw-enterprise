@@ -9,6 +9,9 @@ import type {
   SecretReference,
 } from "@openclaw-enterprise/contracts";
 
+/** Allow deployment to save its first reference, or interrupted registration to finish. */
+export const GIT_SOURCE_GRACE_MS = 5 * 60_000;
+
 export type StoredCredentialWithdrawal = CredentialWithdrawal;
 
 export interface CredentialSourceReadRepository {

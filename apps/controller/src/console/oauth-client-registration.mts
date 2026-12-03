@@ -1,4 +1,9 @@
-import type { CredentialClient, Namespace, OAuthClient } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialClient,
+  GitHubAppRegistration,
+  Namespace,
+  OAuthClient,
+} from "@openclaw-enterprise/contracts";
 import type { OAuthTemplate } from "./credential-consent.mjs";
 import { requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
@@ -48,7 +53,7 @@ export function sameTokenUrls(saved: readonly string[], expected: readonly strin
 }
 
 // Long endpoints must remain readable and selectable on narrow screens.
-function fixedUrl(value: string) {
+function fixedValue(value: string) {
   const control = element("textarea", {
     readonly: true,
     rows: 1,
@@ -68,7 +73,7 @@ export function oauthCallback(redirectUri: string | undefined) {
       "Configure the Installation’s public origin to get this template’s callback URL.",
     );
   }
-  const url = fixedUrl(redirectUri);
+  const url = fixedValue(redirectUri);
   const feedback = element("p", { className: "hint", role: "status", hidden: true });
   const copy = button(
     "Copy",
@@ -135,6 +140,7 @@ export function openCredentialClientRegistration(
     parent: HTMLElement;
     namespaces: readonly Namespace[];
     selected?: OAuthTemplate;
+    githubApp?: GitHubAppRegistration;
     onClose: (created?: CredentialClient) => void;
   },
 ) {
@@ -167,7 +173,7 @@ export function openCredentialClientRegistration(
   );
   scope.value = options.selected?.namespaceId ?? installation;
   const issuer = version
-    ? fixedUrl(version.issuer)
+    ? fixedValue(version.issuer)
     : element("input", { type: "url", required: true });
   issuer.id = "credential-client-issuer";
   const tokenUrls = element("textarea", {
@@ -216,7 +222,7 @@ export function openCredentialClientRegistration(
     version &&
       field({
         label: "Template token URL",
-        control: fixedUrl(version.tokenUrl),
+        control: fixedValue(version.tokenUrl),
         help: "This client will allow the template’s exact token URL.",
       }),
     field({
@@ -228,44 +234,7 @@ export function openCredentialClientRegistration(
     field({ label: "Token endpoint authentication method", control: method }),
     secretField,
   );
-  const appId = element("input", {
-    id: "credential-client-app-id",
-    required: true,
-    inputmode: "numeric",
-    pattern: "[1-9][0-9]*",
-    autocomplete: "off",
-  });
-  const installations = element("textarea", {
-    id: "credential-client-installations",
-    required: true,
-    rows: 2,
-    placeholder: "12345",
-    spellcheck: false,
-    autocomplete: "off",
-  });
-  const preview = element("div", { className: "hint", "aria-live": "polite" });
-  function installationUrls() {
-    const ids = installations.value.split(/[\s,]+/).filter(Boolean);
-    const valid =
-      ids.length > 0 &&
-      ids.every((id) => /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id))) &&
-      new Set(ids).size === ids.length;
-    installations.setCustomValidity(valid ? "" : "Enter distinct numeric GitHub installation IDs.");
-    return valid
-      ? ids.map((id) => `https://api.github.com/app/installations/${id}/access_tokens`)
-      : [];
-  }
-  installations.addEventListener("input", () => {
-    const urls = installationUrls();
-    preview.replaceChildren(
-      ...(urls.length
-        ? [
-            element("strong", {}, "Allowed installation token URLs"),
-            ...urls.map((url) => element("div", {}, url)),
-          ]
-        : []),
-    );
-  });
+  const { githubApp } = options;
   const key = privateKeyFile("client-app-private-key");
   const keyField = field({
     label: "Private key file",
@@ -275,14 +244,18 @@ export function openCredentialClientRegistration(
   const githubFields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    field({ label: "GitHub App ID", control: appId }),
-    field({
-      label: "GitHub installation IDs",
-      control: installations,
-      help: "Enter one installation ID per line. Each ID allows the signing key to request tokens for that installation. You cannot change this list after registration.",
-    }),
-    preview,
-    keyField,
+    githubApp &&
+      field({
+        label: "GitHub App ID",
+        control: fixedValue(githubApp.appId),
+      }),
+    githubApp &&
+      field({
+        label: "Installation token URL",
+        control: fixedValue(githubApp.tokenUrl),
+        help: "The repository registry sets both values. Register a new client if the App or installation changes.",
+      }),
+    githubApp && keyField,
   );
   const fields = element(
     "fieldset",
@@ -317,7 +290,14 @@ export function openCredentialClientRegistration(
     secret.value = "";
     key.value = "";
     showSecret();
-    register.disabled = !github && !method.value;
+    if (github) {
+      register.disabled = !githubApp;
+      status.textContent = githubApp
+        ? ""
+        : "GitHub App registration requires a configured repository registry and a TokenService that supports GitHub Apps.";
+      return;
+    }
+    register.disabled = !method.value;
     status.textContent = register.disabled
       ? "This Template’s authorization server advertises no supported client authentication method."
       : "";
@@ -331,11 +311,13 @@ export function openCredentialClientRegistration(
     void submit();
   });
   async function submit() {
-    const github = kind?.value === "github-app";
+    const github = kind?.value === "github-app" ? githubApp : undefined;
+    if (kind?.value === "github-app" && !github) {
+      return;
+    }
     const controls = github
-      ? [name, scope, appId, installations, key]
+      ? [name, scope, key]
       : [name, scope, issuer, tokenUrls, clientId, method, secret];
-    const githubUrls = github ? installationUrls() : [];
     if (pending || uncertain || !validateFields(controls)) {
       return;
     }
@@ -361,8 +343,8 @@ export function openCredentialClientRegistration(
         ? {
             ...client,
             kind: "github-app",
-            appId: appId.value.trim(),
-            allowedTokenUrls: githubUrls,
+            appId: github.appId,
+            expectedTokenUrl: github.tokenUrl,
             privateKey,
           }
         : {
@@ -391,8 +373,8 @@ export function openCredentialClientRegistration(
         result.namespaceId === namespaceId &&
         (github
           ? result.kind === "github-app" &&
-            result.appId === appId.value.trim() &&
-            sameTokenUrls(result.allowedTokenUrls, githubUrls)
+            result.appId === github.appId &&
+            sameTokenUrls(result.allowedTokenUrls, [github.tokenUrl])
           : result.kind === "oauth2" &&
             result.issuer === issuerUrl &&
             sameTokenUrls(result.allowedTokenUrls, allowedTokenUrls) &&
@@ -409,7 +391,7 @@ export function openCredentialClientRegistration(
       if (dialog.open) {
         status.textContent =
           github && code === 404
-            ? "GitHub App verification failed. Check the App ID and matching private key, and OCC connectivity to GitHub."
+            ? "GitHub App verification failed. Check that the key belongs to the configured App and that OCC can reach GitHub."
             : oauthFailure(cause, "client registration");
       }
     } finally {

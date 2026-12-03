@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-03
-last_updated_session: authoring-run/1df9af31-ad00-4980-99f9-a98a64c3a53c
+last_updated_session: authoring-run/5e3164d1-7ff9-4777-8588-081cd3fa72bc
 ---
 
 # Credential source lifecycle flow
@@ -184,8 +184,9 @@ Client, App, installation, repository set and token permissions. Read-only
 deployments request read access. Mixed selections need one permission map
 across all repositories. Each Sandbox enforces its revision's individual routes.
 
-The Client authorizes exact installation access token URLs. Rotating its key
-preserves that list. The selected TokenService owns issuance and renewal.
+[Client registration](../../packages/occ/src/credential-client-administration.ts)
+pins the registry's installation token URL. Key rotation preserves it.
+The selected TokenService issues and renews tokens.
 
 - The [OCC Driver](../../apps/controller/src/drivers/token-service/occ/driver.ts)
   signs with the private store key. Its [issuer](../../apps/controller/src/drivers/token-service/github-app-issuer.ts)
@@ -240,6 +241,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 08:56: Trace the approved installation token URL from the repository registry to Client registration. (authoring-run/5e3164d1-7ff9-4777-8588-081cd3fa72bc - 1ad5d6d7c27efdd73a3bfee3a1d0a6c6d6b9fb29)
 
 - 2026-12-03 07:53: Trace deployment permissions, Gateway issuance and automatic Git Source retirement. (authoring-run/1df9af31-ad00-4980-99f9-a98a64c3a53c - a49aabc680728be16bcb703c534cad00a3a0b664)
 

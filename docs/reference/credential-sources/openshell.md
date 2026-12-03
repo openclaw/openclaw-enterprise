@@ -145,19 +145,20 @@ Secret for other accounts. Revoke the upstream grant separately at the issuer.
 
 ## GitHub App custody
 
-1. [Configure repository access and register the App](../../guides/repository-credentials/openshell-git-push.md#1-configure-source-backed-repository-access)
-   in the Agent's ready Namespace. Use a generated placement and give the API
+1. [Configure repository access](../../guides/repository-credentials/openshell-git-push.md#1-configure-source-backed-repository-access).
+   The registry selects one App and installation. Supply each full
+   `owner/repository` and numeric `repositoryId`. Get the ID with
+   `gh api repos/OWNER/REPO --jq .id`. Check the pair carefully. OpenShell
+   requests the approved IDs and permissions and trusts GitHub to honor them.
+2. Use a generated placement for the Agent's ready Namespace. Give the API
    and Worker the [operator identity](#configure-the-installation).
-2. Enter the App ID and up to 16 approved installation IDs. Check the exact installation
-   access token URLs that the Console shows. Supply the PEM signing key (at most
-   8,192 UTF-8 bytes including line breaks). OCC verifies the App and saves the
-   key in one Workspace Secret restricted to those URLs. Rotation preserves the
-   list. Register a new Client to change it. Clients without approved URLs cannot
-   issue or renew tokens.
-3. In the registry, supply each full `owner/repository` and numeric `repositoryId`.
-   Get the ID with `gh api repos/OWNER/REPO --jq .id`. Check the pair carefully.
-   OpenShell requests the IDs and permissions OCC approved and trusts GitHub
-   to honor them. It does not independently compare the returned repository list.
+3. Register the Client in that Namespace. Check the App ID and installation
+   token URL shown in the Console, then supply the PEM signing key (at most
+   8,192 UTF-8 bytes including line breaks). OCC verifies the App and stores
+   the key in a Workspace Secret restricted to that URL.
+
+Rotating the key preserves the approved URL. Register a new Client if the App
+or installation changes, or if an existing Client has no approved URL.
 
 At deployment OCC checks the registry, Installation ceiling and Agent grants.
 It reuses an authorized Source in the same Namespace and TokenService instance

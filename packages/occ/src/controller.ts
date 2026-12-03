@@ -854,9 +854,14 @@ export class OpenClawController {
   }
 
   async listCredentialClients(principalId: string) {
-    return this.composition.credentials.credentialClientAdministration.listCredentialClients(
-      principalId,
-    );
+    const clients =
+      await this.composition.credentials.credentialClientAdministration.listCredentialClients(
+        principalId,
+      );
+    const githubAppRegistration = this.composition.drivers.hasSelection("token_service")
+      ? this.selectedDriver("token_service").githubAppRegistration
+      : undefined;
+    return { clients, githubAppRegistration };
   }
 
   async createCredentialClient(

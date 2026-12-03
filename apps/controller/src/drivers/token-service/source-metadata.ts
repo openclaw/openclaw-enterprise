@@ -69,17 +69,17 @@ export function buildOAuthSource(
   return { ...common, consent: { ...input.consent, ...scopes } };
 }
 
-/** Record the repository identities verified when GitHub issued the installation token. */
 export function buildGitHubAppSource(
   input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
   ref: CredentialSourceReference,
   tokenServiceInstanceId: string,
   scope: GitHubAppInstallationScope,
+  state: "ready" | "registering",
 ): GitHubAppInstallationCredentialSource {
   return {
     ...sourceMetadata(ref, input.name, tokenServiceInstanceId),
     type: "github-app-installation",
-    state: "ready",
+    state,
     clientId: input.clientId,
     scope,
     createdAt: new Date().toISOString(),

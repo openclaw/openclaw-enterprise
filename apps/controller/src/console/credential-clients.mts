@@ -1,4 +1,8 @@
-import type { CredentialClient, Namespace } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialClient,
+  GitHubAppRegistration,
+  Namespace,
+} from "@openclaw-enterprise/contracts";
 import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
@@ -16,6 +20,18 @@ import {
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
 
+export async function loadCredentialClients(context: Pick<ConsolePageContext, "request">) {
+  const { data, meta } = (await context.request("/credential-clients", {
+    installationAdministration: "required",
+    expectedStatus: 200,
+    includeMeta: true,
+  })) as { data: CredentialClient[]; meta: { githubAppRegistration?: GitHubAppRegistration } };
+  if (!Array.isArray(data)) {
+    throw new Error("Invalid Client catalog response.");
+  }
+  return { clients: data, githubApp: meta.githubAppRegistration };
+}
+
 function issuerDetails(client: CredentialClient) {
   const github = client.kind === "github-app";
   const identity = github ? client.appId : client.issuer;
@@ -28,7 +44,7 @@ function issuerDetails(client: CredentialClient) {
         "p",
         { className: "hint" },
         github
-          ? "Register a new client with the approved GitHub installation IDs before deploying."
+          ? "Register a new client for the configured GitHub installation before deploying."
           : "This client has no allowed token URLs. Retire dependent Sources, delete this client and register it again to connect or renew accounts.",
       ),
     );
@@ -59,18 +75,20 @@ export function renderCredentialClients(
     "Authentication",
   ]);
   section.classList.add("credential-client-catalog");
+  let githubApp: GitHubAppRegistration | undefined;
   async function refresh(message?: string) {
     create.disabled = true;
     list.replaceChildren();
     notice.textContent = "Loading credential clients…";
     try {
-      const data = (await context.request("/credential-clients", {
-        installationAdministration: "required",
-      })) as CredentialClient[];
+      const catalog = await loadCredentialClients(context);
       if (!context.isCurrent()) {
         return;
       }
-      const visible = data.filter((item) => availableInNamespace(item, currentNamespace));
+      githubApp = catalog.githubApp;
+      const visible = catalog.clients.filter((item) =>
+        availableInNamespace(item, currentNamespace),
+      );
       showRows(
         visible.map((item) => {
           const scope = availabilityLabel(item, namespaces);
@@ -120,6 +138,7 @@ export function renderCredentialClients(
     openCredentialClientRegistration(context, {
       parent: section,
       namespaces,
+      ...(githubApp && { githubApp }),
       onClose(client) {
         void refresh(client ? "Registered " + client.displayName + "." : undefined);
       },

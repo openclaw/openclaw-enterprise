@@ -12,7 +12,7 @@ installation token. The OpenShell Credential Proxy injects it only for each Agen
 [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent).
 
 With [OpenShell custody](credential-sources/openshell.md#github-app-custody),
-register the App Client in the Agent's Namespace. Keep the API running for
+register the App Client in the Agent's Namespace. The Gateway handles
 [renewal](../guides/repository-credentials/openshell-git-renewal.md).
 
 <a id="native-git-from-the-agent-to-github"></a>
@@ -101,9 +101,8 @@ For prospective checks, see [repository access across worker replacement](reposi
 
 ### Canonical platform registry
 
-The API, worker and service share the immutable, versioned ConfigMap at
-`configuration.registryPath`. This example grants Namespace `team` one
-repository and one writable ref on one App installation.
+The API, worker and service share an immutable, versioned ConfigMap at
+`configuration.registryPath`. Here Namespace `team` gets one writable ref.
 
 ```json
 {
@@ -131,11 +130,12 @@ repository and one writable ref on one App installation.
 }
 ```
 
-Use platform Namespace IDs and positive decimal App and installation IDs.
-TokenService mode accepts short names for `github-repository` with
-`nativeGit: "v1"`. Other modes require `owner/repo` and numeric repository IDs.
-References, names, and supplied IDs must be unique. Limits are 1,000 repositories,
-128 Namespace policies per repository, and 4,096 policies total.
+Use platform Namespace IDs. All repositories share one numeric App ID and
+installation ID. OCC uses the installation ID to set the Client's token URL.
+Only TokenService with `github-repository` and `nativeGit: "v1"` accepts short
+names. Otherwise supply `owner/repo` and numeric IDs. Keep references, names
+and IDs unique. Limits are 1,000 repositories, 128 Namespace policies per
+repository and 4,096 policies total.
 
 The service checks a grant fingerprint over provider, App, installation, repository,
 duration, Namespace, profiles, push-ref rules, and permissions.

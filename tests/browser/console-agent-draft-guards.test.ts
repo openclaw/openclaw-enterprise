@@ -1271,6 +1271,10 @@ async function repositoryPolicyConsole(
     undefined,
     undefined,
     issuer,
+    repositoryRegistry && {
+      registry: repositoryRegistry,
+      repositoryNetworkPolicyCeiling: [...grants, limited],
+    },
   );
   controller.registerDriver(tokenService);
   controller.selectDriver("token_service", tokenService.id);
@@ -1434,7 +1438,6 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
     const result = await fixture.request("POST", "/credential-clients", {
       body: {
         kind: "github-app",
-        allowedTokenUrls: [`${apiOrigin}/app/installations/12345/access_tokens`],
         displayName,
         appId: fixtureAppId,
         privateKey,
@@ -1447,6 +1450,16 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   const clientId = await registerClient("Repository App", namespaceId);
   const sharedClientId = await registerClient("Shared repository App");
   const otherClientId = await registerClient("Other repository App", otherNamespace.id);
+  // A Client registered before the operator changed installations still belongs to the
+  // same App and Namespace. Neither the picker nor a direct draft write may use it.
+  const owner = checkedController(fixture.controller).selectedDriver("token_service");
+  assert.ok(owner instanceof OCCTokenServiceDriver);
+  const previous = t.mock.getter(owner, "githubAppRegistration", () => ({
+    appId: fixtureAppId,
+    tokenUrl: apiOrigin + "/app/installations/999/access_tokens",
+  }));
+  const oldClientId = await registerClient("Previous installation", namespaceId);
+  previous.mock.restore();
   const { page, agents } = await openRepositoryCreate(t, setup);
   await repositoryCheckbox(page, tooling.repository).check();
   const clientSelect = page.getByLabel("GitHub App Client");
@@ -1456,6 +1469,7 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
     assert.match((await option(clientId).textContent()) ?? "", /This Namespace/);
     assert.match((await option(sharedClientId).textContent()) ?? "", /Installation-wide/);
     assert.equal(await option(otherClientId).count(), 0);
+    assert.equal(await option(oldClientId).count(), 0);
   }
   await checkScopedClientOptions();
   await clientSelect.selectOption(clientId);
@@ -1466,6 +1480,13 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   assert.equal(response.status(), 201, await response.text());
   const agent = (await response.json()).data;
   assert.equal(agent.repositoryAccess.githubAppClientId, clientId);
+  const stale = await fixture.request("PATCH", agents + "/" + agent.id, {
+    body: {
+      configurationId: agent.configurationId,
+      repositoryAccess: { ...agent.repositoryAccess, githubAppClientId: oldClientId },
+    },
+  });
+  assert.equal(stale.status, 409);
   assert.deepEqual(agent.repositoryAccess.repositories, [
     { repositoryRef: "tooling", access: "read" },
   ]);

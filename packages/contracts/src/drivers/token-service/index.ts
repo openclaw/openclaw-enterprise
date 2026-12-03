@@ -1,6 +1,7 @@
 import type {
   AccessBinding,
   CredentialClient,
+  GitHubAppRegistration,
   CredentialSource,
   CredentialSourceReference,
   Namespace,
@@ -158,6 +159,8 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
   readonly capability: "token_service";
   /** An absent purpose does not support client registration at any scope. */
   readonly clientScopes: TokenServiceClientScopes;
+  /** The configured App and exact signing destination, when registration is available. */
+  readonly githubAppRegistration?: GitHubAppRegistration | undefined;
   /** Identify the store without writing material. Supply recoverClientSecret for these reservations. */
   prepareClientSecret?(
     client: CredentialClientSecretRegistration,

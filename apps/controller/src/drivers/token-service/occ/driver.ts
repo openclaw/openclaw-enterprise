@@ -221,6 +221,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     this.githubAppIssuer = createGitHubAppSourceIssuer(githubAppIssuerOptions);
   }
 
+  get githubAppRegistration() {
+    return this.githubApp && this.githubAppIssuer.registration(this.githubApp.registry);
+  }
+
   private ownedRef(source: TokenServiceSourceInstance): CredentialSourceReference {
     if (source.tokenServiceInstanceId !== this.tokenServiceInstanceId) {
       throw new ResourceStateConflictError("This source belongs to another TokenService instance.");
@@ -493,10 +497,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         this.githubAppIssuer.mintInstallationToken(scope, privateKey, signal),
       ),
     );
-    const source = buildGitHubAppSource(input, ref, this.tokenServiceInstanceId, {
-      ...scope,
-      repositories: installationToken.repositories,
-    });
+    const source = buildGitHubAppSource(
+      input,
+      ref,
+      this.tokenServiceInstanceId,
+      {
+        ...scope,
+        repositories: installationToken.repositories,
+      },
+      "ready",
+    );
     try {
       this.assertCurrentGitHubAppRegistryScope(source);
       return await this.state.transact(async (state) => {

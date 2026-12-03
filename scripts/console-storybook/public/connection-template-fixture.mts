@@ -10,6 +10,10 @@ export function createConnectionTemplateFixture(
   namespaceId: string,
   nextId: (prefix: string) => string,
 ) {
+  const githubAppRegistration = {
+    appId: "12345",
+    tokenUrl: "https://api.github.com/app/installations/67890/access_tokens",
+  };
   const issuer = "https://identity.example.com";
   const pluginConsent = mode === "plugin-consent" || mode === "plugin-consent-multiple-clients";
   const populated =
@@ -186,8 +190,8 @@ export function createConnectionTemplateFixture(
           kind: "github-app",
           id: "ccr_00000000-0000-4000-8000-000000000008",
           displayName: "Repository automation",
-          appId: "12345",
-          allowedTokenUrls: ["https://api.github.com/app/installations/67890/access_tokens"],
+          appId: githubAppRegistration.appId,
+          allowedTokenUrls: [githubAppRegistration.tokenUrl],
           createdAt,
         },
       ]
@@ -263,7 +267,7 @@ export function createConnectionTemplateFixture(
       );
     }
     if (path === "/credential-clients" && method === "GET") {
-      return response(oauthClients);
+      return response(oauthClients, 200, undefined, { githubAppRegistration });
     }
     if (method === "DELETE" && path.startsWith("/connection-templates/")) {
       const index = templates.findIndex((t) => path === "/connection-templates/" + t.id);
@@ -308,8 +312,8 @@ export function createConnectionTemplateFixture(
                 kind: "github-app",
                 id: nextId("ccr"),
                 displayName: body.displayName,
-                appId: body.appId,
-                allowedTokenUrls: body.allowedTokenUrls,
+                appId: githubAppRegistration.appId,
+                allowedTokenUrls: [githubAppRegistration.tokenUrl],
                 ...(typeof body.namespaceId === "string" && { namespaceId: body.namespaceId }),
                 createdAt,
               }
