@@ -538,7 +538,7 @@ export function createPluginFields({
   }
 
   function showConfigured(value: boolean) {
-    pendingCatalogTab = null;
+    pendingCatalogTab = !value && pendingCatalogTab ? "available" : null;
     rememberExpandedTools();
     configuredOnly = value;
     search.value = tabState().query;
