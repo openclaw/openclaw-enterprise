@@ -5651,7 +5651,10 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
     },
     projection: { environment: slack.credentialEnvironment },
   };
-  const plugin = (requestPolicy: DeploymentRequestMatch["requestPolicy"], host: string): Bound => ({
+  const plugin = (
+    requestPolicy: NonNullable<DeploymentRequestMatch["requestPolicy"]>,
+    host: string,
+  ): Bound => ({
     binding: pluginBinding,
     requests: [{ binary: slack.binaryPath, host, ports: [{ from: 443, to: 443 }], requestPolicy }],
   });
