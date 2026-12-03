@@ -869,6 +869,10 @@
                         "type": "string"
                       },
                       "createdAt": { "format": "date-time", "type": "string" },
+                      "directCapable": {
+                        "description": "Present in list results for a Source with a Connection Template. `true` when the Source can be attached to an Agent as a direct API credential today; `false` when saving such an attachment would be refused because of the Source's Template (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). Saving the Agent still checks `operate` permission on the Source.",
+                        "type": "boolean"
+                      },
                       "id": {
                         "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
@@ -1052,6 +1056,10 @@
                             "type": "object"
                           },
                           "createdAt": { "format": "date-time", "type": "string" },
+                          "directCapable": {
+                            "description": "Present in list results for a Source with a Connection Template. `true` when the Source can be attached to an Agent as a direct API credential today; `false` when saving such an attachment would be refused because of the Source's Template (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). Saving the Agent still checks `operate` permission on the Source.",
+                            "type": "boolean"
+                          },
                           "id": {
                             "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                             "type": "string"
@@ -43330,6 +43338,10 @@
                                     "type": "string"
                                   },
                                   "createdAt": { "format": "date-time", "type": "string" },
+                                  "directCapable": {
+                                    "description": "Present in list results for a Source with a Connection Template. `true` when the Source can be attached to an Agent as a direct API credential today; `false` when saving such an attachment would be refused because of the Source's Template (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). Saving the Agent still checks `operate` permission on the Source.",
+                                    "type": "boolean"
+                                  },
                                   "id": {
                                     "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -43522,6 +43534,10 @@
                                         "type": "object"
                                       },
                                       "createdAt": { "format": "date-time", "type": "string" },
+                                      "directCapable": {
+                                        "description": "Present in list results for a Source with a Connection Template. `true` when the Source can be attached to an Agent as a direct API credential today; `false` when saving such an attachment would be refused because of the Source's Template (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). Saving the Agent still checks `operate` permission on the Source.",
+                                        "type": "boolean"
+                                      },
                                       "id": {
                                         "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                         "type": "string"

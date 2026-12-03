@@ -88,6 +88,8 @@ follow [account recovery](credential-sources/openshell.md#if-enrollment-stops).
 
 An associated Source reports `connectionTemplateId`. For Template-based OAuth, `OAuthCredentialSource.consent` records the original Template version, OAuth client, principal and scopes. A successful Codex device login creates a `builtin_codex` Source with trusted account metadata and the fixed issuer/client preset. It needs no Template. Both kinds expose only nonsecret metadata.
 
+In a list, each associated Source also reports `directCapable`: `true` when its Template passes the checks for a [direct binding](#bind-a-source-to-an-agent), `false` when such a binding would be refused with 409. Saving still checks `operate` on the Source.
+
 ## Bind a source to an Agent
 
 For model authentication, specify the same Source in `credentialSources` and `harnessAuth`. To attach a qualifying Template-associated Source directly without a Plugin, add it to `credentialSources` with a unique placeholder `environment` variable name:

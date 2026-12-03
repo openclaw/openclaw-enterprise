@@ -851,11 +851,19 @@ export const OAuthSourceConsentSchema = Type.Union([
   OAuthBuiltinCodexSourceConsentSchema,
 ]);
 
+const DirectCapable = Type.Optional(
+  Type.Boolean({
+    description:
+      "Present in list results for a Source with a Connection Template. `true` when the Source can be attached to an Agent as a direct API credential today; `false` when saving such an attachment would be refused because of the Source's Template (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). Saving the Agent still checks `operate` permission on the Source.",
+  }),
+);
+
 export const StaticCredentialSourceSchema = Type.Object(
   {
     ...CredentialSourceCommon,
     type: Type.Literal("static"),
     connectionTemplateId: Type.Optional(ConnectionTemplateId),
+    directCapable: DirectCapable,
     config: CredentialSourceConfig,
   },
   { additionalProperties: false },
@@ -868,6 +876,7 @@ export const OAuthCredentialSourceSchema = Type.Union([
       state: CredentialSourceState,
       type: Type.Literal("oauth2-refresh-token"),
       connectionTemplateId: ConnectionTemplateId,
+      directCapable: DirectCapable,
       consent: OAuthTemplateSourceConsentSchema,
     },
     { additionalProperties: false },

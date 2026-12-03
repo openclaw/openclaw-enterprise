@@ -18,6 +18,7 @@ const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
     name: "Reports API key",
     type: "static",
     connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000005",
+    directCapable: true,
     config: {},
     state: "ready",
     ref: {
@@ -33,6 +34,7 @@ const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
     name: "Billing API OAuth",
     type: "oauth2-refresh-token",
     connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000003",
+    directCapable: true,
     consent: {
       kind: "connection_template",
       version: 1,
@@ -50,6 +52,23 @@ const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
       kind: "credential_source",
       namespaceId: "ns_00000000-0000-4000-8000-000000000001",
       id: "cs_00000000-0000-4000-8000-000000000022",
+    },
+    createdAt: "2026-04-08T12:00:00Z",
+  },
+  {
+    // The API marks a Template it refuses for direct use; the picker omits this Source.
+    id: "cs_00000000-0000-4000-8000-000000000093",
+    namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+    name: "Metrics API key (port 8443)",
+    type: "static",
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000098",
+    directCapable: false,
+    config: {},
+    state: "ready",
+    ref: {
+      kind: "credential_source",
+      namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+      id: "cs_00000000-0000-4000-8000-000000000093",
     },
     createdAt: "2026-04-08T12:00:00Z",
   },

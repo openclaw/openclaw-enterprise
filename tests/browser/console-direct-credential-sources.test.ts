@@ -498,6 +498,40 @@ test("creating an Agent with a direct Template-associated credential source pers
   );
 });
 
+test("the direct API credential picker omits a Source whose Template the server refuses", async (t) => {
+  const { fixture, namespace, createStaticTemplate, enrollTemplateSource } =
+    await createDirectSourceFixture(t, "Direct picker filter");
+  const reportsSource = await enrollTemplateSource(
+    "Reports API key",
+    await createStaticTemplate("Reports API", "reports.example.test", "/reports/**"),
+  );
+  // A destination off port 443 is refused for a direct binding.
+  const alternatePort = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Alternate port API",
+      namespaceId: namespace.id,
+      mode: "static",
+      destinations: [{ method: "GET", host: "alternate.example.test", port: 8443, path: "/v1/**" }],
+    },
+  });
+  assert.equal(alternatePort.status, 201, JSON.stringify(alternatePort.body));
+  const refusedSource = await enrollTemplateSource(
+    "Alternate port key",
+    (alternatePort.data as { id: string }).id,
+  );
+  assert.equal(refusedSource.state, "ready");
+
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, createUrl(namespace));
+  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await page.getByRole("button", { name: "Add API credential", exact: true }).click();
+  const sourceSelect = page
+    .locator("section.direct-credentials-section")
+    .getByLabel("Credential Source", { exact: true });
+  await sourceSelect.locator(`option[value="${reportsSource.id}"]`).waitFor({ state: "attached" });
+  assert.equal(await sourceSelect.locator(`option[value="${refusedSource.id}"]`).count(), 0);
+});
+
 test("editing direct API credentials validates environment names and preserves Harness Auth model credentialSources", async (t) => {
   const {
     fixture,

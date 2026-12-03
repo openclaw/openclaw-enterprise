@@ -76,12 +76,9 @@ export function mergeCredentialSourceBindings(
   ];
 }
 
+/** The server marks each listed Source whose Template a direct binding accepts. */
 export function isEligibleDirectTemplateSource(source: CredentialSourceSummary): boolean {
-  return (
-    source.state === "ready" &&
-    source.connectionTemplateId !== undefined &&
-    (source.type === "static" || source.type === "oauth2-refresh-token")
-  );
+  return source.state === "ready" && source.directCapable === true;
 }
 
 export function formatDirectSourceLabel(source: CredentialSourceSummary): string {
