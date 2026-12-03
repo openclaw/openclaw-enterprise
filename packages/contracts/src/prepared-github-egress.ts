@@ -1,8 +1,4 @@
 import type { PreparedTokenSource } from "./prepared-token.ts";
-import type { CredentialSourceControl, EgressRoute } from "./drivers/credential-proxy/index.ts";
-
-export const preparedGitHubType = "github-app-metadata";
-export const preparedGitHubProviderRef = { id: preparedGitHubType, generation: 1 } as const;
 
 /** Explicit consent to one metadata read, never inherited from a repository or Git transport grant. */
 export interface GitHubMetadataGrant {
@@ -18,58 +14,6 @@ export interface GitHubMetadataGrant {
 /** Source projection. The GitHub App key and its Secret reference remain with the lifecycle owner. */
 export interface PreparedGitHubEgressSource extends PreparedTokenSource<GitHubMetadataGrant> {
   readonly schemaVersion: 2;
-}
-
-/** Used by Compute for readiness; never reads, refreshes or schedules credential material. */
-export function preparedGitHubSourceFromRoute(
-  route: EgressRoute,
-  control: Pick<CredentialSourceControl, "sender" | "resolver">,
-): PreparedGitHubEgressSource | undefined {
-  const { grant } = route.binding;
-  if (
-    grant.kind !== "github_repository_metadata" ||
-    grant.isolationId !== route.binding.execution.agentId ||
-    grant.isolationId !== route.binding.isolationId ||
-    route.method !== "GET" ||
-    route.path !== `/repos/${grant.repository}`
-  ) {
-    return undefined;
-  }
-  return {
-    key: route.binding.source,
-    sender: control.sender,
-    resolver: control.resolver,
-    origin: route.origin,
-    schemaVersion: 2,
-    adoption: "prepared",
-    retention: "none",
-    grant,
-  };
-}
-
-export function githubMetadataGrant(config: Readonly<Record<string, string>>): GitHubMetadataGrant {
-  if (
-    config.authority !== "execution" ||
-    ![config.app_id, config.installation_id, config.repository_id].every(
-      (id) => typeof id === "string" && /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)),
-    ) ||
-    !/^[a-zA-Z\d_-]+\/[a-zA-Z\d_.-]+$/.test(config.repository ?? "") ||
-    /\/(?:\.|\.\.)$/.test(config.repository ?? "") ||
-    !/^agt_[0-9a-f-]{36}$/.test(config.agent_id ?? "")
-  ) {
-    throw new Error(
-      "Protected GitHub metadata requires explicit App, installation, repository and Agent identities.",
-    );
-  }
-  return {
-    kind: "github_repository_metadata",
-    appId: config.app_id!,
-    installationId: config.installation_id!,
-    repositoryId: config.repository_id!,
-    repository: config.repository!,
-    isolationId: config.agent_id!,
-    profile: "metadata-read",
-  };
 }
 
 /** Trusted broker to worker, once per validated Git exchange. Never sent to the Agent. */

@@ -4,6 +4,8 @@
 // Minimal OpenShell gateway surface used by OpenClaw Enterprise.
 // Base: v0.1.5; managed workload RPCs: NVIDIA/OpenShell
 // 42671c2dd2c02b744850e0bda72b99d5509969c1.
+// Workspace Secrets: ai-openshell/openshell v0.1.11
+// 2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2.
 //
 // This intentionally models only the messages needed for lifecycle-safe
 // Workspace, Sandbox, and credential provider lifecycle, plus the read-only
@@ -72,6 +74,12 @@ service OpenShell {
       returns (UpdateProviderProfilesResponse);
   rpc DeleteProviderProfile(DeleteProviderProfileRequest)
       returns (DeleteProviderProfileResponse);
+  // Workspace Secret values are available only through the operator-only RevealSecret.
+  rpc CreateSecret(CreateSecretRequest) returns (SecretResponse);
+  rpc GetSecret(GetSecretRequest) returns (SecretResponse);
+  rpc UpdateSecret(UpdateSecretRequest) returns (SecretResponse);
+  rpc DeleteSecret(DeleteSecretRequest) returns (DeleteSecretResponse);
+  rpc RevealSecret(RevealSecretRequest) returns (RevealSecretResponse);
   rpc GetProviderRefreshStatus(GetProviderRefreshStatusRequest)
       returns (GetProviderRefreshStatusResponse);
   rpc ConfigureProviderRefresh(ConfigureProviderRefreshRequest)
@@ -580,6 +588,7 @@ message SupervisorMiddlewareService {
 }
 message ListSandboxesRequest {
   int32 page_size = 1;
+  string page_token = 2;
   WorkspaceSelector workspace_scope = 4;
 }
 message ListSandboxesResponse {
@@ -900,6 +909,45 @@ enum ProviderProfileCategory {
   PROVIDER_PROFILE_CATEGORY_KNOWLEDGE = 7;
 }
 
+// Workspace Secrets. The refresh allowlist is immutable after creation.
+message Secret {
+  ObjectMeta metadata = 1;
+  SecretRefreshUse refresh_use = 3;
+}
+message SecretRefreshUse { repeated string allowed_endpoints = 1; }
+message CreateSecretRequest {
+  WorkspaceSelector workspace_scope = 1;
+  string name = 2;
+  string value = 4;
+  SecretRefreshUse refresh_use = 5;
+  map<string, string> labels = 6;
+  string request_id = 7;
+}
+message GetSecretRequest {
+  WorkspaceSelector workspace_scope = 1;
+  string name = 2;
+}
+message UpdateSecretRequest {
+  WorkspaceSelector workspace_scope = 1;
+  string name = 2;
+  optional string value = 3;
+  optional uint64 expected_resource_version = 6;
+  string request_id = 7;
+}
+message DeleteSecretRequest {
+  WorkspaceSelector workspace_scope = 1;
+  string name = 2;
+  bool allow_missing = 3;
+  string request_id = 4;
+}
+message SecretResponse { Secret secret = 1; }
+message DeleteSecretResponse { DeletionOutcome outcome = 1; }
+message RevealSecretRequest {
+  WorkspaceSelector workspace_scope = 1;
+  string name = 2;
+}
+message RevealSecretResponse { string value = 1; }
+
 message ProviderProfileCredential {
   string name = 1;
   string description = 2;
@@ -957,6 +1005,7 @@ message ProviderCredentialRefreshStatus {
   ProviderCredentialRefreshRecoveryAction recovery_action = 10;
   string failure_code = 11;
   google.protobuf.Timestamp last_error_time = 113;
+  map<string,string> material_secrets = 14;
 }
 
 message GetProviderRefreshStatusRequest {
@@ -978,6 +1027,7 @@ message ConfigureProviderRefreshRequest {
   // Write-only material; never logged or returned by this client.
   map<string, string> material = 4;
   repeated string secret_material_keys = 5;
+  map<string,string> material_secrets = 9;
   string request_id = 8;
 }
 

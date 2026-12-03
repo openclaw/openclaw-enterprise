@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-11-17 01:37"
-last_updated_session: "authoring-run/28767d0f-55e0-4d91-abb6-1f25ff793a2a"
+updated: "2026-11-28 23:24"
+last_updated_session: "authoring-run/eb2cee4a-6969-409f-867c-481c54948d22"
 ---
 
 # Compose development startup
@@ -285,7 +285,7 @@ With Docker and a selected runtime, Compose overlaps bootstrap and cluster setup
 after creating PostgreSQL. For OpenShell,
 `internal/occdev/gateway_k3d.go:installDevelopmentRoutingControllers` starts after
 kubeconfig setup, alongside runtime import and OpenShell installation. Both finish
-before routing resolves PostgreSQL’s address and starts OCC. Failure cancels and
+before routing resolves PostgreSQL’s address and starts OCC. Compose creates `oce-installation-secrets` in its OpenShell cluster before the API starts. OCC TokenService stores its private identity there. Failure cancels and
 drains siblings before rollback. Cold builds and Podman install routing afterward.
 
 Both concurrently install cert-manager and Envoy, verifying checksums, CRDs and rollout before GatewayClass acceptance or routing
@@ -348,29 +348,29 @@ identity resolution.
 
 `internal/occdev/up.go:waitReady`,
 `internal/occdev/bootstrap.go:verifyBootstrapKey`,
-`internal/occdev/down.go:Down`, `internal/occdev/down.go:cleanup`,
+`internal/occdev/down.go` (`Down`, `cleanup`),
 `internal/occdev/state.go:readState`.
 
-After API/worker readiness, `verifyBootstrapKey` authenticates with local
-`bootstrap-client-key.json` before exclusive CLI export. The response supplies
-the Installation ID; cancellation triggers cleanup. OpenShell also waits for
-Namespace and Workspace readiness. Readiness and repository discovery use
-`occclient.Client.WithContext` deadlines.
-Both Compose Kubernetes profiles verify the HTTPS session route using the
-generated CA and console name.
+Once API/worker are ready, `verifyBootstrapKey` authenticates with
+`bootstrap-client-key.json` for the Installation ID before exclusive CLI export.
+Cancellation triggers cleanup. OpenShell waits for Namespace and Workspace
+readiness. Readiness and repository discovery use `occclient.Client.WithContext`
+deadlines. Both Compose Kubernetes profiles verify the HTTPS session route using
+the generated CA and console name.
 
-Both Kubernetes profiles pass `OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS` to `k3d cluster create --timeout`; node readiness timeout fails startup.
+Kubernetes profiles set `k3d cluster create --timeout` from
+`OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS`. Node readiness timeout aborts startup.
 
-`internal/occdev/state.go:exclusiveWrite` removes new outputs, including partial
-external keys, when chmod, writing or closing fails. Existing targets stay untouched;
-errors include failed removal.
+If chmod, writing or closing fails, `internal/occdev/state.go:exclusiveWrite` removes
+only new files (including partial external keys), reporting removal failures.
 
-Failure triggers cleanup. Shutdown validates the marker, state and Compose
-snapshot, then stops API/worker and deletes owned k3d and Compose resources through
-the recorded engine. Cleanup continues after errors, retaining state on failure;
-success removes state and the helper-owned key. External `--key-output` files
-remain operator-owned, except startup removes a newly written key if later
-OpenShell readiness fails.
+Shutdown validates the marker, state and Compose snapshot, stops API/worker
+and deletes owned resources through the recorded engine. k3d uses temporary kubeconfigs,
+preserving separately saved contexts. Cleanup continues after errors, retaining
+state on failure. If `TMPDIR` changes, the printed retry command targets the
+original state directory. Success removes state and the helper-owned key.
+Shutdown preserves external `--key-output` files. Startup rollback attempts to
+remove newly exported keys.
 
 ### 15. Start and remove the optional Keycloak profile
 
@@ -421,6 +421,10 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
+
+- 2026-11-24 23:47: Document private Namespace creation during Compose and OpenShell startup. (authoring-run/f9dc0945-c022-47d3-8c97-555d11f20d19 - 454af32efa)
+
 - 2026-11-17 01:37: Remove duplicate full-access probe; retain real Agent qualification. (authoring-run/28767d0f-55e0-4d91-abb6-1f25ff793a2a - 8d3f95dd5)
 
 - 2026-11-16 22:56: Add explicit container-boundary development verification without changing workspace-write defaults. (authoring-run/e151ca6f-93f3-4976-bad1-585c8dde1264 - ac72edfbf884219d7392f32fd245173dffccf922)
@@ -428,13 +432,5 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 - 2026-11-16 15:50: Resolve Compose password precedence, prepare private mounts, refuse retained PostgreSQL storage, and verify before export. (authoring-run/a92d5e93-e5c6-44c1-acf1-b4d08ee54a70 - 8d64b41e408e3d3f093d3547beb3a71fec3f4f88)
 
 - 2026-11-16 09:42: Replace output-volume extraction with private credential preparation and authenticated Installation discovery in the accompanying uncommitted implementation. (authoring-run/e8039d10-1e3b-41aa-82f2-0d2c709b421f - 81ab0a9fbe38cd2eea88f599a5e0ac9aad9c4f92)
-
-- 2026-11-12 00:24: Correct readiness ownership. (authoring-run/289927cc-a9eb-477c-8cfa-1f6c9aa9f291 - 6b44940d40419e4cd9889cf4b0316d95a798be56)
-
-- 2026-11-12 00:18: Handle checkout aliases and clean incomplete pre-start state. (authoring-run/40b08b7d-d158-4f4d-8a93-1e53f45a5999 - 2d5cf2bf7138c2d7bd40b3fa630a4c9d8b9dafe4)
-
-- 2026-11-12 00:05: Copy default bootstrap SQL into private owned state with container-readable permissions. (authoring-run/bd5e5418-5167-4b5f-b5bc-b9047ed8b68b - 8cd9b5d944e1c25191c6622cf5b6cf1fe7b33054)
-
-- 2026-11-11 23:56: Report probe readiness. (authoring-run/1189518e-cadf-4a8f-aabe-bcdbff4d434e - c6aad5bf134ae15bb9abea127b978756f843769f)
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

@@ -4,16 +4,20 @@ import type {
   OpenShellBackendDefinition,
   OpenShellBackendConfiguration,
 } from "@openclaw-enterprise/contracts";
-import { isNonEmptyString, publicCaBundle, sha256Hex } from "@openclaw-enterprise/utils";
+import { asRecord, isNonEmptyString, publicCaBundle, sha256Hex } from "@openclaw-enterprise/utils";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClient,
   type OpenShellGatewayClientOptions,
+  type OpenShellProfileCredentialRefresh,
   type OpenShellProviderProfile,
   type OpenShellProviderResponse,
+  type OpenShellStoredProviderProfile,
+  type OpenShellWorkspaceResponse,
 } from "../drivers/sandbox/openshell-gateway-client.ts";
 
 const PROFILE_DIGEST_ANNOTATION = "openclaw.dev/profile-digest";
@@ -72,10 +76,14 @@ export class OpenShellGateway {
     return created;
   }
 
+  get hasOperatorCredentials(): boolean {
+    return !!(this.configuration.operatorTls || this.injectedClient?.revealSecret);
+  }
+
   /** Export uses a distinct operator identity without broadening ordinary RPC authority. */
   credentialClientForNamespace(
     namespace: string,
-  ): Pick<OpenShellGatewayClient, "getProviderCredential"> {
+  ): Pick<OpenShellGatewayClient, "getProviderCredential" | "revealSecret"> {
     if (this.injectedClient !== undefined) {
       return this.injectedClient;
     }
@@ -209,6 +217,16 @@ export function createOpenShellBackend(
   });
 }
 
+export function isOpenShellGatewayEligible(
+  backend: OpenShellBackendDefinition | undefined,
+): boolean {
+  const { endpoint, auth } = backend?.configuration ?? {};
+  return (
+    endpoint?.startsWith("https://") === true &&
+    (auth?.mode === "mtls" || auth?.mode === "bearerTokenFile")
+  );
+}
+
 /** Operator-mode Workspaces reuse the exact Kubernetes namespace name. */
 export function openShellWorkspaceName(namespace: Readonly<Namespace>): string {
   const name = namespace.name;
@@ -233,6 +251,33 @@ export function openShellProviderName(sourceId: string): string {
   return `oce-cs-${sha256Hex(sourceId, 24)}`;
 }
 
+/** The native credential environment belongs to the Source, independent of its consumers. */
+export function openShellSourceCredentialEnvironment(sourceId: string): string {
+  return `OCE_SOURCE_${sha256Hex(sourceId, 24).toUpperCase()}`;
+}
+
+/** A terminating Workspace still owns its resources until cleanup finishes. */
+export function ownedOpenShellWorkspace(
+  found: OpenShellWorkspaceResponse,
+  workspace: string,
+  namespaceId: string,
+  expectedId?: string,
+) {
+  const active = found.phase === "WORKSPACE_PHASE_ACTIVE" || found.phase === 1;
+  const terminating = found.phase === "WORKSPACE_PHASE_TERMINATING" || found.phase === 2;
+  if (
+    (!active && !terminating) ||
+    found.name !== workspace ||
+    !isNonEmptyString(found.id) ||
+    (expectedId !== undefined && found.id !== expectedId) ||
+    found.labels[MANAGED_BY_LABEL] !== MANAGED_BY ||
+    found.labels["openclaw.dev/namespace-id"] !== namespaceId
+  ) {
+    return undefined;
+  }
+  return { workspaceId: found.id, active };
+}
+
 export function openShellOwnedBy(provider: OpenShellProviderResponse, sourceId: string): boolean {
   return (
     provider.labels[MANAGED_BY_LABEL] === MANAGED_BY &&
@@ -243,6 +288,78 @@ export function openShellOwnedBy(provider: OpenShellProviderResponse, sourceId: 
 
 export function isOpenShellProviderName(value: string): boolean {
   return OCC_PROVIDER_NAME.test(value);
+}
+
+export function openShellBearerProfile({
+  id,
+  displayName,
+  environment,
+  annotations,
+  refresh,
+}: {
+  readonly id: string;
+  readonly displayName: string;
+  readonly environment: string;
+  readonly annotations: Readonly<Record<string, string>>;
+  readonly refresh?: OpenShellProfileCredentialRefresh;
+}): OpenShellProviderProfile {
+  return {
+    id,
+    displayName,
+    category: "PROVIDER_PROFILE_CATEGORY_OTHER",
+    credentials: [
+      {
+        name: environment,
+        envVars: [environment],
+        required: true,
+        authStyle: "bearer",
+        headerName: "authorization",
+        // Gateway renewal already preserves the placeholder. OpenShell rejects
+        // stablePlaceholder on credentials with Gateway-managed refresh.
+        ...(refresh ? { refresh } : { stablePlaceholder: true }),
+      },
+    ],
+    // Each Agent deployment grants its own destinations and executables.
+    endpoints: [],
+    binaries: [],
+    inferenceCapable: false,
+    annotations,
+  };
+}
+
+/** Read the version if the Gateway stored the expected stable-placeholder Bearer profile. */
+export function openShellStaticBearerProfileVersion(
+  stored: OpenShellStoredProviderProfile | undefined,
+  expected: OpenShellProviderProfile,
+): string | undefined {
+  const definition = stored?.definition;
+  const credentials = Array.isArray(definition?.credentials) ? definition.credentials : [];
+  const credential = asRecord(credentials[0]);
+  const expectedCredential = expected.credentials[0];
+  if (
+    !stored ||
+    stored.id !== expected.id ||
+    !/^[1-9]\d*$/.test(stored.resourceVersion) ||
+    !isDeepStrictEqual(stored.annotations, expected.annotations) ||
+    !definition ||
+    definition.inference_capable === true ||
+    (Array.isArray(definition.endpoints) && definition.endpoints.length !== 0) ||
+    (Array.isArray(definition.binaries) && definition.binaries.length !== 0) ||
+    (Array.isArray(definition.files) && definition.files.length !== 0) ||
+    credentials.length !== 1 ||
+    !credential ||
+    !expectedCredential ||
+    credential.name !== expectedCredential.name ||
+    !isDeepStrictEqual(credential.env_vars, expectedCredential.envVars) ||
+    credential.required !== true ||
+    credential.auth_style !== expectedCredential.authStyle ||
+    credential.header_name !== expectedCredential.headerName ||
+    credential.stable_placeholder !== true ||
+    credential.refresh !== undefined
+  ) {
+    return undefined;
+  }
+  return stored.resourceVersion;
 }
 
 /** Reconcile an already-built profile using the caller's selected client and Workspace. */

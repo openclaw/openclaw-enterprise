@@ -13,15 +13,12 @@ import type {
 import { openShellPluginPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-plugin-policy.ts";
 import type {
   AgentRevision,
-  CredentialSource,
-  CredentialSourceInput,
   HarnessWorkloadRequirements,
   ProxyPlan,
   RepositoryRevisionState,
   SandboxNetworkGrant,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import type { CredentialProviderFixture } from "./sandbox-driver-credential-fixture.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { verifyManagedMcpProjection } from "./sandbox-driver-managed-mcp-rules-cases.ts";
 import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
@@ -30,7 +27,7 @@ import { buildSandboxInstallation } from "./sandbox-driver-startup-installation-
 import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
-export const negotiatedGoogleGuard = () => ({
+const negotiatedGoogleGuard = () => ({
   kind: 4,
   configured_name: "oce-plugin-requests",
   implementation_name: "oce/managed-plugin-requests",
@@ -111,16 +108,7 @@ function admitSlackProvider(
   };
 }
 
-type CredentialGatewayFactory = (options: {
-  toolBinaries: readonly string[];
-  refresh: boolean;
-}) => Pick<CredentialProviderFixture, "source" | "driver"> & {
-  client: Pick<OpenShellGatewayClient, "getGatewayInfo">;
-};
-
-export function registerManagedPluginPolicyCases(
-  credentialGatewayOverProviders: CredentialGatewayFactory,
-): void {
+export function registerManagedPluginPolicyCases(): void {
   test("a selected Google account keeps its request guard alongside an independently bound Slack MCP server", async () => {
     const managedSlackInstall = managedMcpInstalls.find(
       ({ id }) => id === "occ-plugin:slack@1.0.0",
@@ -164,44 +152,26 @@ export function registerManagedPluginPolicyCases(
         },
       },
     };
-    const gateway = credentialGatewayOverProviders({
-      toolBinaries: [managedGoogleInstall.binaryPath, "/usr/local/bin/node"],
-      refresh: true,
-    });
-    gateway.client.getGatewayInfo = async () => ({ extensions: [negotiatedGoogleGuard()] });
-    const googleSource: CredentialSource = {
-      ...gateway.source(sourceId, context.namespace.id),
-      type: "oauth2-refresh-token",
-      config: {
+    const google = {
+      sourceId,
+      ref: openShellProviderName(sourceId),
+      requestScope: {
         host: "gmail.googleapis.com",
+        port: 443,
         path: "/gmail/v1/users/me/messages",
-        token_url: "https://oauth2.googleapis.com/token",
-        scope: "https://www.googleapis.com/auth/gmail.readonly",
-        client_id: "test-client",
-        env_var: "GOG_ACCESS_TOKEN",
-        binary: managedGoogleInstall.binaryPath,
+        scopes: ["https://www.googleapis.com/auth/gmail.readonly"],
       },
     };
-    const slackSource: CredentialSource = {
-      ...gateway.source(slackId, context.namespace.id),
-      type: "bearer-token",
-      secrets: { token: { kind: "secret", id: "sec_slack", namespaceId: context.namespace.id } },
-      config: { protocol: "mcp", host: "mcp.slack.com", path: "/mcp", env_var: "SLACK_MCP_TOKEN" },
+    const slack = {
+      sourceId: slackId,
+      ref: openShellProviderName(slackId),
+      requestScope: {
+        host: "mcp.slack.com",
+        port: 443,
+        path: "/mcp",
+        scopes: [],
+      },
     };
-    const register = (source: CredentialSource, secrets: CredentialSourceInput["secrets"]) =>
-      gateway.driver.registerSource(
-        { ...context, source },
-        { type: source.type, config: source.config, secrets },
-      );
-    await register(googleSource, {});
-    await register(slackSource, { token: "synthetic-slack-bearer" });
-    const [google, slack] = await gateway.driver.attachForRevision({
-      ...context,
-      revision,
-      sources: [googleSource, slackSource],
-    });
-    assert.ok(google?.requestScope);
-    assert.ok(slack);
     const { requestScope } = google;
     requirements.credentialAttachments = [google, slack];
     const provision = () => driver.provisionHarness({ ...context, revision, requirements });
@@ -387,16 +357,18 @@ export function registerManagedPluginPolicyCases(
 
     // The worker dispatches the same admitted revision without the withdrawn tool source.
     revision.credentialSources = [
-      { sourceId, credentialGatewayId: gateway.driver.id, sourceType: googleSource.type },
-      { sourceId: slackId, credentialGatewayId: gateway.driver.id, sourceType: slackSource.type },
+      {
+        sourceId,
+        credentialGatewayId: "openshell-credentials",
+        sourceType: "oauth2-refresh-token",
+      },
+      {
+        sourceId: slackId,
+        credentialGatewayId: "openshell-credentials",
+        sourceType: "bearer-token",
+      },
     ];
-    requirements.credentialAttachments = [
-      ...(await gateway.driver.attachForRevision({
-        ...context,
-        revision,
-        sources: [slackSource],
-      })),
-    ];
+    requirements.credentialAttachments = [slack];
     await assert.rejects(provision, /exact AgentRevision ownership and content/);
     // OpenShell's detach removes the provider from a standing Sandbox. Its immutable launch
     // environment and policy still describe the original request. It can be safely adopted.

@@ -206,14 +206,14 @@ queries the catalog; **Filter tools** filters locally. Credential changes clear
 the catalog and keep selections.
 
 **Preload plugins after entering a service account token** starts with the picker
-closed; opening it reuses the background request. **Plugin search loading** holds
+closed. Save the token as a Source, then open the picker to reuse the background request. **Plugin search loading** holds
 the response: loading starts while typing, keeps focus, and replaces empty-result
 feedback. **Plugin tools loading** holds Calendar's details: check loading status
 and disabled **Add Calendar**. Reset to replay pending states before timeout.
 
-In **Discover plugins with a selected PAT Secret**, choose Calendar, then change
-the Secret: discovery clears. **Selected PAT Secret discovery denied** previews
-permission failure. Preset PAT Secrets enable discovery; API keys do not.
+**Hosted Apps needs a TokenService Source** shows how saving a service account
+token enables hosted discovery. **PAT Source enrollment denied** simulates a
+refused Source create and keeps discovery unavailable.
 
 **Components/Plugins → Unavailable reason popover** covers keyboard access,
 dismissal, compact rows, help links, detail guidance, and disabled **Add**.
@@ -226,9 +226,10 @@ and can be cleared to inherit. Tool IDs match the JSON keys.
 
 **Create Agent / Edit existing plugin policies** exercises the policy form.
 
-**Pages/Agent detail → Edit plugins in new version** starts with Calendar saved;
-**Plugins** preloads the catalog with its Service Accounts Secret. In **Configure
-plugins**, add Documents, change Calendar's policy, save, and deploy. The deployment details show the saved plugin settings.
+**Pages/Agent detail → Edit plugins in new version** starts with Calendar saved.
+The **Plugins** tab uses a simulated saved ChatGPT login to preload the catalog.
+In **Configure plugins**, add Documents, change Calendar's policy, save, and
+deploy. The deployment details show the saved plugin settings.
 
 In **Pages/Agent detail → Plugin catalog changed while loading**, confirm stale
 entries are gone, then use **Load plugins**. In **Plugin details changed while
@@ -239,6 +240,14 @@ In **Plugin discovery during Agent deletion**, wait for Calendar’s tools and
 choose **Load plugins**. Check that both tabs show the deletion message and
 request ID, and that discovery is disabled. Choose **Done** and check that
 **Plugin selections JSON** still contains the unsaved Project tracker selection.
+
+## Publish and select an imported plugin
+
+Open **Pages / Namespaces / Publish a Namespace plugin**. Choose Engineering's **Import plugin** action, select a package archive, and choose **Preview package**. Review the skills, hosted MCP server URL and excluded components. Publish the release and check the confirmation. This action requires Namespace publication access and does not require an Agent.
+
+Open **Pages / Agent detail / Select an imported release** to publish through the Agent shortcut and select **weekly-reports** in **Configure plugins**. Check the release identity and the reports server account choices. Publication does not create a credential or start an Agent.
+
+**Unsupported plugin archive** simulates an inspection error. **Plugin publication permission denied** omits the import control. These stories simulate Console requests and state transitions. They do not verify package inspection, persistence, deployment, or a working MCP call.
 
 ## Update
 

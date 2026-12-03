@@ -1,26 +1,43 @@
+export { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
+export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
+export {
+  oauthConsentUpgradeRequired,
+  type LegacyCredentialSourceMetadata,
+} from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";
 export type { CreateNamespaceInput } from "./namespace-operations.ts";
+export { namespaceCleanupPlan, participantCleanupSkippedDetail } from "./namespace-lifecycle.ts";
 export type {
+  NamespaceCleanupPlan,
   NamespaceLifecycleBinding,
   NamespaceLifecycleEvidence,
+  NamespaceLifecycleOptions,
 } from "./namespace-lifecycle.ts";
+export type { PersistedNamespace } from "./ports/namespaces.ts";
 export { recognizedRuntimeFailureValues, runtimeFailureCause } from "./runtime-failure-cause.ts";
 export type {
   CompleteNamespaceConnectionInput,
   StartNamespaceConnectionInput,
-} from "./saved-oauth-connections.ts";
+} from "./oauth-consent.ts";
 export type {
   CreateConnectionTemplateInput,
-  CreateOAuthClientInput,
   UpdateConnectionTemplateInput,
 } from "./connection-administration.ts";
+export type {
+  CreateCredentialClientInput,
+  RotateCredentialClientInput,
+} from "./credential-client-administration.ts";
 export type {
   CreateIAMAccessBindingInput,
   CreateIAMRoleInput,
   InstallationIAMConfiguration,
 } from "./iam-policy-operations.ts";
-export { refreshPinnedOAuthGrant } from "./oauth-token-endpoint.ts";
+export {
+  parseOAuthGrantedScopes,
+  readOAuthTokenResponse,
+  refreshPinnedOAuthGrant,
+} from "./oauth-token-endpoint.ts";
 export { reduceCredentialPolicy, isReducedCredentialPlan } from "./credential-policy-reduction.ts";
 export { CredentialDeliveries } from "./state/credential-deliveries.ts";
 export type { CredentialDeliveryKey } from "./state/credential-deliveries.ts";
@@ -31,10 +48,8 @@ export {
   repositoryApprovalFingerprint,
 } from "./repository-approval.ts";
 export {
-  postgresPreparedGitHubProof,
   preparedGitHubLive,
   preparedGitHubRejectedMaterialMatch,
-  readPreparedGitHubMetadata,
 } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
@@ -134,6 +149,7 @@ export {
   DedicatedOpenClawSandboxError,
   DeletionRetryOwnedError,
   DependencyUnavailableError,
+  ClientRegistrationRefusedError,
   CredentialDeliveryFailedError,
   RuntimeDiagnosticsTransportError,
   PersistedStateInvalidError,
@@ -152,12 +168,10 @@ export {
   NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
   configurationSettingMessage,
-  CredentialGatewayNotConfiguredError,
   CredentialProxyAdmissionError,
   CredentialProxyRepositoryOnlyError,
   CredentialSourceConfigError,
   CredentialSourceDriverError,
-  CredentialSourceRegistrationConfigError,
   CredentialSourceRevisionError,
   CredentialSourceTypeNotOfferedError,
   CredentialSourceUnprotectedError,
@@ -222,10 +236,16 @@ export {
   TransientDependencyError,
   WorkClaimLostError,
   AgentAuditDisclosureUnavailableError,
+  AgentAuditRevisionUnavailableError,
+  AgentChatAccessUnavailableError,
   AuditAppendUnavailableError,
   PostgresCommitOutcomeUnknownError,
 } from "./errors.ts";
-export type { CodexPermissionDenial, RuntimeLogsErrorCode } from "./errors.ts";
+export type {
+  CodexPermissionDenial,
+  RuntimeLogsErrorCode,
+  TokenServiceSourceInputReason,
+} from "./errors.ts";
 export {
   createRuntimeLogCursorCodec,
   maskRuntimeEventText,
@@ -265,7 +285,7 @@ export { InMemoryPlatformState } from "./state/platform-state.ts";
 export type { PredecessorReplacement, AgentRevisionReadRepository } from "./ports/agent-reads.ts";
 export type { InMemoryPlatformStateOptions, PlatformAuditSink } from "./state/platform-state.ts";
 export type { PlatformOperation } from "./ports/platform-operations.ts";
-export type { ConnectionTokenCustody } from "./ports/saved-connections.ts";
+export type { OAuthTokenCustody } from "./ports/oauth-credentials.ts";
 export type { PlatformReadView } from "./ports/platform-read-view.ts";
 export type { PlatformStateStore } from "./ports/platform-state-store.ts";
 export type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
@@ -356,6 +376,7 @@ export type {
 } from "./ports/repository-sessions.ts";
 export { PostgresCertificateRejectedError, PostgresPlatformState } from "./state/postgres-state.ts";
 export type {
+  GatewayRuntimeAuditGrant,
   PersistedNativeIAMState,
   PostgresClient,
   PostgresPlatformStateOptions,
@@ -366,7 +387,14 @@ export {
   isRepositoryExpiryCleanupWork,
   isRepositoryRuntimeRetirementWork,
   repositoryCleanupRevisionId,
+  repositoryCleanupWorkKey,
+  repositoryRemovalWorkKey,
+  repositoryRetirementWorkKey,
 } from "./repository-withdrawal.ts";
+export {
+  repositoryAccessAuthorizesStagedRevision,
+  type ResolveStagedRepositoryBinding,
+} from "./repository-credential-validation.ts";
 export { PostgresWorkQueue, repositoryWithdrawalStateSql } from "./state/postgres-work-queue.ts";
 export type {
   ClaimRequest,
@@ -421,14 +449,19 @@ export type {
 } from "./auth-persistence/schema-auth-boundary-v1.ts";
 export type { RuntimeLogReadGrant, RuntimeLogReadAdmission } from "./agent-runtime-observations.ts";
 export type { ControllerOptions, ReconciliationOperation } from "./controller-composition.ts";
-export type { ModelCredentialPreset } from "./agent-deployment-admission.ts";
+export type {
+  ModelCredentialPreset,
+  ModelCredentialPresetInput,
+} from "./agent-deployment-admission.ts";
 export type { LookupChannelDirectoryInput } from "./setup-discovery.ts";
 export type {
   CreateCredentialSourceInput,
   RotateCredentialSourceInput,
-  UpdateCredentialSourceInput,
 } from "./credential-source-operations.ts";
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";
 
-export { hasOnlyScopedRepositoryRevisions } from "./repository-network-policy.ts";
+export {
+  repositoryNetworkLimitForSelection,
+  supportsScopedRepositoryHistory,
+} from "./repository-network-policy.ts";

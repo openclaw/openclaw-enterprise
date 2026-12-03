@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { captureChild } from "../helpers/child-processes.mjs";
+import { captureChild } from "../helpers/child-processes.ts";
 import {
   createCredentialProxyInstallationConfiguration as credentialProxyInstallation,
   createInstallationDriverConfiguration as installation,
@@ -13,7 +13,7 @@ import {
   parseProductionChart,
   renderProductionChart,
 } from "../helpers/production-chart.ts";
-import { compileCacheEnvironment } from "../helpers/compile-cache.mjs";
+import { compileCacheEnvironment } from "../helpers/compile-cache.ts";
 import {
   chartListeners,
   requireChartListener,
@@ -51,7 +51,6 @@ const repositoryCredentialValues = {
   "repositoryCredentials.appKeySecretName": "repository-app-key",
   "repositoryCredentials.tlsSecretName": "repository-tls",
   "repositoryCredentials.publicCaSecretName": "repository-public-ca",
-  "repositoryCredentials.upstreamCidrs[0]": "198.51.100.0/24",
   "repositoryCredentials.serviceName": "git",
 };
 const themeValues = { "api.consoleTheme.configMapName": "console-theme-v2" };
@@ -60,20 +59,13 @@ const gatewayValues = {
   "gatewayRouting.gatewayClassName": "eg",
   "gatewayRouting.apiKeySecretName": "private-gateway-key",
 };
-// Prepared GitHub custody for the Credential Proxy authority, without and with a private issuer CA.
-const preparedGitHubValues = {
+const egressAuthorityValues = {
   "egressAuthority.enabled": "true",
   "egressAuthority.tlsSecretName": "authority-server-tls",
   "egressAuthority.issuerSecretName": "gateway-jwt-keys",
   "egressAuthority.clients[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name":
     "openshell-system",
   "egressAuthority.clients[0].podSelector.matchLabels.app": "openshell-gateway",
-  "preparedGitHub.custodySecretName": "prepared-github-custody",
-  "preparedGitHub.issuerCidrs[0]": "192.0.2.3/32",
-};
-const issuerCaValues = {
-  ...preparedGitHubValues,
-  "preparedGitHub.issuerCaConfigMapName": "prepared-github-issuer-ca",
 };
 
 test(
@@ -91,8 +83,7 @@ test(
       themeValues,
       gatewayValues,
       { ...repositoryCredentialValues, ...themeValues },
-      preparedGitHubValues,
-      issuerCaValues,
+      egressAuthorityValues,
     ]) {
       const { job, hook, api } = await render(values, true);
       const install = await render(values, false);
@@ -188,6 +179,7 @@ test(
         environment(server, "OCC_CONFIG_PATH"),
         environment(server, "OCC_EGRESS_AUTHORITY_PORT"),
         environment(server, "OCC_OPENSHELL_GIT_PORT"),
+        environment(server, "OCC_CHART_STRANDS_BOX_WORKER_READINESS"),
         ...("gatewayRouting.enabled" in values
           ? [environment(server, "OCC_CHART_GATEWAY_ROUTING")]
           : []),
@@ -207,11 +199,6 @@ test(
       if ("repositoryCredentials.enabled" in values) {
         expected.push("repository-registry", "repository-public-ca");
       }
-      // Loading the Installation reads preparedGitHub.issuerCaPath (finding 2205). The worker
-      // reads the custody key only after it opens the database, so the hook never mounts it.
-      if ("preparedGitHub.issuerCaConfigMapName" in values) {
-        expected.push("prepared-github-issuer-ca");
-      }
       assert.deepEqual(
         check.volumeMounts.map(({ name }) => name),
         expected,
@@ -226,7 +213,6 @@ test(
           api.volumes.find(({ name }) => name === mount.name),
         );
       }
-      assert.ok(!hook.volumes.some(({ name }) => name === "prepared-github-custody"));
       assert.equal(hook.automountServiceAccountToken, false);
     }
   },
@@ -235,6 +221,91 @@ test(
 function runCheck(t, configuration, files, environment) {
   return runHook(t, configuration, { files, environment });
 }
+
+test(
+  "the chart refuses Box before migration without both worker readiness resources",
+  tooling,
+  async (t) => {
+    const configuration = installation();
+    const compute = configuration.drivers.compute.configuration;
+    delete compute.network.gatewayClients;
+    compute.network.gatewayTrustedProxyCidrs = ["192.0.2.11/32"];
+    compute.network.providerHarness = { mode: "namespace", port: 18790 };
+    compute.gatewayRouting = {
+      gatewayName: "oce-agent-gateways",
+      gatewayNamespace: "openclaw-system",
+      envoyNamespace: "envoy-gateway-system",
+    };
+    configuration.drivers.sandbox = {
+      id: "strands-box-sandbox",
+      configuration: {
+        kubernetes: {
+          seccompProfile: "oce-strands-box-v0.3.1.json",
+          nodeSelector: { "kubernetes.io/arch": "arm64" },
+          controlPlanePeer: {
+            namespace: "openclaw-system",
+            podLabels: { "app.kubernetes.io/component": "worker" },
+          },
+        },
+        policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+      },
+    };
+    // The Installation is supplied by Secret. Exercise the rendered hook after the file is mounted.
+    for (const [values, isUpgrade, replicaSet, egress] of [
+      [gatewayValues, false, false, false],
+      [{ "strandsBox.workerReadiness": true }, true, true, false],
+      [{ ...gatewayValues, "strandsBox.workerReadiness": true }, true, true, true],
+    ]) {
+      const objects = await parseProductionChart(
+        (await renderProductionChart(values, { isUpgrade })).stdout,
+      );
+      const role = objects.find(
+        (o) => o.kind === "ClusterRole" && o.metadata.name === "oce-openclaw-tenant-worker",
+      );
+      assert.equal(
+        role.rules.some(
+          (r) =>
+            r.apiGroups.includes("apps") &&
+            r.resources.includes("replicasets") &&
+            r.verbs.includes("get"),
+        ),
+        replicaSet,
+      );
+      const policy = objects.find(
+        (o) =>
+          o.kind === "NetworkPolicy" &&
+          o.metadata.name === "openclaw-enterprise-strands-worker-readiness",
+      );
+      assert.equal(
+        policy?.spec.egress.some((r) =>
+          r.ports.some((p) => p.protocol === "TCP" && p.port === 18791),
+        ) ?? false,
+        egress,
+      );
+      const { hook } = await render(values, isUpgrade);
+      const [check] = hook.initContainers;
+      assert.deepEqual(check.args, ["--input-type=module", "-e", checkScript]);
+      const environment = () =>
+        Object.fromEntries(
+          check.env
+            .filter(({ name }) => name !== "OCC_CONFIG_PATH")
+            .map(({ name, value }) => [name, value]),
+        );
+      const result = await runCheck(t, configuration, {}, environment);
+      if (replicaSet && egress) {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, "installation-startup-ready\n");
+      } else {
+        assert.equal(result.status, 1, result.stderr);
+        assert.equal(result.stdout, "");
+        assert.match(
+          result.stderr,
+          /CHART_LISTENER_MISMATCH.*strandsBox\.workerReadiness.*gatewayRouting\.enabled/,
+        );
+      }
+    }
+  },
+);
 
 async function runHook(t, configuration, { files = {}, environment, refusal }) {
   const directory = await temporaryDirectory(t, "occ-installation-check-");
@@ -336,7 +407,7 @@ test(
           .map(({ name, value }) => [name, value]),
       );
     };
-    const enabled = await chartEnvironment(preparedGitHubValues);
+    const enabled = await chartEnvironment(egressAuthorityValues);
     const reachable = credentialProxyInstallation();
     reachable.drivers.credential_proxy.configuration.authority.host = "0.0.0.0";
     for (const host of ["0.0.0.0", "::"]) {
@@ -351,7 +422,7 @@ test(
     for (const [configuration, environment, message] of [
       [
         reachable,
-        await chartEnvironment({ ...preparedGitHubValues, "egressAuthority.port": "9555" }),
+        await chartEnvironment({ ...egressAuthorityValues, "egressAuthority.port": "9555" }),
         "drivers.credential_proxy.configuration.authority.port is 9444, but Helm egressAuthority.port is 9555.",
       ],
       [
@@ -397,7 +468,7 @@ test(
           return items.map(({ path }) => `${mountPath}/${path}`);
         });
     // The paths startup compares are the ones the chart renders, for both listeners.
-    const api = await pod(preparedGitHubValues, "openclaw-enterprise-api");
+    const api = await pod(egressAuthorityValues, "openclaw-enterprise-api");
     const worker = await pod(
       {
         ...repositoryCredentialValues,
@@ -422,7 +493,7 @@ test(
 
     const prefix =
       "installation-check: API and worker startup would refuse the Installation (CHART_LISTENER_MISMATCH)";
-    const [check] = (await render(preparedGitHubValues, true)).hook.initContainers;
+    const [check] = (await render(egressAuthorityValues, true)).hook.initContainers;
     const environment = Object.fromEntries(
       check.env
         .filter(

@@ -296,7 +296,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	}()
 
 	var runtimeImage string
-	if sandboxDriver == "none" {
+	selectedRuntime := r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != ""
+	verifyCodexSandbox := sandboxDriver == "none" && r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access"
+	if verifyCodexSandbox && !selectedRuntime {
 		runtimeImage, err = r.importRuntime(ctx, state)
 		if err != nil {
 			return err
@@ -305,17 +307,30 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 
 	// Nothing below needs the controller, PostgreSQL or repository images until
 	// the network check, so import them while the Codex sandbox check and the
-	// routing controller rollouts wait on the cluster. OpenShell's runtime follows
-	// PostgreSQL/repository imports in the same sibling, so builds stay serial. The
-	// network check needs only the controller image and runs in this overlap
-	// too; the platform install below still waits for it.
+	// routing controller rollouts wait on the cluster. A selected runtime image
+	// is never built, so Sandbox Driver none imports it in the Codex branch
+	// alongside those images; source builds stay serial (before this overlap when
+	// the Codex check needs the runtime image, and after PostgreSQL/repository
+	// imports when it does not). The network check needs only the controller
+	// image and runs in this overlap too; the platform install below still waits
+	// for it.
 	var codexSeccompProfile, routingPodCIDR string
 	var controllerImage, postgresImage, repositoryImage string
 	var assets *openShellDevelopmentAssets
 	err = r.concurrently(ctx, func(ctx context.Context, r *runner) error {
 		var err error
 		if sandboxDriver == "none" {
-			codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, runtimeImage, timeoutSeconds)
+			codexRuntimeImage := ""
+			if verifyCodexSandbox {
+				if selectedRuntime {
+					runtimeImage, err = r.importRuntime(ctx, state)
+					if err != nil {
+						return err
+					}
+				}
+				codexRuntimeImage = runtimeImage
+			}
+			codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, codexRuntimeImage, timeoutSeconds)
 			if err != nil {
 				if ctx.Err() != nil {
 					return err
@@ -357,11 +372,13 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 					return fmt.Errorf("import the development repository service image: %w", err)
 				}
 			}
-			if sandboxDriver == "openshell" {
+			if sandboxDriver == "openshell" || (sandboxDriver == "none" && !verifyCodexSandbox) {
 				runtimeImage, err = r.importRuntime(ctx, state)
 				if err != nil {
 					return err
 				}
+			}
+			if sandboxDriver == "openshell" {
 				// Large image imports finish before the smaller OpenShell assets, so
 				// image GC cannot evict them. Prepare the controller/CRDs and images
 				// while probes finish; platform trust and credentials still wait below
@@ -485,6 +502,9 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 		if err != nil {
 			return err
 		}
+	}
+	if err := r.setDefaultOpenShellModelCeiling(ctx, state); err != nil {
+		return err
 	}
 	if err := writeInstallation(state, inputs.runtimeImage, inputs.openShell, openShellGatewayAddress, inputs.codexSeccompProfile, statusProxySource); err != nil {
 		return err

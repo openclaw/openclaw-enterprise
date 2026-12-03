@@ -52,7 +52,10 @@ import {
 import { commandAvailable, execFile } from "./prepare-command.ts";
 import { prepareGatewayRouting } from "./routing.ts";
 import { prepareLogging, readDefaultCollectorImage } from "./logging.ts";
-import { startObservabilityPhase } from "./observability-phase-notice.ts";
+import {
+  startImageRuntimeStartupPhase,
+  startObservabilityPhase,
+} from "./observability-phase-notice.ts";
 import { recordLoggingSetupTiming } from "./logging-setup-timing.ts";
 import { ownedName, randomSuffix, slug } from "./resource-names.ts";
 import { registryImage } from "./fixture-support-images.ts";
@@ -145,6 +148,7 @@ type CiState = Omit<PreparationState, "resources"> & {
   ciRun?: { id: string; attempt: string };
   cleanupOwner?: string;
   selectedFile?: string | undefined;
+  containerEndpoint?: string;
   env?: Record<string, string>;
   defaults?: Record<string, string>;
 };
@@ -196,8 +200,10 @@ async function timedPreparation<Result>(
   lane: string,
   phase: string,
   operation: () => Result | Promise<Result>,
+  noticePhase = phase,
 ) {
-  const finishTiming = startObservabilityPhase(lane, phase);
+  const finishTiming =
+    startObservabilityPhase(lane, phase) ?? startImageRuntimeStartupPhase(lane, noticePhase);
   const started = performance.now();
   let succeeded = false;
   try {
@@ -290,6 +296,11 @@ function baseState(lane: string, statePath: string): CiState {
     createdAt: new Date().toISOString(),
     resources: [],
   };
+  // The local k3d launcher exports the selected container endpoint so state
+  // reuse and cleanup can refuse a journal created against another service.
+  if (process.env.OCC_K3D_CONTAINER_ENDPOINT) {
+    state.containerEndpoint = process.env.OCC_K3D_CONTAINER_ENDPOINT;
+  }
   if (
     lane === "images-packaging" &&
     (process.env.GITHUB_RUN_ID || process.env.GITHUB_RUN_ATTEMPT)
@@ -361,6 +372,9 @@ async function readState(path: string) {
     }
     if (state.selectedFile !== undefined && typeof state.selectedFile !== "string") {
       throw new Error("CI state selected file must be a string.");
+    }
+    if (state.containerEndpoint !== undefined && typeof state.containerEndpoint !== "string") {
+      throw new Error("CI state container endpoint must be a string.");
     }
     const env = stringMap(state.env, "env");
     const defaults = stringMap(state.defaults, "defaults");
@@ -1531,6 +1545,7 @@ async function prepareLane({
     case "postgres-application":
     case "postgres-auth":
     case "openshell-token-service":
+    case "openshell-token-service-renewable":
     case "postgres-platform":
       // Verify the same workspace that the file's migrator will use.
       await execFile(process.env.OPENCLAW_CI_COREPACK_BIN ?? "corepack", [
@@ -1558,13 +1573,17 @@ async function prepareLane({
       // Runtime image smoke tests run apart from packaging, in three lanes, to
       // shorten CI wall time. Only the lane whose tests run the Codex sandbox
       // sets codexSeccomp; the others skip the k3d cluster it needs. The
-      // cluster needs no image, so it is created while the image builds.
+      // cluster needs no image, so it is created while the image builds or loads.
       const codexSeccomp = lanePrepare(name).codexSeccomp;
       const [built, cluster] = await timedPreparation(name, "runtime-image-build-cluster", () =>
         prepareTogether([
           () =>
-            timedPreparation(name, "runtime-image-build", () =>
-              buildRuntimeImages(resolvedStatePath, state, { runtime: true, runtimeArtifact }),
+            timedPreparation(
+              name,
+              "runtime-image-build",
+              () =>
+                buildRuntimeImages(resolvedStatePath, state, { runtime: true, runtimeArtifact }),
+              runtimeArtifact ? "image-load" : undefined,
             ),
           ...(codexSeccomp
             ? [
@@ -2388,20 +2407,6 @@ async function prepareFileWithState({
     });
     resourceIds.push(database.resourceId);
     env.OCC_TEST_DATABASE_URL = database.appUrl;
-    if (
-      [
-        "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
-        "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
-        "tests/integration/openshell-plugin-install-real.test.ts",
-        "tests/integration/openshell-gateway-tool-policy-real.test.ts",
-        "tests/integration/openshell-refresh-real.test.ts",
-        "tests/integration/openshell-upstream-real.test.ts",
-        "tests/integration/openshell-credentials-real.test.ts",
-        "tests/integration/openshell-withdrawal-real.test.ts",
-      ].includes(relativeFile)
-    ) {
-      env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL = database.migrationUrl;
-    }
     if (name === "postgres-application" && relativeFile === nativeIAMBarrierFile) {
       env.OCC_TEST_NATIVE_IAM_BARRIER_CI = "1";
       env.OCC_TEST_NATIVE_IAM_BARRIER_DATABASE = database.name;
@@ -2415,6 +2420,12 @@ async function prepareFileWithState({
     }
     if (relativeFile === "tests/integration/postgres-api-request-audit.test.ts") {
       env.OCC_TEST_API_REQUEST_AUDIT_MIGRATION_DATABASE_URL = database.migrationUrl;
+    }
+    if (relativeFile === "tests/integration/postgres-auth-accounts.test.ts") {
+      env.OCC_TEST_AUTH_ACCOUNTS_MIGRATION_DATABASE_URL = database.migrationUrl;
+    }
+    if (relativeFile === "tests/integration/postgres-service-api-keys.test.ts") {
+      env.OCC_TEST_SERVICE_API_KEYS_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
     if (relativeFile === "tests/integration/postgres-static-token-service-lifecycle.test.ts") {
       env.OCC_TEST_STATIC_TOKEN_SERVICE_MIGRATION_DATABASE_URL = database.migrationUrl;

@@ -19,6 +19,16 @@ import {
   validatePreparedImage,
   verifyGhcr,
 } from "../../scripts/ci/container-release.ts";
+import {
+  prepareReleaseChart,
+  verifyPreparedReleaseChart,
+  readChartVersion,
+} from "../../scripts/ci/prepare-release-chart.ts";
+import {
+  imagePublishWorkflow,
+  selectPreparationSource,
+  releaseWorkflow,
+} from "../../scripts/ci/container-release/admission.ts";
 import { pushChart, writeBootstrapChart } from "../../scripts/ci/chart-package.ts";
 import { loadTestSuites } from "../../scripts/ci/test-suites.ts";
 import {
@@ -76,6 +86,7 @@ const releaseImages = [controllerReceipt, runtimeReceipt];
 test("chart release binds one exact image publication to the OCE version", () => {
   const expected = {
     sourceSha,
+    workflowSha: sourceSha,
     runId: "123",
     attempt: "1",
     ciRunId: "456",
@@ -121,6 +132,140 @@ test("chart release binds one exact image publication to the OCE version", () =>
   );
 });
 
+test("release preparation uses the reviewed image recipe, base and Helm files after main advances", async (t) => {
+  const directory = await temporaryDirectory(t, "oce-chart-version-");
+  const chartPath = "deploy/helm/openclaw-enterprise/Chart.yaml";
+  await mkdir(join(directory, "deploy/helm/openclaw-enterprise"), { recursive: true });
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", directory, ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet", "--template=");
+  await mkdir(join(directory, "deploy/runtime"), { recursive: true });
+  await mkdir(join(directory, "scripts/ci/test-suites"), { recursive: true });
+  const nodeBase = (version: string) =>
+    `docker.io/library/node:24.22.1-bookworm@sha256:${version === "1.2.3" ? "a".repeat(64) : "b".repeat(64)}`;
+  async function commitVersion(version: string, appVersion: string) {
+    await writeFile(
+      join(directory, "deploy/runtime/Dockerfile"),
+      `ARG NODE_BASE_IMAGE=${nodeBase(version)}\n`,
+    );
+    await writeFile(
+      join(directory, "scripts/ci/test-suites/images-packaging.json"),
+      JSON.stringify({ prepare: { defaultEnv: { NODE_BASE_IMAGE: nodeBase(version) } } }),
+    );
+    await writeFile(
+      join(directory, "deploy/helm/openclaw-enterprise/values.yaml"),
+      'images:\n  controller: ""\n',
+    );
+    await writeFile(
+      join(directory, "deploy/helm/openclaw-enterprise/README.md"),
+      `Reviewed chart ${version}\n`,
+    );
+
+    await writeFile(join(directory, "package.json"), JSON.stringify({ version }));
+    await writeFile(
+      join(directory, chartPath),
+      `apiVersion: v2\nname: openclaw-enterprise\nversion: ${version}\nappVersion: "${appVersion}"\n`,
+    );
+    git("add", "package.json", "deploy", "scripts");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "--quiet",
+      "-m",
+      "Set chart version",
+    );
+    return git("rev-parse", "HEAD");
+  }
+  const source = await commitVersion("1.2.3", "1.2.3");
+  const head = await commitVersion("2.0.0", "2.0.1");
+  setEnvironment(t, { GIT_DIR: join(directory, ".git") });
+  // The newer checkout cannot qualify its own mismatched chart. The original
+  // release data remains valid without checking out its code.
+  assert.equal(await readChartVersion(source), "1.2.3");
+  await assert.rejects(readChartVersion(head), /Chart appVersion must match/);
+  await assert.rejects(readChartVersion("HEAD"), /full commit SHA/);
+  const env = {
+    GITHUB_WORKFLOW_REF: `${repository}/${releaseWorkflow}@refs/heads/main`,
+    GITHUB_WORKFLOW_SHA: head,
+    SOURCE_SHA: source,
+    GITHUB_RUN_ID: "123",
+    GITHUB_RUN_ATTEMPT: "1",
+    GHCR_CONTROLLER_IMAGE: controllerReceipt.destination,
+    GHCR_RUNTIME_IMAGE: runtimeReceipt.destination,
+    CONTROLLER_DIGEST: controllerReceipt.digest,
+    RUNTIME_DIGEST: runtimeReceipt.digest,
+    NODE_BASE_IMAGE: nodeBase("2.0.0"),
+  };
+  const selected = selectPreparationSource(env, join(directory, "native-source"));
+  assert.equal(selected.nodeBase, nodeBase("1.2.3"));
+  assert.equal(
+    await readFile(join(selected.path, "deploy/runtime/Dockerfile"), "utf8"),
+    `ARG NODE_BASE_IMAGE=${selected.nodeBase}\n`,
+  );
+  assert.throws(
+    () =>
+      selectPreparationSource({
+        ...env,
+        GITHUB_WORKFLOW_REF: `${repository}/${publishWorkflow}@refs/heads/main`,
+      }),
+    /Expected the selected checkout/,
+  );
+  // A standalone publisher keeps its tooling at head but builds the selected ancestor.
+  const publisher = {
+    ...env,
+    GITHUB_WORKFLOW_REF: `${repository}/${imagePublishWorkflow}@refs/heads/main`,
+    CI_RUN_ID: "456",
+    NODE_BASE_IMAGE: nodeBase("1.2.3"),
+  };
+  const context = selectPreparationSource(publisher, join(directory, "image-source"));
+  assert.equal(context.nodeBase, nodeBase("1.2.3"));
+  assert.equal(
+    await readFile(join(context.path, "deploy/runtime/Dockerfile"), "utf8"),
+    `ARG NODE_BASE_IMAGE=${context.nodeBase}\n`,
+  );
+  assert.equal(git("rev-parse", "HEAD"), head);
+  const unrelated = git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit-tree",
+    `${source}^{tree}`,
+    "-m",
+    "Unmerged source",
+  );
+  assert.throws(() => selectPreparationSource({ ...publisher, SOURCE_SHA: unrelated }), {
+    status: 1,
+  });
+  const helm = process.env.OCC_HELM_BIN ?? "helm";
+  if (spawnSync(helm, ["version", "--short"]).status !== 0) {
+    t.skip("Helm is required to verify the selected chart bytes.");
+    return;
+  }
+  const out = join(directory, "prepared");
+  const receipt = await prepareReleaseChart(out, { ...env, OCC_HELM_BIN: helm });
+  assert.equal(receipt.workflowSha, head);
+  assert.equal(receipt.sourceSha, source);
+  assert.equal(receipt.nodeBaseImage, selected.nodeBase);
+  assert.ok(!Object.hasOwn(receipt, "ciRunId") && !Object.hasOwn(receipt, "ciAttempt"));
+  assert.equal(
+    execFileSync(
+      "tar",
+      ["-xOzf", join(out, "openclaw-enterprise-1.2.3.tgz"), "openclaw-enterprise/README.md"],
+      { encoding: "utf8" },
+    ),
+    "Reviewed chart 1.2.3\n",
+  );
+  assert.equal(git("rev-parse", "HEAD"), head);
+});
+
 test("staged release chart records both verified digests and defaults to the controller digest", async (t) => {
   const helm = process.env.OCC_HELM_BIN ?? "helm";
   try {
@@ -130,13 +275,24 @@ test("staged release chart records both verified digests and defaults to the con
     return;
   }
   const directory = await temporaryDirectory(t, "oce-release-chart-");
-  const staged = await stageReleaseChart(directory, {
-    sourceSha,
-    version: "0.1.0",
-    images: releaseImages,
-  });
-  execFileSync(helm, ["package", staged, "--destination", directory]);
-  const archive = join(directory, "openclaw-enterprise-0.1.0.tgz");
+  const prepared = join(directory, "prepared");
+  const environment = {
+    ...env,
+    OCC_HELM_BIN: helm,
+    GITHUB_RUN_ID: "123",
+    GITHUB_RUN_ATTEMPT: "1",
+    CI_RUN_ID: "456",
+    CI_ATTEMPT: "1",
+    NODE_BASE_IMAGE: `docker.io/library/node:24@sha256:${"f".repeat(64)}`,
+    GHCR_CONTROLLER_IMAGE: controllerReceipt.destination,
+    GHCR_RUNTIME_IMAGE: runtimeReceipt.destination,
+    CONTROLLER_DIGEST: controllerReceipt.digest,
+    RUNTIME_DIGEST: runtimeReceipt.digest,
+  };
+  const receipt = await prepareReleaseChart(prepared, environment);
+  const archive = join(prepared, `openclaw-enterprise-${await readChartVersion()}.tgz`);
+  const bytes = await readFile(archive);
+  assert.equal(receipt.chartSha256, createHash("sha256").update(bytes).digest("hex"));
   const metadata = execFileSync(helm, ["show", "chart", archive], { encoding: "utf8" });
   assert.match(
     metadata,
@@ -154,6 +310,19 @@ test("staged release chart records both verified digests and defaults to the con
     encoding: "utf8",
   });
   assert.match(rendered, /ghcr\.io\/openclaw\/openclaw-enterprise-controller@sha256:c{64}/);
+  // Recovery must reject a different producer, even when the archive is valid,
+  // and reject altered archive bytes from the original producer.
+  const verify = (runId: string) =>
+    verifyPreparedReleaseChart(
+      archive,
+      environment,
+      { runId, attempt: "1" },
+      receipt.controller,
+      receipt.runtime,
+    );
+  await assert.rejects(verify("124"), /Chart preparation receipt must match/);
+  await writeFile(archive, Buffer.concat([bytes, Buffer.from("changed")]));
+  await assert.rejects(verify("123"), /Chart preparation receipt must match/);
 });
 
 test("a chart retry accepts matching files across Helm package timestamps and rejects changed templates", async (t) => {
@@ -166,9 +335,10 @@ test("a chart retry accepts matching files across Helm package timestamps and re
     return;
   }
   const directory = await temporaryDirectory(t, "oce-chart-retry-");
+  const version = await readChartVersion();
   const staged = await stageReleaseChart(directory, {
     sourceSha,
-    version: "0.1.0",
+    version,
     images: releaseImages,
   });
   const first = join(directory, "first");
@@ -183,7 +353,7 @@ test("a chart retry accepts matching files across Helm package timestamps and re
   const laterSecond = (Math.round(Date.now() / 1_000) + 0.5) * 1_000 + 50;
   await new Promise((resolve) => setTimeout(resolve, Math.max(0, laterSecond - Date.now())));
   execFileSync(helm, ["package", staged, "--destination", second]);
-  const archiveName = "openclaw-enterprise-0.1.0.tgz";
+  const archiveName = `openclaw-enterprise-${version}.tgz`;
   const firstArchive = join(first, archiveName);
   const secondArchive = join(second, archiveName);
   if (helmVersion.startsWith("v3.19.2")) {
@@ -521,53 +691,138 @@ test("container release requires exact successful CI identity and its aggregate 
 const { workflow: sourceWorkflow, run: sourceRun, required: aggregate } = successfulCi();
 const sourceJob = { ...aggregate, run_id: sourceRun.id, run_attempt: sourceRun.run_attempt };
 const mainRef = { ref: "refs/heads/main", object: { sha: sourceSha } };
+const movedTip = { ...mainRef, object: { sha: "b".repeat(40) } };
+const movedTipError =
+  /Review the current main tip b{40} for Enterprise Containers\. If a full release is appropriate, Release OCE can rehearse a reviewed earlier main commit\./;
+const invalidRefError = /^Could not verify the Enterprise main ref\. Check the ref in GitHub\.\n$/;
 const runsPath = `actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${sourceSha}&per_page=100`;
 const jobsPath = "actions/runs/456/attempts/2/jobs?per_page=100";
+const inspectAttempt =
+  "Inspect https://github.com/openclaw/openclaw-enterprise/actions/runs/456/attempts/2\n";
+const genericRefusal = `CI does not qualify this commit. ${inspectAttempt}`;
+const failedRun = { ...sourceRun, conclusion: "failure" };
 
 for (const scenario of [
-  { name: "prints the stable SHA and CI run" },
+  { name: "prints the stable SHA and CI run", calls: 6 },
+  {
+    name: "accepts a reviewed ancestor with its own completed CI",
+    publisher: true,
+    initialTip: { status: "ahead" },
+    tip: { status: "ahead" },
+    calls: 6,
+  },
+  {
+    name: "rejects a source removed from main after CI lookup",
+    publisher: true,
+    initialTip: { status: "identical" },
+    tip: { status: "diverged" },
+    calls: 6,
+    error: "Source must remain in main history.\n",
+  },
+  {
+    name: "identifies the current main tip before CI lookup",
+    initialTip: movedTip,
+    error: movedTipError,
+    calls: 1,
+  },
   {
     name: "refuses a moved main tip after CI lookup",
-    tip: { ...mainRef, object: { sha: "b".repeat(40) } },
-    error: /Enterprise main does not match/,
+    tip: movedTip,
+    error: movedTipError,
+    calls: 6,
+  },
+  {
+    name: "refuses a malformed tip without printing its value",
+    initialTip: { ...mainRef, object: { sha: "untrusted text\non a second line" } },
+    error: invalidRefError,
+    calls: 1,
+  },
+  {
+    name: "refuses an unexpected ref even if it reports a full SHA",
+    initialTip: { ...movedTip, ref: "refs/heads/unexpected" },
+    error: invalidRefError,
+    calls: 1,
+  },
+  {
+    name: "links to the active CI attempt for the reviewed source",
+    initialRun: { ...sourceRun, id: 789, run_attempt: 4, status: "in_progress", conclusion: null },
+    error:
+      "Wait for the whole CI run to finish, even if CI Required has already passed. Watch https://github.com/openclaw/openclaw-enterprise/actions/runs/789/attempts/4 and recheck the same source.\n",
+    calls: 3,
   },
   {
     name: "refuses a rerun started during lookup",
     currentRun: { ...sourceRun, run_attempt: 3, status: "in_progress", conclusion: null },
     error: /CI run or attempt changed/,
+    calls: 5,
+  },
+  {
+    name: "reports a failed workflow despite a successful CI Required job",
+    initialRun: failedRun,
+    currentRun: failedRun,
+    error: `CI does not qualify this commit. The workflow failed. The CI Required job passed. ${inspectAttempt}`,
+    calls: 5,
   },
   {
     name: "refuses a successful run with a skipped CI Required job",
-    job: { ...sourceJob, conclusion: "skipped" },
-    error: /CI does not qualify this commit/,
+    jobs: [{ ...sourceJob, conclusion: "skipped" }],
+    error: `CI does not qualify this commit. The workflow passed. The CI Required job was skipped. ${inspectAttempt}`,
+    calls: 5,
+  },
+  {
+    name: "reports a missing CI Required job on a complete jobs page",
+    jobs: [],
+    error: `CI does not qualify this commit. The workflow passed. The CI Required job is missing. ${inspectAttempt}`,
+    calls: 5,
+  },
+  {
+    name: "links to the attempt without repeating an unknown job conclusion",
+    jobs: [{ ...sourceJob, conclusion: "untrusted feedback\non a second line" }],
+    error: genericRefusal,
+    calls: 5,
+  },
+  {
+    name: "withholds the diagnosis when the workflow identity changes after a failure",
+    initialRun: failedRun,
+    currentRun: { ...failedRun, workflow_id: 999 },
+    error: genericRefusal,
+    calls: 5,
+  },
+  {
+    name: "reports cancellation without treating a cancelled job as a test failure",
+    initialRun: { ...sourceRun, conclusion: "cancelled" },
+    currentRun: { ...sourceRun, conclusion: "cancelled" },
+    jobs: [{ ...sourceJob, conclusion: "cancelled" }],
+    error: `CI does not qualify this commit. The workflow was cancelled. The CI Required job was cancelled. ${inspectAttempt}`,
+    calls: 5,
+  },
+  {
+    name: "links to the attempt without reporting a conflicting workflow conclusion",
+    currentRun: failedRun,
+    error: genericRefusal,
+    calls: 5,
   },
   {
     name: "refuses a job from another attempt",
-    job: { ...sourceJob, run_attempt: 1 },
+    jobs: [{ ...sourceJob, run_attempt: 1 }],
     error: /CI jobs do not match the completed source and attempt/,
-    discardAfterJobs: true,
+    calls: 4,
   },
 ]) {
   test(`container source ${scenario.name}`, async (t) => {
     const directory = await temporaryDirectory(t, "oce-container-source-");
     const calls = join(directory, "calls");
+    const jobs = scenario.jobs ?? [sourceJob];
+    // The API stand-in can change either identity between the two reads.
+    const mainCheck = scenario.publisher ? `compare/${sourceSha}...main` : "git/ref/heads/main";
     const replies: [string, unknown][] = [
-      ["git/ref/heads/main", mainRef],
+      [mainCheck, scenario.initialTip ?? mainRef],
       ["actions/workflows/ci.yml", sourceWorkflow],
-      [runsPath, { total_count: 1, workflow_runs: [sourceRun] }],
-      [jobsPath, { total_count: 1, jobs: [scenario.job ?? sourceJob] }],
+      [runsPath, { total_count: 1, workflow_runs: [scenario.initialRun ?? sourceRun] }],
+      [jobsPath, { total_count: jobs.length, jobs }],
+      [runsPath, { total_count: 1, workflow_runs: [scenario.currentRun ?? sourceRun] }],
+      [mainCheck, scenario.tip ?? mainRef],
     ];
-    // The API stand-in changes its observations between the two reads. The
-    // real CLI must refuse to emit release inputs if either identity changed.
-    if (!scenario.discardAfterJobs) {
-      replies.push([
-        runsPath,
-        { total_count: 1, workflow_runs: [scenario.currentRun ?? sourceRun] },
-      ]);
-    }
-    if (!scenario.error || scenario.tip) {
-      replies.push(["git/ref/heads/main", scenario.tip ?? mainRef]);
-    }
     const cases = replies.map(
       ([path, response], index) =>
         `${index}) expected='repos/${repository}/${path}'; response='${JSON.stringify(response)}' ;;`,
@@ -578,26 +833,36 @@ for (const scenario of [
       [
         "count=0",
         'if [ -f "$CALLS" ]; then read -r count < "$CALLS"; fi',
+        'printf "%s\\n" "$((count + 1))" > "$CALLS"',
         'case "$count" in',
         ...cases,
         "*) exit 1 ;;",
         "esac",
         '[ "$#" -eq 6 ] && [ "$*" = "api --hostname github.com --method GET $expected" ] || exit 1',
-        'printf "%s\\n" "$((count + 1))" > "$CALLS"',
         'printf "%s\\n" "$response"',
       ].join("\n"),
     );
     const entry = fileURLToPath(new URL("../../scripts/ci/container-source.ts", import.meta.url));
     const result = spawnSync(process.execPath, [entry, sourceSha], {
       encoding: "utf8",
-      env: { PATH: directory, CALLS: calls },
+      env: {
+        PATH: directory,
+        CALLS: calls,
+        GITHUB_WORKFLOW_REF: scenario.publisher
+          ? `${repository}/${imagePublishWorkflow}@refs/heads/main`
+          : "",
+      },
     });
-    assert.equal(await readFile(calls, "utf8"), `${replies.length}\n`);
+    assert.equal(await readFile(calls, "utf8"), `${scenario.calls}\n`);
     assert.ifError(result.error);
     if (scenario.error) {
       assert.equal(result.status, 1);
       assert.equal(result.stdout, "");
-      assert.match(result.stderr, scenario.error);
+      if (typeof scenario.error === "string") {
+        assert.equal(result.stderr, scenario.error);
+      } else {
+        assert.match(result.stderr, scenario.error);
+      }
       assert.equal(result.stderr.trimEnd().split("\n").length, 1);
     } else {
       assert.equal(result.status, 0);
@@ -802,6 +1067,18 @@ test("offline download client projection binds image metadata to the selected pu
     "Select the runtime clients",
   );
   const selectedSource = git("rev-parse", "HEAD");
+  const publisherCommit = git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit-tree",
+    `${selectedSource}^{tree}`,
+    "-p",
+    selectedSource,
+    "-m",
+    "Later publisher",
+  );
   // A local edit must not change the selection from the authenticated publication.
   await writeFile(selectionPath, JSON.stringify(["/opt/tools/bin/unreviewed"]));
   const nodeBaseImage = `docker.io/library/node:24.22.1@sha256:${"a".repeat(64)}`;
@@ -1047,19 +1324,21 @@ import assert from "node:assert/strict";
 import { MessageChannel } from "node:worker_threads";
 const { FIXTURE_ARTIFACT, FIXTURE_ATTEMPT, FIXTURE_PUBLISH, FIXTURE_INTERRUPT, GH_TOKEN } = process.env;
 const repo = { id: 456, full_name: ${JSON.stringify(repository)}, private: false };
-const workflow = { id: 345, path: ${JSON.stringify(publishWorkflow)}, state: "active" };
+const workflow = { id: 345, path: process.env.FIXTURE_WORKFLOW_SHA ? ${JSON.stringify(imagePublishWorkflow)} : ${JSON.stringify(publishWorkflow)}, state: "active" };
 const run = {
   id: 123, run_attempt: Number(FIXTURE_ATTEMPT ?? "1"), workflow_id: workflow.id, path: workflow.path,
-  repository: repo, head_repository: repo, head_branch: "main", head_sha: "${selectedSource}",
+  repository: repo, head_repository: repo, head_branch: "main", head_sha: process.env.FIXTURE_WORKFLOW_SHA ?? "${selectedSource}",
   event: "workflow_dispatch", status: "completed", conclusion: "success",
 };
 const job = { head_sha: run.head_sha, status: "completed", conclusion: "success" };
 const prefix = "/repos/" + repo.full_name + "/actions";
 const responses = new Map([
   [prefix + "/runs/123", run],
-  [prefix + "/workflows/container-publish.yml", workflow],
+  [prefix + "/workflows/" + workflow.path.split("/").at(-1), workflow],
+  ["/repos/" + repo.full_name + "/compare/${selectedSource}...${publisherCommit}", { status: "ahead" }],
   [prefix + "/runs/123/attempts/1/jobs?per_page=100&page=1", { jobs: [
     { ...job, name: "Publish exact OCI digests to public GHCR", conclusion: FIXTURE_PUBLISH ?? job.conclusion },
+    ...(process.env.FIXTURE_AMBIGUOUS_PUBLISH ? [{ ...job, name: "Publish exact OCI digests to public GHCR / Publish exact OCI digests to public GHCR" }] : []),
     { ...job, name: "prepare / Smoke runtime (amd64)", started_at: "2026-11-14T10:00:00Z", completed_at: "2026-11-14T10:40:00Z" },
   ] }],
   [prefix + "/runs/123/artifacts?name=${name}&per_page=100&page=1", { artifacts: JSON.parse(FIXTURE_ARTIFACT) }],
@@ -1096,6 +1375,19 @@ globalThis.fetch = async (url, options) => {
           },
           preload,
         );
+      const historicalReceipt = receipt.map((image) => ({
+        ...image,
+        workflowSha: publisherCommit,
+      }));
+      await writeFile(receiptPath, JSON.stringify(historicalReceipt));
+      const historicalArtifact = {
+        ...actions,
+        workflow_run: { ...actions.workflow_run, head_sha: publisherCommit },
+      };
+      const historical = select([historicalArtifact], { FIXTURE_WORKFLOW_SHA: publisherCommit });
+      assert.equal(historical.status, 0, historical.stderr);
+      assert.equal(JSON.parse(historical.stdout).workflowSha, publisherCommit);
+      await writeFile(receiptPath, JSON.stringify(receipt));
       const admitted = select([actions]);
       assert.deepEqual([admitted.status, admitted.stderr], [0, ""]);
       assert.deepEqual(JSON.parse(admitted.stdout), {
@@ -1130,11 +1422,8 @@ globalThis.fetch = async (url, options) => {
           /not uploaded during the selected smoke job/,
           {},
         ],
-        [
-          [actions],
-          /Require a successful Publish exact OCI digests/,
-          { FIXTURE_PUBLISH: "skipped" },
-        ],
+        [[actions], /image publication job must succeed/, { FIXTURE_PUBLISH: "skipped" }],
+        [[actions], /Require the exact image publication job/, { FIXTURE_AMBIGUOUS_PUBLISH: "1" }],
       ] as const;
       for (const [artifacts, diagnostic, extraEnv] of cases) {
         const refused = select([...artifacts], extraEnv);
@@ -1330,6 +1619,7 @@ test("native platform exports verify offline and assemble into a digest-bound ar
     const output = join(directory, name);
     const env = {
       ...process.env,
+      GITHUB_WORKFLOW_REF: `${repository}/${publishWorkflow}@refs/heads/main`,
       GITHUB_OUTPUT: join(output, "outputs"),
       IMAGE: "runtime",
       SOURCE_SHA: sourceSha,
@@ -1568,6 +1858,24 @@ test("native platform exports verify offline and assemble into a digest-bound ar
     () => verify("amd64", { CI_RUN_ID: undefined, CI_ATTEMPT: undefined }),
     /Expected a CI run ID/,
   );
+  // Release OCE can smoke an older source in a newer trusted workflow. Its
+  // receipt binds both commits and cannot borrow standalone push CI evidence.
+  const release = {
+    GITHUB_WORKFLOW_REF: `${repository}/${releaseWorkflow}@refs/heads/main`,
+    GITHUB_WORKFLOW_SHA: "e".repeat(40),
+    CI_RUN_ID: undefined,
+    CI_ATTEMPT: undefined,
+  };
+  const unified = {
+    ...receipt,
+    workflowSha: release.GITHUB_WORKFLOW_SHA,
+    ciRunId: undefined,
+    ciAttempt: undefined,
+  };
+  await writeFile(receiptPath, JSON.stringify(unified));
+  verify("amd64", release);
+  await writeFile(receiptPath, JSON.stringify({ ...unified, ciRunId: "456", ciAttempt: "1" }));
+  assert.throws(() => verify("amd64", release), /does not use push CI receipts/);
   await writeFile(receiptPath, original);
   for (const entry of ["oci-layout", "blobs/sha256"]) {
     const path = join(valid.output, "amd64", entry);

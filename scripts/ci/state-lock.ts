@@ -36,7 +36,7 @@ const queuePollMs = 20;
 // A waiter removes its own ticket at its deadline; one still there this much later belongs
 // to a process that died with it, whose pid now reads as alive.
 const ticketGraceMs = 10_000;
-const held = new AsyncLocalStorage<ReadonlySet<string>>();
+const held = new AsyncLocalStorage<ReadonlyMap<string, { active: boolean }>>();
 
 function hasErrorCode(error: unknown, code: string): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === code;
@@ -207,16 +207,21 @@ export async function withStateLock<T>(
   operation: () => T | Promise<T>,
   { timeoutMs = defaultTimeoutMs }: { timeoutMs?: number | undefined } = {},
 ): Promise<T> {
-  if (held.getStore()?.has(statePath)) {
+  if (held.getStore()?.get(statePath)?.active) {
     return operation();
   }
   const path = `${statePath}.lock`;
   const token = await acquireFileLock(path, timeoutMs);
-  const paths = new Set(held.getStore() ?? []);
-  paths.add(statePath);
+  const paths = new Map(held.getStore());
+  const lease = { active: true };
+  paths.set(statePath, lease);
   let result: T;
   try {
-    result = await held.run(paths, operation);
+    try {
+      result = await held.run(paths, operation);
+    } finally {
+      lease.active = false;
+    }
   } catch (error) {
     // Report the operation's own failure; a lost lock is secondary to it.
     await releaseFileLock(path, token).catch((releaseError: unknown) => {

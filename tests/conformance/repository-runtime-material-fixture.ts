@@ -6,7 +6,7 @@ import {
   type KubernetesComputeDriverOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { encodeRepositoryCredentialSessionFiles } from "../../apps/controller/src/drivers/repo/github/access/client/config.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 import type {
   AgentRevision,
@@ -17,6 +17,7 @@ import type {
   OpenClawConfigurationValue,
   RepositoryCredentialRuntimeBinding,
   RepositoryCredentialSessionFiles,
+  RepositoryRevisionState,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/node-enrollment-client.ts";
@@ -31,11 +32,8 @@ import {
 } from "./repository-runtime-material-kubernetes-fixture.ts";
 
 type Mutable<T> = { -readonly [Key in keyof T]: T[Key] };
-type MutableBindings = Omit<
-  Mutable<NonNullable<AgentRevision["repositoryCredentials"]>>,
-  "bindings"
-> & {
-  bindings: Mutable<NonNullable<AgentRevision["repositoryCredentials"]>["bindings"][number]>[];
+type MutableBindings = Omit<Mutable<RepositoryRevisionState>, "bindings"> & {
+  bindings: Mutable<RepositoryRevisionState["bindings"][number]>[];
 };
 export type MaterialRevision = Omit<
   Mutable<AgentRevision>,

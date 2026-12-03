@@ -1,8 +1,13 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
+import type { ConnectionEndpoint, StaticKeyDestination } from "./connection-templates.ts";
 import type { ErrorDetail } from "./api/common.ts";
-import type { DeploymentRequestMatch, DeploymentRequestPolicy } from "./credential-deployment.ts";
-import { networkMatchDetails, SandboxNetworkGrantSchema } from "./sandbox-policy.ts";
+import type {
+  CredentialInjectionRule,
+  DeploymentRequestMatch,
+  DeploymentRequestPolicy,
+} from "./credential-deployment.ts";
+import { networkMatchDetails, SandboxNetworkGrantSchema, validDnsHost } from "./sandbox-policy.ts";
 import { validRequestPath } from "./request-path.ts";
 
 type Destination = Pick<DeploymentRequestMatch, "host" | "ports">;
@@ -31,15 +36,30 @@ const requestSchema = Type.Union([
 ]);
 
 const { binary, host, ports } = SandboxNetworkGrantSchema.properties;
-const matchSchema = Type.Object(
-  {
-    binary,
-    host,
-    ports,
-    requestPolicy: Type.Optional(requestSchema),
-  },
-  strict,
-);
+const route = { host, ports, requestPolicy: Type.Optional(requestSchema) };
+const matchSchema = Type.Union([
+  Type.Object({ binary, ...route }, strict),
+  Type.Object({ subject: Type.Literal("agent"), ...route }, strict),
+]);
+
+// Coverage requires an explicit grant to the same principal. Missing executable paths
+// cannot establish Agent authority, even when neither side has a path.
+function sameSubject(match: DeploymentRequestMatch, limit: DeploymentRequestMatch): boolean {
+  if (match.subject === "agent" && limit.subject === "agent") {
+    return (
+      Object.hasOwn(match, "subject") &&
+      Object.hasOwn(limit, "subject") &&
+      !("binary" in match) &&
+      !("binary" in limit)
+    );
+  }
+  return (
+    !("subject" in match) &&
+    !("subject" in limit) &&
+    typeof match.binary === "string" &&
+    match.binary === limit.binary
+  );
+}
 
 export function hostCovered(host: string, ceiling: string): boolean {
   if (host === ceiling) {
@@ -117,12 +137,52 @@ export function requestCovered(
   const allowedPorts = allowed
     .filter(
       (limit) =>
-        match.binary === limit.binary &&
+        sameSubject(match, limit) &&
         hostCovered(match.host, limit.host) &&
         requestPolicyCovered(match.requestPolicy, limit.requestPolicy),
     )
     .flatMap((limit) => limit.ports);
   return portsCovered(match.ports, allowedPorts);
+}
+
+/** Narrow reviewed consumer requests to the exact destinations authorized for its Source. */
+export function intersectCredentialRequests(
+  reviewed: readonly DeploymentRequestMatch[],
+  destinations: readonly (ConnectionEndpoint | StaticKeyDestination)[],
+): DeploymentRequestMatch[] {
+  const matches: DeploymentRequestMatch[] = [];
+  for (const rule of reviewed) {
+    for (const destination of destinations) {
+      const { host, port, path } = destination;
+      if (
+        "method" in destination &&
+        (rule.requestPolicy?.type !== "http" || rule.requestPolicy.method !== destination.method)
+      ) {
+        continue;
+      }
+      const ports = [{ from: port, to: port }];
+      if (
+        !validDnsHost(host) ||
+        !hostCovered(host, rule.host) ||
+        !Number.isInteger(port) ||
+        !portsCovered(ports, rule.ports)
+      ) {
+        continue;
+      }
+      let policy = rule.requestPolicy;
+      if (!pathCovered(policy?.path ?? "/**", path)) {
+        if (policy?.type !== "http" || !pathCovered(path, policy.path)) {
+          continue;
+        }
+        policy = { ...policy, path };
+      }
+      const match = { ...rule, host, ports, ...(policy && { requestPolicy: policy }) };
+      if (!requestCovered(match, matches)) {
+        matches.push(match);
+      }
+    }
+  }
+  return matches;
 }
 
 function destinationsOverlap(a: Destination, b: Destination): boolean {
@@ -150,11 +210,14 @@ export function disjointRequests(
   );
 }
 
-function conflictingAllowances(a: DeploymentRequestMatch, b: DeploymentRequestMatch): boolean {
+export function conflictingAllowances(
+  a: DeploymentRequestMatch,
+  b: DeploymentRequestMatch,
+): boolean {
   // Same-kind allowances retain their own ports and requests. Mixing selector kinds on
   // the same traffic can leave an HTTP or MCP restriction unenforced.
   return (
-    a.binary === b.binary &&
+    sameSubject(a, b) &&
     a.requestPolicy?.type !== b.requestPolicy?.type &&
     destinationsOverlap(a, b) &&
     !disjointRequests(a.requestPolicy, b.requestPolicy)
@@ -199,6 +262,17 @@ export function validateMatches(
   if (details.length) {
     return details;
   }
+  // An Agent includes every executable. Refuse even disjoint routes with mixed
+  // subjects until the selected pair can qualify that combination.
+  if (matches.some((rule) => rule.subject !== matches[0]?.subject)) {
+    return [
+      {
+        path: pointer,
+        code: "INVALID_VALUE",
+        message: "Agent and executable grants cannot be combined.",
+      },
+    ];
+  }
   matches.forEach((grant, index) => {
     if (matches.slice(0, index).some((other) => conflictingAllowances(grant, other))) {
       details.push({
@@ -209,6 +283,72 @@ export function validateMatches(
     }
   });
   return details;
+}
+
+const presentationSchema = Type.Object(
+  {
+    // RFC 9110 field-name is a nonempty ASCII token.
+    header: Type.String({ pattern: "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$" }),
+  },
+  strict,
+);
+
+export function credentialHeader(presentation: unknown): string | undefined {
+  return Check(presentationSchema, presentation) ? presentation.header.toLowerCase() : undefined;
+}
+
+/** Network grants contain no authority to inject a credential. */
+export function injectionRequestMatch({
+  presentation: _presentation,
+  ...request
+}: CredentialInjectionRule): DeploymentRequestMatch {
+  return request;
+}
+
+export function validateInjectionRules(
+  rules: readonly CredentialInjectionRule[],
+  pointer: string,
+): ErrorDetail[] {
+  const headers: string[] = [];
+  for (const [index, rule] of rules.entries()) {
+    const header = credentialHeader(rule?.presentation);
+    if (!header) {
+      return [
+        {
+          path: `${pointer}/${index}/presentation`,
+          code: "INVALID_VALUE",
+          message: "Specify one valid HTTP header for credential substitution.",
+        },
+      ];
+    }
+    headers.push(header);
+  }
+  const details = validateMatches(rules.map(injectionRequestMatch), pointer);
+  if (details.length || new Set(headers).size < 2) {
+    return details;
+  }
+  for (const [index, rule] of rules.entries()) {
+    if (
+      rules
+        .slice(0, index)
+        .some(
+          (other, i) =>
+            headers[i] !== headers[index] &&
+            sameSubject(rule, other) &&
+            destinationsOverlap(rule, other) &&
+            !disjointRequests(rule.requestPolicy, other.requestPolicy),
+        )
+    ) {
+      return [
+        {
+          path: `${pointer}/${index}`,
+          code: "INVALID_VALUE",
+          message: "Overlapping requests for one binding must use the same credential header.",
+        },
+      ];
+    }
+  }
+  return [];
 }
 
 export function intersectPorts(a: PortRanges, b: PortRanges): PortRanges {

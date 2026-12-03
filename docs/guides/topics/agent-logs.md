@@ -87,10 +87,8 @@ occ agent logs agt_... --source agent --previous
 occ agent logs agt_... --source sandbox --follow
 ```
 
-Without `--revision`, both prefer a newer version that has Pods (a deploy in
-progress or failed) and name the version on stderr. The
-[CLI reference](../../reference/cli.md#runtime-status-and-logs) owns version
-selection, flags, output formats, retries and exit codes.
+See the [CLI reference](../../reference/cli.md#runtime-status-and-logs) for
+version selection, flags, output formats, retries and exit codes.
 
 ## Who can see what
 

@@ -55,7 +55,7 @@ import {
   DependencyUnavailableError,
   SandboxGatewayUnavailableError,
 } from "../../packages/occ/src/errors.ts";
-import { selectOpenShellGitWithdrawalDenials } from "../../scripts/ci/openshell-git-retention.mjs";
+import { selectOpenShellGitWithdrawalDenials } from "../../scripts/ci/openshell-git-retention.ts";
 import { routeStore } from "../fixtures/openshell-git-route-store.ts";
 import { deferred } from "../helpers/deferred.ts";
 import {
@@ -65,7 +65,7 @@ import {
   takeUnloggedRuntimeFields,
 } from "../helpers/openshell-git-runtime.ts";
 import { subtractExpiredOpenShellGit } from "../../apps/controller/src/drivers/egress-proxy/openshell-expired-git.ts";
-import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/drivers/egress-proxy/openshell-online-authority.ts";
+import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-online-authority.ts";
 import type {
   OpenShellGitExpiry,
   OpenShellGitRouteStore,
@@ -280,7 +280,7 @@ async function selectedV5(
       repositoryGitAuthorization: admitted.authorization,
       repositoryGit: repositoryCredentials,
     },
-  } as unknown as AgentRevision;
+  } as unknown as typeof f.revision;
   assert.equal(
     revision.repositoryCredentials!.bindings.length,
     selectedRegistry ? repositories.length : 1,
@@ -4064,6 +4064,8 @@ async function verifyScopedRestReadback(
     createdAt: "2026-08-18T00:00:00.000Z",
   };
   const revisionId = `rev_${randomUUID()}`;
+  const repository = admitted.repositoryCredentials;
+  assert.ok(repository && repository.authorization !== "credential_source");
   const plan: ProxyPlan = {
     id: "synthetic-issues",
     generation: 1,
@@ -4079,7 +4081,7 @@ async function verifyScopedRestReadback(
     egressDriverId: proxy.id,
     driver: admitted.egressPlan!.driver!,
     harnessCredentialSource: auth,
-    repositoryGit: admitted.repositoryCredentials!,
+    repositoryGit: repository,
     repositoryGitAuthorization: "network-policy",
     routes: [],
   };
@@ -4283,6 +4285,8 @@ test("native Git stages material for the verified launcher without a Git request
   assert.equal(activity.updates, 1);
   assert.equal(f.runtime.route(revision.id).state, "installed");
   assert.equal(await lookup(), undefined);
+  assert.equal(f.denials().at(-1)?.reason, "route_pending");
+  assert.equal(f.denials().at(-1)?.reasonCode, "route_not_ready");
 
   const deliver = async () => {
     activity.releases += 1;
@@ -4304,7 +4308,22 @@ test("native Git stages material for the verified launcher without a Git request
   );
   setObservationAge(0);
   assert.equal(f.runtime.route(revision.id).state, "installed");
-  assert.equal(await lookup(), undefined);
+  // Once the native launcher is released, unpermitted online lookups (such as api.github.com
+  // requests outside the network policy) are permanently disallowed rather than pending.
+  let refusedCode: string | undefined;
+  assert.equal(
+    await f.runtime.lookup(
+      { ...f.identity, bindingId: revision.egressPlan!.execution.executionId },
+      t.signal,
+      (code) => {
+        refusedCode = code;
+      },
+    ),
+    undefined,
+  );
+  assert.equal(refusedCode, "request_not_allowed");
+  assert.equal(f.denials().at(-1)?.reason, "request_not_allowed");
+  assert.equal(f.denials().at(-1)?.reasonCode, "request_not_allowed");
   assert.equal(activity.releases, 1);
 
   const recipient = preview.configurationId;

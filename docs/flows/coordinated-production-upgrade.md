@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-11-24
-last_updated_session: authoring-run/1c3ad59b-d58f-4d86-bdd9-767c3a9547d4
+updated: 2026-11-30
+last_updated_session: authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460
 ---
 
 # Production image upgrade flow
@@ -47,10 +47,12 @@ graph TD
     D -->|No| RI{"Writers and required inventory valid?"}
     RI -->|No| X
     RI -->|Yes| CH{"One-off channel transition?"}
-    CH -->|Yes| AS["Stop Agents or verify recorded Stops"]
+    CH -->|Yes| CP{"Writer previews passed?"}
+    CP -->|No| X
+    CP -->|Yes| AS["Stop Agents or verify recorded Stops"]
     AS --> WR{"Writer identities and receipt match?"}
     WR -->|No| X
-    WR -->|Yes| E["Stop writers"]
+    WR -->|Yes| E["Check Worker and stop writers"]
     CH -->|No| E
     E --> DBP{"Separate database deployment?"}
     DBP -->|Yes| PAUSE["Exit 3 with writers stopped"]
@@ -82,16 +84,14 @@ graph TD
 
 `internal/occcli/installation_upgrade.go:installationUpgradeCommand` calls
 `scripts/upgrade-production:main`. `report_status` compares local evidence.
-Plan validates profile, images and checkout HEAD. `profile_input` binds the
-profile and receipt to one directory. `published_image_pair` checks GHCR
-packages, digests, source, tags and run attempts. Operators authenticate the
-receipt. Resume and migration apply recover journal-bound digests. The adapter previews the target and CA. Apply and resume recheck approval
-and bound inputs before dispatch.
+Plan checks profile, images and HEAD. `profile_input` requires colocated profile and receipt.
+`published_image_pair` checks GHCR packages, digests, source, tags and attempts.
+Operators authenticate receipts. Resume and migration apply recover journaled
+digests. Preview shows target and CA. Apply and resume recheck approval and inputs.
 
-Both entrypoints refuse active kubectl preferences. Exec plugins require an
-approved environment that already disables preferences. Private snapshots
-refuse built-in `auth-provider` entries. Profiled recovery rechecks the target,
-CA and parameters under lock.
+Both entrypoints refuse active kubectl preferences. Approved exec plugin environments
+must already disable preferences. Private snapshots reject built-in `auth-provider`.
+Profiled recovery rechecks target, CA and parameters under lock.
 
 Before `scripts/upgrade-production-images:prepare_upgrade`, the helper refuses
 other Helm stores, [endpoint and TLS overrides](../guides/deploy/production-upgrade.md),
@@ -109,13 +109,13 @@ Projections allow Slack directory proxy, curated Codex PluginDriver selection
 and one registration wrapper. Baseline excludes absent `agentNativeAdmin.sharedCookieDomain`. Immutable
 switches require string keys.
 
-`read_restart_inventory` requires a complete, authorized inventory with no
-nonterminal deployments. Running revisions require saved Harness objects and an accepted
+Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
+
+`read_restart_inventory` requires complete authorized inventory without nonterminal deployments. Running revisions require saved Harness objects and an accepted
 [restart assessment](../reference/repository-credentials/worker-replacement.md).
-Standalone preflight records original-worker requirements. Unknown assessments
-block rehearsal. Runtime upgrades record replacements and check draft images,
-sizes, baseline versions and Namespace readiness. Stopped or deleting Agents
-are excluded. Pending repository cleanup is allowed.
+Standalone preflight records original-worker requirements. Unknown assessments block rehearsal.
+Runtime upgrades record replacements and check draft images, sizes, baseline versions
+and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
 
 `deploymentInventorySnapshot` reads work in one State snapshot and refuses
 missing or mismatched work. Credential withdrawal is separate.
@@ -143,29 +143,32 @@ Different immutable Secret data requires a staged successor via
 `--candidate-values`. Prepared attempts keep their recorded Secret. Denied
 mutable Secret update reviews block preparation. Inconclusive reviews warn.
 
-`preflight_startup` dry-run applies rendered Certificates before Jobs. Its
-45-second request covers the webhook's 30-second maximum and response time.
-Admission failure retains protected diagnostics and prevents shutdown.
+`preflight_startup` dry-runs Certificate admission before Jobs (45-second
+timeout, including 30 seconds for the webhook). Failure retains protected
+diagnostics and blocks shutdown.
 
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
-images, credentials, mounts, deadline and zero retries. `preflight_startup`
-refuses changed UIDs or multiple children. Job failure overrides child success.
+images, credentials, mounts, deadline and zero retries. UID changes, multiple
+children or Job failure override Pod success.
 
-`migrationMode` reads the rendered initialization Job. `--require-current`
-selects separate mode. Invalid and new-install invocations fail. `migrationJob`
-keeps policy labels and checks recognized history with `--check` or
-`--check-for-installation` with the Installation ID. Separate mode records
-migrator and CA Secret identities and requires `migration.checked-for-installation`.
-After cleanup, recheck and bind the Secret identities to the evidence.
+`migrationMode` rejects invalid and new-install Jobs. `migrationJob` preserves
+policy labels. Separate mode (`--require-current`) requires
+`migration.checked-for-installation`. After cleanup, record rechecked migrator
+and CA Secret identities.
 
-The API Job tests themes. Both Jobs load startup and Installation
-configuration without database access and check token file readability without
-reading tokens.
+`--check` and `--check-for-installation` call
+`scripts/migration-history.mjs:migrateWithHistory`.
+[0095/0097 preflight](production-startup.md) refuses cutover and OAuth blockers
+before shutdown. Cleanup advice requires a failed Job whose sole migration event
+confirms refusal. Apply rechecks.
+
+The API Job tests themes. Both Jobs load startup and Installation configuration
+without database access and check token file readability without reading tokens.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
-`OCC_DATABASE_URL` query must return the Installation matching OCC and the Secret.
-Statement and lock timeouts are five seconds, with 15 seconds for the full
-check. Logs omit connection errors and rows.
+`OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
+(five seconds per statement or lock, 15 overall). Logs omit connection errors
+and rows.
 
 `preflight_resume` checks history and writer identities before shutdown or Helm,
 even when stopped. Completed Helm releases skip these Jobs. Preflight verifies
@@ -227,37 +230,35 @@ history.
 ### 3. Quiesce writers and run the candidate release
 
 Stop other writers and autoscalers. Keep nodes reachable.
-`observe_quiescence_writers` saves live Deployments separately from submitted
-PATCHes and their inputs. For a running Worker, check named patch access and
-refresh inventory before stopping either writer. Denial or drift blocks.
-Inconclusive reviews warn. PATCH tests UID, resource version and replicas.
-A conflict can leave the API stopped.
+`observe_quiescence_writers` saves live Deployments separately from PATCH inputs.
 
 At zero Worker replicas, resume requires private `worker-stop-confirmed.json`
-for this attempt, UID and generation. The PATCH response must confirm the same
-UID, next generation and zero replicas. A missing or invalid receipt blocks
-without overwriting the request or input. A valid receipt skips Worker PATCH
-and inventory. After drain, recheck both UIDs, zero replicas and the receipt
-before writes. A separate handoff also requires both generations before Helm.
+matching attempt, UID and generation before Agent Stop. Preserve PATCH inputs.
+Skip Worker PATCH and inventory.
 
 For a [one-off channel transition](channel-egress.md#0-install-or-upgrade-channel-routing),
-check a stopped Worker's receipt before Agent Stop. Stop selected Agents or,
-with the API stopped on resume, verify recorded Stops. Reread both Deployments
-and recheck the receipt. UID, generation or replica changes block. Use fresh
-resource versions for patches. Running Worker inventory can differ from
-preparation only for recorded Stops.
+check running Worker patch access. Preview running writers' PATCHes before Agent Stop.
+If both stopped, verify recorded Stops. Recheck Deployments and receipt. Block
+UID, generation or replica changes.
 
-Separate mode rechecks Secret identities, records writer UIDs and generations,
-and exits 3. Keep writers stopped. Managed apply requires irreversible SQL
-approval. Recheck both writers and the Worker receipt before new intent or a
-SQL-capable Job. Unknown effects retain the lock and kubeconfig. Retry requires
-cleanup of failed verification. Resume requires completed verification and
-matching Secret identities. Keep referenced Secrets unchanged.
+Running Workers require named patch checks and refreshed inventory.
+Denials block. Inconclusive reviews warn. Inventory changes require recorded channel Stops. Preview Worker shutdown before API shutdown. Require zero-replica previews.
 
-Preserve evidence after an unconfirmed stop. Reconcile a separate handoff with
-both writers stopped. Otherwise restore the API only under exclusive
-maintenance after verifying the incumbent release, mounted Installation Secret
-and migration history. Destructive recovery requires human risk review.
+PATCHes test UID, fresh resource version and replicas. Before Worker shutdown,
+`observe_stopped_writer` confirms zero replicas on the original API Deployment.
+Conflicts may leave the API stopped. Worker acknowledgment requires UID,
+next generation and zero replicas. Recheck Deployments and receipt after drain.
+
+Separate mode verifies Secrets, records writer UIDs and generations, then exits 3.
+Match both generations before Helm. Keep writers stopped and Secrets unchanged.
+Managed apply requires irreversible SQL approval. Recheck writers and Worker receipt before intent or submission.
+[Pending apply](../guides/deploy/separate-database-upgrade.md) locks existing tables and rechecks
+Installation ownership transactionally. Unknown effects retain lock and kubeconfig.
+Clean up failed verification before retry. Resume requires verified completed history, confirmed Job
+and Pod cleanup, and unchanged Secret identities.
+
+Preserve evidence and [reconcile partial quiescence](../guides/deploy/production-upgrade-recovery.md#restore-incumbent-api-access-after-partial-quiescence).
+Destructive recovery requires human risk review.
 
 After quiescence, `verify_pair_nodes` rechecks nodes. Helm status must match
 the reconciled state except live `.info.resources` on Helm v4. Drift blocks writes.
@@ -367,9 +368,27 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
+
+- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
+
+- 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
+
+- 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
+
+- 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
+- 2026-11-24 19:54: Clarify writer previews. (authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa - 071f8b1ec12648ce2d755e86323cb958a3c005f5)
+
+- 2026-11-24 11:03: Detect extra writers. (authoring-run/65f2170e-577d-4f04-84c2-0403229d45f7 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
+
 - 2026-11-24 03:54: Preserve writer stop evidence. (authoring-run/1c3ad59b-d58f-4d86-bdd9-767c3a9547d4 - 7f069277c2659c8f2fc5f46b702e6062a852c3b0)
 
+- 2026-11-24 03:23: Guard separate apply. (authoring-run/12c5a182-c126-478a-a686-f210351f21be - 3ab8f42b0e1933c0d9510c3f2331d089d244ba1a)
+
 - 2026-11-24 02:21: Recheck writer generations before Helm. (authoring-run/b49fd055-c8ec-4d10-8ba1-536c248c8f66 - 1b6b18670a33c9d51b4fc4cbc0a901a08782c963)
+- 2026-11-23 04:18: Preview API. (authoring-run/80b539ac-f508-454c-a905-70939d30ec31 - b24f6ec158b861b13f2baff95bf661346de7f767)
+- 2026-11-23 02:02: Preview earlier. (authoring-run/cdd15e8b-8040-4505-bb79-d9ccd1dc5682 - 96519cbee73d4ee54528626c0517ee7aaa6e1822)
+- 2026-11-22 17:37: Preview Worker stop. (authoring-run/8a4cdeff-6237-46d6-ad85-7ea5bfa0c302 - 3eedffbaae63cdc1b006e51d49b88504462d2a5c)
 - 2026-11-21 09:16: Trace rendered mode and retry. (authoring-run/06420637-f403-4d0d-a6b1-acf2f522dcb0 - f9fb2a1f6fed7afd4ba8e69737f611e55604f587)
 - 2026-11-21 03:11: Reconcile publication selection with current upgrade admission and recovery. (authoring-run/5e8acf3b-45b0-4fbd-801d-493e4787e9dc - e67cd3cd0357e002ccc62f410454649ea4bfefd9)
 

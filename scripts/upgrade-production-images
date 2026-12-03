@@ -1628,10 +1628,10 @@ run_preflight_jobs() {
               "$evidence_dir/preflight-migration.log" >/dev/null 2>&1 ||
               message="the selected controller image did not report a successful guarded database migration check; no ${writer_qualifier}OCC writer was stopped. Inspect preflight-migration.log in $evidence_dir and select an image that supports --check-for-installation."
           elif [[ "$component" == migration ]]; then
-            jq -Rse 'split("\n") | any(.[]; try (fromjson |
-              .event == "migration.checked" and (.history | type == "string")) catch false)' \
-              "$evidence_dir/preflight-$component.log" >/dev/null 2>&1 ||
-              message="the migration preflight succeeded without migration.checked; no additional OCC writer was stopped."
+            # Standalone checks validate installed history after cleanup.
+            ((migration_check_only)) || migration_history_result migration.checked \
+              "$evidence_dir/preflight-migration.log" inline >/dev/null 2>&1 ||
+              message="the migration preflight did not report a consistent migration.checked result; no additional OCC writer was stopped. Inspect preflight-migration.log in $evidence_dir."
           else
             grep -qx installation-startup-ready "$evidence_dir/preflight-$component.log" ||
               message="the $component startup preflight succeeded without its result line; no ${writer_qualifier}OCC writer was stopped."
@@ -1664,8 +1664,40 @@ run_preflight_jobs() {
             draft_refusals=$(node scripts/upgrade-startup-preflight.ts refusals \
               "$evidence_dir/preflight-api.log") || draft_refusals=
           fi
-          if [[ "$component" == migration && -n "${guarded_migration_id:-}" ]]; then
-            message="the selected controller image failed the guarded database migration check for the expected Installation. See preflight-migration.log and preflight-migration-status.json in $evidence_dir. No ${writer_qualifier}OCC writer was stopped. Confirm that the image supports --check-for-installation and reconcile the migrator connection or database history before retrying."
+          local migration_failure=''
+          if [[ "$component" == migration && "$phase" == Failed && "$logs_status" == 0 ]]; then
+            migration_failure=$(jq -Rsr '
+              [split("\n")[] | fromjson? | objects |
+                select(.event | strings | startswith("migration.")) | [.event, .code]] |
+              if . == [["migration.failed", "MIGRATION_HISTORY_UNSUPPORTED"]] then "unsupported"
+              elif . == [["migration.failed", "MIGRATION_DEVICE_LOGIN_PENDING"]] then "login"
+              elif . == [["migration.failed", "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"]] then "cutover"
+              elif . == [["migration.failed", "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"]] then "oauth"
+              elif . == [["migration.failed", "MIGRATION_OAUTH_CONNECTIONS_PENDING"]] then "connections"
+              else empty end
+            ' "$evidence_dir/preflight-migration.log" 2>/dev/null) || migration_failure=''
+          fi
+          # A failed child can be observed before the Job reaches a terminal condition.
+          if [[ "$migration_failure" == login || "$migration_failure" == cutover || "$migration_failure" == oauth || "$migration_failure" == connections ]] && ! jq -e '
+            [.status.conditions[]? | select(.status == "True") | .type] |
+            any(. == "Failed") and all(. != "Complete" and . != "SuccessCriteriaMet")
+          ' "$evidence_dir/preflight-migration-job-status.json" >/dev/null 2>&1; then
+            migration_failure=''
+          fi
+          if [[ "$migration_failure" == connections ]]; then
+            message="retained OAuth consent or template-backed Sources block migration 0097 (MIGRATION_OAUTH_CONNECTIONS_PENDING). No ${writer_qualifier}OCC writer was stopped. Ask the credential owner to retire affected Sources on the installed release and confirm consent cleanup before retrying. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == oauth ]]; then
+            message="confidential OAuth Clients block migration 0097 (MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED). No ${writer_qualifier}OCC writer was stopped. Ask the Client owner to remove affected Clients on the installed release and confirm private-material cleanup before retrying. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == cutover ]]; then
+            message="unresolved credential cutover prerequisites block migration 0095 (MIGRATION_CREDENTIAL_CUTOVER_BLOCKED). No ${writer_qualifier}OCC writer was stopped. Retire active Credential Gateway delivery, settle pending work, revoke legacy ServiceAccount PATs, and resolve any retained OAuth custody or standalone Repository revisions on the installed release as in docs/guides/deploy/production-upgrade-credentials.md before retrying. See preflight-migration.log in $evidence_dir. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == login ]]; then
+            message="outstanding Codex device logins block the upgrade (MIGRATION_DEVICE_LOGIN_PENDING). No ${writer_qualifier}OCC writer was stopped. Cancel the logins if the old controller is available or wait for them to expire. Keep any stopped writers stopped."
+          elif [[ "$component" == migration && -n "${guarded_migration_id:-}" ]]; then
+            if [[ "$migration_failure" == unsupported ]]; then
+              message="the selected controller image does not support the installed database history (MIGRATION_HISTORY_UNSUPPORTED). No ${writer_qualifier}OCC writer was stopped. Preserve the database and select an image verified against this history. See preflight-migration.log and preflight-migration-status.json in $evidence_dir."
+            else
+              message="the selected controller image failed the guarded database migration check for the expected Installation. See preflight-migration.log and preflight-migration-status.json in $evidence_dir. No ${writer_qualifier}OCC writer was stopped. Confirm that the image supports --check-for-installation and reconcile the migrator connection or database history before retrying."
+            fi
           elif [[ "$component" == migration ]]; then
             message="the selected controller image could not confirm database migration compatibility. See preflight-migration.log and preflight-migration-status.json in $evidence_dir. No additional OCC writer was stopped; reconcile the database history, migrator access, or database connectivity before retrying."
           elif [[ -n "$draft_refusals" ]]; then
@@ -1950,7 +1982,7 @@ verify_agent_continuity() {
 read_restart_inventory() {
   local destination=$1 preflight_rehearsal=${2:-0}
   "${occ_json[@]}" installation deployment-inventory </dev/null >"$destination" ||
-    die "cannot read the complete deployment inventory before stopping the worker. Preserve the original evidence. If quiescence stopped the API, restore the existing API under exclusive maintenance only after verifying compatibility of the selected Helm release, mounted Installation Secret, and database migration history. Keep both writers fenced for a separate migration handoff. No additional OCC writer was stopped."
+    die "cannot read the complete deployment inventory before stopping the worker. Preserve the original evidence. If quiescence stopped the API, restore the existing API under exclusive maintenance only after verifying compatibility of the selected Helm release, mounted Installation Secret, and database migration history. Keep both writers fenced for a separate migration handoff. No additional OCC writer was stopped. See docs/guides/deploy/production-upgrade-recovery.md#restore-incumbent-api-access-after-partial-quiescence."
   jq -es --arg installationId "$installation_id" '
     def identifier: type == "string" and length > 0;
     length == 1 and (.[0] |
@@ -1988,9 +2020,13 @@ read_restart_inventory() {
     if [[ -z "$refusals" ]]; then
       return
     fi
-    if ((preflight_rehearsal)) && [[ "$original_worker_only" == true ]]; then
-      retained_revision_blockers=$refusals
-      return
+    if ((preflight_rehearsal)); then
+      if [[ "$original_worker_only" == true ]]; then
+        retained_revision_blockers=$refusals
+        return
+      fi
+      # The assessment covers the entire fleet, including revisions beyond the ten listed.
+      refusals+=$'\nCandidate startup and migration checks did not run because at least one restart assessment is unknown or missing. The list shows at most ten blocked revisions.'
     fi
     die "retained Agent revisions cannot safely pass the repository worker-restart preflight:
 $refusals
@@ -2038,18 +2074,26 @@ rendered_helm_hooks() {
 
 migration_history_result() {
   # kubectl combines stdout with the migrator's stderr telemetry. Ignore only
-  # the stock telemetry record, then count result events before checking history.
-  jq -Rser --arg event "$1" '
+  # the expected stock telemetry. A failure contradicts any successful result.
+  jq -Rser --arg event "$1" --arg mode "${3:-installed}" '
     def stock_telemetry:
       keys == ["event", "service", "severity", "time"] and
       .service == "occ-migration" and .severity == "INFO" and
       (.time | type == "string" and
         test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z\\z"));
+    def result_event:
+      .event == "migration.checked" or .event == "migration.checked-for-installation" or
+      .event == "migration.completed";
     [split("\n")[] | (try fromjson catch empty) |
-      select(type == "object" and .event == $event) |
-      select(stock_telemetry | not)] |
-    select(length == 1) | .[0].history |
-    select(type == "string" and . != "empty" and test("\\A[A-Za-z][A-Za-z0-9]{0,79}\\z"))
+      objects | select(.event == "migration.failed" or
+        (result_event and (stock_telemetry | not)))] |
+    select(length == 1 and .[0].event == $event) | .[0].history |
+    # Inline preflight can report empty or a legacy name. Separate upgrades
+    # require the installed history identifier recorded in the handoff.
+    select(type == "string") |
+    if $mode == "inline" then select(test("\\S"))
+    else select(. != "empty" and test("\\A[A-Za-z][A-Za-z0-9]{0,79}\\z"))
+    end
   ' "$2"
 }
 
@@ -2362,8 +2406,9 @@ run_migration_stage() {
       local reason="the apply Job did not succeed with a valid migration result."
       # Report a recognized failure without copying arbitrary Job output to the terminal.
       if [[ "$terminal_phase" == Failed ]] && jq -Rse '
-        [split("\n")[] | fromjson? | objects | select(.event == "migration.failed") | .code]
-          == ["MIGRATION_DATABASE_BUSY"]
+        [split("\n")[] | fromjson? | objects |
+          select(.event | strings | startswith("migration.")) | [.event, .code]]
+          == [["migration.failed", "MIGRATION_DATABASE_BUSY"]]
       ' "$evidence_dir/preflight-migration.log" >/dev/null 2>&1; then
         reason="the apply Job reported a conflicting database lock (MIGRATION_DATABASE_BUSY). Check outstanding transactions."
       fi
@@ -2528,6 +2573,23 @@ fi
 
 "${kube[@]}" get deployments,statefulsets,pods,persistentvolumeclaims --all-namespaces \
   --output json >"$evidence_dir/before-workloads.json"
+# Match the later Pod drain selector. These controllers aren't scaled by the helper.
+local extra_writer
+extra_writer=$(jq -er --arg namespace "$namespace" --arg release "$release" '
+  first(.items[] |
+    select(.kind == "Deployment" or .kind == "StatefulSet") |
+    select(.metadata.namespace == $namespace and (.spec.replicas // 1) > 0) |
+    .spec.template.metadata.labels as $labels |
+    $labels["app.kubernetes.io/component"] as $component |
+    select($labels["app.kubernetes.io/name"] == "openclaw-enterprise" and
+      $labels["app.kubernetes.io/instance"] == $release and
+      ($component == "api" or $component == "worker")) |
+    select(.kind != "Deployment" or .metadata.name != ("openclaw-enterprise-" + $component)) |
+    $component) // ""
+' "$evidence_dir/before-workloads.json") || die "cannot inspect the captured workload inventory."
+[[ -z "$extra_writer" ]] ||
+  die "an additional active $extra_writer Deployment or StatefulSet matches this release's Pod drain selector. No OCC writer was stopped. Inspect before-workloads.json, coordinate shutdown of the extra workload with its owner, and start again with fresh evidence."
+
 "${occ_json[@]}" installation get >"$evidence_dir/installation.json"
 installation_id=$(jq -er '.id' "$evidence_dir/installation.json")
 [[ "$installation_id" == "$cluster_installation_id" ]] ||
@@ -2908,6 +2970,18 @@ if ((preflight_only)) && [[ -n "$retained_revision_blockers" ]]; then
 $retained_revision_blockers
 Stop and settle these Agents under an authorized interruption, or plan a normal revision replacement. Inspect $inventory for the complete inventory. No OCC writer was stopped. Same-revision continuity is unverified."
 fi
+# Inspect the effective candidate after any staged Installation has been adopted.
+if [[ -n "$runtime_image" ]] && yaml_json "$candidate_installation" 2>/dev/null &&
+  jq -e '
+    .drivers.compute |
+    .id == "compute-kubernetes" and
+    (.configuration |
+      (.runtime | type == "object") and
+      (.gatewayRouting | type == "object") and
+      (.network.pluginStatusProxySourceCidrs | . == null or . == []))
+  ' >/dev/null 2>&1 <<<"$yaml_text"; then
+  progress "No API server proxy sources are configured for private status (network.pluginStatusProxySourceCidrs). A dedicated Codex Gateway may start twice on first deploy. To check access, see docs/guides/operate/network-isolation.md#check-the-status-port."
+fi
 if ((preflight_only)); then
   printf 'Preflight passed; no OCC writer was stopped. Deploy during the maintenance window with the same reviewed inputs and fresh evidence.\n'
   exit 0
@@ -3225,6 +3299,17 @@ if ((helm_complete == 0)); then
       fi
     done
   }
+  observe_stopped_writer() {
+    local component=$1 deployment="openclaw-enterprise-$1"
+    quiescence_remaining
+    "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" get "deployment/$deployment" --output json \
+      >"$evidence_dir/quiescence-$component-deployment.json" || return "$?"
+    jq -es --arg deployment "$deployment" --slurpfile observed "$evidence_dir/observed-$component-deployment.json" '
+      length == 1 and (.[0] |
+        .metadata.name == $deployment and .metadata.uid == $observed[0].metadata.uid and
+        .metadata.deletionTimestamp == null and .spec.replicas == 0)
+    ' "$evidence_dir/quiescence-$component-deployment.json" >/dev/null
+  }
   writer_stop_patch() {
     # Test and scale atomically: a replacement or concurrent edit must not be stopped.
     jq '[
@@ -3234,6 +3319,32 @@ if ((helm_complete == 0)); then
       {op: "replace", path: "/spec/replicas", value: 0}
     ]' "$evidence_dir/observed-$1-deployment.json"
   }
+  require_worker_patch_access() {
+    local recovery_note="${1:-}" decision
+    quiescence_remaining
+    if decision=$(named_access_review patch apps deployments openclaw-enterprise-worker "$((remaining_seconds < 15 ? remaining_seconds : 15))"); then
+      [[ "$decision" == true ]] ||
+        die "Kubernetes denied patch on worker Deployment $namespace/openclaw-enterprise-worker. Obtain patch access before resuming.${recovery_note:+ $recovery_note}"
+    else
+      warn "Could not verify patch access to the worker Deployment. The upgrade requires patch permission to stop it."
+    fi
+  }
+  preview_writer_stop() {
+    local component="$1" label="$2" recovery_note="${3:-}" preview
+    local deployment="openclaw-enterprise-$component"
+    local preview_error="quiescence-$component-preview.err"
+    local preview_patch="$evidence_dir/quiescence-$component-preview-patch.json"
+    quiescence_remaining
+    writer_stop_patch "$component" >"$preview_patch"
+    preview=$(
+      "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" patch "deployment/$deployment" \
+        --type json --patch-file "$preview_patch" \
+        --dry-run=server --output 'jsonpath={.spec.replicas}' 2>>"$evidence_dir/$preview_error"
+    ) || die "Server-side dry-run of the $label stop failed for $namespace/$deployment. No OCC writer was stopped by this attempt. Inspect $preview_error in the evidence directory.${recovery_note:+ $recovery_note}" "$?"
+    [[ "$preview" == 0 ]] ||
+      die "Server-side dry-run did not confirm zero replicas for $namespace/$deployment. No OCC writer was stopped by this attempt.${recovery_note:+ $recovery_note}"
+  }
+  stop_recovery_note=""
   observe_quiescence_writers
   require_confirmed_worker_stop
   if [[ "$channel_egress_enabled" == true ]]; then
@@ -3242,16 +3353,24 @@ if ((helm_complete == 0)); then
     ' "$evidence_dir/observed-api-deployment.json" "$evidence_dir/observed-worker-deployment.json")
     if jq -e '.spec.replicas == 0' "$evidence_dir/observed-api-deployment.json" >/dev/null; then
       ((resume)) && jq -e '.spec.replicas == 0' "$evidence_dir/observed-worker-deployment.json" >/dev/null ||
-        die "OCC API is stopped during partial quiescence. Preserve the original evidence. For a separate migration handoff, keep both writers fenced and reconcile the original migration history. Otherwise, restore API access under exclusive maintenance only after verifying that the selected release, mounted Installation Secret, and database migration history are compatible. This attempt did not stop an additional Agent or writer."
+        die "OCC API is stopped during partial quiescence. Preserve the original evidence. For a separate migration handoff, keep both writers fenced and reconcile the original migration history. Otherwise, restore API access under exclusive maintenance only after verifying that the selected release, mounted Installation Secret, and database migration history are compatible. This attempt did not stop an additional Agent or writer. See docs/guides/deploy/production-upgrade-recovery.md#restore-incumbent-api-access-after-partial-quiescence."
       python3 scripts/upgrade-channel-egress verify-stopped --evidence-dir "$evidence_dir" \
         --occ "$occ" --timeout-seconds "$timeout_seconds" ||
         die "The quiesced upgrade lacks confirmed Agent Stop evidence; inspect the original journal and inventory."
     else
+      # Check admission for each running writer before interrupting Agents.
+      if jq -e '.spec.replicas == 1' "$evidence_dir/observed-worker-deployment.json" >/dev/null; then
+        require_worker_patch_access
+        preview_writer_stop worker Worker
+      fi
+      preview_writer_stop api API
+      quiescence_remaining
       python3 scripts/upgrade-channel-egress stop --evidence-dir "$evidence_dir" \
         --occ "$occ" --timeout-seconds "$timeout_seconds" ||
         die "Agent Stop is incomplete; preserve the original journal and inspect the recorded operations."
       progress "Confirmed Agent Stop. Preserve channel-agent-operations.json if a later step refuses."
     fi
+    stop_recovery_note="Agent Stop was confirmed. Preserve the original Stop journal and reconcile before resuming."
     # Agent Stop can change the Agent inventory. It must leave the writer
     # Deployment specs unchanged, although their resource versions can advance.
     deadline=$((SECONDS + timeout_seconds))
@@ -3267,13 +3386,7 @@ if ((helm_complete == 0)); then
   # Refresh before the first writer stop, including resume when the worker still runs.
   # This detects changed selections; exclusive maintenance ownership is still required.
   if jq -e '.spec.replicas == 1' "$evidence_dir/observed-worker-deployment.json" >/dev/null; then
-    quiescence_remaining
-    if decision=$(named_access_review patch apps deployments openclaw-enterprise-worker "$((remaining_seconds < 15 ? remaining_seconds : 15))"); then
-      [[ "$decision" == true ]] ||
-        die "Kubernetes denied patch on worker Deployment $namespace/openclaw-enterprise-worker. Obtain patch access before resuming."
-    else
-      warn "Could not verify patch access to the worker Deployment. The upgrade requires patch permission to stop it."
-    fi
+    require_worker_patch_access "$stop_recovery_note"
     read_restart_inventory "$evidence_dir/inventory/before-stop.json"
     normalize_restart_inventory "$evidence_dir/inventory/before-stop.json" >"$evidence_dir/inventory/before-stop-selection.json"
     if [[ "$channel_egress_enabled" == true ]]; then
@@ -3286,10 +3399,19 @@ if ((helm_complete == 0)); then
     fi
   fi
   recheck_prepared_migration_secrets
+  if jq -e '.spec.replicas == 1' "$evidence_dir/observed-api-deployment.json" >/dev/null &&
+    jq -e '.spec.replicas == 1' "$evidence_dir/observed-worker-deployment.json" >/dev/null; then
+    # Check admission for the exact Worker stop before stopping the API.
+    preview_writer_stop worker Worker "$stop_recovery_note"
+  fi
   # These writes are sequential; a later conflict can leave the API stopped.
   for component in api worker; do
     if jq -e '.spec.replicas == 0' "$evidence_dir/observed-$component-deployment.json" >/dev/null; then
       continue
+    fi
+    if [[ "$component" == worker ]]; then
+      observe_stopped_writer api ||
+        die "Could not confirm zero replicas for the original API Deployment. No Worker stop was requested by this attempt. Preserve the evidence and reconcile the API stop before resuming.${stop_recovery_note:+ $stop_recovery_note}"
     fi
     deployment="openclaw-enterprise-$component"
     quiescence_remaining
@@ -3347,14 +3469,8 @@ PYTHON
     require_migration_handoff
   fi
   for component in api worker; do
-    quiescence_remaining
-    "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" get "deployment/openclaw-enterprise-$component" --output json \
-      >"$evidence_dir/quiescence-$component-deployment.json"
-    jq -e --slurpfile observed "$evidence_dir/observed-$component-deployment.json" '
-      .metadata.uid == $observed[0].metadata.uid and
-      .metadata.deletionTimestamp == null and .spec.replicas == 0
-    ' "$evidence_dir/quiescence-$component-deployment.json" >/dev/null ||
-      die "OCC identity or replicas changed during quiescence; migration was not started."
+    observe_stopped_writer "$component" ||
+      die "Could not confirm zero replicas for the original OCC $component Deployment after drain. This attempt stopped before migration or Helm submission. Preserve the evidence and reconcile writer status before resuming."
     if ((existing_handoff)); then
       require_migration_handoff_writer "$component" "$evidence_dir/quiescence-$component-deployment.json"
     fi
@@ -3717,27 +3833,60 @@ poll_deployment_status() (
   printf '%s\n' "$status"
 )
 
-# At the timeout, name each Agent whose deployment had not succeeded: its ID, its name and the
-# last status read (none when the deadline passed before the first poll), so the operator
-# knows which Agent to inspect.
+# Report from local evidence only. Each input pair is a complete deployment JSON line
+# and its last status (empty before the first poll), so IDs may contain whitespace.
 incomplete_agents() {
-  local namespace_id agent_id status agent_name observed
-  while IFS=' ' read -r namespace_id agent_id status; do
-    agent_name=$(occ_name --namespace "$namespace_id" agent get "$agent_id") || agent_name=
-    observed="no status read"
-    [[ -z "$status" ]] || observed="last status $status"
-    printf '  - Agent %s %s: %s, waiting for succeeded\n' "$agent_id" "${agent_name:-(name unavailable)}" "$observed"
-  done
+  python3 - 3<&0 <<'PYTHON'
+import json, os, re, stat
+
+try:
+    inventory = os.open("inventory", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=8)
+except OSError:
+    inventory = None
+
+
+def saved_name(namespace, agent):
+    filename = f"{namespace}--{agent}.agent.json"
+    if inventory is None or not re.fullmatch(r"[A-Za-z0-9._-]+", filename):
+        return None
+    try:
+        fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=inventory)
+        with os.fdopen(fd, "rb") as snapshot:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            limit = 1024 * 1024
+            data = snapshot.read(limit + 1)
+            if len(data) > limit:
+                return None
+        record = json.loads(data)
+        if (isinstance(record, dict) and record.get("namespaceId") == namespace
+                and record.get("id") == agent and isinstance(record.get("name"), str)):
+            return record["name"]
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+with os.fdopen(3, encoding="utf-8") as pending:
+    for line in pending:
+        deployment = json.loads(line)
+        namespace, agent = deployment["namespaceId"], deployment["agentId"]
+        status = next(pending).rstrip("\n")
+        name = saved_name(namespace, agent)
+        label = "saved name " + json.dumps(name) if name else "name unavailable"
+        observed = f"last status {status}" if status else "no status read"
+        print(f"  - Agent {json.dumps(agent)} in Namespace {json.dumps(namespace)} ({label}): "
+              f"{observed}, waiting for succeeded")
+PYTHON
 }
 
 pending=$target_count
 if ((target_count > 0)); then
-  progress "Checking Agent readiness and OpenClaw Doctor."
+  progress "Waiting for Agent revisions and Pods to become ready."
 fi
 incomplete=()
 while IFS= read -r deployment; do
-  json_fields "$deployment" namespace_id=namespaceId agent_id=agentId
-  incomplete+=("$namespace_id $agent_id")
+  incomplete+=("$deployment" "")
 done <"$deployments"
 while ((pending > 0)); do
   ((SECONDS < deadline)) || die "$pending Agent deployments remained incomplete at the upgrade timeout:
@@ -3753,7 +3902,7 @@ Their last statuses are in $evidence_dir/status."
     case "$status" in
       queued | running)
         ((pending += 1))
-        incomplete+=("$namespace_id $agent_id $status")
+        incomplete+=("$deployment" "$status")
         ;;
       succeeded) ;;
       failed) failed=1 ;;
@@ -4009,7 +4158,10 @@ revision_pod_change_since_ready() {
 doctor_failed=0
 doctor_timeout=
 if ((target_count > 0)); then
+  doctor_index=0
   while IFS= read -r target; do
+    doctor_index=$((doctor_index + 1))
+    progress "Starting OpenClaw Doctor checks for Agent $doctor_index of $target_count."
     json_fields "$target" namespace_id=namespaceId agent_id=agentId deployment_id=deploymentId \
       gateway_namespace=gatewayNamespace gateway_name=gatewayName
     doctor_prefix="$evidence_dir/status/$(json_file_name "$namespace_id--$agent_id--$deployment_id").doctor"
@@ -4156,6 +4308,9 @@ jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_di
   : >"$evidence_dir/completed"
 ) ||
   die "could not record upgrade completion; preserve the evidence and investigate before recovery."
+if [[ -n "$runtime_image" ]] && ((target_count > 0)); then
+  progress "Keep workspace writes paused until each edited file you read through the replacement Gateway matches your saved copy."
+fi
 if [[ "$channel_egress_enabled" == true ]]; then
   printf 'Upgrade and channel transition complete. See channel-agent-operations.json in the evidence directory for Agent deployment results.\n'
 elif [[ -n "$runtime_image" && -n "$controller_image" && "$controller_image" != "$current_controller" ]]; then

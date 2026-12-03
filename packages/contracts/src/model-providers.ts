@@ -6,7 +6,7 @@ import {
 
 export type InferenceProtocol = "openai-responses" | "openai-completions";
 
-const sourceProviderPresetIds = ["openai"] as const;
+const sourceProviderPresetIds = ["openai", "codex-pat"] as const;
 
 /** An approved provider preset that OCC can associate with a credential source. */
 export type SourceProviderPresetId = (typeof sourceProviderPresetIds)[number];
@@ -92,7 +92,7 @@ export function modelProviderRequestApproved(
   provider: Pick<ModelProviderSettings, "baseUrl" | "protocol">,
   template: Readonly<ConnectionTemplateSettings>,
 ): boolean {
-  if (template.mode !== "static_bearer") {
+  if (template.mode !== "static") {
     return false;
   }
   const request = inferenceKeyDestination(provider.baseUrl, provider.protocol);

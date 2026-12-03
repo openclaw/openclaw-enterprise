@@ -1,0 +1,38 @@
+import type { CredentialClient } from "@openclaw-enterprise/contracts";
+
+/** Private custody fields stay out of public Client metadata. */
+export type StoredCredentialClient = CredentialClient & {
+  readonly tokenServiceInstanceId?: string;
+  readonly registrationRef?: Readonly<Record<string, string>>;
+  readonly backendRef?: Readonly<Record<string, string>>;
+};
+
+export interface CredentialClientReadRepository {
+  list(): Promise<readonly Readonly<StoredCredentialClient>[]>;
+  countNamespace(namespaceId: string): Promise<number>;
+  find(id: string): Promise<Readonly<StoredCredentialClient> | undefined>;
+  listCleanups(limit: number): Promise<readonly string[]>;
+}
+
+export interface CredentialClientRepository extends CredentialClientReadRepository {
+  lock(id: string): Promise<Readonly<StoredCredentialClient> | undefined>;
+  lockReservation(id: string): Promise<Readonly<StoredCredentialClient> | undefined>;
+  publish(id: string, backendRef?: Readonly<Record<string, string>>): Promise<void>;
+  /** Never turn a committed publication back into a failed reservation. */
+  failRegistration(id: string, outcome: "no_write" | "unknown"): Promise<void>;
+  /** Freeze publication and retain the observed orphan's immutable ID before any delete. */
+  recordOrphan(id: string, backendRef: Readonly<Record<string, string>>): Promise<void>;
+  lockForCleanup(
+    id: string,
+  ): Promise<{ client: Readonly<StoredCredentialClient>; published: boolean } | undefined>;
+  deferCleanup(id: string, cleanupAfter: string): Promise<void>;
+  /** Under the Namespace lock, transfer eligible failed reservations to teardown. */
+  claimNamespaceCleanups(namespaceId: string): Promise<number>;
+  lockNamespaceCleanups(namespaceId: string): Promise<readonly Readonly<StoredCredentialClient>[]>;
+  create(
+    client: StoredCredentialClient,
+    cleanupAfter?: string,
+  ): Promise<Readonly<StoredCredentialClient>>;
+  /** False while an Agent draft, Source or pending OAuth consent still names the Client. */
+  delete(id: string, retainForCleanup?: boolean): Promise<boolean>;
+}

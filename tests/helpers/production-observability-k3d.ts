@@ -15,7 +15,7 @@ import { installProductionHelmControlPlane } from "./production-helm-real.ts";
 import {
   createHarnessConfiguration,
   withStubbedProviderEndpoint,
-} from "./harness-configuration.mjs";
+} from "./harness-configuration.ts";
 import {
   createKubernetesClient,
   createKubernetesInstallationConfiguration,
@@ -51,6 +51,7 @@ type Labels = Record<string, string>;
 type InstallationOptions = {
   modelTurns?: boolean;
   nativeRepository?: boolean;
+  metricsProbes?: boolean;
   initialAgentImageTag?: string;
 };
 
@@ -134,7 +135,12 @@ export async function waitForObservabilityNamespaces() {
 // all use the installed production implementations, with a credential-free runtime fixture.
 export async function installObservabilityControlPlane(
   t: TestContext,
-  { modelTurns = false, nativeRepository = false, initialAgentImageTag }: InstallationOptions = {},
+  {
+    modelTurns = false,
+    nativeRepository = false,
+    metricsProbes = true,
+    initialAgentImageTag,
+  }: InstallationOptions = {},
 ) {
   const modelInputs = modelTurns ? readModelTurnInputs() : undefined;
   const selectionInput = explicitK3dSelection();
@@ -231,7 +237,7 @@ export async function installObservabilityControlPlane(
     waitIntervalMs: 1_000,
   });
   const { waitFor } = kubernetes;
-  const namespaces = [system, monitoring, foreign];
+  const namespaces = metricsProbes ? [system, monitoring, foreign] : [system];
   const metadata = (name: string, namespace = system, labels: Labels = {}) => ({
     name,
     namespace,
@@ -432,15 +438,20 @@ export async function installObservabilityControlPlane(
   }
   // Independent probe Pods can become ready together; settle all creation before
   // a failure triggers namespace cleanup.
-  const probes = await Promise.allSettled([
+  const probeCreations = [
     probePod("operator", system, {
       app: "operator",
       "app.kubernetes.io/name": "approved-gateway-client",
     }),
-    probePod("scraper", monitoring, { app: "scraper" }),
-    probePod("wrong-pod", monitoring, { app: "wrong" }),
-    probePod("wrong-namespace", foreign, { app: "scraper" }),
-  ]);
+  ];
+  if (metricsProbes) {
+    probeCreations.push(
+      probePod("scraper", monitoring, { app: "scraper" }),
+      probePod("wrong-pod", monitoring, { app: "wrong" }),
+      probePod("wrong-namespace", foreign, { app: "scraper" }),
+    );
+  }
+  const probes = await Promise.allSettled(probeCreations);
   for (const result of probes) {
     if (result.status === "rejected") {
       const reason: unknown = result.reason;
@@ -534,19 +545,24 @@ export async function installObservabilityControlPlane(
         pod,
         namespace,
         `
-    import fs from 'node:fs';const input=JSON.parse(fs.readFileSync(0,'utf8'));
-    try { const r=await fetch(input.url,{headers:input.headers,signal:AbortSignal.timeout(3000)});console.log(JSON.stringify({status:r.status,text:await r.text()})); }
-    catch { console.log(JSON.stringify({status:0})); }
+    import fs from 'node:fs';
+    const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+    // Even a redirect or an incomplete body proves the listener was reachable.
+    const response = await fetch(input.url, {
+      headers: input.headers, redirect: 'manual', signal: AbortSignal.timeout(3000)
+    }).catch(() => undefined);
+    const text = await response?.text().catch(() => undefined);
+    console.log(JSON.stringify({status: response?.status ?? 0, text}));
   `,
         { url, headers },
       ),
     );
     const { status, text } = readRecord(result, "metrics probe response");
     assert.ok(typeof status === "number", "Expected metrics probe status");
-    if (text === undefined) {
+    if (status === 0) {
       return { status };
     }
-    return { status, text: readString(text, "metrics probe body") };
+    return { status, text: readString(text, `metrics probe body for HTTP ${status}`) };
   };
   const pods = async (component: string) =>
     readArray(
@@ -656,7 +672,7 @@ export async function installObservabilityControlPlane(
       "created Secret",
     );
     assert.ok(typeof credential.id === "string", "Expected Secret ID");
-    const configuration: HarnessConfiguration = createHarnessConfiguration(
+    const configuration = createHarnessConfiguration(
       executionMode === "dedicated" ? "codex" : "openclaw",
       modelInputs ? modelInputs.model.replace(/^(?:openai|codex)\//, "") : "gpt-4.1",
     );

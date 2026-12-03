@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-11-22
-last_updated_session: authoring-run/88a02f98-14c3-4a30-af11-58217411a763
+updated: 2026-12-02
+last_updated_session: authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -99,9 +99,13 @@ graph TD
 
 [downloadVerified](../../internal/occdev/openshell_assets.go) streams archives;
 [launcher](../../internal/occdev/routing_manifest.go) and [CI](../../scripts/ci/routing.ts)
-cap manifests at 32 MiB. Network/HTTP 408/429/5xx failures allow eight cancelable
+cap manifests at 32 MiB. Network/HTTP 408/429/5xx/618 failures allow eight cancelable
 60-second attempts starting within 120 seconds. Retries remove partial `0600`
 archives, preserving existing files.
+
+The launcher enables `enable_gateway_service_routing` in the OpenShell chart.
+OCC and the Agent Gateway use this listener for HTTP and WebSocket connections
+to the Harness. OpenShell 0.1.11 disables the listener's service routes by default.
 
 `prepareOpenShell`/[installAgentSandbox](../../scripts/ci/openshell.ts) validate cached/pulled native
 manifest/config/CRI identity before apply (`Never`); CRI misses retry. Overrides remain intact.
@@ -161,16 +165,11 @@ matching name, OCC Namespace ID, managed-by labels and active phase. Conflicts f
 
 `harnessLaunch` prepares inputs; `sandboxRequirements` adds operator-mode PVC
 mounts. The Agent Service remains inactive; Gateway transport fails closed.
-Attachments and provider/Sandbox creation await Gateway readiness and the Agent-owned
-setup Secret. `validateHarnessAuth` rejects projected identity at
-`servicePrincipalCredentials.mode`: OpenShell cannot preserve the Agent ServiceAccount/token.
-
-For `credential_source`, Compute uses the catalog login mode without a model
-Secret; `requirements.credentialAttachments` carries version and
-`attachForRevision` provider names. `chatgptAuthTokens` omits static
-`CODEX_ACCESS_TOKEN` but retains account metadata. Codex gets only `APP_TOKEN_SHA`
-from its Agent transport Secret. Compute renders the admitted plugin snapshot as
-`runtime.json` and `config.toml`, removing their ConfigMap environment paths.
+For managed credentials, Compute prepares an idle Sandbox. The Worker
+reauthorizes each selected Source and asks Credential Proxy to configure its
+Provider and placeholder. The launcher receives the model binding and, for
+Codex OAuth, trusted account metadata. The Agent transport Secret still
+supplies its separate app-server authentication. See [prepare credential delivery](credential-source-lifecycle.md#3-prepare-credential-delivery).
 
 `configureAgent` sets full access/user review across login modes and removes `appServer.networkProxy`.
 `deploy/runtime/openclaw-codex-full-access-profile.patch` sends the endpoint's
@@ -182,17 +181,15 @@ OpenShell blocks nested bubblewrap; model readiness does not prove shell executi
 `codexLaunchEntrypoint` selects by revision, authentication, protection and workspace node.
 Existing revisions retain encoding; new PAT/workspace setup children are packed on first use.
 
-For a [PAT source](../reference/drivers/openshell-credential-gateway.md#source-type-catalog),
+For a [Codex PAT Source](../reference/credential-sources/managed-static.md#codex-pat),
 `prepareHarnessAuth` selects native login. Startup verifies login using a placeholder in private `auth.json`.
 `openShellPatRecovery` requires exact upgrade refusals, a later same-thread HTTPS fallback,
 then a nonempty answer and tool-free completion. Terminal HTTPS 401/403 leaves the Harness
 unready with `AUTHENTICATION_FAILED`.
-`requireModelSourceDestination` checks immutable `config.authorized_base_url` before binding
-the [shared provider](../reference/drivers/kubernetes-compute/model-provider.md)
-URL plus `/**`, preserving `/api/v1` prefixes. `attachForRevision` translates native
-OpenClaw configuration and matches endpoints. For explicit Codex endpoints,
-`apps/controller/src/drivers/compute/plugin-runtime.ts:codexConfigurationToml`
-selects the named HTTPS Responses provider.
+OCC matches the model preset against the configured provider and admits
+the exact destination and requests. Compute prepares the executable and verifies
+the [admitted model projection](credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision)
+matches the selected Harness.
 
 ### 3. Validate and serialize the Sandbox
 
@@ -411,7 +408,7 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 
 - [Agent Sandbox policy admission and live application](agent-sandbox-policy.md)
 
-- [OpenShell Sandbox Driver](../reference/drivers/openshell-sandbox.md) and [OpenShell Credential Gateway](../reference/drivers/openshell-credential-gateway.md)
+- [OpenShell Sandbox Driver](../reference/drivers/openshell-sandbox.md) and [Credential Proxy](../reference/drivers/credential-proxy.md)
 - [Credential source lifecycle](credential-source-lifecycle.md)
 - [OpenShell tests](../testing/openshell.md)
 - [Kubernetes Compute Driver](../reference/drivers/kubernetes-compute.md)
@@ -423,6 +420,7 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 
 ## Changelog
 
+- 2026-12-02 09:37: Enable Harness service routing in the Gateway chart. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 - 2026-11-22 10:40: Link the exposure sweep. (authoring-run/88a02f98-14c3-4a30-af11-58217411a763 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)

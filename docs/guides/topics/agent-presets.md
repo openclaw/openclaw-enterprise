@@ -37,10 +37,12 @@ jq -er '.data.key | select(type == "string")
   | select(test("\\S") and (test("[\\r\\n]") | not))
   | "x-api-key: " + .' \
   "$OCC_SERVICE_KEY_FILE" |
-  curl --fail-with-body --silent --show-error --header @- \
+  curl -q --fail-with-body --silent --show-error --header @- \
     --header 'content-type: application/json' --data-binary @preset.json \
     "$OCC_URL/namespaces/$OCC_PRESET_NAMESPACE_ID/presets"
 ```
+
+Keep `-q` first so curl ignores its default configuration file, which can enable redirects.
 
 Success returns HTTP `201` with the Preset in `data`, including its `pre_` ID.
 The example supplies a name and execution mode. It leaves model, credentials,
@@ -61,9 +63,8 @@ Fill the Preset variables with:
 - A unique Agent name and the current Namespace ID.
 - A model supported by your installed Codex runtime and model credential,
   without a provider prefix; the template adds `codex/`.
-- Existing Secret IDs for the model API key, Slack app token, and Slack bot
-  token. All three Secrets must belong to that Namespace. Enter their IDs,
-  never credential values.
+- The model API-key Secret ID and ready static Credential Source IDs for the
+  Slack app and bot tokens, all in that Namespace. Enter IDs, never credential values.
 - The owner's Slack user ID, a channel ID where the bot is already invited,
   and an IANA timezone. The timezone defaults to `UTC`.
 

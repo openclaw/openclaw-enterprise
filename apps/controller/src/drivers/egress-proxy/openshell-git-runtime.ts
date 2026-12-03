@@ -332,6 +332,8 @@ function lookupReasonCode(reason: string, entry: Entry): OpenShellOnlineGitReaso
   switch (reason) {
     case "execution_mismatch":
       return undefined;
+    case "request_not_allowed":
+      return "request_not_allowed";
     case "route_blocked":
       return entry.blocked === "withdrawn" || entry.blocked === "repository_expired"
         ? "access_withdrawn"
@@ -476,6 +478,7 @@ export class OpenShellGitRuntime {
       revision.egressPlan?.repositoryGitAuthorization === "network-policy";
     if (
       !state ||
+      state.authorization === "credential_source" ||
       (state.bindings.length !== 1 &&
         !state.bindings.every((b) => b.profile === "github-repository")) ||
       !binding ||
@@ -656,9 +659,10 @@ export class OpenShellGitRuntime {
 
   /** The prepared owner already caps material at both session and provider expiry. */
   private materialIsLive(revision: Readonly<AgentRevision>, expiresAt: string) {
-    const snapshot = revision.repositoryCredentials!;
+    const snapshot = revision.egressPlan?.repositoryGit;
     const now = Date.now();
     return (
+      snapshot !== undefined &&
       Date.parse(expiresAt) > now &&
       (snapshot.standingApprovalId !== undefined || snapshot.deadlineWallMs > now)
     );
@@ -689,10 +693,11 @@ export class OpenShellGitRuntime {
     ) {
       throw new Error("OpenShell Git requires an exact Sandbox workspace path.");
     }
+    const credentials = revision.repositoryCredentials;
     if (
-      !revision.repositoryCredentials ||
-      (revision.repositoryCredentials.deadlineWallMs <= Date.now() &&
-        !revision.repositoryCredentials.standingApprovalId)
+      !credentials ||
+      credentials.authorization === "credential_source" ||
+      (credentials.deadlineWallMs <= Date.now() && !credentials.standingApprovalId)
     ) {
       throw new Error("OpenShell prepared Git requires a live admitted GitHub binding.");
     }
@@ -726,7 +731,6 @@ export class OpenShellGitRuntime {
     if (!pending) {
       pending = (async (): Promise<Entry> => {
         // Close a route this worker did not prepare; a failed store read can be retried.
-        const credentials = revision.repositoryCredentials!;
         const persisted = await read(() => routes.adopt(revision.id, this.instance), signal);
         if (persisted !== undefined) {
           // A restart cannot inherit this observation. Taking the fence also closed the route,
@@ -873,11 +877,8 @@ export class OpenShellGitRuntime {
     // `oce-github pr-create --draft` runs from the image's repository client; Landlock and
     // PATH must admit it only where the grant allows a draft.
     const draft = scope.repository?.draftPullRequest;
-    const resuming = revision.repositoryCredentials.deadlineWallMs <= Date.now();
-    if (
-      resuming &&
-      (!entry.opened || !entry.sandboxId || !revision.repositoryCredentials.standingApprovalId)
-    ) {
+    const resuming = credentials.deadlineWallMs <= Date.now();
+    if (resuming && (!entry.opened || !entry.sandboxId || !credentials.standingApprovalId)) {
       throw new OpenShellGitRouteBlockedError("repository_expired");
     }
     const scopedRest = "scopedRest" in scope.delivery ? scope.delivery.scopedRest : undefined;
@@ -1314,7 +1315,7 @@ export class OpenShellGitRuntime {
         observeUntil,
         Date.parse(material.expiresAt),
         Date.parse(entry.binding.expiresAt),
-        entry.revision.repositoryCredentials!.deadlineWallMs,
+        entry.revision.egressPlan!.repositoryGit!.deadlineWallMs,
       );
       expiresAt = deadline;
       policyCurrent = () =>
@@ -1486,7 +1487,12 @@ export class OpenShellGitRuntime {
     signal: AbortSignal,
   ): Promise<OpenShellGitExpiryResult> {
     const credentials = revision.repositoryCredentials;
-    if (!this.routes || !this.owner || !credentials) {
+    if (
+      !this.routes ||
+      !this.owner ||
+      !credentials ||
+      credentials.authorization === "credential_source"
+    ) {
       return "retire-runtime";
     }
     // An endpoint that binds this Provider prevents isolated detach.
@@ -2181,7 +2187,7 @@ export class OpenShellGitRuntime {
                     ? new Date(
                         Math.min(
                           Date.parse(current.expiresAt),
-                          entry.revision.repositoryCredentials!.deadlineWallMs,
+                          entry.revision.egressPlan!.repositoryGit!.deadlineWallMs,
                         ),
                       ).toISOString()
                     : current.expiresAt,
@@ -2344,7 +2350,7 @@ export class OpenShellGitRuntime {
         break;
       }
       if (entry.preview.native) {
-        reason = "route_pending";
+        reason = "request_not_allowed";
         break;
       }
       const acknowledgedStartup = entry.preview.startupId;
@@ -2535,7 +2541,7 @@ export class OpenShellGitRuntime {
     const [{ createOpenShellOnlineGitAuthority }, { bindOpenShellEgressAuthority }] =
       await Promise.all([
         import("./openshell-online-git-authority.ts"),
-        import("./openshell-authority.ts"),
+        import("../sandbox/openshell-middleware/openshell-authority.ts"),
       ]);
     const config = this.configuration.authority;
     const [certificate, privateKey, publicKey] = await Promise.all([
@@ -2554,7 +2560,7 @@ export class OpenShellGitRuntime {
       },
       ...{
         previewDenial: (
-          q: import("./openshell-online-authority.ts").OpenShellOnlineHttpRequest,
+          q: import("../sandbox/openshell-middleware/openshell-online-authority.ts").OpenShellOnlineHttpRequest,
         ) => {
           for (const { entry } of this.states.values()) {
             if (

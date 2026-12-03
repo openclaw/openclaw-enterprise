@@ -7,6 +7,7 @@ import {
   pathCovered,
   portsCovered,
   validateMatches,
+  validateInjectionRules,
 } from "./deployment-request-match.ts";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
@@ -17,6 +18,7 @@ import type { ErrorDetail } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type {
   CredentialInjectionPolicy,
+  CredentialInjectionRule,
   CredentialProxyRouting,
   DeploymentCredentialBinding,
   DeploymentRequestMatch,
@@ -37,8 +39,10 @@ function supported(check: () => boolean | undefined): boolean {
   }
 }
 
-/** A selected Sandbox offering these capabilities enforces executable, destination and port. */
+/** A selected Sandbox offering these capabilities enforces the subject, destination and port. */
 export interface NetworkPolicyCapabilities {
+  /** The Sandbox isolates each Agent execution and can enforce grants to all its processes. */
+  readonly supportsAgentSubject?: boolean;
   readonly wildcards: boolean;
   readonly portRanges: boolean;
   /** Qualifies the complete allowlist, including default routes, request restrictions and executable/port isolation. */
@@ -64,6 +68,12 @@ export function networkGrantAdmissionDetails(
   const details: ErrorDetail[] = [];
   grants.forEach((grant, index) => {
     const path = `${pointer}/${index}`;
+    if (
+      grant.subject === "agent" &&
+      (capabilities.supportsAgentSubject !== true || !capabilities.supportsNetworkPolicy)
+    ) {
+      details.push(invalid(path, "The Sandbox cannot enforce an Agent-wide grant."));
+    }
     if (!requestCovered(grant, ceiling)) {
       details.push({
         path,
@@ -126,13 +136,15 @@ function deploymentNetworkAccessDetails(
 
 /** From the selected enforcing implementation. Source, Plugin and workload input cannot declare capabilities. */
 export interface CredentialInjectionCapabilities {
+  /** Injection can be bound to one Agent execution for all its processes. */
+  readonly supportsAgentSubject?: boolean;
   readonly distinguishesExecutable: boolean;
   readonly distinguishesPort: boolean;
   readonly rejectsStaleAndMisplacedPlaceholders: boolean;
   /** Qualifies the complete request and presentation for the binding identified by the placeholder. */
   readonly supportsBindingRequest: (
     binding: DeploymentCredentialBinding,
-    match: DeploymentRequestMatch,
+    match: CredentialInjectionRule,
     deployment: DeploymentPolicy,
   ) => boolean;
 }
@@ -170,8 +182,7 @@ function safelyComposed(
       !ports.length ||
       requestCovered(
         {
-          ...rule,
-          binary: reachable.binary,
+          ...reachable,
           host: ruleCoversReachableHost ? reachable.host : rule.host,
           ports,
           ...(requestPolicy && { requestPolicy }),
@@ -210,20 +221,11 @@ function sourceCoversRequest(
   return portsCovered(rule.ports, approvedPorts);
 }
 
-const reviewedPresentations = {
-  plugin: ["bearer"],
-  model: ["bearer", "x-api-key"],
-  repository: ["repository_git", "github_installation", "github_repository"],
-} satisfies Record<
-  DeploymentCredentialBinding["consumer"]["kind"],
-  readonly DeploymentCredentialBinding["projection"]["presentation"][]
->;
-
 export interface CredentialBindingAuthority {
   /** Preserve each static destination's HTTP method. Use null only for source endpoints without a method restriction. */
   readonly destinations: readonly (ConnectionEndpoint & { readonly method: string | null })[];
   /** Reviewed requests for the named Plugin connection or admitted model/repository profile. */
-  readonly allowedRequests: readonly DeploymentRequestMatch[];
+  readonly allowedRequests: readonly CredentialInjectionRule[];
   readonly projection: DeploymentCredentialBinding["projection"];
 }
 
@@ -237,7 +239,7 @@ export interface DeploymentPolicy {
 
 /** OCC supplies the current authority and enforcement capabilities for this deployment. */
 export interface DeploymentPolicyValidationContext {
-  readonly ceiling: readonly SandboxNetworkGrant[];
+  readonly ceiling: readonly (SandboxNetworkGrant | DeploymentRequestMatch)[];
   readonly sandbox: NetworkPolicyCapabilities;
   /** OCC resolves source and consumer authority. Plugin authority includes only the named connection's reviewed request rules. */
   readonly authorityForBinding?: (
@@ -278,20 +280,11 @@ export function validateDeploymentPolicy(
       return [invalid(path, "Each binding needs a distinct environment variable.")];
     }
     const consumer = binding.consumer;
-    const kind = consumer?.kind;
     if (
-      !Object.hasOwn(reviewedPresentations, kind) ||
-      !reviewedPresentations[kind].some(
-        (presentation) => presentation === projection.presentation,
-      ) ||
-      Object.keys(projection).some((key) => key !== "environment" && key !== "presentation")
+      !["plugin", "model", "repository"].includes(consumer?.kind) ||
+      Object.keys(projection).some((key) => key !== "environment")
     ) {
-      return [
-        invalid(
-          path,
-          "The reviewed credential presentation is missing or incompatible with the consumer.",
-        ),
-      ];
+      return [invalid(path, "The binding needs a supported consumer and credential environment.")];
     }
     const { bindingRef, sourceRef } = binding;
     let authority: CredentialBindingAuthority | undefined;
@@ -307,7 +300,7 @@ export function validateDeploymentPolicy(
       !authority.destinations.length ||
       !Array.isArray(authority.allowedRequests) ||
       !authority.allowedRequests.length ||
-      validateMatches(authority.allowedRequests, path).length
+      validateInjectionRules(authority.allowedRequests, path).length
     ) {
       return [
         invalid(
@@ -330,7 +323,9 @@ export function validateDeploymentPolicy(
   if (
     context.targetMayHoldPlaceholders !== false &&
     networkAccessPolicy.allowed.length &&
-    proxy?.rejectsStaleAndMisplacedPlaceholders !== true
+    (proxy?.rejectsStaleAndMisplacedPlaceholders !== true ||
+      (networkAccessPolicy.allowed.some((rule) => rule.subject === "agent") &&
+        proxy.supportsAgentSubject !== true))
   ) {
     return [
       invalid(
@@ -360,16 +355,18 @@ export function validateDeploymentPolicy(
         ),
       ];
     }
-    const allowedRequests: readonly DeploymentRequestMatch[] = injectionPolicy.allowedRequests;
-    const issues = validateMatches(allowedRequests, path + "/allowedRequests");
+    const allowedRequests = injectionPolicy.allowedRequests;
+    const issues = validateInjectionRules(allowedRequests, path + "/allowedRequests");
     if (issues.length) {
       return issues;
     }
     for (const [i, rule] of allowedRequests.entries()) {
       const pointer = `${path}/allowedRequests/${i}`;
+      const sameHeader = (other: CredentialInjectionRule) =>
+        other.presentation.header.toLowerCase() === rule.presentation.header.toLowerCase();
       if (
         !sourceCoversRequest(authority.destinations, rule) ||
-        !requestCovered(rule, authority.allowedRequests)
+        !requestCovered(rule, authority.allowedRequests.filter(sameHeader))
       ) {
         return [
           invalid(
@@ -387,8 +384,9 @@ export function validateDeploymentPolicy(
         ];
       }
       if (
+        (rule.subject === "agent" && proxy.supportsAgentSubject !== true) ||
         !supported(() => proxy.supportsBindingRequest(binding, rule, policy)) ||
-        !safelyComposed(rule, allowedRequests, networkAccessPolicy, proxy)
+        !safelyComposed(rule, allowedRequests.filter(sameHeader), networkAccessPolicy, proxy)
       ) {
         return [
           invalid(

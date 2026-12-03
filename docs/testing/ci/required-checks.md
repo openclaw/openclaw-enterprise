@@ -18,13 +18,18 @@ covers the lanes selected for that change, not every registered integration.
 ## Trigger
 
 The workflow runs on pull requests, pushes to `main`, merge groups, and manual
-dispatch. Documentation-only pull requests and verified, forward main pushes
-run static checks. Main pushes compare the complete `before` to `after` range
-using the policy from `before`; missing history, forced pushes, or a policy that
-does not support push selection run the ordinary lane matrix. Recognized
-test-only pull requests select affected lanes, including TypeScript test checks.
-Other changes run the ordinary lane matrix. Failed main-push CI also prevents release workflows
-that require successful CI for that source.
+dispatch. CI skips all test lanes only for allowlisted docs-only pull requests
+and verified forward docs-only pushes to `main`. Static checks still run.
+For pushes to `main`, CI compares the complete `before` to `after` range using
+the policy from `before`. CI runs all ordinary lanes if history is missing,
+the push is forced, or the policy does not support push selection.
+
+Under the [CI selection rules](../../../scripts/ci/impact.ts), a pull request
+limited to eligible tests can include allowlisted docs and matching edits to
+existing lane manifests. CI selects the lanes that own those tests and adds
+`Checks and Conformance 2` for TypeScript tests.
+For other changes, CI Impact selects `full` mode and runs all ordinary lanes.
+A failed CI run for a push to `main` blocks standalone container and CLI publication for that commit.
 
 For a main push that modifies one registered test, the `CI main test advisory v2`
 notice in `CI Impact` can list the predicted lanes and the verified before and
@@ -126,11 +131,26 @@ disk so memory pressure can reclaim their page cache. Each verification step
 starts with an empty artifact directory and removes it before committing the
 layer. Test selection and the final runtime remain unchanged.
 
-To inspect a run, replace the example PR number with yours:
+For a pull request, replace `4695` with its number and list the required checks.
 
 ```sh
-gh pr checks 4695 --repo openclaw/openclaw-enterprise
+gh pr checks 4695 --required --repo openclaw/openclaw-enterprise
 ```
+
+Follow the `CI Required` link. Verify that the job passed and that its run
+matches the current PR head. Omit `--required` to see all reported checks.
+That list can be green even when the CI workflow ran no jobs.
+
+If `CI Required` is missing, replace `HEAD_SHA` with the full PR head commit
+to find the workflow run.
+
+```sh
+gh run list --repo openclaw/openclaw-enterprise --workflow ci.yml \
+  --event pull_request --commit HEAD_SHA --json headSha,status,conclusion,url
+```
+
+For example, a run can finish with `action_required` before the first job
+starts. In that case, check with the workflow owner before merging.
 
 ## Results and limits
 
