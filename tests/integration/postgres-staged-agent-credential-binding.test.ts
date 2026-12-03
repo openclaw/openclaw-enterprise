@@ -4014,11 +4014,10 @@ test(
         // withdrawal's outcome; an expired delivery fails the revision as the unblocked pass does.
         const maintenanceQueue = new PostgresWorkQueue(pool);
         const boxCompute = box.drivers.computeDriver as KubernetesComputeDriver;
-        type MaintenanceWork = { state: string; reason_code: string | null };
         const maintainBehindWithdrawal = async (
           name: string,
           observe: () => ReturnType<KubernetesComputeDriver["observeCredentialDeployment"]>,
-          settled: (work: MaintenanceWork) => boolean,
+          settledCode: string,
         ) => {
           const key = `agent_revision:${revision.id}:maintenance:${name}`;
           await maintenanceQueue.enqueue({
@@ -4031,17 +4030,14 @@ test(
           const observed = subtest.mock.method(boxCompute, "observeCredentialDeployment", observe);
           const prepare = subtest.mock.method(boxCompute, "prepareRevision");
           try {
-            const work = await withWorker(box.drivers, () =>
-              waitFor(`maintenance ${name} behind the pending withdrawal`, async () => {
-                const { rows } = await pool.query<MaintenanceWork>(
-                  "SELECT state, reason_code FROM occ.controller_work WHERE idempotency_key=$1",
-                  [key],
-                );
-                return observed.mock.callCount() > 0 && rows[0] && settled(rows[0])
-                  ? rows[0]
-                  : undefined;
-              }),
+            const attempt = await withWorker(box.drivers, () =>
+              waitFor(`maintenance ${name} behind the pending withdrawal`, async () =>
+                observed.mock.callCount() > 0
+                  ? maintenanceQueue.findWorkAttempt(key, settledCode)
+                  : undefined,
+              ),
             );
+            assert.equal(attempt.code, settledCode);
             assert.ok(
               observed.mock.calls.every(({ arguments: [read] }) => read.id === revision.id),
             );
@@ -4050,19 +4046,17 @@ test(
               0,
               "a pending withdrawal must keep maintenance from preparing or delivering",
             );
-            return work;
+            return maintenanceQueue.findWork(key);
           } finally {
             observed.mock.restore();
             prepare.mock.restore();
             // A deferred pass would otherwise be claimed again by the next Worker.
             await pool.query(
-              "UPDATE occ.controller_work SET state='succeeded', completed_at=now() WHERE idempotency_key=$1 AND state<>'failed_permanent'",
-              [key],
+              "UPDATE occ.controller_work SET state='succeeded', completed_at=clock_timestamp(), reason_code=$2 WHERE idempotency_key=$1 AND state NOT IN ('succeeded','failed_permanent')",
+              [key, settledCode],
             );
           }
         };
-        const withdrawalPending = (work: MaintenanceWork) =>
-          work.reason_code === "CREDENTIAL_WITHDRAWAL_PENDING";
         for (const [name, observe] of [
           ["valid-token", async () => ({ state: "pending" as const })],
           [
@@ -4072,7 +4066,8 @@ test(
             },
           ],
         ] as const) {
-          await maintainBehindWithdrawal(name, observe, withdrawalPending);
+          const work = await maintainBehindWithdrawal(name, observe, "CREDENTIAL_WITHDRAWAL_PENDING");
+          assert.notEqual(work?.state, "failed_permanent", name);
           assert.equal(
             (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
             revision.id,
@@ -4082,9 +4077,10 @@ test(
         const expired = await maintainBehindWithdrawal(
           "expired-token",
           async () => ({ state: "failed" as const, code: "CREDENTIAL_SOURCE_VERSION_CHANGED" }),
-          (work) => work.state === "failed_permanent",
+          "CREDENTIAL_SOURCE_VERSION_CHANGED",
         );
-        assert.equal(expired.reason_code, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+        assert.equal(expired?.state, "failed_permanent");
+        assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
         assert.equal(
           (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
           undefined,
