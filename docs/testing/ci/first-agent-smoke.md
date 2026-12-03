@@ -157,17 +157,65 @@ the dedicated predecessor sweep, retries, or earlier preparation. If
 `gatewayConfigMapToPodCreationMs` is long, investigate remaining preparation,
 channel policy reconciliation, workload creation, or retries. The timestamp
 does not prove a phase start or historical object identity; the snapshot can be
-reused or recreated. Neither interval measures stop or channel duration. The
-test makes one optional named lookup after deployment where applicable.
-`kubectl` can receive the whole object internally, but the command outputs
-selected fields and the test logs only timings.
+reused or recreated. Neither interval measures stop or channel duration.
+
+When the sampled Pod has a controlling ReplicaSet, the test also looks up
+that ReplicaSet by name in the Pod's namespace, in parallel with the ConfigMap.
+If its UID matches the owner reference and its creation falls between ConfigMap
+and Pod creation, `gatewayConfigMapToReplicaSetCreationMs` and
+`gatewayReplicaSetToPodCreationMs` split that gap. These are differences
+between creation timestamps. They do not measure controller execution or Pod
+scheduling, or establish what caused a delay. Both lookups are optional.
+`kubectl` can receive whole objects, but outputs selected fields and the test
+logs only timings.
+
+After logging that split, the test reads the same ReplicaSet again to check its
+owner. If it has one controlling Deployment, the test reads that Deployment by
+name. When both UIDs match their owner references and Deployment creation falls
+between ConfigMap and ReplicaSet creation, the test reports two more intervals.
+
+- `gatewayConfigMapToDeploymentCreationMs` measures from ConfigMap creation to Deployment creation.
+- `gatewayDeploymentToReplicaSetCreationMs` measures from Deployment creation to ReplicaSet creation.
+
+These timestamps do not date a later Pod template update or explain the delay.
+If either follow-up read fails or the timestamps are out of order, the test omits
+both values. Timings already logged remain available. All optional ConfigMap,
+ReplicaSet and Deployment reads share a two-second deadline.
+
+For `channel-proxy-move-deploy-a`, two log samples share the remaining time.
+The test reports `channelPrepareMs` for the longest channel preparation in the Worker sample.
+That time includes `channelWaitInstalledMs` when the Worker waits for the proxy configuration.
+
+For a dedicated Kubernetes replacement, `predecessorHarnessStopMs` gives the
+longest successful call to stop the active predecessor's Harness in the sample.
+The call runs after Gateway removal and before the Worker removes staged
+credentials or retires the channel. The longest stop and the longest channel
+preparation can come from different passes. The sample can miss the stop.
+
+When the Worker reports these timings, the sample also shows the pass that
+spent the longest removing the old Gateway (`predecessorGatewayRemovalMs`)
+and the pass that spent the longest retiring its channel
+(`predecessorChannelRetireMs`). For each measurement, a tie selects the first
+pass in log order. If both selections name the same pass, the log prints it
+once. Each line keeps the timings from that pass together, including the
+incoming channel timings if preparation ran. The sample omits missing or
+invalid measurements and preserves zero. A `stop yielded` label means that
+pass did not finish the stop. A later pass may already have completed it.
+
+The Harness log shows when the workspace node reported a connection.
+
+- `revisionToEarliestSampledHelloMs` runs from revision creation to the earliest connection in the sample.
+- `lastSampled503ToHelloMs` measures the wait after the last WebSocket upgrade that returned 503 before that connection. Without a preceding 503 in the sample, the test omits this field.
+
+The sample can miss earlier attempts. Check the workspace reads below to see when
+the saved file matched.
 
 Two existing deployments show how long the same Codex Agent takes before channels
 are configured. `reader-successor` deploys after the test has withdrawn public
 reader access and removed the old Harness Pod. `codex-after-stop` starts the
 Agent alongside an embedded Agent after both were stopped. Each samples the
 same configuration and Pod timestamps as the channel deployments. The optional
-metadata read happens during the reader retirement or post-start chat check,
+metadata reads happen during the reader retirement or post-start chat check,
 outside the deployment wait. Neither sample adds an artifact phase. The starting
 states differ, so subtracting the timings cannot isolate the cost of channels.
 

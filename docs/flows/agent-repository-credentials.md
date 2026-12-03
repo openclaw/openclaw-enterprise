@@ -144,16 +144,14 @@ identity and grants. Legacy sessions include the configured deadline.
 `validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
 
 `apps/controller/src/composition/openshell-credential-admission.ts:prepareOpenShellRepositorySource`
-reuses a ready GitHub App Source only for an exact repository set;
-`admitOpenShellRepositoryCredentials` adds `gh` PR access for
-[eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation).
-OCC freezes Source and rules; Worker and Proxy enforce them. Renewal rechecks
-every attached recipient's saved access (resolving admitted bindings through
-`resolveGitHubAdmittedRepository`) and withdrawals fail-closed: when a shared
-exact-set Source has a downgraded or switched recipient, renewal pauses (logging
-`git-source.delivery-recipient-warning`), idempotently queues `withdrawFinite`
-if missing, and resumes after Worker detachment. Independent per-peer refresh
-during settlement is tracked as a follow-up.
+reuses a ready GitHub App Source only for an exact repository set; issuance drops
+unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
+[eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
+when the Agent reads every Source repo. OCC freezes Source and rules; Worker and Proxy
+enforce them. Renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
+and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
+(`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
+resumes after detachment (independent per-peer refresh is tracked as a follow-up).
 
 Ownership changes after approval lookup return 503. Unbound deploys recheck
 their Driver. Denial or changed bindings or scope block admission.
@@ -302,7 +300,7 @@ erases standing tokens after verified expiry plus skew; uncertain revocations re
 [Standing admission](../../packages/occ/src/repository-policy.ts) requires permission and current scope.
 [Reconciliation](../../apps/controller/src/worker/repository-credentials.ts) retains the bound Installation policy or unbound Repo Driver; conflicts prevent startup.
 Under Namespace/Agent locks, [eligibility](../../packages/occ/src/repository-approval.ts) rejects withdrawal or scope changes with `REPOSITORY_STANDING_POLICY_CHANGED` before release.
-[GitHub](../../apps/controller/src/drivers/repo/github/access/registry.ts) fingerprints exact permissions and repository identity. Issuance/delivery recheck opt-ins and grant; standing delivery requires one binding.
+[GitHub](../../apps/controller/src/drivers/repo/github/access/registry.ts) fingerprints exact permissions and repository identity, narrowing native Git tokens to effective Agent grants. Issuance/delivery recheck opt-ins; standing delivery requires one binding.
 After hook acknowledgement, the [observer](../../apps/controller/src/drivers/egress-proxy/openshell-git-installation.ts)
 rechecks renewal policy and recipient. It refuses expiry, unacknowledged launches and observed-only previews.
 [Cold verification](../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts) and

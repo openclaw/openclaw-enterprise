@@ -1264,8 +1264,10 @@ export function createPluginFields({
     }
     if (reviewerAtPluginScope) {
       fields.controls.append(
-        button("Set reviewer for all tools", () =>
-          defaultReviewer?.querySelector("select")?.focus(),
+        button(
+          "Set reviewer for all tools",
+          () => defaultReviewer?.querySelector("select")?.focus(),
+          { "data-tool-control": "reviewer-jump" },
         ),
       );
     }
@@ -2199,7 +2201,7 @@ export function createPluginFields({
       const selector = focusedToolDisclosure
         ? ".plugin-tool-row:not([hidden]) > summary"
         : focusedToolControl
-          ? "input.plugin-tool-switch:enabled, .plugin-tool-row[open] select[data-tool-control]:enabled"
+          ? "input.plugin-tool-switch:enabled, .plugin-tool-row[open] [data-tool-control]:enabled"
           : "[aria-label]";
       const control = [...detail.querySelectorAll<HTMLElement>(selector)].find(
         (node) =>

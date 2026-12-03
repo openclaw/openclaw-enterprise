@@ -9,6 +9,8 @@ import {
   element,
   button,
   setFieldError,
+  setHidden,
+  setText,
   statusBlock,
   validateFields,
   withRequestId,
@@ -90,22 +92,19 @@ export function workspaceFileProblem(name: string, content: string) {
   return "";
 }
 
-const WORKSPACE_GATEWAY_UNAVAILABLE =
-  "Workspace files could not be reached: the Agent's gateway did not answer. Check that the Agent is running, then reload this file. If it continues, ask an operator to check the gateway.";
+const WORKSPACE_READ_FAILED = "This file could not be read.";
 const WORKSPACE_API_UNREACHABLE =
   "The request did not reach the API. Check your connection, then reload this file.";
 
 function fileError(error: FileFailure, writing: boolean, failure: unknown) {
-  // A failure without its own text below says why by status (finding 2538): a rate limit how
-  // long to wait, a conflict the API's reason, a request that never reached the API that, and
-  // anything else that the gateway did not answer.
+  // A file read can return 503 even when the Gateway answers.
   const { name } = responseFields(failure);
   let text =
     error.status === 409 || error.status === 429
       ? describeFailure(error)
       : error.status === undefined && (name === "TypeError" || name === "TimeoutError")
         ? WORKSPACE_API_UNREACHABLE
-        : WORKSPACE_GATEWAY_UNAVAILABLE;
+        : WORKSPACE_READ_FAILED;
   if (error.status === 403) {
     // Saving a file is an Agent operate action (finding 1540); reading one is Agent read, unless
     // the API names another grant.
@@ -377,6 +376,12 @@ export function renderWorkspaceFiles(
     // a deployment recovery, not each file's Save (finding 1968).
     const save = element("button", { type: "submit", disabled: true }, `Save ${name}`);
     const reload = button(`Reload ${name}`, () => void load(true));
+    // The closed phone picker can clip the state. Its option already names it for screen readers.
+    const editorBadge = element("span", {
+      className: "badge",
+      "aria-hidden": "true",
+      hidden: true,
+    });
     const changedFile = `${name} changed since you started editing. Save replaces the current file with your edits. Reload discards your edits.`;
     const missingCreate = `${name} is missing. Save to create it.`;
     const missingText = () => (operateDenied ? `${name} is missing.` : missingCreate);
@@ -386,7 +391,12 @@ export function renderWorkspaceFiles(
       element(
         "div",
         { className: "form-field" },
-        element("label", { for: editor.id }, name),
+        element(
+          "div",
+          { className: "workspace-file-caption" },
+          element("label", { for: editor.id }, name),
+          editorBadge,
+        ),
         editor,
         element(
           "p",
@@ -454,9 +464,11 @@ export function renderWorkspaceFiles(
       } else if (operateDenied) {
         state = "Read-only";
       }
-      badge.textContent = state;
-      badge.hidden = state === "";
-      badge.dataset.tone = tone;
+      for (const indicator of [badge, editorBadge]) {
+        setText(indicator, state);
+        setHidden(indicator, state === "");
+        indicator.dataset.tone = tone;
+      }
       option.textContent = `${label} · ${name}${state ? ` — ${state}` : ""}`;
     };
     const missingDenied = `${name} is missing.`;

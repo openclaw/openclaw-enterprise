@@ -609,6 +609,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
       kind: "oauth2",
       namespaceId: namespace.id,
       issuer: externalIssuer,
+      allowedTokenUrls: [`${externalIssuer}/token`],
       displayName: "External account client",
       clientId: "public-fixture-client",
       tokenEndpointAuthMethod: "none",
