@@ -55,7 +55,10 @@ import {
   PostgresWorkQueue,
   ResourceStateConflictError,
 } from "../../packages/occ/src/index.ts";
-import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
+import {
+  repositoryRemovalWorkKey,
+  repositoryRetirementWorkKey,
+} from "../../packages/occ/src/repository-withdrawal.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { selection as boxSelection } from "../fixtures/strands-box.ts";
@@ -3624,7 +3627,7 @@ const boxGitCases = [
     { kind: "rotation", during: "activation", reason: "REVISION_FINALIZATION_INCOMPLETE" },
   ],
   [
-    "Strands Box with Repository access reads only the delivery status behind a pending withdrawal",
+    "Strands Box with Repository access reads only the OAuth delivery status behind a pending withdrawal",
     { kind: "withdrawal" },
   ],
 ] as const;
@@ -4084,7 +4087,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       });
       if (scenario.kind === "withdrawal") {
         // Box drops a withdrawn binding only at Stop. Until then the repository authority check
-        // refuses maintenance; the status read runs first and only an expired delivery ends it.
+        // refuses maintenance; the status read runs first and only an expired OAuth token ends it.
+        // This fixture has no OAuth Source and the real read never reports a GitHub App token's
+        // expiry, so the stubbed `failed` status stands for an expired OAuth token on an Agent
+        // that also has Repository access.
         const compute = active.runtime.computeDriver;
         assert.ok(compute instanceof KubernetesComputeDriver);
         const prefix = `agent_revision:${revisionId}:`;
@@ -4103,6 +4109,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const maintain = async (
           observe: KubernetesComputeDriver["observeCredentialDeployment"],
           code: string,
+          reads = true,
         ) => {
           const since = Date.now();
           const observed = t.mock.method(compute, "observeCredentialDeployment", observe);
@@ -4112,11 +4119,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             const attempt = await waitFor(
               `maintenance behind the withdrawal (${code})`,
               async () => {
-                const found = observed.mock.callCount() > 0 && (await queue.findWorkAttempt(key));
+                const found =
+                  (!reads || observed.mock.callCount() > 0) && (await queue.findWorkAttempt(key));
                 return found && found.at.getTime() >= since ? found : undefined;
               },
             );
             assert.equal(attempt.code, code);
+            assert.equal(observed.mock.callCount() > 0, reads);
             assert.ok(observed.mock.calls.every(({ arguments: [read] }) => read.id === revisionId));
             assert.equal(prepare.mock.callCount(), 0);
             return state.read((view) => view.operations.findWork(key));
@@ -4132,12 +4141,27 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
           });
           assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
+          const withdraw = (credentialSourceId: string) =>
+            pool.query(
+              `INSERT INTO occ.credential_withdrawals
+                 (namespace_id, agent_id, revision_id, credential_source_id, state, requested_by, requested_at)
+               VALUES ($1, $2, $3, $4, 'pending', $5, now())`,
+              [namespaceId, agentId, revisionId, credentialSourceId, principal.id],
+            );
+          const expiredStatus = async () => ({
+            state: "failed" as const,
+            code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+          });
+          // A pending withdrawal of only the model Source never reads the status, even one that
+          // would report an expiry: the authority check refuses as before.
+          await withdraw(modelSourceId);
+          const modelOnly = await maintain(expiredStatus, "DEPENDENCY_UNAVAILABLE", false);
+          assert.notEqual(modelOnly?.state, "failed_permanent");
           await pool.query(
-            `INSERT INTO occ.credential_withdrawals
-               (namespace_id, agent_id, revision_id, credential_source_id, state, requested_by, requested_at)
-             VALUES ($1, $2, $3, $4, 'pending', $5, now())`,
-            [namespaceId, agentId, revisionId, sourceId, principal.id],
+            "DELETE FROM occ.credential_withdrawals WHERE namespace_id=$1 AND revision_id=$2 AND credential_source_id=$3",
+            [namespaceId, revisionId, modelSourceId],
           );
+          await withdraw(sourceId);
           // A still-valid token and an unavailable status keep today's refusal.
           for (const observe of [
             async () => ({ state: "pending" as const }),
@@ -4148,13 +4172,18 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             const work = await maintain(observe, "DEPENDENCY_UNAVAILABLE");
             assert.notEqual(work?.state, "failed_permanent");
           }
-          // An expired delivery ends the revision as the unblocked pass does.
-          const expired = await maintain(
-            async () => ({ state: "failed" as const, code: "CREDENTIAL_SOURCE_VERSION_CHANGED" }),
-            "CREDENTIAL_SOURCE_VERSION_CHANGED",
-          );
+          // An expired OAuth token ends the revision as the unblocked pass does.
+          const expired = await maintain(expiredStatus, "CREDENTIAL_SOURCE_VERSION_CHANGED");
           assert.equal(expired?.state, "failed_permanent");
           assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+          // With Repository access the permanent result queues the terminal-runtime cleanup that
+          // retires the Pod, as on the unblocked path.
+          assert.ok(
+            await state.read((view) =>
+              view.operations.findWork(repositoryRetirementWorkKey(revisionId)),
+            ),
+            "the permanent result must queue the terminal-runtime repository cleanup",
+          );
         } finally {
           await worker.stop();
         }

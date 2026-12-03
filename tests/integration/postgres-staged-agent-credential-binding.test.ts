@@ -4010,8 +4010,8 @@ test(
         );
 
         // 5b. While the withdrawal waits for Stop, active maintenance only reads the retained
-        // deployment's status. A still-valid token or an unavailable read keeps the pending
-        // withdrawal's outcome; an expired delivery fails the revision as the unblocked pass does.
+        // deployment's status. A still-valid OAuth token or an unavailable read keeps the pending
+        // withdrawal's outcome; an expired OAuth token fails the revision as the unblocked pass does.
         const maintenanceQueue = new PostgresWorkQueue(pool);
         const boxCompute = box.drivers.computeDriver as KubernetesComputeDriver;
         // The real read still answers while the withdrawal blocks every push.
@@ -4021,20 +4021,28 @@ test(
           ),
           { state: "ready" },
         );
+        // Numbered maintenance keys, as the Worker chains them, spaced so that a continued
+        // bucket never collides with the next case.
+        let maintenanceBucket = 1000;
         const maintainBehindWithdrawal = async (
           name: string,
-          observe: KubernetesComputeDriver["observeCredentialDeployment"],
+          observe: KubernetesComputeDriver["observeCredentialDeployment"] | undefined,
           settledCode: string,
+          maintained: Readonly<AgentRevision> = revision,
         ) => {
-          const key = `agent_revision:${revision.id}:maintenance:${name}`;
+          maintenanceBucket += 10;
+          const key = `agent_revision:${maintained.id}:maintenance:${maintenanceBucket}`;
           await maintenanceQueue.enqueue({
             idempotencyKey: key,
             namespaceId,
             agentId: directBoxAgent.id,
-            revisionId: revision.id,
+            revisionId: maintained.id,
             actorId: principal.id,
           });
-          const observed = subtest.mock.method(boxCompute, "observeCredentialDeployment", observe);
+          // Without a stub the real status read runs and is only counted.
+          const observed = observe
+            ? subtest.mock.method(boxCompute, "observeCredentialDeployment", observe)
+            : subtest.mock.method(boxCompute, "observeCredentialDeployment");
           const prepare = subtest.mock.method(boxCompute, "prepareRevision");
           try {
             const attempt = await withWorker(box.drivers, () =>
@@ -4046,14 +4054,21 @@ test(
             );
             assert.equal(attempt.code, settledCode);
             assert.ok(
-              observed.mock.calls.every(({ arguments: [read] }) => read.id === revision.id),
+              observed.mock.calls.every(({ arguments: [read] }) => read.id === maintained.id),
             );
             assert.equal(
-              prepare.mock.calls.filter(({ arguments: [read] }) => read.id === revision.id).length,
+              prepare.mock.calls.filter(({ arguments: [read] }) => read.id === maintained.id)
+                .length,
               0,
               "a pending withdrawal must keep maintenance from preparing or delivering",
             );
-            return maintenanceQueue.findWork(key);
+            return {
+              work: await maintenanceQueue.findWork(key),
+              // Only the real read's answers; a stub that throws leaves a rejected result.
+              statuses: observe
+                ? []
+                : await Promise.all(observed.mock.calls.map(({ result }) => result)),
+            };
           } finally {
             observed.mock.restore();
             prepare.mock.restore();
@@ -4073,7 +4088,7 @@ test(
             },
           ],
         ] as const) {
-          const work = await maintainBehindWithdrawal(
+          const { work } = await maintainBehindWithdrawal(
             name,
             observe,
             "CREDENTIAL_WITHDRAWAL_PENDING",
@@ -4085,7 +4100,7 @@ test(
             `${name}: the revision must stay active`,
           );
         }
-        const expired = await maintainBehindWithdrawal(
+        const { work: expired } = await maintainBehindWithdrawal(
           "expired-token",
           async () => ({ state: "failed" as const, code: "CREDENTIAL_SOURCE_VERSION_CHANGED" }),
           "CREDENTIAL_SOURCE_VERSION_CHANGED",
@@ -4093,6 +4108,13 @@ test(
         assert.equal(expired?.state, "failed_permanent");
         // The unblocked pass maps the same error to the same permanent result (repairActiveRevision).
         assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+        // Without Repository access that result queues no Pod retirement, so the revision stays
+        // published until Stop, as on the unblocked path today.
+        assert.equal(
+          (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
+          revision.id,
+          "without Repository access the permanent result must leave the revision published",
+        );
 
         // 6. Stop retires the Pod/ConfigMap, closes withdrawal as revoked, and unblocks static PATCH (200)!
         await withWorker(
@@ -4129,6 +4151,85 @@ test(
           box.app,
         );
         assert.equal(patchAfterStop.statusCode, 200, patchAfterStop.body);
+
+        // 7. A static-only revision behind a pending withdrawal: the real status read answers
+        // without an expiry, and the pass keeps the pending withdrawal's outcome.
+        await request(
+          "PATCH",
+          directAgentPath,
+          {
+            configurationId: codexConfiguration.id,
+            credentialSources: [
+              { sourceId: nativeSource.id },
+              { sourceId: stripeSource.id, environment: "STRIPE_API_KEY" },
+            ],
+          },
+          200,
+          box.app,
+        );
+        const staticDeployed = await request("POST", `${directAgentPath}/deploy`, {}, 202, box.app);
+        const staticRevision = await box.controller.transact((unit) =>
+          unit.revisions.findRevision(namespaceId, directBoxAgent.id, staticDeployed.id),
+        );
+        assert.ok(staticRevision);
+        assert.deepEqual(
+          staticRevision.credentialDeployment?.bindings.map(({ consumer }) => consumer.kind),
+          ["model", "credential_source"],
+        );
+        const staticHarness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: directBoxAgent.id,
+          revision: staticRevision,
+          core,
+        });
+        await withWorker(
+          box.drivers,
+          async () => {
+            await waitForReconcileWork(
+              directBoxAgent.id,
+              staticRevision.id,
+              "Strands Box static-only Agent to activate",
+            );
+          },
+          5,
+        );
+        await request(
+          "POST",
+          `${base}/agents/${directBoxAgent.id}/credential-sources/${stripeSource.id}/withdraw`,
+          undefined,
+          202,
+          box.app,
+        );
+        const staticOnly = await maintainBehindWithdrawal(
+          "static-only",
+          undefined,
+          "CREDENTIAL_WITHDRAWAL_PENDING",
+          staticRevision,
+        );
+        assert.ok(staticOnly.statuses.every((status) => status.state !== "failed"));
+        assert.notEqual(staticOnly.work?.state, "failed_permanent");
+        assert.equal(
+          (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
+          staticRevision.id,
+          "a static-only revision must stay active behind its pending withdrawal",
+        );
+        await withWorker(
+          box.drivers,
+          async () => {
+            await request("POST", `${directAgentPath}/stop`, undefined, 202, box.app);
+            const stopped = await waitForStopWork(
+              directBoxAgent.id,
+              "Strands Box static-only Agent to stop",
+            );
+            assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
+          },
+          5,
+        );
+        assert.equal(staticHarness.hasObject("Deployment", staticHarness.harnessName), false);
       },
     );
 
