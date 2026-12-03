@@ -347,6 +347,12 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if or (not (regexMatch "^[1-9][0-9]{0,4}$" (toString .Values.api.port))) (lt (int .Values.api.port) 1024) (gt (int .Values.api.port) 65535) -}}
 {{- fail "api.port must be an integer TCP port from 1024 to 65535: the API runs as a non-root user without capabilities" -}}
 {{- end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]{0,4}$" (toString .Values.worker.healthPort))) (lt (int .Values.worker.healthPort) 1024) (gt (int .Values.worker.healthPort) 65535) -}}
+{{- fail "worker.healthPort must be an integer TCP port from 1024 to 65535: the worker runs as a non-root user without capabilities" -}}
+{{- end -}}
+{{- if and .Values.repositoryCredentials.enabled (eq (int .Values.worker.healthPort) 8443) -}}
+{{- fail "worker.healthPort must be distinct from the repository credentials listener on port 8443" -}}
+{{- end -}}
 {{- if or (not (regexMatch "^[1-9][0-9]{0,4}$" (toString .Values.cluster.port))) (gt (int .Values.cluster.port) 65535) -}}
 {{- fail "cluster.port must be an integer TCP port from 1 to 65535" -}}
 {{- end -}}

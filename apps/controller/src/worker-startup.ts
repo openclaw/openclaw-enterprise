@@ -30,6 +30,13 @@ import {
   type OccLogger,
 } from "./logging.ts";
 import { createControllerWorker, workerDatabasePoolOptions } from "./worker.ts";
+import {
+  createWorkerHealthTracker,
+  startWorkerHealthListener,
+  workerHealthConfiguration,
+  type RunningWorkerHealthListener,
+  type WorkerHealthTracker,
+} from "./worker/health-listener.ts";
 import { closeWorkerComposition } from "./worker/shutdown.ts";
 import { workerEnvironmentSettings } from "./worker/timer-settings.ts";
 import { createOccMetrics } from "./metrics/index.ts";
@@ -102,6 +109,9 @@ function workerStartupFailureCode(error: unknown): string {
   if (/^OCC_WORKER_LIVENESS_PATH /.test(message)) {
     return "WORKER_LIVENESS_PATH_INVALID";
   }
+  if (/OCC_WORKER_HEALTH_|worker health listener/i.test(message)) {
+    return "WORKER_HEALTH_CONFIGURATION_INVALID";
+  }
   if (/stored Installation name breaks the Name rule/.test(message)) {
     return "INSTALLATION_NAME_INVALID";
   }
@@ -126,6 +136,8 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
   let metricsPool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
   let metricsListener: Awaited<ReturnType<typeof startMetricsListener>> | undefined;
   let metricsClosing: Promise<void> | undefined;
+  let healthTracker: WorkerHealthTracker | undefined;
+  let healthListener: RunningWorkerHealthListener | undefined;
   let receiptServer: Awaited<ReturnType<typeof startRepositoryReceiptServer>> | undefined;
   let repositoryGitTransport: Awaited<ReturnType<typeof bindRepositoryGitTransport>>;
   let preparedRepositoryGit: Awaited<ReturnType<typeof startPreparedGitHubGitOwner>> | undefined;
@@ -143,6 +155,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
   try {
     const { databaseUrl, mode, databaseTimeoutMs, ...options } = configuration(environment);
     const metricsSettings = metricsConfiguration(environment, mode);
+    const healthSettings = workerHealthConfiguration(environment, mode, metricsSettings?.port);
     startupConfiguration = await loadStartupConfigurationSnapshot({ mode, environment });
     const logger = createOccLogger({
       component: "occ-worker",
@@ -304,6 +317,17 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       metrics = createOccMetrics("worker", () => snapshot.collect());
       metricsListener = await startMetricsListener(metrics, metricsSettings);
     }
+    if (healthSettings !== undefined) {
+      healthTracker = createWorkerHealthTracker({
+        pollIntervalMs: options.pollIntervalMs,
+        leaseDurationMs: options.leaseDurationMs,
+        databaseTimeoutMs,
+      });
+      // Bind before starting the worker loop so bind errors fail fast before claiming work
+      // and kubelet probes receive 503 until the first progress and health observations arrive.
+      healthListener = await startWorkerHealthListener(healthTracker, healthSettings);
+    }
+    const activeHealthTracker = healthTracker;
     const runningWorker = createControllerWorker({
       ...(metrics === undefined ? {} : { metrics }),
       pool,
@@ -319,17 +343,28 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
             repositoryGitMaterial: preparedRepositoryGit.revisionMaterial,
             observeNativeRepositoryWithdrawal: preparedRepositoryGit.observeNativeWithdrawal,
           }),
-      ...(readinessPath === undefined
+      ...(readinessPath === undefined && activeHealthTracker === undefined
         ? {}
         : {
-            onHealthy: () =>
-              writeFile(readinessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 }),
+            onHealthy: async () => {
+              activeHealthTracker?.recordHealthy();
+              if (readinessPath !== undefined) {
+                await writeFile(readinessPath, `${Date.now()}\n`, {
+                  encoding: "utf8",
+                  mode: 0o600,
+                });
+              }
+            },
           }),
-      ...(livenessPath === undefined
+      ...(livenessPath === undefined && activeHealthTracker === undefined
         ? {}
         : {
-            onProgress: () =>
-              writeFile(livenessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 }),
+            onProgress: async () => {
+              activeHealthTracker?.recordProgress();
+              if (livenessPath !== undefined) {
+                await writeFile(livenessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 });
+              }
+            },
           }),
     });
     worker = runningWorker;
@@ -344,6 +379,10 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       try {
         await closeWorkerComposition({
           ...(readinessPath === undefined ? {} : { readinessPath }),
+          ...(activeHealthTracker === undefined
+            ? {}
+            : { markStopping: () => activeHealthTracker.markStopping() }),
+          ...(healthListener === undefined ? {} : { healthListener }),
           ...(repositoryGitTransport === undefined ? {} : { repositoryGitTransport }),
           ...(preparedRepositoryGit === undefined ? {} : { preparedRepositoryGit }),
           ...(receiptServer === undefined ? {} : { receiptServer }),
@@ -359,9 +398,16 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     process.once("SIGTERM", shutdown);
     process.once("SIGINT", shutdown);
   } catch (error) {
-    await closeResources(repositoryGitTransport, preparedRepositoryGit, receiptServer, {
-      close: closeMetrics,
-    }).catch(() => {});
+    healthTracker?.markStopping();
+    await closeResources(
+      healthListener,
+      repositoryGitTransport,
+      preparedRepositoryGit,
+      receiptServer,
+      {
+        close: closeMetrics,
+      },
+    ).catch(() => {});
     if (cleanupReadinessPath !== undefined) {
       await unlink(cleanupReadinessPath).catch(() => {});
     }

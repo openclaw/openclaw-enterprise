@@ -1459,7 +1459,7 @@ export class ControllerWorker {
   private loop: Promise<void> | undefined;
   private stopping = false;
   private closing = false;
-  private lastHealthAt = 0;
+  private lastHealthAt: number | undefined = undefined;
   private pendingHealth: Promise<void> | undefined;
   // Set once the first health check after start has ended. That check always only warns.
   private firstHealthCheckEnded = false;
@@ -1468,7 +1468,7 @@ export class ControllerWorker {
   private startedAt = 0;
   // The health dependencies that have passed at least once in this process.
   private readonly healthyDependencies = new Set<HealthDependency>();
-  private lastProgressAt = 0;
+  private lastProgressAt: number | undefined = undefined;
   private pendingProgress = false;
   /**
    * Predecessors this process stopped for an exclusive successor, by revision ID.
@@ -1990,11 +1990,12 @@ export class ControllerWorker {
 
   /** Report loop progress without ever delaying the loop; see `onProgress`. */
   private progress(): void {
-    const now = Date.now();
+    const now = performance.now();
     if (
       this.onProgress === undefined ||
       this.pendingProgress ||
-      now - this.lastProgressAt < Math.max(1_000, this.pollIntervalMs * 20)
+      (this.lastProgressAt !== undefined &&
+        now - this.lastProgressAt < Math.max(1_000, this.pollIntervalMs * 20))
     ) {
       return;
     }
@@ -2088,8 +2089,12 @@ export class ControllerWorker {
     if (this.pendingHealth !== undefined) {
       return this.pendingHealth;
     }
-    const now = Date.now();
-    if (!force && now - this.lastHealthAt < Math.max(1_000, this.pollIntervalMs * 20)) {
+    const now = performance.now();
+    if (
+      !force &&
+      this.lastHealthAt !== undefined &&
+      now - this.lastHealthAt < Math.max(1_000, this.pollIntervalMs * 20)
+    ) {
       return;
     }
     this.lastHealthAt = now;
