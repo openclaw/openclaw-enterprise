@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import {
   admitRepositoryNetworkPolicy,
@@ -79,11 +79,12 @@ function render(context: Context, options = selection(context.namespace.name)) {
     inputs,
     [strandsBoxEndpointEgress({ cidr: "192.0.2.7/32", port: 443 })],
   );
-  const pod = (resources.find(({ kind }) => kind === "Deployment") as V1Deployment).spec!.template
-    .spec!;
+  const deployment = resources.find(({ kind }) => kind === "Deployment") as V1Deployment;
+  const pod = deployment.spec!.template.spec!;
   const data = (resources.find(({ kind }) => kind === "ConfigMap") as V1ConfigMap).data!;
   const network = (resources.find(({ kind }) => kind === "NetworkPolicy") as V1NetworkPolicy).spec!;
   return {
+    deployment,
     pod,
     data,
     network,
@@ -1167,18 +1168,22 @@ test("stock-credsd never restores a superseded token across Git and draft lookup
   await expectToken("github_git", "x-access-token:third-token", extended.expiresAt);
 });
 
-test("stock-credsd checks the projected version on the first lookup, even when already expired", async (t) => {
+test("stock-credsd checks expiry on first lookup and follows projected Secret updates", async (t) => {
   const dir = await temporaryDirectory(t, "strands-first-");
   const socketPath = await credsdSocketPath(t);
   const refreshPath = join(dir, "tokens.json");
   const initial = { version: "seed", value: "seed-token", expiresAt: "2026-12-01T02:00:00Z" };
   const fresh = { version: "different", value: "fresh-token", expiresAt: "2026-12-01T01:30:00Z" };
+  // Kubernetes keeps the visible key symlink stable and switches its ..data target.
+  await mkdir(join(dir, "..first"));
   await writeFile(
-    refreshPath,
+    join(dir, "..first", "tokens.json"),
     JSON.stringify({
       tokens: { live: fresh, expired: { ...fresh, expiresAt: "2026-12-01T00:59:59Z" } },
     }),
   );
+  await symlink("..first", join(dir, "..data"));
+  await symlink("..data/tokens.json", refreshPath);
   const server = await startStockCredsd({
     socketPath,
     refreshPath,
@@ -1190,13 +1195,16 @@ test("stock-credsd checks the projected version on the first lookup, even when a
   });
   t.after(() => server.close());
   const rpc = credsdClient(socketPath);
-  assert.deepEqual(
-    (await rpc({ method: "credential/get", params: { credential: "live" } })).result,
-    {
-      material: { type: "access_token", token: fresh.value, token_type: "Bearer" },
-      expires_at: fresh.expiresAt,
-    },
-  );
+  const expectLive = async (token: typeof fresh) => {
+    assert.deepEqual(
+      (await rpc({ method: "credential/get", params: { credential: "live" } })).result,
+      {
+        material: { type: "access_token", token: token.value, token_type: "Bearer" },
+        expires_at: token.expiresAt,
+      },
+    );
+  };
+  await expectLive(fresh);
   const refused = await rpc({ method: "credential/get", params: { credential: "expired" } });
   assert.equal(refused.result, undefined);
   assert.deepEqual(refused.error, {
@@ -1204,6 +1212,17 @@ test("stock-credsd checks the projected version on the first lookup, even when a
     message: "Credential expired",
     data: { code: "REAUTH_REQUIRED" },
   });
+
+  // Keep the first generation readable and valid so a cached path would serve stale material.
+  const renewed = { version: "renewed", value: "renewed-token", expiresAt: "2026-12-01T03:00:00Z" };
+  await mkdir(join(dir, "..second"));
+  await writeFile(
+    join(dir, "..second", "tokens.json"),
+    JSON.stringify({ tokens: { live: renewed } }),
+  );
+  await symlink("..second", join(dir, "..data_tmp"));
+  await rename(join(dir, "..data_tmp"), join(dir, "..data"));
+  await expectLive(renewed);
 });
 
 test("stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json", async (t) => {
@@ -1388,6 +1407,113 @@ test("admission policy renderer restricts stock-refresh Secret exclusively to st
   assert.ok(rendered.includes("stock-refresh"));
   assert.ok(rendered.includes("/run/strands-refresh"));
   assert.ok(rendered.includes("tokens.json"));
+});
+
+test("admission check fails fast on TTY or empty stdin and runs checks for a piped manifest", async (t) => {
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/check.mjs");
+
+  for (const input of ["", "   \n"]) {
+    const empty = spawnSync(process.execPath, [script], { input, encoding: "utf8" });
+    assert.equal(empty.status, 1);
+    assert.match(empty.stderr, /empty input/u);
+    assert.match(empty.stderr, /Usage:/u);
+  }
+
+  const tty = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "data:text/javascript,Object.defineProperty(process.stdin,'isTTY',{value:true})",
+        script,
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("check.mjs hung when stdin was a TTY"));
+    }, 5000);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ status, stderr });
+    });
+  });
+  assert.equal(tty.status, 1);
+  assert.match(tty.stderr, /TTY/u);
+  assert.match(tty.stderr, /Usage:/u);
+
+  const binDir = await temporaryDirectory(t, "strands-admission-check-");
+  const logPath = join(binDir, "kubectl-calls.jsonl");
+  const kubectlPath = join(binDir, "kubectl");
+  await writeFile(
+    kubectlPath,
+    `#!${process.execPath}
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const pod = JSON.parse(readFileSync(0, "utf8"));
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, namespace: pod.metadata.namespace, kind: pod.kind }) + "\\n");
+if (!pod.spec.runtimeClassName) {
+  process.stderr.write('Error from server (Forbidden): violates PodSecurity "restricted:latest"\\n');
+  process.exit(1);
+}
+const isApproved =
+  args[0] === "--as" &&
+  pod.metadata.namespace !== "default" &&
+  pod.spec.containers[1].image !== "invalid.example/unapproved:latest" &&
+  pod.spec.containers[1].command[0] !== "/bin/true" &&
+  !pod.spec.containers[1].lifecycle &&
+  !pod.spec.containers[1].env.some((entry) => entry.name === "UNEXPECTED") &&
+  pod.spec.containers[1].volumeMounts[0].mountPath !== "/opt/oce" &&
+  Boolean(pod.spec.containers[1].securityContext.appArmorProfile) &&
+  pod.spec.containers[1].securityContext.seccompProfile?.type !== "RuntimeDefault" &&
+  pod.spec.containers[0].securityContext.procMount !== "Unmasked" &&
+  !pod.spec.initContainers[0].securityContext.capabilities.add &&
+  !pod.spec.volumes.some((volume) => volume.hostPath);
+if (isApproved) {
+  process.exit(0);
+}
+process.stderr.write("Error from server (Forbidden): ValidatingAdmissionPolicy 'oce-strands-box' denied request\\n");
+process.exit(1);
+`,
+    "utf8",
+  );
+  await chmod(kubectlPath, 0o755);
+
+  const context = await preparedHarness();
+  const { deployment } = render(context);
+  const customController = "system:serviceaccount:kube-system:custom-replicaset";
+  const piped = spawnSync(process.execPath, [script, customController], {
+    input: JSON.stringify(deployment),
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+    },
+  });
+  assert.equal(piped.status, 0, piped.stderr);
+  assert.match(piped.stdout, /^rendered Agent approved$/mu);
+  assert.match(piped.stdout, /^wrong creator denied$/mu);
+  assert.match(piped.stdout, /^ordinary tenant enforcement denied$/mu);
+  const calls = (await readFile(logPath, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { args: string[]; namespace: string; kind: string });
+  assert.equal(calls.length, 14);
+  assert.deepEqual(calls[0], {
+    args: ["--as", customController, "create", "--dry-run=server", "-f", "-"],
+    namespace: deployment.metadata?.namespace,
+    kind: "Pod",
+  });
+  assert.deepEqual(calls[1]?.args, ["create", "--dry-run=server", "-f", "-"]);
 });
 
 test("custom Dedicated Codex configurations reach the revision listener in stock and receiver modes", async () => {

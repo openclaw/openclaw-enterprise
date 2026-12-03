@@ -323,6 +323,11 @@ export interface SandboxDriver extends Driver {
   ensureNamespace?(context: SandboxNamespaceContext): Promise<void>;
   /** Provision the revision's Sandbox without starting its credential-using Harness. */
   provisionStagedHarness?(context: SandboxHarnessContext): Promise<CredentialDeploymentTarget>;
+  /**
+   * Bind the retained staged Sandbox, which maintenance never provisions again, to runtime audit
+   * again (for example after audit is turned on again). Resolves without effect when audit is off.
+   */
+  enrollStagedHarnessAudit?(context: SandboxHarnessContext, sandboxId: string): Promise<void>;
   /** Prepare a fresh launch after the revision's network and credential route are ready. */
   prepareStagedHarness?(
     context: SandboxHarnessContext,

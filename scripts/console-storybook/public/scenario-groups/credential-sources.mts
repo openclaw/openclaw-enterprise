@@ -422,7 +422,7 @@ export const credentialSourceScenarios = {
       click("Enter model ID manually"),
       { selector: "#agent-model-manual", value: "gpt-5.1" },
       { selector: "#agent-model-credential", value: sourceId },
-      { selector: ".launch-advanced summary", click: true },
+      { selector: "#create-tab-configuration", click: true },
       {
         selector: "#configuration-json",
         value: JSON.stringify(
@@ -451,7 +451,7 @@ export const credentialSourceScenarios = {
       click("Create Agent"),
     ],
     description:
-      "The selected Source preset does not authorize the custom destination in Advanced settings. The form refuses the save before writing Configuration or Agent state.",
+      "The selected Source preset does not authorize the custom destination on the Configuration tab. The form refuses the save before writing Configuration or Agent state.",
   },
   createExistingSourceDenied: {
     group: "Pages/Create Agent",

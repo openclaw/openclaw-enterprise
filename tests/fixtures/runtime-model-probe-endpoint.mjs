@@ -144,8 +144,16 @@ function answerText(request) {
 
 // A minimal Responses API stream: one assistant message saying READY, or the
 // caller's echoed nonce.
-function answerEvents(model, text) {
-  const id = text.startsWith("OCE_SMOKE_") ? `resp_${text}` : "resp_runtime_probe";
+function answerEvents(model, text, tag) {
+  const candidate =
+    tag ??
+    (text.startsWith("OCE_SMOKE_") ||
+    text.startsWith("AUDIT_TOOL_") ||
+    text.startsWith("AUDIT_READ_")
+      ? text
+      : undefined);
+  const safeTag = candidate?.replace(/[^A-Za-z0-9_-]/gu, "_");
+  const id = safeTag ? `resp_${safeTag}` : "resp_runtime_probe";
   const message = {
     type: "message",
     id: id.replace(/^resp_/, "msg_"),
@@ -211,17 +219,26 @@ function publicReadEvents(model, request) {
   if (!publicReadJourney) {
     return undefined;
   }
-  let input;
+  let body;
   try {
-    input = JSON.parse(request).input;
+    body = JSON.parse(request);
   } catch {
     return undefined;
   }
+  const input = body?.input ?? body?.response?.input;
   if (!Array.isArray(input)) {
     return undefined;
   }
-  const output = input.find(
-    (item) => item.type === "function_call_output" && item.call_id === "public-read-call",
+  const userIndex = input.findLastIndex((item) => item.role === "user");
+  const prompt = JSON.stringify(input[userIndex]?.content ?? "");
+  if (userIndex !== -1 && !prompt.includes("OCE_PUBLIC_READ_JOURNEY")) {
+    return undefined;
+  }
+  const output = input.findLast(
+    (item, index) =>
+      index > userIndex &&
+      item.type === "function_call_output" &&
+      item.call_id === "public-read-call",
   );
   if (output) {
     const result = JSON.stringify(output.output);
@@ -233,7 +250,7 @@ function publicReadEvents(model, request) {
     });
     return answerEvents(model, title ?? "PUBLIC_READ_TOOL_FAILED");
   }
-  if (!request.includes("OCE_PUBLIC_READ_JOURNEY")) {
+  if (!prompt.includes("OCE_PUBLIC_READ_JOURNEY")) {
     return undefined;
   }
   const command = [
@@ -264,6 +281,94 @@ function execCommandEvents(model, responseId, callId, command) {
     { type: "response.output_item.done", output_index: 0, item },
     { type: "response.completed", response: { ...base, status: "completed", output: [item] } },
   ];
+}
+
+// The provider learns the marker only from a real workspace read result.
+function fileAuditEvents(model, request, caller) {
+  if (!publicReadJourney || caller !== "embedded") {
+    return undefined;
+  }
+  let body;
+  try {
+    body = JSON.parse(request);
+  } catch {
+    return undefined;
+  }
+  const { input, tools } = body ?? {};
+  if (!Array.isArray(input)) {
+    return undefined;
+  }
+  const userIndex = input.findLastIndex((item) => item.role === "user");
+  const prompt = JSON.stringify(input[userIndex]?.content ?? "");
+  const id = /OCE_SMOKE_audit-read-([a-f0-9-]{36})/u.exec(prompt)?.[1];
+  // A continuation can omit the user message. When it includes history, use
+  // only the selected read result after the current user message.
+  if (userIndex !== -1 && !id) {
+    return undefined;
+  }
+  const output = input.findLast(
+    (item, index) =>
+      index > userIndex &&
+      item.type === "function_call_output" &&
+      (id
+        ? item.call_id === `call_audit_read_${id}`
+        : /^call_audit_read_[a-f0-9-]{36}$/u.test(item.call_id)),
+  );
+  if (output) {
+    const result = output.output;
+    const resultId = output.call_id.slice("call_audit_read_".length);
+    if (result === "OpenClaw Control Plane could not record tool admission.") {
+      return answerEvents(model, "AUDIT_READ_BLOCKED", `AUDIT_READ_BLOCKED_${resultId}`);
+    }
+    const marker = JSON.stringify(result ?? "").match(/AUDIT_TOOL_[a-f0-9-]{36}/u)?.[0];
+    if (marker) {
+      return answerEvents(model, marker);
+    }
+    // The provider receives OpenClaw's structured tool error as JSON text.
+    // Check the generated path so an unrelated error cannot count as a failed read.
+    if (typeof result === "string") {
+      try {
+        const failure = JSON.parse(result);
+        if (
+          failure?.status === "error" &&
+          failure.tool === "read" &&
+          typeof failure.error === "string" &&
+          failure.error.startsWith("File not found: ") &&
+          failure.error.endsWith(`/audit-probe-${resultId}.txt.`)
+        ) {
+          return answerEvents(
+            model,
+            "AUDIT_READ_FILE_MISSING",
+            `AUDIT_READ_FILE_MISSING_${resultId}`,
+          );
+        }
+      } catch {
+        // An unexpected reply fails the smoke check below.
+      }
+    }
+    return answerEvents(
+      model,
+      "AUDIT_READ_UNEXPECTED_RESULT",
+      `AUDIT_READ_UNEXPECTED_RESULT_${resultId}`,
+    );
+  }
+  if (!id) {
+    return undefined;
+  }
+  if (
+    !Array.isArray(tools) ||
+    !tools.some((tool) => tool.type === "function" && tool.name === "read")
+  ) {
+    return answerEvents(model, "AUDIT_READ_TOOL_MISSING", `AUDIT_READ_TOOL_MISSING_${id}`);
+  }
+  return functionCallEvents(model, `resp_audit_read_${id}`, {
+    id: `fc_audit_read_${id}`,
+    type: "function_call",
+    status: "completed",
+    call_id: `call_audit_read_${id}`,
+    name: "read",
+    arguments: JSON.stringify({ path: `audit-probe-${id}.txt` }),
+  });
 }
 
 // The replacement gets only a continuation prompt. Return a successful
@@ -386,6 +491,7 @@ function turn(transport, model, request, respond, closed, caller) {
     respond(
       skipperFixture?.({ model, request, answerEvents, emit }) ??
         publicReadEvents(model, request) ??
+        fileAuditEvents(model, request, caller) ??
         workspaceHistoryEvents(model, request) ??
         answerEvents(model, text),
     );
