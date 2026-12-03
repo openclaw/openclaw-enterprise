@@ -296,22 +296,28 @@ kbd {
   color: var(--ink);
 }
 .human-verification {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 10px;
   margin: -10px 0 28px;
 }
-.human-verification summary {
+.human-verification :is(summary, a) {
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: fit-content;
   min-height: 36px;
-  padding: 6px 12px;
-  border: 1px solid var(--verified-line);
-  border-radius: 999px;
-  background: var(--verified-bg);
   color: var(--verified-ink);
   font-size: 13px;
   font-weight: 600;
   line-height: 1.5;
+}
+.human-verification summary {
+  gap: 8px;
+  width: fit-content;
+  padding: 6px 12px;
+  border: 1px solid var(--verified-line);
+  border-radius: 999px;
+  background: var(--verified-bg);
   list-style: none;
   cursor: pointer;
 }
@@ -319,11 +325,15 @@ kbd {
   display: none;
 }
 .human-verification summary:hover,
-.human-verification[open] summary {
+.human-verification details[open] summary {
   border-color: var(--verified-ink);
 }
 .verification-info {
   font-size: 16px;
+}
+/* Keep the profile link beside the badge when the explanation opens. */
+.human-verification details:has(+ a) p {
+  contain: inline-size;
 }
 .doc .human-verification p {
   max-width: 30rem;
@@ -818,7 +828,7 @@ dialog::backdrop {
   .doc h1 {
     font-size: 30px;
   }
-  .human-verification summary {
+  .human-verification :is(summary, a) {
     min-height: 44px;
   }
   .doc h2 {
