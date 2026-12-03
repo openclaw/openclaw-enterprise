@@ -453,6 +453,15 @@ test("network delegation covers every requested host label and port without broa
     sandboxNetworkGrantsWithinCeiling([{ ...grant, binary: "/usr/bin/python3" }], ceiling),
     false,
   );
+  // An addition or a ceiling entry may name a glob. Coverage compares the text: a glob in the
+  // ceiling delegates only that same glob, never the executables it would match.
+  for (const binary of ["/**", "/usr/bin/*"]) {
+    const glob = { ...grant, binary };
+    assert.doesNotThrow(() => validateSandboxNetworkGrants([glob]), binary);
+    assert.equal(sandboxNetworkGrantsWithinCeiling([glob], [glob]), true, binary);
+    assert.equal(sandboxNetworkGrantsWithinCeiling([grant], [glob]), false, binary);
+    assert.equal(sandboxNetworkGrantsWithinCeiling([glob], ceiling), false, binary);
+  }
   assert.equal(
     sandboxNetworkGrantsWithinCeiling(
       [grant],
