@@ -589,11 +589,14 @@ ${NATIVE_WORKER_ENTRYPOINT}
 export async function verifyStagedCodexAccountProjection(t: TestContext): Promise<void> {
   await verifyCodexAccountLaunch(t);
   await verifyCodexAccountLaunch(t, openShellSourceCredentialEnvironment("cs_codex_fixture"));
+  // The supervisor used for revisions with direct bindings carries the same account.
+  await verifyCodexAccountLaunch(t, openShellSourceCredentialEnvironment("cs_codex_fixture"), true);
 }
 
 async function verifyCodexAccountLaunch(
   t: TestContext,
   runtimeEnvironment?: string,
+  forwardDirectPlaceholders = false,
 ): Promise<void> {
   const account = { accountId: "account-fixture", planType: "business", isFedramp: false };
   const home = await temporaryDirectory(t, "staged-codex-account-");
@@ -613,7 +616,11 @@ async function verifyCodexAccountLaunch(
     undefined,
   );
   const nodeArgs = launch.slice(RUNTIME_WRAPPER_COMMAND.indexOf("node") + 1);
-  const launcher = stagedHarnessSupervisor([process.execPath, ...nodeArgs]);
+  const launcher = stagedHarnessSupervisor(
+    [process.execPath, ...nodeArgs],
+    undefined,
+    forwardDirectPlaceholders,
+  );
   const supervisor = spawn(process.execPath, ["-e", launcher], {
     env: {
       ...process.env,
