@@ -64,8 +64,8 @@ Installation ceiling and Sandbox wildcard and range support. Preview writes noth
 Validation names failed fields and checks. Stale or denied requests retain resource errors.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details without Unicode controls.
 
-Model admission uses saved grants or derives exact first-deployment preset
-requests when the Installation ceiling allows the stock executable. Revisions
+Model admission derives the preset or Template requests for every process
+(`/**`) when the Installation ceiling lists their hosts. Revisions
 store separate network and injection policies. [Source status](../reference/credential-sources.md#implementation-status)
 
 `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent
