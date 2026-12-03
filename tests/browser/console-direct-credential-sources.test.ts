@@ -1469,3 +1469,80 @@ test("a direct API credential save from a page whose direct list changed elsewhe
     .locator("section.direct-credentials-card .direct-credential-row")
     .waitFor({ state: "detached" });
 });
+
+test("a direct API credential save names every Source whose grant failed and says how to retry", async (t) => {
+  const {
+    fixture,
+    namespace,
+    createStaticTemplate,
+    enrollTemplateSource,
+    enrollOpenAiModelSource,
+  } = await createDirectSourceFixture(t, "Direct grant failures");
+  const reportsTemplateId = await createStaticTemplate("Reports API", "reports.example.test");
+  const reportsSource = await enrollTemplateSource("Reports API key", reportsTemplateId);
+  const archiveSource = await enrollTemplateSource("Reports archive key", reportsTemplateId);
+  const modelSource = await enrollOpenAiModelSource("OpenAI model key");
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Direct Grant Failures Agent",
+    nativeValues("direct-grant-failures", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [{ sourceId: modelSource.id }],
+    },
+  );
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").toString(),
+  );
+  const directCard = page.locator("section.direct-credentials-card");
+  const addRow = directCard.getByRole("button", { name: "Add API credential", exact: true });
+  for (const [index, source, name] of [
+    [0, reportsSource, "REPORTS_TOKEN"],
+    [1, archiveSource, "ARCHIVE_TOKEN"],
+  ] as const) {
+    await addRow.click();
+    const row = directCard.locator(".direct-credential-row").nth(index);
+    const sourceSelect = row.getByLabel("Credential Source", { exact: true });
+    await sourceSelect.locator(`option[value="${source.id}"]`).waitFor({ state: "attached" });
+    await sourceSelect.selectOption(source.id);
+    await row.getByLabel("Environment variable", { exact: true }).fill(name);
+  }
+
+  const bindingsUrl = `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`;
+  let grantPosts = 0;
+  await page.route(bindingsUrl, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    grantPosts += 1;
+    await route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Access denied."));
+  });
+  await directCard
+    .getByRole("button", { name: "Save direct API credentials", exact: true })
+    .click();
+  await page
+    .locator("section.direct-credentials-card")
+    .getByText(
+      `Direct API credentials saved, but this Agent’s access to ${reportsSource.id}, ${archiveSource.id} is not confirmed. The request to grant it was refused; an Installation administrator can grant it. Deploy checks it again. Select Save direct API credentials to try again.`,
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(grantPosts, 2);
+  const saved = fixture.fixtureResponse(
+    await fixture.request("GET", agentPath),
+    200,
+    AgentResponse,
+    "read Agent after both grants failed",
+  ).data;
+  assert.deepEqual(saved.credentialSources, [
+    { sourceId: modelSource.id },
+    { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+    { sourceId: archiveSource.id, environment: "ARCHIVE_TOKEN" },
+  ]);
+});

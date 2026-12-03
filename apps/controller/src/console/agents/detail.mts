@@ -7350,8 +7350,6 @@ export async function renderAgentDetail(
         directEditor.setDisabled(true);
         sayDirect("Saving direct API credentials…");
         let mutationStarted = false;
-        let saved: ReturnType<typeof agentForPage> | null = null;
-        let grantingSourceId: string | undefined;
         try {
           const current = await readAgent();
           if (!context.isCurrent()) {
@@ -7389,25 +7387,48 @@ export async function renderAgentDetail(
           ) {
             throw new Error("The response did not confirm this Agent’s direct API credentials.");
           }
-          saved = updated;
+          // The Agent already holds the new list: a failed grant names its Source and leaves the
+          // list saved; the deploy checks the grant again.
+          const grantFailures: { sourceId: string; error: unknown }[] = [];
           if (directEntries.length > 0 && context.installationAdmin !== false) {
             sayDirect("Direct API credentials saved. Checking credential source access…");
             for (const entry of directEntries) {
-              grantingSourceId = entry.sourceId;
-              await ensureCredentialOperateBinding(context, current, {
-                kind: "credential_source",
-                namespaceId,
-                id: entry.sourceId,
-              });
+              try {
+                await ensureCredentialOperateBinding(context, current, {
+                  kind: "credential_source",
+                  namespaceId,
+                  id: entry.sourceId,
+                });
+              } catch (error) {
+                if (requestFailure(error).status === 401) {
+                  throw error;
+                }
+                grantFailures.push({ sourceId: entry.sourceId, error });
+              }
             }
           }
           if (context.isCurrent()) {
             context.drafts.forget("directCredentials");
             data.setDirectCredentialsUnsaved(false);
-            directCredentialsSavedNotice =
-              directEntries.length > 0 && context.installationAdmin === false
-                ? `Direct API credentials saved. ${credentialCheckedAtDeploy("credential source")}`
-                : "Direct API credentials saved.";
+            if (grantFailures.length > 0) {
+              const reason = grantFailures.every(
+                ({ error }) => grantProblemFor(requestFailure(error).status) === "refused",
+              )
+                ? "The request to grant it was refused; an Installation administrator can grant it."
+                : describeFailure(
+                    grantFailures.find(
+                      ({ error }) => grantProblemFor(requestFailure(error).status) !== "refused",
+                    )!.error,
+                  );
+              const sourceIds = grantFailures.map(({ sourceId }) => sourceId).join(", ");
+              directCredentialsSavedNotice = `Direct API credentials saved, but this Agent’s access to ${sourceIds} is not confirmed. ${reason} Deploy checks it again. Select Save direct API credentials to try again.`;
+              directCredentialsSavedTone = "warning";
+            } else {
+              directCredentialsSavedNotice =
+                directEntries.length > 0 && context.installationAdmin === false
+                  ? `Direct API credentials saved. ${credentialCheckedAtDeploy("credential source")}`
+                  : "Direct API credentials saved.";
+            }
             await refreshDraftInPlace({
               agent: updated,
               focus: "Save direct API credentials",
@@ -7420,20 +7441,6 @@ export async function renderAgentDetail(
           const failure = requestFailure(error);
           if (failure.status === 401) {
             context.onExpired();
-            return;
-          }
-          if (saved && grantingSourceId !== undefined) {
-            // The Agent already holds the new list: only this Agent's access grant failed. The
-            // form is saved, and the deploy checks the grant again.
-            const reason =
-              grantProblemFor(failure.status) === "refused"
-                ? "The request to grant it was refused; an Installation administrator can grant it."
-                : describeFailure(error);
-            context.drafts.forget("directCredentials");
-            data.setDirectCredentialsUnsaved(false);
-            directCredentialsSavedNotice = `Direct API credentials saved, but this Agent’s access to ${grantingSourceId} is not confirmed. ${reason} Deploy checks it again.`;
-            directCredentialsSavedTone = "warning";
-            await refreshDraftInPlace({ agent: saved, focus: "Save direct API credentials" });
             return;
           }
           const fields = responseFields(error);
