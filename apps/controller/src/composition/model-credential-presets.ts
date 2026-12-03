@@ -7,10 +7,15 @@ import {
 import type { ControllerOptions, ModelCredentialPreset } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
-import { OPEN_SHELL_CODEX_BINARIES } from "../drivers/sandbox/openshell-codex-artifacts.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../drivers/sandbox/openshell/codex-artifacts.ts";
+
+const authorization = { header: "authorization" } as const;
+function modelRequest(destination: StaticKeyTemplateValues["destinations"][number]) {
+  return { ...destination, presentation: authorization };
+}
 
 const openAiStaticTemplate = {
-  mode: "static_bearer",
+  mode: "static",
   destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
 } as const satisfies StaticKeyTemplateValues;
 
@@ -22,7 +27,7 @@ const codexAccountDestinations = [
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/config/bundle" },
 ] as const satisfies StaticKeyTemplateValues["destinations"];
 
-/** The source preset or static Bearer Template chooses credential authority; the saved model selection chooses its consumer. */
+/** The source preset or Static Template chooses credential authority; the saved model selection chooses its consumer. */
 export const resolveModelCredentialPreset: NonNullable<
   ControllerOptions["modelCredentialPreset"]
 > = ({ presetId, template, configuration, harness }): ModelCredentialPreset | undefined => {
@@ -47,35 +52,36 @@ export const resolveModelCredentialPreset: NonNullable<
     }
     return {
       providerId: selected.provider,
-      destinations:
-        presetId === "codex-pat"
-          ? [
-              {
-                method: "GET",
-                host: "auth.openai.com",
-                port: 443,
-                path: "/api/accounts/v1/user-auth-credential/whoami",
-              },
-              { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/codex/models" },
-              ...codexAccountDestinations,
-              {
-                method: "GET",
-                host: "chatgpt.com",
-                port: 443,
-                path: "/backend-api/wham/settings/user",
-              },
-              { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/usage" },
-            ]
-          : codexAccountDestinations,
+      destinations: (presetId === "codex-pat"
+        ? [
+            {
+              method: "GET",
+              host: "auth.openai.com",
+              port: 443,
+              path: "/api/accounts/v1/user-auth-credential/whoami",
+            },
+            { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/codex/models" },
+            ...codexAccountDestinations,
+            {
+              method: "GET",
+              host: "chatgpt.com",
+              port: 443,
+              path: "/backend-api/wham/settings/user",
+            },
+            { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/usage" },
+          ]
+        : codexAccountDestinations
+      ).map(modelRequest),
+      hostedAccountPresentation: authorization,
       binaries: OPEN_SHELL_CODEX_BINARIES,
-      projection: { environment: "CODEX_ACCESS_TOKEN", presentation: "bearer" },
+      projection: { environment: "CODEX_ACCESS_TOKEN" },
     };
   }
   if (presetId !== undefined && presetId !== "openai") {
     return undefined;
   }
   const approvedTemplate = presetId === "openai" ? openAiStaticTemplate : template;
-  if (approvedTemplate?.mode !== "static_bearer") {
+  if (approvedTemplate?.mode !== "static") {
     return undefined;
   }
   if (
@@ -120,13 +126,13 @@ export const resolveModelCredentialPreset: NonNullable<
     return {
       providerId: selected.provider,
       provider,
-      destinations,
+      destinations: destinations.map(modelRequest),
       ...(harness.id === "codex" && { binaries: OPEN_SHELL_CODEX_BINARIES }),
       ...(harness.id === "openclaw" &&
         harness.mode === "dedicated" && {
           defaultBinary: "/usr/local/bin/node",
         }),
-      projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+      projection: { environment: "OPENAI_API_KEY" },
     };
   } catch {
     return undefined;

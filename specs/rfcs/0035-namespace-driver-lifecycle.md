@@ -39,7 +39,7 @@ invokes `ComputeLifecycleHooks.afterNamespacePrepared` and
 `SandboxDriver.ensureNamespace` internally. Another Compute implementation must
 reproduce this dispatch, and other capabilities have no common setup contract.
 
-[OpenShell](../../apps/controller/src/drivers/sandbox/openshell.ts) currently
+[OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) currently
 applies or verifies configured workspace RBAC and network policies, checks an
 existing gateway, and creates the Namespace-owned Workspace. Its configured
 `operatorWorkspaceResources` allow ServiceAccounts, Roles, RoleBindings, and

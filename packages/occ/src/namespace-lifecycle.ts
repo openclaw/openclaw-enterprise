@@ -11,7 +11,8 @@ import type {
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import { validNamespaceLifecycleHooks } from "./driver-contract.ts";
 import { InstalledDriver } from "./installed-driver.ts";
-import { DriverSelectionError } from "./errors.ts";
+import type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
+import { DependencyUnavailableError, DriverSelectionError } from "./errors.ts";
 import { publicNamespaceShape, type PersistedNamespace } from "./ports/namespaces.ts";
 
 /** Composition binds a capability adapter to its exact selected registration. */
@@ -93,6 +94,7 @@ export function participantCleanupSkippedDetail(evidence: readonly NamespaceLife
 /** Extra state an entry point derives from the persisted Namespace record. */
 export interface NamespaceLifecycleOptions {
   readonly skipParticipantCleanup?: boolean;
+  readonly onClientCleanupWarning?: (warning: ClientCleanupWarning) => void;
 }
 
 export interface NamespaceCleanupPlan {
@@ -132,6 +134,7 @@ export async function reconcileNamespaceLifecycle(
   signal: AbortSignal,
   record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
   options?: NamespaceLifecycleOptions,
+  recoverClients?: (mode: "teardown" | "confirm") => Promise<ClientCleanupWarning | undefined>,
 ): Promise<Result> {
   const context = Object.freeze({ namespace: immutableCopy(namespace), signal });
   const completeKey = target === "ready" ? "namespaceReady" : "namespaceDeleted";
@@ -210,6 +213,18 @@ export async function reconcileNamespaceLifecycle(
     }
     return { namespaceId: namespace.id, namespaceReady: true };
   }
+  const clientsReady = async (mode: "teardown" | "confirm") => {
+    const blocked = await recoverClients?.(mode);
+    signal.throwIfAborted();
+    if (!blocked) {
+      return true;
+    }
+    options?.onClientCleanupWarning?.(blocked);
+    if (blocked.reasonCode === "unconfirmed") {
+      return false;
+    }
+    throw new DependencyUnavailableError("Credential Client cleanup is blocked.");
+  };
   if (participants.some(({ hooks }) => hooks.deleteNamespace !== undefined)) {
     if (compute.checkNamespaceDeletion === undefined) {
       return incomplete("permanent");
@@ -239,6 +254,10 @@ export async function reconcileNamespaceLifecycle(
           ? "never-ready"
           : undefined;
     if (cleanupSkip !== undefined) {
+      // Skipping participants does not establish that their private store disappeared.
+      if (!(await clientsReady("confirm"))) {
+        return incomplete();
+      }
       return observe(
         compute.id,
         "compute",
@@ -246,6 +265,9 @@ export async function reconcileNamespaceLifecycle(
         cleanupSkip,
       );
     }
+  }
+  if (!(await clientsReady("teardown"))) {
+    return incomplete();
   }
   for (const participant of [...participants].reverse()) {
     const cleanup = participant.hooks.deleteNamespace;
@@ -258,6 +280,9 @@ export async function reconcileNamespaceLifecycle(
     if (!complete(result)) {
       return result;
     }
+  }
+  if (!(await clientsReady("confirm"))) {
+    return incomplete();
   }
   return observe(compute.id, "compute", () => compute.deleteNamespace(context.namespace));
 }

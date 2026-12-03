@@ -1,6 +1,7 @@
 import type {
   AgentCredentialSourceBinding,
   Configuration,
+  CredentialSourceResponse,
   CredentialSourceType,
   SecretMetadata,
 } from "../../../../packages/contracts/src/index.ts";
@@ -9,6 +10,50 @@ import type { StoryAction } from "../../story-action.mts";
 import type { configurationValues } from "../configuration-fixture.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import { click, modelCredentialSourceTypes } from "../create-agent-form-data.mts";
+
+const directTemplateSources: readonly CredentialSourceResponse["data"][] = [
+  {
+    id: "cs_00000000-0000-4000-8000-000000000021",
+    namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+    name: "Reports API key",
+    type: "static",
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000005",
+    config: {},
+    state: "ready",
+    ref: {
+      kind: "credential_source",
+      namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+      id: "cs_00000000-0000-4000-8000-000000000021",
+    },
+    createdAt: "2026-04-08T12:00:00Z",
+  },
+  {
+    id: "cs_00000000-0000-4000-8000-000000000022",
+    namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+    name: "Billing API OAuth",
+    type: "oauth2-refresh-token",
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000003",
+    consent: {
+      kind: "connection_template",
+      version: 1,
+      ownerPrincipalId: "storybook-operator",
+      oauthClientId: "ccr_00000000-0000-4000-8000-000000000007",
+      issuer: "https://identity.example.com",
+      tokenUrl: "https://identity.example.com/token",
+      clientId: "billing-demo",
+      requestedScopes: ["billing.read"],
+      grantedScopes: ["billing.read"],
+      destinations: [{ host: "billing.example.com", port: 443, path: "/v1/**" }],
+    },
+    state: "ready",
+    ref: {
+      kind: "credential_source",
+      namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+      id: "cs_00000000-0000-4000-8000-000000000022",
+    },
+    createdAt: "2026-04-08T12:00:00Z",
+  },
+];
 
 type CredentialScenario = Pick<
   Parameters<typeof configurationValues>[0],
@@ -25,6 +70,18 @@ type CredentialScenario = Pick<
   credentialSourceTypes?: readonly CredentialSourceType[];
   deviceAuthorization?: true;
   credentialSources?: readonly AgentCredentialSourceBinding[];
+  activeRevisionCredentialSources?: readonly AgentCredentialSourceBinding[];
+  initialCredentialSources?: readonly CredentialSourceResponse["data"][];
+  credentialWithdrawals?: Readonly<
+    Record<
+      string,
+      {
+        state: "pending" | "revoked";
+        reason?: string;
+        withdrawalInProgress?: boolean;
+      }
+    >
+  >;
   extraSecrets?: readonly Pick<SecretMetadata, "id" | "name">[];
   // These authored permission snapshots omit readLogs; preserve the fixture response.
   agentPermissionSummary?: Omit<NonNullable<Parameters<typeof agentSaveGap>[0]>, "readLogs">;
@@ -728,6 +785,143 @@ export function credentialsScenarios({
         "Return to Issued ChatGPT service account. The unavailable-account feedback and saved account return; the failed lookup does not change its selection.",
         "Tab to the account select. It takes focus and looks unavailable, its description is the feedback, and Enter, Space, a click or an arrow key changes nothing.",
       ],
+    },
+    credentialsDirectEmpty: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, empty Namespace",
+      path: `${draft}&tab=credentials`,
+      initialCredentialSources: [],
+      actions: [click("Add API credential")],
+      description:
+        "No ready template-associated Credential Sources exist in this Namespace. Adding a row displays the empty-inventory guidance while keeping validation intact.",
+    },
+    credentialsDirectAttached: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, editor and active withdrawal",
+      path: `${draft}&tab=credentials`,
+      deployed: true,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      description:
+        "Shows attached direct API credentials on the draft editor alongside the active deployment withdrawal panel. Unsaved direct edits survive saving Harness Authentication, and Withdraw opens a confirmation dialog before calling POST .../withdraw.",
+      steps: [
+        "Edit REPORTS_TOKEN without saving, then select Save authentication source. Confirm the unsaved direct API credential edit stays in the editor.",
+        "Select Withdraw on REPORTS_TOKEN and confirm in the dialog. Confirm the status transitions from Active to Pending against the simulated API.",
+      ],
+    },
+    credentialsDirectLoading: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, loading Source list and withdrawal status",
+      path: `${draft}&tab=credentials`,
+      deployed: true,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      rules: [
+        { suffix: "/credential-sources", method: "GET", hold: true },
+        { suffix: "/withdrawal", method: "GET", hold: true },
+      ],
+      description:
+        "Credential Source catalog and active withdrawal status reads are in flight. The editor shows loading status and the withdrawal badge stays Checking… until answers land.",
+    },
+    credentialsDirectDenied: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, permission denied",
+      path: `${draft}&tab=credentials`,
+      readOnlyPermissionSummary: true,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      rules: [{ suffix: "/credential-sources", method: "GET", status: 403 }],
+      description:
+        "A read-only viewer cannot update the Agent or list Namespace Credential Sources. Direct API credential inputs and Save are disabled, and the read refusal alert is shown.",
+    },
+    credentialsDirectError: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, validation and withdrawal status error",
+      path: `${draft}&tab=credentials`,
+      deployed: true,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      rules: [{ suffix: "/withdrawal", method: "GET", status: 503 }],
+      actions: [
+        { selector: ".direct-credential-row input.code-input", value: "OPENCLAW_TOKEN" },
+        click("Save direct API credentials"),
+      ],
+      description:
+        "Reserved environment variable names fail client-side validation before sending a PATCH, while an unavailable withdrawal status read shows Unavailable with a Refresh status retry button.",
+    },
+    credentialsDirectRefusedSave: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, refused save",
+      path: `${draft}&tab=credentials`,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      rules: [
+        {
+          suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+          method: "PATCH",
+          status: 409,
+          code: "RESOURCE_CONFLICT",
+          message: "Credential bindings require distinct environment variables.",
+        },
+      ],
+      actions: [click("Save direct API credentials")],
+      description:
+        "The API refuses the direct API credential save with a conflict. The card shows the API's own sentence, not a generic conflict message, and keeps the rows for correction.",
+    },
+    credentialsDirectStopRequired: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, Stop required and revoked states",
+      path: `${draft}&tab=credentials`,
+      deployed: true,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [],
+      activeRevisionCredentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000022",
+          environment: "BILLING_TOKEN",
+        },
+      ],
+      credentialWithdrawals: {
+        "cs_00000000-0000-4000-8000-000000000021": {
+          state: "pending",
+          reason: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT",
+          withdrawalInProgress: false,
+        },
+        "cs_00000000-0000-4000-8000-000000000022": {
+          state: "revoked",
+          withdrawalInProgress: false,
+        },
+      },
+      description:
+        "Even after direct sources are removed from the draft, the active deployment panel renders exclusively from immutable revision metadata, showing Pending · Stop required guidance alongside a Revoked credential.",
     },
   } satisfies Record<string, CredentialScenario>;
 }

@@ -9,13 +9,13 @@ import {
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { createOpenShellCapabilities } from "../../apps/controller/src/drivers/egress-proxy/openshell-registration.ts";
 import type { OpenShellGitRuntime } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -233,7 +233,7 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
           bindingRef: "model",
           sourceRef: { kind: "credential_source", namespaceId: namespace.id, id: "cs_model" },
           consumer: { kind: "model", providerId: "openai" },
-          projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+          projection: { environment: "OPENAI_API_KEY" },
         },
       ],
       injectionPolicies: [
@@ -241,6 +241,7 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
           bindingRef: "model",
           allowedRequests: [
             {
+              presentation: { header: "authorization" },
               ...endpoint,
               requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
             },

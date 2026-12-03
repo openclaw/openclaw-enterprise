@@ -6,15 +6,15 @@ import {
   openShellEffectiveBoundGitRule,
   type OpenShellGitSandboxVerifier,
 } from "../../apps/controller/src/drivers/egress-proxy/openshell-repository-policy-readback.ts";
-import { verifyExistingSandbox } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { wirePolicy } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-wire-policy.ts";
+import { verifyExistingSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { wirePolicy } from "../../apps/controller/src/drivers/sandbox/openshell/wire-policy.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,
   OpenShellSandboxProviderStatus,
   OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import type { compileOpenShellBoundGitRule } from "../../apps/controller/src/drivers/sandbox/openshell-git-network-policy.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type { compileOpenShellBoundGitRule } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
 
 // Stock OpenShell 0.1.8 adds these read-only paths, in order, if they
 // exist and are missing, then syncs the enriched source policy to the Gateway.

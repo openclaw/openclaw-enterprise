@@ -185,10 +185,10 @@ visible until **Credentials** opens. Repeat signed in.
    missing file shows **Missing** in the tabs and phone picker. The browser
    regression also checks that a later missing-file response clears a previous
    **Needs attention** indicator.
-   Check **Components / Workspace / Gateway unreachable**: one notice above the
-   files names the four files, each file shows the reason under its editor, and
-   no file shows **Needs attention**. Choose **Retry**; the notice goes and the
-   four files load.
+   In **Components / Workspace / File reads fail**, one notice names the four
+   files. Each editor shows the message and request ID. No file shows
+   **Needs attention**. Choose **Retry** and check that the notice disappears
+   and the four files load.
 7. Open **Pages / Agent detail / New version in progress, then current**. Follow
    the reset steps to test a stationary pointer on **Refresh deployment** through
    completion and the delayed overview reread. Clicking during that reread gives immediate

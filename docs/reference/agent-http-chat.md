@@ -38,9 +38,9 @@ a dedicated Agent whose browser access is limited to the people allowed to read
 it.
 
 The Gateway owns history. This operation adds no transcript store, cross-revision
-history transfer, ordering guarantee, queue or idempotency key. Shared Agent
+history transfer, ordering guarantee, turn queue or idempotency key. Shared Agent
 workspace and tool permissions still apply. A retry can execute tools again.
-OCC never retries automatically.
+OCC never repeats a chat request automatically.
 
 ## Availability and failures
 
@@ -51,10 +51,10 @@ running revision, or mismatched Compute owner returns `503` before endpoint
 resolution. Compute maps `unsupported` to `501`, and `disabled` or `unavailable`
 to `503`. Only `available` permits forwarding.
 
-OCC also returns `503` before forwarding if it has recorded a
-[withdrawal of the running version's model Source](credential-sources/withdrawal.md#chat-after-model-source-withdrawal),
-even while revocation is pending. Withdrawing a separate Source used only for
-Git or another API does not trigger this check.
+For `strands-box`, OCC also returns `503` before endpoint resolution while
+[withdrawal of the running revision's Harness model Source](credential-sources/withdrawal.md#chat-after-model-source-withdrawal)
+is pending. This guard does not apply to other Drivers or a Source used only for
+Git or another API.
 
 Kubernetes Compute supports the private route for single-cluster runtime
 configurations. It rejects unsupported authority or topology before checking
@@ -78,7 +78,10 @@ interval closes the connection first: the caller gets a connection reset,
 not `504`.
 
 OCC rechecks credential validity, principal status, permission and the selected
-revision every 25 seconds and before final delivery, with a 5-second deadline. Revocation, dependency
+revision every 25 seconds and before ending the response. Each check has a
+5-second deadline. A JSON caller can receive the entire body before the final
+check. For HTTP 200 streams, OCC [holds the completion suffix](../flows/agent-http-chat.md)
+until the check passes. Revocation, dependency
 failure, stop, deletion, replacement or client disconnect aborts the upstream
 connection. Aborting does not prove execution stopped or undo tool effects. A
 request that waits behind a turn when its Gateway ends is not kept. Silence or
@@ -102,11 +105,38 @@ Clients must inspect error events; the terminator alone does not prove success.
 Dedicated Codex streaming remains subject to the
 [current qualification limit](../testing/agent-http-chat.md#current-pinned-runtime-qualification-limit).
 
-Admission audit must succeed before forwarding. Terminal records identify the
-request, principal, authentication method, Agent, Namespace, revision, timing,
-streaming mode and result. They exclude prompts, responses, credentials and raw
-conversation labels. A terminal audit failure is reported separately because
-execution cannot be undone.
+OCC writes HTTP chat audit records directly to PostgreSQL (`occ.audit_events`),
+subject to the 8 KiB JSON record limit and shared audit storage limit.
+
+| Record                                                                                                | When OCC writes it                                                                                          |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `openclaw.api.request.admitted`                                                                       | After authentication, before the handler starts. Control Plane audit must be on.                            |
+| `openclaw.api.request.result`                                                                         | When Control Plane audit is on and OCC prepares an API response, such as a refusal before forwarding.       |
+| `openclaw.agents.chat.admitted`                                                                       | After OCC checks permission and selects the revision, before forwarding. This applies with audit on or off. |
+| `openclaw.agents.chat.completed`, `openclaw.agents.chat.failed` or `openclaw.agents.chat.interrupted` | Before calling `end` after the final check, or in interruption cleanup. Best effort, with audit on or off.  |
+
+OCC must save the required admission records before forwarding the message.
+If PostgreSQL cannot save them, OCC returns `503` without forwarding the
+message. If OCC cannot check credentials, identity, or permission, it returns
+`503` (`PERMISSION_CHECK_UNAVAILABLE` on the audit record when recorded; a
+permission denial records outcome `denied`) and interrupts open requests at the
+next check.
+
+`openclaw.agents.chat.*` records identify the request, caller, authentication
+method, Agent, Namespace, revision, timing, streaming mode, result, and
+`messageCount` (submitted `messages` entries). A result can include
+`completionIdHash`, a SHA-256 hash of the completion ID returned by the
+Gateway. These records exclude message text, response text, credentials, and
+raw conversation labels. The result describes the relay decision, not confirmed
+delivery. If writing a terminal record fails, OCC logs `http.audit_append_failed`;
+it cannot undo the turn.
+
+The [Agent audit API](../guides/topics/audit-log.md#read-an-agents-audit-events)
+returns these records as `http_chat`. Their request ID connects admission and
+result. The API adds `turnId` only when `completionIdHash` matches one recorded
+session and turn for the same Agent and revision during the request. Missing or
+ambiguous evidence leaves the link absent; delayed runtime records can delay
+the link.
 
 See the [operator procedure](../guides/agent-http-chat.md),
 [Compute contract](drivers/compute.md), [source flow](../flows/agent-http-chat.md)

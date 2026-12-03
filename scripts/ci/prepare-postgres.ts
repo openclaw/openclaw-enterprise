@@ -45,7 +45,7 @@ type PostgresAdminStep = {
   stage: "postgres-settings" | "database-create" | "database-schema";
 };
 export type PostgresPreparationFailureReason =
-  "docker-subnet-exhausted" | "postgres-connection-refused";
+  "docker-subnet-exhausted" | "postgres-connection-refused" | "workspace-node-check-failed";
 
 function databaseName(kind: DatabaseKind, label: string) {
   return ownedName(databasePrefixes[kind], label, { maxLength: 63, separator: "_" });

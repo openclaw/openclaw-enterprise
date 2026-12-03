@@ -190,6 +190,14 @@ export class DependencyUnavailableError extends AuthorizationDeniedError {
   }
 }
 
+/** Only for a definitive refusal before any Client material could be written, even later. */
+export class ClientRegistrationRefusedError extends DependencyUnavailableError {
+  constructor() {
+    super("The selected TokenService refused Client registration before writing any material.");
+    this.name = "ClientRegistrationRefusedError";
+  }
+}
+
 /** Credential custody committed, but the selected Proxy did not acknowledge delivery. */
 export class CredentialDeliveryFailedError extends DependencyUnavailableError {
   readonly credentialUpdated: boolean;
@@ -213,17 +221,30 @@ export class PostgresCommitOutcomeUnknownError extends DependencyUnavailableErro
   }
 }
 
+export class AgentChatAccessUnavailableError extends DependencyUnavailableError {}
+
 export class AgentAuditDisclosureUnavailableError extends DependencyUnavailableError {
   constructor() {
     super("The Agent audit disclosure record is unavailable.");
   }
 }
 
+export class AgentAuditRevisionUnavailableError extends Error {
+  constructor() {
+    super("The Agent revision for this audit event is not available for message lookup.");
+    this.name = "AgentAuditRevisionUnavailableError";
+  }
+}
+
 /** The database did not accept required audit evidence in the current transaction. */
 export class AuditAppendUnavailableError extends DependencyUnavailableError {
-  readonly reasonCode: "AUDIT_CAPACITY_EXCEEDED" | undefined;
+  readonly reasonCode: "AUDIT_CAPACITY_EXCEEDED" | "AUDIT_HEADROOM_EXCEEDED" | undefined;
 
-  constructor(reasonCode?: "AUDIT_CAPACITY_EXCEEDED") {
+  /**
+   * `AUDIT_HEADROOM_EXCEEDED`: a workload-produced row reached its tier below the shared
+   * storage limit; control-plane rows can still be written.
+   */
+  constructor(reasonCode?: "AUDIT_CAPACITY_EXCEEDED" | "AUDIT_HEADROOM_EXCEEDED") {
     super("The platform audit write failed.");
     this.name = "AuditAppendUnavailableError";
     this.reasonCode = reasonCode;
@@ -466,7 +487,8 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
   }
 }
 
-export type TokenServiceSourceInputReason = "line_break_not_allowed";
+export type TokenServiceSourceInputReason =
+  "line_break_not_allowed" | "client_secret_invalid" | "client_endpoints_invalid";
 
 /** A submitted source field failed validation by the selected TokenService. */
 export class TokenServiceSourceInputError extends ScopeViolationError {
@@ -534,14 +556,17 @@ export class NetworkProxyEnforcementUnavailableError extends DependencyUnavailab
 }
 
 /**
- * An Agent's `harnessAuth` names a credential source its `credentialSources` list does not
- * hold. OCC raises it only after every source authorization, and the rule depends only on
- * the request and the Agent the caller may already update, so HTTP reports it as an invalid
- * request instead of hiding it as a scope miss.
+ * An Agent's `credentialSources` or `harnessAuth` breaks a caller-fixable binding rule (such as
+ * omitting the Harness source from `credentialSources`, omitting or forbidding `environment` on a
+ * bound source, or naming a reserved or duplicate direct placeholder variable). OCC raises it from
+ * request input validation or only after every source authorization, and each text is fixed, so
+ * HTTP reports it as an invalid request instead of hiding it as a scope miss.
  */
 export class AgentCredentialSourceBindingError extends ScopeViolationError {
-  constructor() {
-    super("The Harness credential source must be listed in the Agent's credentialSources.");
+  constructor(
+    message = "The Harness credential source must be listed in the Agent's credentialSources.",
+  ) {
+    super(message);
     this.name = "AgentCredentialSourceBindingError";
   }
 }

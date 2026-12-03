@@ -78,7 +78,7 @@ Managed credential revisions block live policy application. Protected dedicated 
 version and empty additions before credential provisioning. That snapshot
 cannot be applied live. Unreadable scoped revisions report `protectedExecution: null`.
 
-Both protected Codex compilers validate revision artifacts. `openshell-codex-artifacts.ts`
+Both protected Codex compilers validate revision artifacts. `apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts`
 excludes ambient defaults. Sandbox checks Agent-owned workspace enrollment and returns
 immutable `SandboxResourceRef.proxyWiring`. Proxy checks the map, auxiliary rule and loaded
 policy. Binding, deploy and provisioning reject general network grants targeting
@@ -89,7 +89,7 @@ a separate repository network policy before Source enrollment. OCC derives
 Repository grants from Agent selections, the registry, the repository ceiling,
 and verified Source identities. `admitCredentialPolicy` saves public requests
 separately from credential injection when the Sandbox ceiling permits
-`/usr/bin/curl` to reach `api.github.com:443`. `openshell-staged-credential-policy.ts:stagedCredentialPolicies`
+`/usr/bin/curl` to reach `api.github.com:443`. `apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
 enforces `GET /repos/{owner}/{repository}` for each covered grant. The Worker
 retains this public rule during Git Source withdrawal.
 [Public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
@@ -155,7 +155,7 @@ provider effects. One pass records the provider CAS version; a later pass
 can mutate with that fixed version and operation ID. Provider reads and effects
 are bounded by the claim lease. Database and audit failures roll back the pass.
 
-`apps/controller/src/drivers/sandbox/openshell.ts` verifies exact provider
+`apps/controller/src/drivers/sandbox/openshell/driver.ts` verifies exact provider
 ownership, preserves the Sandbox's static policy and generated access, and uses
 native status/UpdateConfig RPCs. A full candidate match plus loaded active version
 is required for `applied`. If the current resource version already differs from the
@@ -173,7 +173,7 @@ not deploy another revision. Last confirmed live evidence is retained separately
 
 ### 4. Read contextual evidence
 
-`openshell-log-decisions.ts:openShellLogDecision` decorates recognized provider
+`apps/controller/src/drivers/sandbox/openshell/log-decisions.ts:openShellLogDecision` decorates recognized provider
 records. `packages/occ/src/runtime-logs/sandbox.ts` validates them;
 `runtime-logs/sanitize.ts` redacts metadata and raw text through the existing
 bounded log path. See [runtime logs](agent-runtime-logs.md).

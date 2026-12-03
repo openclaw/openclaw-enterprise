@@ -94,11 +94,21 @@ Recovery must advance exactly one revision and preserve the completed initialize
 Job, Pod, and committed migration history. The test leaves Helm storage and hooks
 intact. It fails if Helm finishes before interruption.
 
-Both archive return modes use chart resource defaults. Compare timings on fresh clusters
-with matching image digests and resource limits. Earlier fixture limits were
-1 CPU and 1 GiB. `proof.json` records CPU and memory limits from Kubernetes for
-the previous, candidate, and returned API and worker containers, with `null`
-for absent limits.
+Archive returns use chart resource defaults. Compare fresh clusters with matching image
+digests and limits. Earlier fixtures used 1 CPU and 1 GiB. `proof.json` records API
+and worker container limits (`null` if absent).
+
+Compare previous, candidate, and returned `proof.json` rows with UTC HTTP samples.
+Initializer Jobs record UID and creation, start, and completion times. Archive
+rollback retains the candidate Job (`retainedFromCandidate: true`). Pods record UID,
+creation time, container start, and last `Ready=True` transition. Missing or invalid
+times are omitted.
+
+An API Pod's optional `apiStartup` gives process startup (`startupMs`) and phase
+durations (`phasesMs`) in milliseconds from its `listening` log. Pod and container
+identities must match before and after the read. Omission leaves timing unknown,
+including for older images. Clocks can differ. These observations cannot establish
+uninterrupted service or exact downtime.
 
 After the candidate acknowledges the new Agent, the previous image’s migrator
 must report completed history on the candidate database. If this check fails,
@@ -113,23 +123,17 @@ execution mode, with the original service key. Metadata-only responses with
 unreadable settings fail the rehearsal. OCC must also deny an anonymous read
 of the Installation.
 
-See `proof.json` for completed checks and timings and `return-progress.json` for
-the last phase started. Both are in the private evidence directory reported by
-the test.
+The private evidence directory also contains `return-progress.json`, which
+identifies the last phase started.
 
 The test samples authenticated HTTPS `GET /installation` before, during, and after
-the forward upgrade and the return to the previous version, including when either
-action fails. The return window starts before the candidate writers stop and covers
-archive restoration, the migration compatibility check, and Helm rollback through
-Installation verification. The anonymous-access and saved Agent checks run
-separately after the return window. Each request has a five-second deadline. During
-each action, requests run serially on a nominal one-second cadence, with at least
-one second between actual starts.
-Slow requests, evidence writes, and late timer wakes can leave slots unprobed;
-the sampler does not replay those slots. The evidence includes timestamps,
-request durations, received HTTP status even for invalid response bodies,
-and outcomes. Only
-HTTP 200 with the original Installation ID counts as a successful observation.
+each action, even on failure. The archive return window covers writer shutdown,
+restore, migration checks, and Helm rollback through Installation verification.
+Anonymous access and saved Agent checks follow. Requests run serially at least
+one second apart during each action, with a five-second deadline. Slow requests,
+writes, or late timers can skip slots. The sampler records timestamps, durations,
+outcomes, and HTTP status even for invalid bodies. Only HTTP 200 with the original
+Installation ID counts as success.
 A successful sample includes `requestId` when the `x-request-id` header and
 `meta.requestId` match and have the controller’s request ID format. The client omits
 the ID if it contains a known protected value. To identify the serving Pod, find
@@ -146,14 +150,11 @@ Response bodies and credentials are omitted. If recording fails, the test report
 the write failure alongside any upgrade failure, preserving the upgrade as the
 primary cause.
 
-Each completed observation also updates the corresponding
-`forward-api-availability.json` or `return-api-availability.json` file in the
-private evidence directory by atomic replacement. If the runner stops, this file retains the
-last saved observations. `upgradeSucceeded: null` means the action has not been
-recorded as finished; do not infer success or recovery from an incomplete file.
-A final boolean records whether the measured action succeeded, independently of
-the observed HTTP results. Process interruption does not add an `after` sample.
-This protects completed writes against process termination, not host or disk loss.
+Each completed observation atomically replaces `forward-api-availability.json`
+or `return-api-availability.json`. The last saved observations survive process
+termination. Host or disk loss can still destroy them. `upgradeSucceeded` records
+action success independently of HTTP results. A null value leaves the outcome
+unknown. Interruption does not add an `after` sample.
 
 In receipt version 2, `nominalIntervalMs` replaces the old sleep interval
 (`intervalAfterResponseMs` is null). Compare `cadence.probedSlots` with
@@ -195,8 +196,11 @@ records when the helper observed the action finish, including an exact slot
 boundary. The last in-flight request and the final read can finish later.
 The final file write and time after the last response are outside coverage.
 
-Timed phases show elapsed milliseconds. `OBSERVED` summarizes action duration,
-request counts, the longest successful-response gap and unprobed slots.
+Timed phases show elapsed milliseconds. `OBSERVED` reports action duration,
+request counts, the longest gap between successful responses and unprobed slots.
+It includes the before and after counts (`n/a` if nothing succeeded, `unknown`
+for missing counts). A positive count after the last success means the final
+sample failed.
 These samples cover the fixture’s HTTPS route only. A passing rehearsal
 allows failed requests. Gaps cannot establish exact downtime.
 
