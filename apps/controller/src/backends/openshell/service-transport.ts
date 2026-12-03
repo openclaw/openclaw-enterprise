@@ -10,7 +10,7 @@ import { isIP, type Socket } from "node:net";
 import { checkServerIdentity } from "node:tls";
 import { Agent, WebSocket, buildConnector } from "undici";
 import { asRecord } from "@openclaw-enterprise/utils";
-import { OpenShellGatewayFailure } from "./openshell-gateway-errors.ts";
+import { OpenShellGatewayFailure } from "./gateway-errors.ts";
 
 /** What a bearer-passthrough service answered to one bounded request. */
 export interface OpenShellServiceDocument {

@@ -6,7 +6,7 @@ import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/
 import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { installationRoles } from "../helpers/postgres-sign-in-installation.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import {

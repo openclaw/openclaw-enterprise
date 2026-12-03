@@ -15,7 +15,7 @@ import {
   REPLAY_REFUSAL_REASONS,
   openShellErrorReason,
   statusCode,
-} from "./openshell-gateway-errors.ts";
+} from "./gateway-errors.ts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import {
   DependencyUnavailableError,
@@ -37,7 +37,7 @@ import {
   serviceCodexReadinessStatus,
   type OpenShellCodexReadiness,
   type OpenShellServiceDocument,
-} from "./openshell-service-transport.ts";
+} from "./service-transport.ts";
 import type {
   ChannelCredentials,
   Client,
@@ -57,7 +57,7 @@ export {
   OpenShellSandboxAlreadyExistsError,
   OpenShellSecretCreateRefusedError,
   OpenShellWorkspaceAlreadyExistsError,
-} from "./openshell-gateway-errors.ts";
+} from "./gateway-errors.ts";
 
 type RecordValue = Readonly<Record<string, unknown>>;
 
@@ -3374,11 +3374,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     readonly client: OpenShellGrpcClient;
   }> {
     const { grpc, loader } = await loadGrpc();
-    const protoPath = join(
-      dirname(fileURLToPath(import.meta.url)),
-      "proto",
-      "openshell-gateway.proto",
-    );
+    const protoPath = join(dirname(fileURLToPath(import.meta.url)), "proto", "gateway.proto");
     const packageDefinition: PackageDefinition = await loader.load(protoPath, {
       keepCase: true,
       longs: String,

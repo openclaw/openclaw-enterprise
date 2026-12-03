@@ -1,31 +1,27 @@
-import { gatewayRoutingHostname } from "../compute/kubernetes/gateway-routing-hostname.ts";
-import { managedNamespaceName } from "../compute/kubernetes/namespace-name.ts";
+import { gatewayRoutingHostname } from "../../compute/kubernetes/gateway-routing-hostname.ts";
+import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
 import type {
   KubernetesGatewayRoutingOptions,
   KubernetesWorkloadPeer,
-} from "../compute/kubernetes/index.ts";
+} from "../../compute/kubernetes/index.ts";
 import { lookup } from "node:dns/promises";
 import {
   executionRelease,
   launcherStatus,
   type Readiness,
   verifyExecutionRelease,
-} from "./strands-box-release.ts";
-import { stockCredentialProjection } from "../credential-proxy/strands-box.ts";
+} from "./release.ts";
+import { stockCredentialProjection } from "../../credential-proxy/strands-box/driver.ts";
 import { X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import { checkServerIdentity } from "node:tls";
 import { isDeepStrictEqual } from "node:util";
-import { createKubernetesClientConfiguration } from "../kubernetes/client.ts";
-import { networkPolicySpecToJson, networkPolicyToSdk } from "../kubernetes/network-policy.ts";
-import type { KubernetesAuthentication } from "../kubernetes/authentication.ts";
-import { requireWorkspaceSetupConfiguration } from "../compute/workspace-setup-runtime.ts";
-import { withComputeAbortSignal } from "../compute/operation-context.ts";
-import {
-  compileStockPolicy,
-  validateStockRevision,
-  validStockConfiguration,
-} from "./strands-box-model.ts";
+import { createKubernetesClientConfiguration } from "../../kubernetes/client.ts";
+import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/network-policy.ts";
+import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
+import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
+import { withComputeAbortSignal } from "../../compute/operation-context.ts";
+import { compileStockPolicy, validateStockRevision, validStockConfiguration } from "./model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
@@ -35,7 +31,7 @@ import {
   strandsBoxResourceInputs,
   strandsBoxStaticNetworkPolicySpec,
   STRANDS_STATUS_PORT,
-} from "./strands-box-resources.ts";
+} from "./resources.ts";
 import {
   ApiException,
   KubernetesObjectApi,

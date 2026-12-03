@@ -6,12 +6,12 @@ import {
 import {
   repositoryGitRestOperations,
   type RepositoryGitRestAuthority,
-} from "../repo/access/delivery.ts";
-import { githubPullRequestCreationRequest } from "../repo/github/access/registry.ts";
+} from "../../repo/access/delivery.ts";
+import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
 import {
   openShellProfileEndpoint,
   type OpenShellProviderProfileEndpoint,
-} from "./openshell-gateway-client.ts";
+} from "../../../backends/openshell/gateway-client.ts";
 
 export type OpenShellGitNetworkTarget =
   | { readonly repository: string; readonly installationId?: never }

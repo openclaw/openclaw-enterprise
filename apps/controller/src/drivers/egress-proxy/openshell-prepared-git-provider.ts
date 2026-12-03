@@ -3,8 +3,8 @@ import {
   type OpenShellGitNetworkTarget,
   type OpenShellScopedRestGrant,
   compileOpenShellBoundGitRule,
-} from "../sandbox/openshell-git-network-policy.ts";
-import type { InspectedWorkspaceNodeRoute } from "../sandbox/openshell-workspace-node-policy.ts";
+} from "../sandbox/openshell/git-network-policy.ts";
+import type { InspectedWorkspaceNodeRoute } from "../sandbox/openshell/workspace-node-policy.ts";
 import type { RepositoryGitRecipient } from "@openclaw-enterprise/contracts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -28,7 +28,7 @@ import {
   type OpenShellProviderProfile,
   type OpenShellProviderResponse,
   type OpenShellSandboxProviderStatus,
-} from "../sandbox/openshell-gateway-client.ts";
+} from "../../backends/openshell/gateway-client.ts";
 
 export {
   openShellExpectedProviderRule,

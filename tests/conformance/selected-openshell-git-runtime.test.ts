@@ -21,7 +21,7 @@ import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/
 import {
   OpenShellGateway,
   openShellProviderName,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
 import {
   OpenShellGitRouteBlockedError,
@@ -31,7 +31,7 @@ import {
   OpenShellPreparedGitProviderError,
   type OpenShellPreparedGitProvider,
 } from "../../apps/controller/src/drivers/egress-proxy/openshell-prepared-git-provider.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   createGitHubRepositoryDeliveryResolver,
   resolveGitHubRepositoryBinding,
@@ -40,9 +40,9 @@ import {
 import {
   compileOpenShellBoundGitRule,
   openShellGitNetworkDefaults,
-} from "../../apps/controller/src/drivers/sandbox/openshell-git-network-policy.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { OpenShellAdmissionLimitError } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { OpenShellAdmissionLimitError } from "../../apps/controller/src/backends/openshell/gateway-errors.ts";
 import {
   admitRepositoryNetworkPolicy,
   type AgentRevision,
@@ -65,7 +65,7 @@ import {
   takeUnloggedRuntimeFields,
 } from "../helpers/openshell-git-runtime.ts";
 import { subtractExpiredOpenShellGit } from "../../apps/controller/src/drivers/egress-proxy/openshell-expired-git.ts";
-import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-online-authority.ts";
+import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/backends/openshell/supervisor-middleware/online-authority.ts";
 import type {
   OpenShellGitExpiry,
   OpenShellGitRouteStore,

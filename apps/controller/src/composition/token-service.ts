@@ -28,10 +28,10 @@ import {
 import type { FastifyInstance } from "fastify";
 
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
+import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
-import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
+import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
+import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
@@ -350,7 +350,7 @@ export async function installTokenServiceDriver(
   }
   if (delivery instanceof OpenShellCredentialProxyDriver) {
     const { OpenShellCredentialDeliveryRefusedError } =
-      await import("../drivers/credential-proxy/openshell-pushed-provider.ts");
+      await import("../drivers/credential-proxy/openshell/pushed-provider.ts");
     delivery.bindSourceNamespaceResolver(async (sourceRef, signal) => {
       signal.throwIfAborted();
       if (controller.selectedDriver("credential_proxy_delivery") !== delivery) {

@@ -10,14 +10,14 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
-import { openShellProviderName } from "../../backends/openshell.ts";
-import { CODEX_HOSTED_PLUGIN_API } from "../plugin/hosted-catalog.ts";
-import { importedMcpInstall, managedMcpInstalls } from "../plugin/managed-catalog.ts";
-import { managedMcpRule } from "./openshell-managed-mcp-policy.ts";
-import { OpenShellSandboxConfigurationFailure } from "./openshell-sandbox-errors.ts";
-import { openShellNetworkRouteMayOverlap } from "./openshell-policy.ts";
+import { openShellProviderName } from "../../../backends/openshell/backend.ts";
+import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
+import { importedMcpInstall, managedMcpInstalls } from "../../plugin/managed-catalog.ts";
+import { managedMcpRule } from "./managed-mcp-policy.ts";
+import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
+import { openShellNetworkRouteMayOverlap } from "./policy.ts";
 
-export { OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX } from "./openshell-policy.ts";
+export { OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX } from "./policy.ts";
 
 interface OpenShellCredentialRouteBase {
   readonly binding: DeploymentCredentialBinding;
