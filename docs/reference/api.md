@@ -6617,7 +6617,7 @@ List audit metadata for one Agent
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.events` | `array<object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object or object>` | Yes | max items: 100 |
+| `data.events` | `array<object or object or object or object>` | Yes | max items: 100 |
 | `data.nextCursor` | `string or null` | Yes | — |
 | `data.projectionVersion` | `5` | Yes | — |
 | `data.window` | `object` | Yes | — |
@@ -6731,7 +6731,17 @@ Read the message or tool details linked to an Agent audit event
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object or object or object` | Yes | — |
+| `data` | `object` | Yes | — |
+| `data.event` | `object` | Yes | — |
+| `data.event.action` | `"openclaw.runtime.turn.started" or "openclaw.runtime.turn.completed" or "openclaw.runtime.tool_content.linked"` | Yes | — |
+| `data.event.actorId` | `string` | No | pattern: `^(prn\|spn)_[a-f0-9-]{36}$` |
+| `data.event.details` | `object or object or object or object` | Yes | — |
+| `data.event.event` | `"runtime_activity"` | Yes | — |
+| `data.event.id` | `string` | Yes | pattern: `^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.event.occurredAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$` |
+| `data.event.outcome` | `"success" or "denied" or "failure"` | Yes | — |
+| `data.event.requestId` | `string` | No | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.message` | `object or object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 

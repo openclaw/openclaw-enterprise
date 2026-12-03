@@ -20,7 +20,7 @@ CREATE INDEX audit_events_auto_review_idx ON occ.audit_events
         AND details->>'contentKind' = 'classifierReason'));
 --> statement-breakpoint
 -- OpenShell network decisions grow with Sandbox traffic, so they stop first, at
--- 75 % of the shared audit storage limit (tier function from 0106). Repository
+-- 75 % of the shared audit storage limit (tier function from 0110). Repository
 -- and egress send receipts (source occ) keep the full limit.
 CREATE TRIGGER openshell_audit_headroom
 BEFORE INSERT ON occ.audit_events FOR EACH ROW

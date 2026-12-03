@@ -24529,13 +24529,13 @@
                                     "type": "string"
                                   },
                                   "event": {
-                                    "anyOf": [
-                                      { "const": "api_request", "type": "string" },
-                                      { "const": "work_queued", "type": "string" },
-                                      { "const": "work_claimed", "type": "string" },
-                                      { "const": "work_deferred", "type": "string" },
-                                      { "const": "work_completed", "type": "string" },
-                                      { "const": "work_result", "type": "string" }
+                                    "enum": [
+                                      "api_request",
+                                      "work_queued",
+                                      "work_claimed",
+                                      "work_deferred",
+                                      "work_completed",
+                                      "work_result"
                                     ]
                                   },
                                   "id": {
@@ -24548,25 +24548,19 @@
                                     "type": "string"
                                   },
                                   "operationId": { "const": "getAgent", "type": "string" },
-                                  "outcome": {
-                                    "anyOf": [
-                                      { "const": "success", "type": "string" },
-                                      { "const": "denied", "type": "string" },
-                                      { "const": "failure", "type": "string" }
-                                    ]
-                                  },
+                                  "outcome": { "enum": ["success", "denied", "failure"] },
                                   "requestId": {
                                     "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
                                   },
                                   "workId": { "pattern": "^work_[0-9a-f]{64}$", "type": "string" },
                                   "workState": {
-                                    "anyOf": [
-                                      { "const": "queued", "type": "string" },
-                                      { "const": "claimed", "type": "string" },
-                                      { "const": "succeeded", "type": "string" },
-                                      { "const": "failed_permanent", "type": "string" },
-                                      { "const": "superseded", "type": "string" }
+                                    "enum": [
+                                      "queued",
+                                      "claimed",
+                                      "succeeded",
+                                      "failed_permanent",
+                                      "superseded"
                                     ]
                                   }
                                 },
@@ -24607,20 +24601,9 @@
                                     "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
                                     "type": "string"
                                   },
-                                  "outcome": {
-                                    "anyOf": [
-                                      { "const": "success", "type": "string" },
-                                      { "const": "denied", "type": "string" },
-                                      { "const": "failure", "type": "string" }
-                                    ]
-                                  },
+                                  "outcome": { "enum": ["success", "denied", "failure"] },
                                   "provisioningPhase": {
-                                    "anyOf": [
-                                      { "const": "admitted", "type": "string" },
-                                      { "const": "configuration", "type": "string" },
-                                      { "const": "transport", "type": "string" },
-                                      { "const": "handoff", "type": "string" }
-                                    ]
+                                    "enum": ["admitted", "configuration", "transport", "handoff"]
                                   },
                                   "requestId": {
                                     "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -24664,13 +24647,7 @@
                                     "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
                                     "type": "string"
                                   },
-                                  "outcome": {
-                                    "anyOf": [
-                                      { "const": "success", "type": "string" },
-                                      { "const": "denied", "type": "string" },
-                                      { "const": "failure", "type": "string" }
-                                    ]
-                                  },
+                                  "outcome": { "enum": ["success", "denied", "failure"] },
                                   "requestId": {
                                     "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -24694,19 +24671,36 @@
                                 "type": "object"
                               },
                               {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.tool_content.linked",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "action": {
+                                    "enum": [
+                                      "openclaw.runtime.tool_content.linked",
+                                      "openclaw.runtime.session.started",
+                                      "openclaw.runtime.session.ended",
+                                      "openclaw.runtime.turn.started",
+                                      "openclaw.runtime.turn.completed",
+                                      "openclaw.runtime.model_call.started",
+                                      "openclaw.runtime.model_call.completed",
+                                      "openclaw.runtime.model_attempt.observed",
+                                      "openclaw.runtime.model_response.observed",
+                                      "openclaw.runtime.model_error.observed",
+                                      "openclaw.runtime.tool_call.requested",
+                                      "openclaw.runtime.policy.decided",
+                                      "openclaw.runtime.approval.requested",
+                                      "openclaw.runtime.approval.resolved",
+                                      "openclaw.runtime.tool_attempt.admitted",
+                                      "openclaw.runtime.tool_attempt.started",
+                                      "openclaw.runtime.tool_attempt.completed"
+                                    ]
+                                  },
+                                  "actorId": {
+                                    "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
+                                    "type": "string"
+                                  },
+                                  "details": {
+                                    "anyOf": [
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -24758,50 +24752,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.tool_content.linked",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -24867,50 +24818,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.session.started",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -24938,121 +24846,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.session.ended",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "nativeSessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "sessionId"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.turn.started",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "else": {
                                           "not": { "required": ["messageId"], "type": "object" }
@@ -25108,50 +24902,7 @@
                                         "then": { "required": ["messageId"], "type": "object" },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.turn.completed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "else": {
                                           "not": { "required": ["messageId"], "type": "object" }
@@ -25184,16 +24935,12 @@
                                             ]
                                           },
                                           "outcome": {
-                                            "anyOf": [
-                                              {
-                                                "enum": [
-                                                  "succeeded",
-                                                  "failed",
-                                                  "cancelled",
-                                                  "unknown"
-                                                ]
-                                              },
-                                              { "const": "blocked", "type": "string" }
+                                            "enum": [
+                                              "succeeded",
+                                              "failed",
+                                              "cancelled",
+                                              "unknown",
+                                              "blocked"
                                             ]
                                           },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
@@ -25221,50 +24968,7 @@
                                         "then": { "required": ["messageId"], "type": "object" },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.model_call.started",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -25320,50 +25024,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.model_call.completed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -25423,50 +25084,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.model_attempt.observed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "oneOf": [
                                           { "required": ["httpStatus"], "type": "object" },
@@ -25540,50 +25158,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.model_response.observed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -25637,50 +25212,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.model_error.observed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -25727,51 +25259,19 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.tool_call.requested",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
                                         "properties": {
                                           "agentRevisionId": {
                                             "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -25783,7 +25283,9 @@
                                             "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
                                           },
-                                          "observedBy": { "enum": ["gateway_hook", "runtime"] },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                          },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
                                           "sessionId": {
                                             "maxLength": 256,
@@ -25811,59 +25313,42 @@
                                         "required": [
                                           "agentRevisionId",
                                           "runtimeSource",
-                                          "sessionId",
-                                          "turnId",
                                           "toolCallId",
                                           "toolName",
                                           "observedBy"
                                         ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.policy.decided",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
+                                        "else": {
+                                          "properties": {
+                                            "policy": {
+                                              "enum": [
+                                                "tool_policy",
+                                                "gateway_tool_audit",
+                                                "exec_policy",
+                                                "codex_guardian"
+                                              ]
+                                            }
+                                          },
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
                                         "properties": {
                                           "agentRevisionId": {
                                             "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -25878,13 +25363,16 @@
                                             "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
                                           },
-                                          "observedBy": { "enum": ["gateway_hook", "runtime"] },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                          },
                                           "policy": {
                                             "enum": [
                                               "tool_policy",
                                               "gateway_tool_audit",
                                               "exec_policy",
-                                              "codex_guardian"
+                                              "codex_guardian",
+                                              "managed_mcp_policy"
                                             ]
                                           },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
@@ -25914,60 +25402,23 @@
                                         "required": [
                                           "agentRevisionId",
                                           "runtimeSource",
-                                          "sessionId",
-                                          "turnId",
                                           "toolCallId",
                                           "toolName",
                                           "observedBy",
                                           "policy",
                                           "decision"
                                         ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "policy": { "const": "managed_mcp_policy" },
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.approval.requested",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -25986,7 +25437,7 @@
                                             "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
                                           },
-                                          "observedBy": { "enum": ["gateway_hook", "runtime"] },
+                                          "observedBy": { "const": "runtime", "type": "string" },
                                           "reviewTrigger": {
                                             "enum": [
                                               "approval-required",
@@ -26036,50 +25487,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.approval.resolved",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -26108,7 +25516,7 @@
                                             "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
                                           },
-                                          "observedBy": { "enum": ["gateway_hook", "runtime"] },
+                                          "observedBy": { "const": "runtime", "type": "string" },
                                           "reviewTrigger": {
                                             "enum": [
                                               "approval-required",
@@ -26159,51 +25567,19 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.approval.requested",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
                                         "properties": {
                                           "agentRevisionId": {
                                             "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -26221,954 +25597,8 @@
                                             "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
                                           },
-                                          "observedBy": { "enum": ["gateway_hook", "runtime"] },
-                                          "reviewerType": { "const": "human", "type": "string" },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolCallId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolName": {
-                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
-                                            "type": "string"
-                                          },
-                                          "turnId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "sessionId",
-                                          "turnId",
-                                          "toolCallId",
-                                          "toolName",
-                                          "observedBy",
-                                          "approvalId",
-                                          "reviewerType"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.approval.resolved",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "approvalId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "decision": {
-                                            "enum": [
-                                              "allow-once",
-                                              "allow-always",
-                                              "allow-session",
-                                              "deny",
-                                              "expired",
-                                              "cancelled",
-                                              "unavailable"
-                                            ]
-                                          },
-                                          "messageId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "nativeApprovalId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "observedBy": { "enum": ["gateway_hook", "runtime"] },
-                                          "reviewerId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "reviewerType": { "const": "human", "type": "string" },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolCallId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolName": {
-                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
-                                            "type": "string"
-                                          },
-                                          "turnId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "sessionId",
-                                          "turnId",
-                                          "toolCallId",
-                                          "toolName",
-                                          "observedBy",
-                                          "approvalId",
-                                          "reviewerType",
-                                          "decision"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.tool_attempt.admitted",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "approvalId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "attemptId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "messageId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "observedBy": { "enum": ["gateway_hook", "runtime"] },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolCallId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolName": {
-                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
-                                            "type": "string"
-                                          },
-                                          "turnId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "sessionId",
-                                          "turnId",
-                                          "toolCallId",
-                                          "toolName",
-                                          "observedBy",
-                                          "attemptId"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.tool_attempt.started",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "attemptId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "messageId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "observedBy": { "enum": ["gateway_hook", "runtime"] },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolCallId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolName": {
-                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
-                                            "type": "string"
-                                          },
-                                          "turnId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "sessionId",
-                                          "turnId",
-                                          "toolCallId",
-                                          "toolName",
-                                          "observedBy",
-                                          "attemptId"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.tool_attempt.completed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "attemptId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "messageId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "observedBy": { "enum": ["gateway_hook", "runtime"] },
-                                          "outcome": {
-                                            "anyOf": [
-                                              {
-                                                "enum": [
-                                                  "succeeded",
-                                                  "failed",
-                                                  "cancelled",
-                                                  "unknown"
-                                                ]
-                                              },
-                                              { "const": "blocked", "type": "string" }
-                                            ]
-                                          },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolCallId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolName": {
-                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
-                                            "type": "string"
-                                          },
-                                          "turnId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "sessionId",
-                                          "turnId",
-                                          "toolCallId",
-                                          "toolName",
-                                          "observedBy",
-                                          "attemptId",
-                                          "outcome"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.tool_call.requested",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
                                           "observedBy": {
-                                            "const": "managed_mcp",
-                                            "type": "string"
-                                          },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolCallId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolName": {
-                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
-                                            "type": "string"
-                                          },
-                                          "turnId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "toolCallId",
-                                          "toolName",
-                                          "observedBy"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.policy.decided",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "decision": {
-                                            "enum": ["allow", "deny", "require_approval"]
-                                          },
-                                          "observedBy": {
-                                            "const": "managed_mcp",
-                                            "type": "string"
-                                          },
-                                          "policy": {
-                                            "const": "managed_mcp_policy",
-                                            "type": "string"
-                                          },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolCallId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolName": {
-                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
-                                            "type": "string"
-                                          },
-                                          "turnId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "toolCallId",
-                                          "toolName",
-                                          "observedBy",
-                                          "policy",
-                                          "decision"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.approval.requested",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "approvalId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "observedBy": {
-                                            "const": "managed_mcp",
-                                            "type": "string"
-                                          },
-                                          "reviewTrigger": {
-                                            "enum": [
-                                              "approval-required",
-                                              "allowlist-miss",
-                                              "strict-inline-eval",
-                                              "heredoc",
-                                              "execution-plan-miss",
-                                              "unavailable"
-                                            ]
-                                          },
-                                          "reviewerType": { "const": "auto", "type": "string" },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolCallId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolName": {
-                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
-                                            "type": "string"
-                                          },
-                                          "turnId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "toolCallId",
-                                          "toolName",
-                                          "observedBy",
-                                          "approvalId",
-                                          "reviewerType",
-                                          "reviewTrigger"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.approval.resolved",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "approvalId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "decision": {
-                                            "enum": [
-                                              "allow-once",
-                                              "deny",
-                                              "require_approval",
-                                              "expired",
-                                              "cancelled",
-                                              "unavailable"
-                                            ]
-                                          },
-                                          "observedBy": {
-                                            "const": "managed_mcp",
-                                            "type": "string"
-                                          },
-                                          "reviewTrigger": {
-                                            "enum": [
-                                              "approval-required",
-                                              "allowlist-miss",
-                                              "strict-inline-eval",
-                                              "heredoc",
-                                              "execution-plan-miss",
-                                              "unavailable"
-                                            ]
-                                          },
-                                          "reviewerType": { "const": "auto", "type": "string" },
-                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                          "sessionId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolCallId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "toolName": {
-                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
-                                            "type": "string"
-                                          },
-                                          "turnId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": [
-                                          "agentRevisionId",
-                                          "runtimeSource",
-                                          "toolCallId",
-                                          "toolName",
-                                          "observedBy",
-                                          "approvalId",
-                                          "reviewerType",
-                                          "reviewTrigger",
-                                          "decision"
-                                        ],
-                                        "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.approval.requested",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "agentRevisionId": {
-                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "approvalId": {
-                                            "maxLength": 256,
-                                            "minLength": 1,
-                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                            "type": "string"
-                                          },
-                                          "observedBy": {
-                                            "const": "managed_mcp",
-                                            "type": "string"
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
                                           },
                                           "reviewerType": { "const": "human", "type": "string" },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
@@ -27204,53 +25634,28 @@
                                           "approvalId",
                                           "reviewerType"
                                         ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.approval.resolved",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
                                         "properties": {
                                           "agentRevisionId": {
                                             "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -27273,6 +25678,12 @@
                                               "unavailable"
                                             ]
                                           },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
                                           "nativeApprovalId": {
                                             "maxLength": 256,
                                             "minLength": 1,
@@ -27280,8 +25691,7 @@
                                             "type": "string"
                                           },
                                           "observedBy": {
-                                            "const": "managed_mcp",
-                                            "type": "string"
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
                                           },
                                           "reviewerId": {
                                             "maxLength": 256,
@@ -27324,53 +25734,28 @@
                                           "reviewerType",
                                           "decision"
                                         ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.tool_attempt.admitted",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
                                         "properties": {
                                           "agentRevisionId": {
                                             "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -27388,9 +25773,14 @@
                                             "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
                                           },
-                                          "observedBy": {
-                                            "const": "managed_mcp",
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
                                           },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
                                           "sessionId": {
@@ -27424,53 +25814,28 @@
                                           "observedBy",
                                           "attemptId"
                                         ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.tool_attempt.started",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
                                         "properties": {
                                           "agentRevisionId": {
                                             "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -27482,9 +25847,14 @@
                                             "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
                                           },
-                                          "observedBy": {
-                                            "const": "managed_mcp",
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
                                           },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
                                           "sessionId": {
@@ -27518,53 +25888,28 @@
                                           "observedBy",
                                           "attemptId"
                                         ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.tool_attempt.completed",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
                                         "properties": {
                                           "agentRevisionId": {
                                             "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -27576,21 +25921,22 @@
                                             "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
                                           },
-                                          "observedBy": {
-                                            "const": "managed_mcp",
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                             "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "enum": ["gateway_hook", "runtime", "managed_mcp"]
                                           },
                                           "outcome": {
-                                            "anyOf": [
-                                              {
-                                                "enum": [
-                                                  "succeeded",
-                                                  "failed",
-                                                  "cancelled",
-                                                  "unknown"
-                                                ]
-                                              },
-                                              { "const": "blocked", "type": "string" }
+                                            "enum": [
+                                              "succeeded",
+                                              "failed",
+                                              "cancelled",
+                                              "unknown",
+                                              "blocked"
                                             ]
                                           },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
@@ -27626,52 +25972,16 @@
                                           "attemptId",
                                           "outcome"
                                         ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.policy.decided",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -27700,50 +26010,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.policy.decided",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -27778,50 +26045,7 @@
                                         ],
                                         "type": "object"
                                       },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "action": {
-                                        "const": "openclaw.runtime.policy.decided",
-                                        "type": "string"
-                                      },
-                                      "actorId": {
-                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                        "type": "string"
-                                      },
-                                      "details": {
+                                      {
                                         "additionalProperties": false,
                                         "properties": {
                                           "agentRevisionId": {
@@ -27869,40 +26093,34 @@
                                           "attemptId"
                                         ],
                                         "type": "object"
-                                      },
-                                      "event": { "const": "runtime_activity", "type": "string" },
-                                      "id": {
-                                        "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "occurredAt": {
-                                        "format": "date-time",
-                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                        "type": "string"
-                                      },
-                                      "outcome": {
-                                        "anyOf": [
-                                          { "const": "success", "type": "string" },
-                                          { "const": "denied", "type": "string" },
-                                          { "const": "failure", "type": "string" }
-                                        ]
-                                      },
-                                      "requestId": {
-                                        "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
                                       }
-                                    },
-                                    "required": [
-                                      "id",
-                                      "occurredAt",
-                                      "outcome",
-                                      "event",
-                                      "action",
-                                      "details"
-                                    ],
-                                    "type": "object"
+                                    ]
+                                  },
+                                  "event": { "const": "runtime_activity", "type": "string" },
+                                  "id": {
+                                    "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  },
+                                  "occurredAt": {
+                                    "format": "date-time",
+                                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
+                                    "type": "string"
+                                  },
+                                  "outcome": { "enum": ["success", "denied", "failure"] },
+                                  "requestId": {
+                                    "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "id",
+                                  "occurredAt",
+                                  "outcome",
+                                  "event",
+                                  "action",
+                                  "details"
+                                ],
+                                "type": "object"
                               }
                             ]
                           },
@@ -28122,234 +26340,108 @@
                   "additionalProperties": false,
                   "properties": {
                     "data": {
-                      "anyOf": [
-                        {
+                      "additionalProperties": false,
+                      "properties": {
+                        "event": {
                           "additionalProperties": false,
                           "properties": {
-                            "event": {
+                            "action": {
+                              "enum": [
+                                "openclaw.runtime.turn.started",
+                                "openclaw.runtime.turn.completed",
+                                "openclaw.runtime.tool_content.linked"
+                              ]
+                            },
+                            "actorId": { "pattern": "^(prn|spn)_[a-f0-9-]{36}$", "type": "string" },
+                            "details": {
                               "anyOf": [
                                 {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "action": {
-                                      "const": "openclaw.runtime.turn.started",
+                                    "agentRevisionId": {
+                                      "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                       "type": "string"
                                     },
-                                    "actorId": {
-                                      "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
+                                    "messageId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                       "type": "string"
                                     },
-                                    "details": {
-                                      "additionalProperties": false,
-                                      "else": {
-                                        "not": { "required": ["messageId"], "type": "object" }
-                                      },
-                                      "if": {
-                                        "properties": { "messageLink": { "const": "linked" } },
-                                        "type": "object"
-                                      },
-                                      "properties": {
-                                        "agentRevisionId": {
-                                          "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                          "type": "string"
-                                        },
-                                        "messageId": {
-                                          "maxLength": 256,
-                                          "minLength": 1,
-                                          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                          "type": "string"
-                                        },
-                                        "messageLink": { "const": "linked", "type": "string" },
-                                        "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                        "sessionId": {
-                                          "maxLength": 256,
-                                          "minLength": 1,
-                                          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                          "type": "string"
-                                        },
-                                        "turnId": {
-                                          "maxLength": 256,
-                                          "minLength": 1,
-                                          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": [
-                                        "agentRevisionId",
-                                        "runtimeSource",
-                                        "sessionId",
-                                        "turnId",
-                                        "messageId",
-                                        "messageLink"
-                                      ],
-                                      "then": { "required": ["messageId"], "type": "object" },
-                                      "type": "object"
-                                    },
-                                    "event": { "const": "runtime_activity", "type": "string" },
-                                    "id": {
-                                      "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "messageLink": { "const": "linked", "type": "string" },
+                                    "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                    "sessionId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                       "type": "string"
                                     },
-                                    "occurredAt": {
-                                      "format": "date-time",
-                                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                      "type": "string"
-                                    },
-                                    "outcome": {
-                                      "anyOf": [
-                                        { "const": "success", "type": "string" },
-                                        { "const": "denied", "type": "string" },
-                                        { "const": "failure", "type": "string" }
-                                      ]
-                                    },
-                                    "requestId": {
-                                      "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "turnId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                       "type": "string"
                                     }
                                   },
                                   "required": [
-                                    "id",
-                                    "occurredAt",
-                                    "outcome",
-                                    "event",
-                                    "action",
-                                    "details"
+                                    "agentRevisionId",
+                                    "runtimeSource",
+                                    "sessionId",
+                                    "turnId",
+                                    "messageId",
+                                    "messageLink"
                                   ],
                                   "type": "object"
                                 },
                                 {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "action": {
-                                      "const": "openclaw.runtime.turn.completed",
+                                    "agentRevisionId": {
+                                      "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                       "type": "string"
                                     },
-                                    "actorId": {
-                                      "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
+                                    "messageId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                       "type": "string"
                                     },
-                                    "details": {
-                                      "additionalProperties": false,
-                                      "else": {
-                                        "not": { "required": ["messageId"], "type": "object" }
-                                      },
-                                      "if": {
-                                        "properties": { "messageLink": { "const": "linked" } },
-                                        "type": "object"
-                                      },
-                                      "properties": {
-                                        "agentRevisionId": {
-                                          "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                          "type": "string"
-                                        },
-                                        "messageId": {
-                                          "maxLength": 256,
-                                          "minLength": 1,
-                                          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                          "type": "string"
-                                        },
-                                        "messageLink": { "const": "linked", "type": "string" },
-                                        "outcome": {
-                                          "anyOf": [
-                                            {
-                                              "enum": [
-                                                "succeeded",
-                                                "failed",
-                                                "cancelled",
-                                                "unknown"
-                                              ]
-                                            },
-                                            { "const": "blocked", "type": "string" }
-                                          ]
-                                        },
-                                        "runtimeSource": { "enum": ["openclaw", "codex"] },
-                                        "sessionId": {
-                                          "maxLength": 256,
-                                          "minLength": 1,
-                                          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                          "type": "string"
-                                        },
-                                        "turnId": {
-                                          "maxLength": 256,
-                                          "minLength": 1,
-                                          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": [
-                                        "agentRevisionId",
-                                        "runtimeSource",
-                                        "sessionId",
-                                        "turnId",
-                                        "messageId",
-                                        "messageLink",
-                                        "outcome"
-                                      ],
-                                      "then": { "required": ["messageId"], "type": "object" },
-                                      "type": "object"
-                                    },
-                                    "event": { "const": "runtime_activity", "type": "string" },
-                                    "id": {
-                                      "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                      "type": "string"
-                                    },
-                                    "occurredAt": {
-                                      "format": "date-time",
-                                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                      "type": "string"
-                                    },
+                                    "messageLink": { "const": "linked", "type": "string" },
                                     "outcome": {
-                                      "anyOf": [
-                                        { "const": "success", "type": "string" },
-                                        { "const": "denied", "type": "string" },
-                                        { "const": "failure", "type": "string" }
+                                      "enum": [
+                                        "succeeded",
+                                        "failed",
+                                        "cancelled",
+                                        "unknown",
+                                        "blocked"
                                       ]
                                     },
-                                    "requestId": {
-                                      "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                    "sessionId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                      "type": "string"
+                                    },
+                                    "turnId": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                       "type": "string"
                                     }
                                   },
                                   "required": [
-                                    "id",
-                                    "occurredAt",
-                                    "outcome",
-                                    "event",
-                                    "action",
-                                    "details"
+                                    "agentRevisionId",
+                                    "runtimeSource",
+                                    "sessionId",
+                                    "turnId",
+                                    "messageId",
+                                    "messageLink",
+                                    "outcome"
                                   ],
                                   "type": "object"
-                                }
-                              ]
-                            },
-                            "message": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "role": { "const": "user", "type": "string" },
-                                "text": { "maxLength": 65536, "type": "string" }
-                              },
-                              "required": ["role", "text"],
-                              "type": "object"
-                            }
-                          },
-                          "required": ["event", "message"],
-                          "type": "object"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "properties": {
-                            "event": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "action": {
-                                  "const": "openclaw.runtime.tool_content.linked",
-                                  "type": "string"
                                 },
-                                "actorId": {
-                                  "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                  "type": "string"
-                                },
-                                "details": {
+                                {
                                   "additionalProperties": false,
                                   "properties": {
                                     "agentRevisionId": {
@@ -28401,79 +26493,7 @@
                                   ],
                                   "type": "object"
                                 },
-                                "event": { "const": "runtime_activity", "type": "string" },
-                                "id": {
-                                  "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                },
-                                "occurredAt": {
-                                  "format": "date-time",
-                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                  "type": "string"
-                                },
-                                "outcome": {
-                                  "anyOf": [
-                                    { "const": "success", "type": "string" },
-                                    { "const": "denied", "type": "string" },
-                                    { "const": "failure", "type": "string" }
-                                  ]
-                                },
-                                "requestId": {
-                                  "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "occurredAt",
-                                "outcome",
-                                "event",
-                                "action",
-                                "details"
-                              ],
-                              "type": "object"
-                            },
-                            "message": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "arguments": {
-                                  "additionalProperties": false,
-                                  "minProperties": 1,
-                                  "properties": {
-                                    "command": {
-                                      "maxLength": 4096,
-                                      "minLength": 1,
-                                      "type": "string"
-                                    },
-                                    "cwd": { "maxLength": 4096, "minLength": 1, "type": "string" },
-                                    "path": { "maxLength": 4096, "minLength": 1, "type": "string" }
-                                  },
-                                  "type": "object"
-                                },
-                                "role": { "const": "assistant", "type": "string" }
-                              },
-                              "required": ["role", "arguments"],
-                              "type": "object"
-                            }
-                          },
-                          "required": ["event", "message"],
-                          "type": "object"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "properties": {
-                            "event": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "action": {
-                                  "const": "openclaw.runtime.tool_content.linked",
-                                  "type": "string"
-                                },
-                                "actorId": {
-                                  "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
-                                  "type": "string"
-                                },
-                                "details": {
+                                {
                                   "additionalProperties": false,
                                   "properties": {
                                     "agentRevisionId": {
@@ -28538,40 +26558,62 @@
                                     "reviewStatus"
                                   ],
                                   "type": "object"
-                                },
-                                "event": { "const": "runtime_activity", "type": "string" },
-                                "id": {
-                                  "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                },
-                                "occurredAt": {
-                                  "format": "date-time",
-                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
-                                  "type": "string"
-                                },
-                                "outcome": {
-                                  "anyOf": [
-                                    { "const": "success", "type": "string" },
-                                    { "const": "denied", "type": "string" },
-                                    { "const": "failure", "type": "string" }
-                                  ]
-                                },
-                                "requestId": {
-                                  "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
                                 }
+                              ]
+                            },
+                            "event": { "const": "runtime_activity", "type": "string" },
+                            "id": {
+                              "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "occurredAt": {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
+                              "type": "string"
+                            },
+                            "outcome": { "enum": ["success", "denied", "failure"] },
+                            "requestId": {
+                              "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["id", "occurredAt", "outcome", "event", "action", "details"],
+                          "type": "object"
+                        },
+                        "message": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "role": { "const": "user", "type": "string" },
+                                "text": { "maxLength": 65536, "type": "string" }
                               },
-                              "required": [
-                                "id",
-                                "occurredAt",
-                                "outcome",
-                                "event",
-                                "action",
-                                "details"
-                              ],
+                              "required": ["role", "text"],
                               "type": "object"
                             },
-                            "message": {
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "arguments": {
+                                  "additionalProperties": false,
+                                  "minProperties": 1,
+                                  "properties": {
+                                    "command": {
+                                      "maxLength": 4096,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "cwd": { "maxLength": 4096, "minLength": 1, "type": "string" },
+                                    "path": { "maxLength": 4096, "minLength": 1, "type": "string" }
+                                  },
+                                  "type": "object"
+                                },
+                                "role": { "const": "assistant", "type": "string" }
+                              },
+                              "required": ["role", "arguments"],
+                              "type": "object"
+                            },
+                            {
                               "additionalProperties": false,
                               "properties": {
                                 "classifierReason": {
@@ -28584,11 +26626,11 @@
                               "required": ["role", "classifierReason"],
                               "type": "object"
                             }
-                          },
-                          "required": ["event", "message"],
-                          "type": "object"
+                          ]
                         }
-                      ]
+                      },
+                      "required": ["event", "message"],
+                      "type": "object"
                     },
                     "meta": {
                       "additionalProperties": false,

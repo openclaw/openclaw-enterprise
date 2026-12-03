@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 
 import {
+  linkedMessagePageEntry,
   linkedToolEntries,
   linkedTurnEntry,
   runtimeAuditPageEntry,
@@ -65,7 +66,7 @@ const auditEntryFields = {
     format: "date-time",
     pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
   }),
-  outcome: Type.Union([Type.Literal("success"), Type.Literal("denied"), Type.Literal("failure")]),
+  outcome: Type.Enum(["success", "denied", "failure"]),
   actorId: Type.Optional(Type.String({ pattern: "^(prn|spn)_[a-f0-9-]{36}$" })),
   requestId: Type.Optional(RequestId),
 };
@@ -73,25 +74,19 @@ const auditEntryFields = {
 const ControlPlaneAgentAuditEntry = Type.Object(
   {
     ...auditEntryFields,
-    event: Type.Union([
-      Type.Literal("api_request"),
-      Type.Literal("work_queued"),
-      Type.Literal("work_claimed"),
-      Type.Literal("work_deferred"),
-      Type.Literal("work_completed"),
-      Type.Literal("work_result"),
+    event: Type.Enum([
+      "api_request",
+      "work_queued",
+      "work_claimed",
+      "work_deferred",
+      "work_completed",
+      "work_result",
     ]),
     operationId: Type.Optional(Type.Literal("getAgent")),
     workId: Type.Optional(Type.String({ pattern: "^work_[0-9a-f]{64}$" })),
     attemptId: Type.Optional(AuditId),
     workState: Type.Optional(
-      Type.Union([
-        Type.Literal("queued"),
-        Type.Literal("claimed"),
-        Type.Literal("succeeded"),
-        Type.Literal("failed_permanent"),
-        Type.Literal("superseded"),
-      ]),
+      Type.Enum(["queued", "claimed", "succeeded", "failed_permanent", "superseded"]),
     ),
   },
   { additionalProperties: false },
@@ -107,12 +102,7 @@ const AgentLifecycleAuditDetails = Type.Object(
     ]),
     agentRevisionId: Type.Optional(RevisionId),
     provisioningPhase: Type.Optional(
-      Type.Union([
-        Type.Literal("admitted"),
-        Type.Literal("configuration"),
-        Type.Literal("transport"),
-        Type.Literal("handoff"),
-      ]),
+      Type.Enum(["admitted", "configuration", "transport", "handoff"]),
     ),
   },
   { additionalProperties: false },
@@ -242,23 +232,26 @@ const toolReview = Type.Object(
   { additionalProperties: false },
 );
 
-export const AgentAuditMessageResponse = Type.Object(
-  {
-    data: Type.Union([
-      Type.Object(
-        { event: AgentAuditLinkedTurn, message: AgentAuditMessage },
+type AgentAuditMessageData =
+  | { event: AgentAuditLinkedTurn; message: AgentAuditMessage }
+  | { event: Type.Static<typeof AgentAuditArgumentLink>; message: Type.Static<typeof toolRequest> }
+  | { event: Type.Static<typeof AgentAuditReasonLink>; message: Type.Static<typeof toolReview> };
+
+export const AgentAuditMessageResponse = Type.Unsafe<{
+  data: AgentAuditMessageData;
+  meta: Type.Static<typeof Meta>;
+}>(
+  Type.Object(
+    {
+      data: Type.Object(
+        {
+          event: linkedMessagePageEntry(auditEntryFields),
+          message: Type.Union([AgentAuditMessage, toolRequest, toolReview]),
+        },
         { additionalProperties: false },
       ),
-      Type.Object(
-        { event: AgentAuditArgumentLink, message: toolRequest },
-        { additionalProperties: false },
-      ),
-      Type.Object(
-        { event: AgentAuditReasonLink, message: toolReview },
-        { additionalProperties: false },
-      ),
-    ]),
-    meta: Meta,
-  },
-  { additionalProperties: false },
+      meta: Meta,
+    },
+    { additionalProperties: false },
+  ),
 );
