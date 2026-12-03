@@ -73,8 +73,13 @@ permissions. OCC repeats the checks on reuse. Each Agent keeps its own request r
 
 A local reduction blocks new use on Save. If GitHub removes access, OCC learns
 of it only when it lists choices, checks a selection, deploys or activates a
-revision. In either case OCC withdraws access from affected queued and running
-revisions. Other Agents that still qualify keep access. Existing access can continue until the Worker removes it.
+revision. If a list omits an approved repository, OCC checks that repository
+directly before treating it as removed.
+
+OCC records and enforces withdrawal for each affected queued or running
+revision, even if an editor without deployment rights discovered the change.
+Other Agents that still qualify keep access. Running access can continue until
+the Worker removes it.
 For urgent removal, revoke access at GitHub.
 
 ## Interface changes

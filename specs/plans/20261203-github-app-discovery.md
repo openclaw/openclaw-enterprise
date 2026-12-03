@@ -59,11 +59,15 @@ Keep the discovery token checks separate from Agent token scope validation.
 - For an approved installation request `{"permissions":{"metadata":"read"}}` at its
   exact URL without a repository filter. Omitting permissions can grant full access.
   Reject any other returned permissions or invalid expiry. Verify installation permissions
-  separately. Never create a Provider for discovery. Use the token only for `GET /installation/repositories` and revocation.
+  separately. Never create a Provider for discovery. Use the token only for repository metadata and revocation.
 - Page both lists on the trusted origin and expected path. Refuse redirects and inconsistent
   IDs. Bound time, bytes and pages. Bind cursors to caller, scope, selection and policy
   version if exposing pages to callers. Filter names, counts and cursors. Allow retry on incomplete
-  results. A missing page cannot prove removal.
+  results.
+- Pages can shift even when counts match. If a list omits an approval, check the
+  exact installation or the [App installation for that repository](https://docs.github.com/en/rest/apps/apps#get-a-repository-installation-for-the-authenticated-app).
+  Match the reviewed path and repository ID. On conflicting or incomplete evidence,
+  block new use, retain the grant and let the caller retry.
 - Attempt `DELETE /installation/token` even after invalid scope, errors or cancellation.
   Use a fresh cleanup deadline. Report possible exposure until expiry on uncertain results.
 
@@ -106,7 +110,9 @@ reused path or broader access. Clear incompatible choices on account change.
 
 Apply fresh checks to explicit Source enrollment and [deployment](../../packages/occ/src/agent-deployment-admission.ts),
 including [reuse](../../packages/occ/src/managed-credential-sources.ts). Verify exact
-membership, paths, effective permissions and custody receipt. Reject mixed installations,
+membership, paths, effective permissions and custody receipt. OCC captures the current
+policy version for Source creation and checks it again before publication.
+Reject mixed installations,
 incompatible permission maps and more than 16 repositories. Require caller `operate`
 for reuse or Source create for enrollment. Preserve deploy, Agent ServicePrincipal,
 topology and publication checks. Never widen an unchanged draft.
@@ -118,9 +124,13 @@ Retire unused preparations. Recheck current limits during OCC renewal and delive
 including Box. Keep Gateway renewal independent with the approved Provider URL.
 
 If OCC cannot verify a Console selection, refuse it. Never consult file policy as a fallback.
-On reductions or confirmed loss, block new use and record withdrawal for affected queued
-and serving revisions. Reapproval cannot cancel pending withdrawal. Keep immutable evidence
-until the Worker confirms removal. Keep shared Sources for other authorized Agents. Retry cleanup. Retire
+A committed reduction or verified loss authorizes OCC to withdraw access.
+Audit the change and who triggered the check. The Worker enforces it even when
+that caller lacks Agent `operate`. Manual withdrawal still requires its own authorization.
+Block new use. Record durable removal work against each affected queued or serving
+revision and its Source binding. Check again before activation and publication.
+Reapproval cannot cancel pending withdrawal. Keep the record until cleanup succeeds.
+Keep shared Sources for other authorized Agents. Retry cleanup. Retire
 unused automatic Sources after the deployment window and outstanding references clear.
 Delete manual Sources explicitly. An outage alone cannot prove loss.
 
@@ -152,9 +162,11 @@ failure cases from live evidence.
   Deny cross-Namespace reads, unauthorized account switches on direct writes, reuse without rights, stale policy and
   path reuse across mixed grants. Remove membership or lower Write before admission and
   again before activation. Save a local reduction with a running peer. Separately,
-  remove access at GitHub and trigger discovery while the Gateway renews independently.
-  Verify withdrawal for affected queued and running revisions without a manual Source
-  action. Verify the other authorized Agent still works and no forbidden request reaches GitHub.
+  remove access at GitHub while the Gateway renews independently. Have an editor
+  without `operate` discover the change. Verify automatic withdrawal, including a
+  queued revision after reapproval. Verify the authorized peer still works and no
+  forbidden request reaches GitHub. Shift entries between successful pages and
+  verify the still-authorized Agent keeps access.
   Check running Box delivery separately with OCC custody after a route narrows.
 - **AC-4.** Share between readers. Isolate a writer. Rotate, renew past expiry, withdraw,
   reapprove and verify peer recovery and final retirement. Verify autonomous Gateway renewal.
