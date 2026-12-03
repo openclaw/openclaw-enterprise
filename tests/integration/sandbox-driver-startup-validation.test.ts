@@ -361,6 +361,37 @@ test("startup refuses OpenShell endpoint protocols the gateway refuses", async (
   }
 });
 
+test("OpenShell network policy compiles tls: terminate by omitting tls while preserving tls: skip", async (t) => {
+  for (const [configuredTls, expectedWireTls] of [
+    [undefined, undefined],
+    ["terminate", undefined],
+    ["skip", "NETWORK_TLS_MODE_SKIP"],
+  ] as const) {
+    const configuration = sandboxInstallation();
+    const endpoint = endpointOf(configuration);
+    if (configuredTls === undefined) {
+      Reflect.deleteProperty(endpoint, "tls");
+    } else {
+      Object.assign(endpoint, { tls: configuredTls });
+    }
+    const loaded = await loadInstallationFile(t, configuration);
+    const driver = loaded?.sandboxDriver;
+    assert.ok(driver instanceof OpenShellSandboxDriver);
+    const policy = asRecord(driver.admitNetworkPolicy([], 1).defaults["model-egress"]);
+    assert.ok(policy);
+    const endpoints = policy.endpoints;
+    assert.ok(Array.isArray(endpoints));
+    const sent = asRecord(endpoints[0]);
+    assert.ok(sent);
+    if (expectedWireTls === undefined) {
+      assert.equal(Object.hasOwn(sent, "tls"), false);
+      assert.equal(sent.tls, undefined);
+    } else {
+      assert.equal(sent.tls, expectedWireTls);
+    }
+  }
+});
+
 // The schema leaves these open, so the Driver's own checks are the only refusal. Startup
 // reports each as the same generic detail, so every case must change one valid field of
 // the fixture, and the control below shows the fixture loads otherwise.

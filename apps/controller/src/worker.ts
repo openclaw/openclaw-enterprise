@@ -1,13 +1,13 @@
-import {
-  injectionRequestMatch,
-  isNativeStagedRepositoryRevision,
-} from "@openclaw-enterprise/contracts";
+import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
   admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./composition/strands-box-credential-admission.ts";
-import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
+import {
+  admitOpenShellRepositoryCredentials,
+  stagedRepositoryRequestsApproved,
+} from "./composition/openshell-credential-admission.ts";
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
 import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
@@ -27,7 +27,6 @@ import {
 import type {
   CredentialDeploymentContext,
   CredentialProxyDriver,
-  DeploymentRequestMatch,
   LegacyEgressProxyDriver,
 } from "@openclaw-enterprise/contracts";
 import { isDeepStrictEqual } from "node:util";
@@ -40,7 +39,11 @@ import {
   DriverConfigurationRegistry,
   type DriverConfigurationRegistration,
 } from "@openclaw-enterprise/occ";
-import { reconcileSandboxPolicy, failAbandonedSandboxPolicies } from "./worker/sandbox-policy.ts";
+import {
+  reconcileSandboxPolicy,
+  failAbandonedSandboxPolicies,
+  type SandboxPolicyCompletion,
+} from "./worker/sandbox-policy.ts";
 import { timerDelayMs } from "./worker/timer-settings.ts";
 import {
   isSecretHarnessAuth,
@@ -543,7 +546,11 @@ function primaryFailureLogFields(error: unknown): {
   if (error instanceof ActivationFailedError && error.permissionDenials !== undefined) {
     return { cause: errorClass, failure: error.permissionDenials.join("_") };
   }
-  if (error instanceof DependencyUnavailableError && error.requestDiagnostic !== undefined) {
+  if (
+    (error instanceof DependencyUnavailableError ||
+      error instanceof SandboxRevisionUnsupportedError) &&
+    error.requestDiagnostic !== undefined
+  ) {
     const { method, grpcStatus, validationCategory } = error.requestDiagnostic;
     return { cause: errorClass, method, grpcStatus, validationCategory };
   }
@@ -1784,7 +1791,8 @@ export class ControllerWorker {
       },
     );
     this.gatewayStartupOwner =
-      installedExportOwner && qualifyGatewayDelivery(this.compute, installedExportOwner)
+      installedExportOwner instanceof OCCTokenServiceDriver &&
+      qualifyGatewayDelivery(this.compute, installedExportOwner)
         ? installedExportOwner
         : undefined;
     this.provisioningController = provisioning;
@@ -3332,6 +3340,7 @@ export class ControllerWorker {
       return;
     }
     if (claim.agentTarget === "sandbox_policy") {
+      let completed: SandboxPolicyCompletion | undefined;
       this.passOutcome = await reconcileSandboxPolicy(
         {
           state: this.state,
@@ -3346,9 +3355,22 @@ export class ControllerWorker {
           maxAttempts: this.maxAttempts,
           deadlineMs: this.convergenceTimeoutMs,
           leaseDurationMs: this.leaseDurationMs,
+          onComplete(result) {
+            completed = result;
+          },
         },
         claim,
       );
+      if (completed !== undefined) {
+        this.emit({
+          event: "worker.completed",
+          ...agentWorkLogFields(claim),
+          ...(completed.revisionId === undefined ? {} : { revisionId: completed.revisionId }),
+          outcome: completed.outcome,
+          ...(completed.code === undefined ? {} : { code: completed.code }),
+          ...(completed.failure === undefined ? {} : primaryFailureLogFields(completed.failure)),
+        });
+      }
       return;
     }
     if (isRepositoryCleanupWork(claim)) {
@@ -6859,7 +6881,7 @@ export class ControllerWorker {
         !grants ||
         source?.ownerCapability !== "token_service" ||
         source.type !== "github-app-installation" ||
-        !(owner instanceof OCCTokenServiceDriver)
+        !(owner instanceof OCCTokenServiceDriver || owner instanceof OpenShellTokenServiceDriver)
       ) {
         throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
       }
@@ -6883,28 +6905,7 @@ export class ControllerWorker {
               repositoryInput,
             )
       )?.credentialRequests;
-      const injections = policy.injectionPolicies.filter(
-        ({ bindingRef }) => bindingRef === repositoryBinding.bindingRef,
-      );
-      const frozen = injections[0]?.allowedRequests ?? [];
-      const isGit = ({ host, ports }: DeploymentRequestMatch) =>
-        host.toLowerCase() === "github.com" &&
-        ports.some(({ from, to }) => from <= 443 && 443 <= to);
-      // Newly eligible publication must not change the policy of an existing revision.
-      const isRepositoryRequest = (request: DeploymentRequestMatch) =>
-        isGit(request) || frozen.some((saved) => isDeepStrictEqual(saved, request));
-      const approved = matches?.filter(isRepositoryRequest);
-      const requestedNetwork = frozen.map(injectionRequestMatch);
-      const network = policy.networkAccessPolicy.allowed.filter(
-        (request) =>
-          isGit(request) || requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
-      );
-      if (
-        injections.length !== 1 ||
-        !matches?.some(isGit) ||
-        !isDeepStrictEqual(frozen, approved) ||
-        !isDeepStrictEqual(network, requestedNetwork)
-      ) {
+      if (!stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches)) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }
     }
