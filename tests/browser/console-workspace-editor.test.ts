@@ -8,7 +8,7 @@ import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import type { Locator, Page } from "playwright";
+import type { APIResponse, Locator, Page } from "playwright";
 
 import type { ControllerWorkspaceFilesAccess } from "../../apps/controller/src/gateway/contracts.ts";
 import {
@@ -51,7 +51,6 @@ import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
   callerDenied,
   RESOURCE_NOT_FOUND,
-  WORKSPACE_API_UNREACHABLE,
   WORKSPACE_READ_FAILED,
   tooManyRequestsIn,
 } from "../helpers/refusal-text.mjs";
@@ -1384,16 +1383,29 @@ test("the Workspace notice's Retry leaves a file with unsaved edits for its own 
   gateway.down = true;
   await reload("AGENTS.md");
   await files.settled({ "AGENTS.md": 2 });
-  // The gateway is back, and the USER.md Reload fails for another reason: its request does not
-  // reach the API.
+  // The API reads USER.md successfully, but the reply never reaches the browser.
   gateway.down = false;
-  await page.route(fixture.origin + filePath("USER.md"), (route) => route.abort(), { times: 1 });
+  let reply: APIResponse | undefined;
+  await page.route(
+    fixture.origin + filePath("USER.md"),
+    async (route) => {
+      if (route.request().method() !== "GET") {
+        return route.fallback();
+      }
+      reply = await route.fetch();
+      await route.abort();
+    },
+    { times: 1 },
+  );
   await chooseWorkspaceFile(page, "USER.md");
   await reload("USER.md");
   await files.settled({ "USER.md": 2 });
-  // Each file shows its own reason. The notice names only the file that Retry reads again, and
-  // the file that waits for its own Reload is marked.
-  await form("USER.md").getByText(WORKSPACE_API_UNREACHABLE, { exact: true }).waitFor();
+  assert.ok(reply, "The USER.md Reload reached the API");
+  assert.equal(reply.status(), 200);
+  const body: unknown = await reply.json();
+  assert.partialDeepStrictEqual(body, { data: { name: "USER.md" } });
+  // Only the delivered error has a request ID. The notice names only the file Retry reads again.
+  await form("USER.md").getByText(WORKSPACE_READ_FAILED, { exact: true }).waitFor();
   const requestId = await files.requestId("AGENTS.md");
   await notice
     .getByText("USER.md could not be read. Retry reads it again.", { exact: true })
@@ -1597,14 +1609,14 @@ test("explicit missing-file readback settles an uncertain workspace create witho
   );
   await reload.click();
   await form.getByText(tooManyRequestsIn(30), { exact: false }).waitFor();
-  // A request that never reached the API says so, not that the gateway is down.
+  // A read stopped before it reaches the API also leaves the browser without a reply.
   await page.route(
     fixture.origin + path,
     (route) => (route.request().method() === "GET" ? route.abort() : route.fallback()),
     { times: 1 },
   );
   await reload.click();
-  await form.getByText(WORKSPACE_API_UNREACHABLE, { exact: true }).waitFor();
+  await form.getByText(WORKSPACE_READ_FAILED, { exact: true }).waitFor();
   assert.equal(await save.isDisabled(), true);
   assert.equal(writeRequests().length, 1);
   const reply = page.waitForResponse(
