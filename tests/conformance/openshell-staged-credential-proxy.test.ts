@@ -5828,7 +5828,10 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   });
   const beside = policyWith([model], [direct("/v1/models")], [l4("/usr/bin/curl", host, 444)]);
   const compiled = compileOpenShellCredentialPolicy(beside).credentialRoutes;
-  assert.deepEqual(routesOf(beside), [modelRoute, ["credential_source", ANY_EXECUTABLE, "/v1/models"]]);
+  assert.deepEqual(routesOf(beside), [
+    modelRoute,
+    ["credential_source", ANY_EXECUTABLE, "/v1/models"],
+  ]);
   const providers = new Map(compiled.map(({ path, provider }) => [path, provider]));
   assert.equal(providers.size, 2);
   assert.notEqual(providers.get("/v1/responses"), providers.get("/v1/models"));
@@ -5895,7 +5898,12 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   };
   const additions: SandboxNetworkGrant[] = [
     { id: "model-curl", binary: "/usr/bin/curl", host, ports: [{ from: 443, to: 444 }] },
-    { id: "tools", binary: "/usr/bin/*", host: "tools.example.com", ports: [{ from: 443, to: 443 }] },
+    {
+      id: "tools",
+      binary: "/usr/bin/*",
+      host: "tools.example.com",
+      ports: [{ from: 443, to: 443 }],
+    },
   ];
   assert.deepEqual(
     renderRules(beside, additions),
@@ -5965,11 +5973,18 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   ): Bound => ({
     binding: pluginBinding,
     requests: [
-      { binary: slack.binaryPath, host: pluginHost, ports: [{ from: 443, to: 443 }], requestPolicy },
+      {
+        binary: slack.binaryPath,
+        host: pluginHost,
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy,
+      },
     ],
   });
   assert.deepEqual(
-    routesOf(policyWith([model], [plugin({ type: "http", method: "GET", path: "/v2/items" }, host)])),
+    routesOf(
+      policyWith([model], [plugin({ type: "http", method: "GET", path: "/v2/items" }, host)]),
+    ),
     [modelRoute, ["plugin", slack.binaryPath, "/v2/items"]],
   );
   for (const path of ["/v1/responses", "/v1/**"]) {
