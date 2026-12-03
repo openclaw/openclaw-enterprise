@@ -173,10 +173,9 @@ If delivery was pending or the version changed during the read, the Worker retri
 a stale version on the next pass. Pending delays DNS refresh without retiring the
 revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
 
-A released OAuth Source has no Git delivery version. If custody's renewal push has not reached
-the Pod or was refused, the projection reads `pending` until the Pod's token expires, then fails
-with `CREDENTIAL_SOURCE_VERSION_CHANGED`. While a non-model Source's withdrawal waits for Stop,
-maintenance only reads this status, so the same expiry still fails the revision.
+A released OAuth Source has no Git delivery version. If a renewal push did not reach the Pod,
+the projection reads `pending` until the Pod's token expires, then fails with
+`CREDENTIAL_SOURCE_VERSION_CHANGED`, even while a withdrawal waits for Stop.
 
 After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
 reads `-refresh` on each rotating token lookup. Git and draft requests share
