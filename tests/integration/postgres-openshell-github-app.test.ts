@@ -37,6 +37,14 @@ async function createFixture(t: TestContext, startGitHubIssuer = startOpenShellG
   assert.ok(github);
   assert.ok(client instanceof GrpcOpenShellGatewayClient);
   assert.ok(verifier instanceof GrpcOpenShellGatewayClient);
+  // The issuer verifies signatures before and after rotation. Configured Git
+  // must work even when the Gateway refuses to export Workspace Secrets.
+  const operator = fixture.backend.client.credentialClientForNamespace(fixture.workspace);
+  assert.ok(operator instanceof GrpcOpenShellGatewayClient);
+  const reveal = t.mock.method(operator, "revealSecret", () =>
+    assert.fail("GitHub App custody tried to read the stored signing key"),
+  );
+  t.after(() => assert.equal(reveal.mock.callCount(), 0));
   return { ...fixture, github, client, verifier };
 }
 
@@ -53,7 +61,7 @@ function appInput({ github, namespaceId }: Fixture) {
 }
 
 async function registerApp(t: TestContext, fixture: Fixture) {
-  const { client, inject, namespaceId, verifier, workspace } = fixture;
+  const { client, inject, namespaceId } = fixture;
   const input = appInput(fixture);
   const endpoint = `${fixture.github.issuerOptions.apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`;
   const catalog = await inject("GET", "/credential-clients");
@@ -71,8 +79,6 @@ async function registerApp(t: TestContext, fixture: Fixture) {
   assert.ok(secret);
   assert.deepEqual(registered.json().data.allowedTokenUrls, [endpoint]);
   assert.deepEqual(secret.allowedEndpoints, [endpoint]);
-  // A PEM includes line breaks. Check the exact stored bytes without printing the key on failure.
-  assert.ok((await verifier.revealSecret(workspace, secret.name, t.signal)) === input.privateKey);
   const clientId: string = registered.json().data.id;
   return {
     clientId,
@@ -231,10 +237,6 @@ test(
     });
     assert.equal(replacement.statusCode, 200, "Replace the verified signing key in place");
     assert.equal((await client.getSecret(workspace, secretName, t.signal))?.id, secret.id);
-    assert.ok(
-      (await verifier.revealSecret(workspace, secretName, t.signal)) ===
-        sharedRsaPrivateKeyPem(newKey).toString(),
-    );
     assert.equal(await proveIssuedToken(), before);
     issuer.returnShortLivedToken(true);
     const rotated = await inject("POST", `${sourcePath}/rotate`);
@@ -379,7 +381,6 @@ test(
     const manual = await inject("POST", base, selected);
     assert.equal(manual.statusCode, 201, manual.body);
     const manualId = manual.json().data.id;
-    const reveal = t.mock.method(client, "revealSecret");
     const pending = await owner.createSource(
       {
         ...selected,
@@ -390,7 +391,6 @@ test(
       },
       t.signal,
     );
-    assert.equal(reveal.mock.callCount(), 0);
     const name = openShellProviderName(pending.id);
     // Make the deadline unambiguously past, even if the next sweep starts in this millisecond.
     const due = async () =>

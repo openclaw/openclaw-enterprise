@@ -126,5 +126,7 @@ after the first usable token. The Sandbox enforces each Agent's routes.
 OCC reuses authorized Sources with identical scope. It retires deployment-created
 Sources when no reference remains, keeping the Client for other Sources.
 
-See the [operator guide](../../../../../../docs/reference/credential-sources/openshell.md#github-app-custody)
-for setup, rotation and retirement.
+Configured Git works with Secret reveal disabled. See the
+[operator guide](../../../../../../docs/reference/credential-sources/openshell.md#github-app-custody)
+for setup, rotation and retirement. [Planned discovery](../../../../../../docs/reference/credential-sources/openshell.md#planned-github-app-discovery)
+will require reveal to sign with a stored key in OCC. OpenShell #6188 is optional for 1.0.

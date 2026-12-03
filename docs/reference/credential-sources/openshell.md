@@ -52,14 +52,26 @@ of access separately. If the Gateway’s admin role is empty, it treats every
 authenticated user as a Platform Admin for Workspace access.
 
 Direct Provider attachment uses the management connection. Configure a separate
-`operatorTls` identity for Namespace Client registration and for callers that
-need to read credentials, including PAT discovery in the Console and hosted Apps.
-Enable operator authentication on the Gateway. For confidential OAuth Clients
-and GitHub App Clients, also enable Workspace Secrets and Secret reveal.
+`operatorTls` identity for Namespace Client registration and for reading Provider
+credentials, including PAT discovery in the Console and hosted Apps. For Namespace
+Clients, enable operator authentication and Workspace Secrets on the Gateway.
 
 ```text
---enable-operator-auth true --enable-workspace-secrets true --enable-secret-reveal true
+--enable-operator-auth true --enable-workspace-secrets true
 ```
+
+**You can leave Secret reveal disabled for configured GitHub Apps.** OCC verifies
+the key you supply at registration or rotation. OpenShell uses the stored key
+inside the Gateway to issue and renew installation tokens.
+
+**Confidential Template OAuth** requires `--enable-secret-reveal true` for
+the authorization code exchange. OCC reads the Client secret over operator mTLS
+to complete that exchange. With reveal disabled, the exchange fails. OpenShell
+can still renew existing Providers without revealing their Secrets to OCC.
+
+Secret reveal applies across the Gateway. Enabling it lets authorized operators
+read the values of all Workspace Secrets they can access, including long-lived
+GitHub App keys. Restrict access to operator credentials accordingly.
 
 ## Static Sources
 
@@ -187,6 +199,21 @@ work to clear, then removes the Provider, renewal state and profile. It retries
 failed removals and recovers interrupted registrations. The shared Client remains.
 [Delete manually enrolled Sources](../credential-sources.md#delete-a-source)
 explicitly. Issued tokens may remain valid at GitHub until expiry.
+
+### Planned GitHub App discovery
+
+[#7870](https://github.com/openclaw/openclaw-enterprise/pull/7870) uses configured
+installation and repository IDs. Credential Design 1.0 also plans to let the
+GitHub Repo Driver discover them. For discovery with a stored OpenShell key,
+TokenService will call `RevealSecret` over operator mTLS and sign a short-lived
+App JWT in OCC memory. This brings the long-lived key into OCC and requires
+[Gateway-wide Secret reveal](#configure-the-installation). With reveal disabled,
+stored-key discovery will be unavailable. Configured Git and Provider renewal
+can continue.
+
+[OpenShell #6188](https://github.com/ai-openshell/openshell/issues/6188) could
+later let OpenShell sign that JWT without returning the key. It is optional
+for Credential Design 1.0.
 
 ## Workspace cleanup
 
