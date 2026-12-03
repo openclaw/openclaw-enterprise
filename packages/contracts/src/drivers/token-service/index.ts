@@ -4,6 +4,7 @@ import type {
   GitHubAppDiscovery,
   GitHubAppInstallation,
   GitHubAppRegistration,
+  GitHubDiscoveredRepository,
   GitHubRepositoryDiscovery,
   CredentialSource,
   CredentialSourceReference,
@@ -57,12 +58,21 @@ export class GitHubInstallationChangedError extends Error {
   }
 }
 
-export class GitHubDiscoveryTokenCleanupError extends Error {
-  /** A complete inventory can still narrow existing access. Never use it to grant access. */
-  readonly withdrawalEvidence: GitHubRepositoryDiscovery | undefined;
-  constructor(withdrawalEvidence?: GitHubRepositoryDiscovery) {
-    super("A temporary GitHub discovery token may remain valid until it expires.");
-    this.withdrawalEvidence = withdrawalEvidence;
+/** Refuse the request. Only individually verified losses can narrow existing access. */
+export class GitHubRepositoryDiscoveryError extends Error {
+  readonly reason: "cleanup" | "incomplete";
+  readonly removed: readonly GitHubDiscoveredRepository[];
+  constructor(
+    reason: "cleanup" | "incomplete",
+    removed: readonly GitHubDiscoveredRepository[] = [],
+  ) {
+    super(
+      reason === "cleanup"
+        ? "A temporary GitHub discovery token may remain valid until it expires."
+        : "GitHub repository discovery was incomplete.",
+    );
+    this.reason = reason;
+    this.removed = removed;
   }
 }
 
@@ -201,11 +211,13 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
     signal: AbortSignal,
     installationIds?: readonly string[],
   ): Promise<GitHubAppDiscovery>;
-  /** Verify one approved installation and return its complete repository inventory. */
+  /** Verify one approved installation. Confirm missing assignments directly before
+   * reporting their absence. Pages can shift even when the total stays the same. */
   listGitHubRepositories?(
     client: GitHubDiscoveryClient,
     installation: GitHubAppInstallation,
     signal: AbortSignal,
+    assigned?: readonly GitHubDiscoveredRepository[],
   ): Promise<GitHubRepositoryDiscovery>;
   /** Identify the store without writing material. Supply recoverClientSecret for these reservations. */
   prepareClientSecret?(

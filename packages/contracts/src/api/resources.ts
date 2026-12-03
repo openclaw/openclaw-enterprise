@@ -23,6 +23,7 @@ import {
   CredentialSourceType,
   DeviceAuthorizationSessionId,
   GatewayManagedModeSchema,
+  GitHubNumericId,
   AgentNetworkProxySchema,
   HarnessExecutionModeSchema,
   RevisionHarnessSchema,
@@ -883,7 +884,6 @@ export const OAuthCredentialSourceSchema = Type.Union([
   ),
 ]);
 
-const GitHubNumericId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
 export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   {
     ...CredentialSourceCommon,
@@ -1324,8 +1324,16 @@ export const BackendSummarySchema = Type.Object(
 
 export const RepositoryOptionSchema = Type.Object(
   {
-    allowedAccess: Type.Optional(Type.Union([Type.Literal("read"), Type.Literal("write")])),
-    review: Type.Optional(RepositoryReview),
+    githubSelection: Type.Optional(
+      Type.Object(
+        { ...RepositoryNetworkGrantSchema.properties, review: RepositoryReview },
+        {
+          additionalProperties: false,
+          description:
+            "For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label.",
+        },
+      ),
+    ),
     githubAccess: Type.Optional(
       Type.Object(
         {
@@ -1337,7 +1345,7 @@ export const RepositoryOptionSchema = Type.Object(
         {
           additionalProperties: false,
           description:
-            "Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
+            "Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
         },
       ),
     ),

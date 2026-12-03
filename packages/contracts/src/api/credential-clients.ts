@@ -1,5 +1,6 @@
 import { Type } from "typebox";
-import { CredentialClientId, Meta, NamespaceId } from "./common.ts";
+import { maxGitHubPolicyRepositories } from "../credential-clients.ts";
+import { CredentialClientId, GitHubNumericId, Meta, NamespaceId } from "./common.ts";
 import { HttpsUrl } from "./oauth.ts";
 
 const strict = { additionalProperties: false };
@@ -38,20 +39,21 @@ const createOAuthClient = Type.Object(
   },
   strict,
 );
-const appId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
 const privateKey = Type.String({ minLength: 1, maxLength: 20000, writeOnly: true });
 const registrationId = Type.String({
   format: "uuid",
-  description: "Reuse this request ID to find a registration after a lost reply.",
+  description:
+    "Generate this ID once per registration. If the reply is lost, look for it in the Client list before retrying.",
 });
 const version = Type.String({
   format: "uuid",
-  description: "The current repository policy version. Reload after a conflict.",
+  description:
+    "Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository.",
 });
 const installation = Type.Object(
   {
-    installationId: appId,
-    accountId: appId,
+    installationId: GitHubNumericId,
+    accountId: GitHubNumericId,
     accountLogin: Type.String({ minLength: 1, maxLength: 100 }),
     accountType: Type.Union([Type.Literal("User"), Type.Literal("Organization")]),
     permissions: Type.Record(Type.String(), Type.String({ maxLength: 64 })),
@@ -61,13 +63,13 @@ const installation = Type.Object(
   strict,
 );
 const installations = Type.Array(installation);
-const app = { appId, appName: Type.String(), installations };
+const app = { appId: GitHubNumericId, appName: Type.String(), installations };
 const repository = {
-  repositoryId: appId,
+  repositoryId: GitHubNumericId,
   repository: Type.String({ minLength: 3, maxLength: 140 }),
 };
 const access = Type.Union([Type.Literal("read"), Type.Literal("write")]);
-const level = Type.Union([Type.Literal("none"), ...access.anyOf]);
+const installationLimit = Type.Union([Type.Literal("none"), ...access.anyOf]);
 const assignments = {
   namespaces: Type.Array(
     Type.Object(
@@ -82,7 +84,7 @@ const assignments = {
   ),
 };
 export const GitHubPreviewBody = Type.Object(
-  { appId, privateKey, namespaceId: Type.Optional(NamespaceId) },
+  { appId: GitHubNumericId, privateKey, namespaceId: Type.Optional(NamespaceId) },
   strict,
 );
 export const GitHubPreviewResponse = Type.Object(
@@ -101,12 +103,24 @@ export const GitHubSavedQuery = Type.Object(
   strict,
 );
 export const GitHubInstallationsResponse = Type.Object(
-  { data: Type.Object({ ...app, version, approved: installations }, strict), meta: Meta },
+  {
+    data: Type.Object(
+      {
+        appId: GitHubNumericId,
+        version,
+        approved: installations,
+        appName: Type.Optional(app.appName),
+        installations: Type.Optional(installations),
+      },
+      strict,
+    ),
+    meta: Meta,
+  },
   strict,
 );
 export const GitHubInstallationsBody = Type.Object({ version, installations }, strict);
 export const GitHubInstallationParams = Type.Object(
-  { ...CredentialClientParams.properties, installationId: appId },
+  { ...CredentialClientParams.properties, installationId: GitHubNumericId },
   strict,
 );
 export const GitHubRepositoriesResponse = Type.Object(
@@ -115,7 +129,7 @@ export const GitHubRepositoriesResponse = Type.Object(
       {
         version,
         installation,
-        repositories: Type.Array(Type.Object(repository, strict)),
+        repositories: Type.Optional(Type.Array(Type.Object(repository, strict))),
         limits: Type.Array(Type.Object({ ...repository, access, ...assignments }, strict)),
       },
       strict,
@@ -127,12 +141,15 @@ export const GitHubRepositoriesResponse = Type.Object(
 export const GitHubRepositoriesBody = Type.Object(
   {
     version,
-    changes: Type.Array(Type.Object({ ...repository, access: level, ...assignments }, strict), {
-      minItems: 1,
-      maxItems: 1000,
-      description:
-        "Replace the listed Installation limits and the assignments through this Client and installation. Removing a limit removes every assignment for that repository. Reductions can withdraw deployed access.",
-    }),
+    changes: Type.Array(
+      Type.Object({ ...repository, access: installationLimit, ...assignments }, strict),
+      {
+        minItems: 1,
+        maxItems: maxGitHubPolicyRepositories,
+        description:
+          "For each listed repository, set the OCE Installation limit and replace the Namespace assignments for this Client and GitHub account. Removing the limit clears assignments across all Clients. Reductions can withdraw access from deployed Agents.",
+      },
+    ),
   },
   strict,
 );
@@ -144,22 +161,22 @@ const registerDiscoveredApp = Type.Object(
   {
     kind: Type.Literal("github-app"),
     ...clientRegistration,
-    appId,
+    appId: GitHubNumericId,
     privateKey,
     registrationId,
     installations: Type.Array(installation, {
       minItems: 1,
       description:
-        "Only the reviewed installations. OCC verifies the facts and derives the approved URLs before storing the key.",
+        "Choose at least one installation from the preview. OCC verifies each choice and derives its token URL before storing the key.",
     }),
   },
   strict,
 );
-const createGitHubAppClient = Type.Object(
+const registerConfiguredApp = Type.Object(
   {
     kind: Type.Literal("github-app"),
     ...clientRegistration,
-    appId,
+    appId: GitHubNumericId,
     expectedTokenUrl: Type.Optional(
       Type.String({
         format: "uri",
@@ -173,7 +190,7 @@ const createGitHubAppClient = Type.Object(
 );
 export const CreateCredentialClientBody = Type.Union([
   createOAuthClient,
-  createGitHubAppClient,
+  registerConfiguredApp,
   registerDiscoveredApp,
 ]);
 export const RotateCredentialClientBody = Type.Union([
@@ -200,7 +217,7 @@ const gitHubAppClientSchema = Type.Object(
     kind: Type.Literal("github-app"),
     id: CredentialClientId,
     ...clientRegistration,
-    appId,
+    appId: GitHubNumericId,
     registrationId: Type.Optional(registrationId),
     installations: Type.Optional(installations),
     allowedTokenUrls: Type.Array(HttpsUrl, {
@@ -228,7 +245,9 @@ export const CredentialClientListResponse = Type.Object(
         githubAppCustody: Type.Optional(
           Type.Union([Type.Literal("occ"), Type.Literal("openshell")]),
         ),
-        githubAppRegistration: Type.Optional(Type.Object({ appId, tokenUrl: HttpsUrl }, strict)),
+        githubAppRegistration: Type.Optional(
+          Type.Object({ appId: GitHubNumericId, tokenUrl: HttpsUrl }, strict),
+        ),
       },
       strict,
     ),

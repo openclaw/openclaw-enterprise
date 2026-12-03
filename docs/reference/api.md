@@ -2450,7 +2450,7 @@ Register an OAuth or GitHub App credential client
 | --- | --- | --- | --- |
 | `appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `installations` | `array<object>` | Yes | min items: 1; Only the reviewed installations. OCC verifies the facts and derives the approved URLs before storing the key. |
+| `installations` | `array<object>` | Yes | min items: 1; Choose at least one installation from the preview. OCC verifies each choice and derives its token URL before storing the key. |
 | `installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
 | `installations[].accountType` | `"User" or "Organization"` | Yes | — |
@@ -2461,7 +2461,7 @@ Register an OAuth or GitHub App credential client
 | `kind` | `"github-app"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `privateKey` | `string` | Yes | min length: 1; max length: 20000 |
-| `registrationId` | `string (uuid)` | Yes | Reuse this request ID to find a registration after a lost reply. |
+| `registrationId` | `string (uuid)` | Yes | Generate this ID once per registration. If the reply is lost, look for it in the Client list before retrying. |
 
 Example request
 ```json
@@ -2691,7 +2691,7 @@ Review GitHub installations for a registered App
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
-| `data.appName` | `string` | Yes | — |
+| `data.appName` | `string` | No | — |
 | `data.approved` | `array<object>` | Yes | — |
 | `data.approved[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.approved[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
@@ -2700,7 +2700,7 @@ Review GitHub installations for a registered App
 | `data.approved[].permissions` | `object<string, string>` | Yes | — |
 | `data.approved[].suspended` | `boolean` | Yes | — |
 | `data.approved[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.installations` | `array<object>` | Yes | — |
+| `data.installations` | `array<object>` | No | — |
 | `data.installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
 | `data.installations[].accountType` | `"User" or "Organization"` | Yes | — |
@@ -2708,7 +2708,7 @@ Review GitHub installations for a registered App
 | `data.installations[].permissions` | `object<string, string>` | Yes | — |
 | `data.installations[].suspended` | `boolean` | Yes | — |
 | `data.installations[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.version` | `string (uuid)` | Yes | The current repository policy version. Reload after a conflict. |
+| `data.version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -2790,7 +2790,7 @@ Replace approved installations for a GitHub App Client
 | `installations[].permissions` | `object<string, string>` | Yes | — |
 | `installations[].suspended` | `boolean` | Yes | — |
 | `installations[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `version` | `string (uuid)` | Yes | The current repository policy version. Reload after a conflict. |
+| `version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
 
 Example request
 ```json
@@ -2927,10 +2927,10 @@ Review available repositories and saved access for a GitHub installation
 | `data.limits[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.limits[].repository` | `string` | Yes | min length: 3; max length: 140 |
 | `data.limits[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
-| `data.repositories` | `array<object>` | Yes | — |
+| `data.repositories` | `array<object>` | No | — |
 | `data.repositories[].repository` | `string` | Yes | min length: 3; max length: 140 |
 | `data.repositories[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
-| `data.version` | `string (uuid)` | Yes | The current repository policy version. Reload after a conflict. |
+| `data.version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -3006,7 +3006,7 @@ Set Installation limits and Namespace assignments for selected repositories
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `changes` | `array<object>` | Yes | min items: 1; max items: 1000; Replace the listed Installation limits and the assignments through this Client and installation. Removing a limit removes every assignment for that repository. Reductions can withdraw deployed access. |
+| `changes` | `array<object>` | Yes | min items: 1; max items: 1000; For each listed repository, set the OCE Installation limit and replace the Namespace assignments for this Client and GitHub account. Removing the limit clears assignments across all Clients. Reductions can withdraw access from deployed Agents. |
 | `changes[].access` | `"none" or "read" or "write"` | Yes | — |
 | `changes[].namespaces` | `array<object>` | Yes | max items: 128 |
 | `changes[].namespaces[].access` | `"read" or "write"` | Yes | — |
@@ -3015,7 +3015,7 @@ Set Installation limits and Namespace assignments for selected repositories
 | `changes[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `changes[].repository` | `string` | Yes | min length: 3; max length: 140 |
 | `changes[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
-| `version` | `string (uuid)` | Yes | The current repository policy version. Reload after a conflict. |
+| `version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
 
 Example request
 ```json
@@ -3057,7 +3057,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.version` | `string (uuid)` | Yes | The current repository policy version. Reload after a conflict. |
+| `data.version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
@@ -5535,16 +5535,16 @@ Create a Namespace-owned Agent
 | `pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
+| `repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Save the initial GitHub grants on this draft atomically. Requires permission to enable editing, save and read the Agent networking policy. Omit for ordinary profile access. |
 | `repositoryNetworkPolicy[].access` | `"read" or "write"` | Yes | — |
 | `repositoryNetworkPolicy[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
@@ -5605,16 +5605,16 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data.repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -6242,16 +6242,16 @@ Create a new Agent and queue first-time provisioning
 | `pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
+| `repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `workspaceDefaultsId` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 
@@ -6614,15 +6614,17 @@ List approved repository choices for Agent creation in one Namespace
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<object>` | Yes | max items: 1001 |
-| `data[].allowedAccess` | `"read" or "write"` | No | — |
 | `data[].allowedProfiles` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true |
 | `data[].description` | `string` | No | min length: 1; max length: 512 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `data[].githubAccess` | `object` | No | Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
+| `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label. |
+| `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
+| `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
+| `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `meta` | `object` | Yes | — |
 | `meta.githubInstallations` | `array<object>` | No | — |
 | `meta.githubInstallations[].accountLogin` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -6879,16 +6881,16 @@ Begin or retry deletion of the requested Agent and its Agent revisions
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data.repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -7044,16 +7046,16 @@ Replace an exact Namespace-owned Agent's editable draft
 | `networkProxy` | `object or null` | No | — |
 | `pluginApprovers` | `PluginApprovers or null` | No | — |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
+| `repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `repositoryStandingApproval` | `object or object` | No | — |
 
 Example request
@@ -7117,16 +7119,16 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data.repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -9644,15 +9646,17 @@ List approved repository choices for updating one Agent
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<object>` | Yes | max items: 1001 |
-| `data[].allowedAccess` | `"read" or "write"` | No | — |
 | `data[].allowedProfiles` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true |
 | `data[].description` | `string` | No | min length: 1; max length: 512 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `data[].githubAccess` | `object` | No | Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
+| `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, this is the most access the editor can select. Save the canonical repository path and review value unchanged with repositoryRef. The display name is only a label. |
+| `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
+| `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
+| `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 | `meta` | `object` | Yes | — |
 | `meta.githubInstallations` | `array<object>` | No | — |
 | `meta.githubInstallations[].accountLogin` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
@@ -10440,16 +10444,16 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data.repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -10629,16 +10633,16 @@ Stop one Agent and keep its saved Agent revision and persistent state
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For live policy select the installation and return the repository ID as repositoryRef, its reviewed full name as repository and the review value from repository options. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select the GitHub installation. Keep repositoryRef and copy repository and review from githubSelection. Choose access up to its limit. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data.repositoryAccess.repositories[].repository` | `string` | No | min length: 3; max length: 140 |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
-| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -12412,10 +12416,9 @@ Register a GitHub App installation Source. Select a registered App client. OCC v
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `clientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; OCC registration ID of the GitHub App client. |
-| `installationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$`; Required with live policy. Choose an approved GitHub installation on this Client. |
+| `installationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$`; For Console-managed Git, supply an approved GitHub installation ID. OCC checks the current policy before publishing the Source. |
 | `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `policyVersion` | `string (uuid)` | No | Required with live policy. Use the version returned with the reviewed repository limits. |
-| `repositoryRefs` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true; Approved repository references. Use the stable numeric repository IDs with live policy. |
+| `repositoryRefs` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true; For Console-managed Git, supply the approved numeric repository IDs. For configured Git, supply registry references. |
 | `type` | `"github-app-installation"` | Yes | — |
 
 Example request

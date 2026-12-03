@@ -2063,7 +2063,7 @@ export type {
 
 export {
   GitHubInstallationChangedError,
-  GitHubDiscoveryTokenCleanupError,
+  GitHubRepositoryDiscoveryError,
 } from "./drivers/token-service/index.ts";
 export type {
   CredentialClientPurpose,
