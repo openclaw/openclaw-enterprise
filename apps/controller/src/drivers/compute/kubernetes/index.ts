@@ -1705,23 +1705,46 @@ const HARNESS_RETAINED_DIRECTORIES: readonly HarnessRetainedDirectory[] = Object
   { purpose: "sessions", name: "codex-sessions", path: "/home/node/.codex/sessions" },
 ]);
 const GATEWAY_SESSION_DIRECTORY = "/home/node/.openclaw/agents/main/sessions";
+
+// The published schema exposes mutable objects and arrays. Changing one cluster's
+// list of authentication modes must leave the other cluster's list intact.
+function kubernetesAuthenticationSchema() {
+  return {
+    type: "object",
+    required: ["mode"],
+    additionalProperties: false,
+    properties: {
+      mode: { enum: ["inCluster", "kubeconfig"] },
+      kubeconfigPath: { type: "string" },
+      context: { type: "string" },
+    },
+  };
+}
+
+function executionCidrListSchema() {
+  return { type: "array", minItems: 1, items: { type: "string" } };
+}
+
+function nodeSelectorSchema() {
+  return { type: "object", additionalProperties: { type: "string" }, writeOnly: true };
+}
+
+function resourceQuantitiesSchema() {
+  return {
+    type: "object",
+    required: ["cpu", "memory"],
+    additionalProperties: false,
+    properties: { cpu: { type: "string" }, memory: { type: "string" } },
+  };
+}
+
 const RESOURCE_REQUIREMENTS_SCHEMA = Object.freeze({
   type: "object",
   required: ["requests", "limits"],
   additionalProperties: false,
   properties: {
-    requests: {
-      type: "object",
-      required: ["cpu", "memory"],
-      additionalProperties: false,
-      properties: { cpu: { type: "string" }, memory: { type: "string" } },
-    },
-    limits: {
-      type: "object",
-      required: ["cpu", "memory"],
-      additionalProperties: false,
-      properties: { cpu: { type: "string" }, memory: { type: "string" } },
-    },
+    requests: resourceQuantitiesSchema(),
+    limits: resourceQuantitiesSchema(),
   },
 });
 const DEDICATED_GATEWAY_NODE_SELECTOR_REQUIRED =
@@ -3658,31 +3681,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
     required: ["authentication", "images", "resources", "network", "servicePrincipalCredentials"],
     additionalProperties: false,
     properties: {
-      authentication: {
-        type: "object",
-        required: ["mode"],
-        additionalProperties: false,
-        properties: {
-          mode: { enum: ["inCluster", "kubeconfig"] },
-          kubeconfigPath: { type: "string" },
-          context: { type: "string" },
-        },
-      },
+      authentication: kubernetesAuthenticationSchema(),
       executionCluster: {
         type: "object",
         required: ["authentication", "harnessRouting", "network"],
         additionalProperties: false,
         properties: {
-          authentication: {
-            type: "object",
-            required: ["mode"],
-            additionalProperties: false,
-            properties: {
-              mode: { enum: ["inCluster", "kubeconfig"] },
-              kubeconfigPath: { type: "string" },
-              context: { type: "string" },
-            },
-          },
+          authentication: kubernetesAuthenticationSchema(),
           harnessRouting: {
             type: "object",
             required: ["hostname", "gatewayName", "gatewayNamespace", "envoyNamespace"],
@@ -3707,13 +3712,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
             ],
             properties: {
               dns: WORKLOAD_PEER_SCHEMA,
-              harnessEndpointCidrs: { type: "array", minItems: 1, items: { type: "string" } },
-              gatewayEndpointCidrs: { type: "array", minItems: 1, items: { type: "string" } },
-              pluginStatusProxySourceCidrs: {
-                type: "array",
-                minItems: 1,
-                items: { type: "string" },
-              },
+              harnessEndpointCidrs: executionCidrListSchema(),
+              gatewayEndpointCidrs: executionCidrListSchema(),
+              pluginStatusProxySourceCidrs: executionCidrListSchema(),
             },
           },
         },
@@ -3837,16 +3838,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
             maximum: MAX_GATEWAY_STORAGE_SIZE_GIB,
           },
           nativeOpenClawSessionCapacity: { type: "integer", minimum: 1, maximum: 1024 },
-          nodeSelector: {
-            type: "object",
-            additionalProperties: { type: "string" },
-            writeOnly: true,
-          },
-          gatewayNodeSelector: {
-            type: "object",
-            additionalProperties: { type: "string" },
-            writeOnly: true,
-          },
+          nodeSelector: nodeSelectorSchema(),
+          gatewayNodeSelector: nodeSelectorSchema(),
           codexSeccompProfile: { type: "string", minLength: 1 },
           modelProvider: {
             type: "object",
