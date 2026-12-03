@@ -40,11 +40,14 @@ import {
   checkLinkedChat,
   checkHttpTurnAudit,
   chatCodexWithAudit,
+  assertAgentToolAudit,
   assertAgentTurnAudit,
   checkCodexWorkspaceFile,
   createCodexAgent,
   deployAgentRevision,
   deployAgent,
+  enableEmbeddedFileAuditTool,
+  proveEmbeddedFileToolAudit,
   readLogs,
   runFirstAgent,
   stopAgent,
@@ -235,7 +238,25 @@ async function smoke() {
         }),
     ];
     await settleAll(initialAuditChecks, { sequential: true });
-    await smokeStep("public-read", () => publicReadTurn(stack, codex, reader));
+    await smokeStep("public-read", async () => {
+      const previousIds = new Set((await readCodexAudit()).events.map(({ id }) => id));
+      await publicReadTurn(stack, codex, reader);
+      const events = await assertAgentToolAudit(readCodexAudit, {
+        label: codex.agent.label,
+        revisionId: codex.revisionId,
+        runtimeSource: "codex",
+        toolName: "exec",
+        previousIds,
+        expected: "admitted-success",
+      });
+      const audit = JSON.stringify(events);
+      assert.ok(!audit.includes(reader.marker), "command audit disclosed the tool output");
+      assert.ok(
+        !audit.includes("/repos/example/public-project/pulls/27"),
+        "command audit disclosed its arguments",
+      );
+      await expectPersistedRuntimeAudit(stack, codex.revisionId, await readCodexAudit());
+    });
     const retiredRevision = await smokeStep("reader-retirement", () =>
       proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
     );
@@ -256,9 +277,13 @@ async function smoke() {
         await expectNoRuntimeAuditGrant(stack, revisionId);
       }
     });
-    const [embeddedRevision, codexRevision] = await smokeStep("start-agents", () =>
-      Promise.all([deployAgent(stack, embedded.agent), deployAgentRevision(stack, codex.agent)]),
-    );
+    const [embeddedRevision, codexRevision] = await smokeStep("start-agents", async () => {
+      await enableEmbeddedFileAuditTool(stack, embedded.agent);
+      return Promise.all([
+        deployAgent(stack, embedded.agent),
+        deployAgentRevision(stack, codex.agent),
+      ]);
+    });
     assert.notEqual(embeddedRevision, embedded.revisionId, "start must admit a new revision");
     assert.ok(codexRevision.id !== retiredRevision, "Codex start must admit a new revision");
     // Read the previous edit before writing again so a fresh workspace cannot pass.
@@ -269,8 +294,8 @@ async function smoke() {
     await step("write and read Codex workspace after start", () =>
       checkCodexWorkspaceFile(stack, codex.agent, workspaceAfterStart, { write: true }),
     );
-    await smokeStep("chat-after-start", () =>
-      settleAll([
+    await smokeStep("chat-after-start", async () => {
+      await settleAll([
         async () => {
           await checkHttpTurnAudit(
             stack,
@@ -279,7 +304,13 @@ async function smoke() {
             embeddedReader,
             "embedded-openclaw",
           );
-          await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+          await proveEmbeddedFileToolAudit(
+            stack,
+            embedded.agent,
+            embeddedRevision,
+            embeddedReader,
+            ["admitted-success", "admitted-failure"],
+          );
         },
         async () => {
           await chatCodexWithAudit(
@@ -295,8 +326,13 @@ async function smoke() {
           }
           await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
         },
-      ]),
-    );
+      ]);
+      // withRefusedToolAdmission alters occ.audit_events; run it only after Codex writes settle.
+      await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader, [
+        "admission-refused",
+      ]);
+      await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+    });
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
     assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
