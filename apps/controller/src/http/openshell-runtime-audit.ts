@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { AuditAppendUnavailableError, type PostgresPlatformState } from "@openclaw-enterprise/occ";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import {
   createOpenShellAuditDecoder,
@@ -28,6 +28,9 @@ export function registerOpenShellRuntimeAudit(
   const decode = createOpenShellAuditDecoder();
   const protobuf = "application/x-protobuf";
   const privateApp = ensurePrivateRuntimeAuditApp(app);
+  // Asynchronous exports share the API pool with synchronous requests. Admit at most one
+  // batch at a time so exporter traffic alone cannot fill a multi-connection pool.
+  let active: { request: FastifyRequest; writing: boolean } | undefined;
   // OpenShell retries a refused batch, then drops it. Say what was lost: counts, the Sandbox ID
   // and a reason code only, never record contents.
   const rejected = (fields: {
@@ -54,12 +57,25 @@ export function registerOpenShellRuntimeAudit(
       "/internal/openshell-audit/v1/logs",
       {
         bodyLimit: OPENSHELL_AUDIT_BYTES,
-        onRequest: async (request) => {
+        onRequest: async (request, reply) => {
           const supplied = Buffer.from(request.headers.authorization ?? "");
           if (supplied.length !== expected.length || !timingSafeEqual(expected, supplied)) {
             rejected({ status: 401, reason: "unauthenticated" });
             throw failure(401, "UNAUTHENTICATED", "An OpenShell exporter credential is required.");
           }
+          if (active !== undefined) {
+            rejected({ status: 503, reason: "receiver_busy" });
+            throw failure(503, "DEPENDENCY_UNAVAILABLE", "The OpenShell audit receiver is busy.");
+          }
+          const batch = { request, writing: false };
+          active = batch;
+          const release = () => {
+            if (active === batch && !batch.writing) {
+              active = undefined;
+            }
+          };
+          reply.raw.once("finish", release);
+          reply.raw.once("close", release);
         },
       },
       async (request, reply) => {
@@ -85,6 +101,11 @@ export function registerOpenShellRuntimeAudit(
           });
         }
         if (sandboxId !== undefined && observations.length > 0) {
+          if (active?.request !== request) {
+            return;
+          }
+          // A disconnected exporter cannot start another batch while this append still runs.
+          active.writing = true;
           let bound;
           try {
             bound = await options.writer.appendSandboxRuntimeAudit(
@@ -104,6 +125,8 @@ export function registerOpenShellRuntimeAudit(
                 : mapped.code;
             rejected({ status: mapped.status, reason, records, sandboxId });
             throw error;
+          } finally {
+            active = undefined;
           }
           if (!bound) {
             // Accepted so OpenShell does not retry: no Agent revision owns this Sandbox now.

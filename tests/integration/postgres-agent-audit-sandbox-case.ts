@@ -426,6 +426,51 @@ export async function checkSandboxAudit(
   );
   assert.equal(rejected.length, 2);
 
+  // Stall a valid export on its Sandbox binding. The lock leaves the Agent available
+  // for the normal audit API and for synchronous admission of a Gateway tool call.
+  {
+    const holder = await pool.connect();
+    let pending: ReturnType<typeof send> | undefined;
+    try {
+      await holder.query("BEGIN");
+      const locked = await holder.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid FROM occ.sandbox_runtime_audit_bindings WHERE sandbox_id = $1 FOR UPDATE",
+        [sandboxId],
+      );
+      pending = send(deny);
+      void pending.catch(() => {});
+      await waitForLockWaiter(pool, locked.rows[0]!.pid, "OpenShell audit binding");
+      const [exportStatus, admissionStatus] = await Promise.all([
+        // Invalid protobuf would return 400 if the busy receiver reached the decoder.
+        send(Buffer.from([0xff])),
+        post(
+          {
+            action: "openclaw.runtime.tool_attempt.admitted",
+            eventId: randomUUID(),
+            occurredAt: new Date().toISOString(),
+            sessionId: randomUUID(),
+            turnId: randomUUID(),
+            toolCallId: randomUUID(),
+            toolName: "exec",
+            attemptId: randomUUID(),
+            observedBy: "gateway_hook",
+          },
+          credential.token,
+          "openclaw",
+        ),
+        readPage(),
+      ]);
+      assert.equal(exportStatus, 503);
+      assert.equal(admissionStatus, 204);
+      warned({ status: 503, reason: "receiver_busy" });
+    } finally {
+      await holder.query("ROLLBACK").finally(() => holder.release());
+      await Promise.allSettled([pending]);
+    }
+    assert.equal(await pending, 200);
+    assert.equal(await send(deny), 200);
+  }
+
   // A replaced Sandbox loses authority before the new supervisor reports.
   await state.bindSandboxRuntimeAudit(revision, next);
   assert.equal(await send(batch(sandboxId, randomUUID(), 2)), 200);
