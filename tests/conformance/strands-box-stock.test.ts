@@ -1939,7 +1939,8 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
       ["/user", true],
       ["/repos/acme/app-tools", true],
       ["/repos/acme/**", false],
-      ["/repos/acme/app", false],
+      // Admission refuses a direct GET identical to the public metadata request.
+      ["/repos/acme/app", !publish],
       ["/repos/acme/app/pulls/1", !publish],
     ] as const) {
       const direct = {

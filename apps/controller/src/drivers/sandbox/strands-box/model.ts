@@ -389,30 +389,11 @@ export function supportsStockPolicy(
     }
   }
   const allInjected = policy.injectionPolicies.flatMap((entry) => entry.allowedRequests);
-  const repositoryRequests = repository ? injections.get(repository.bindingRef) : undefined;
-  const publicRoutes = policy.networkAccessPolicy.allowed.filter((match) => {
-    if (
-      !allInjected.some((injected) => isDeepStrictEqual(injectionRequestMatch(injected), match))
-    ) {
-      return true;
-    }
-    // OCC deduplicates the network union. The metadata GET for a selected
-    // repository stays public even when a direct binding requests that same GET.
-    if (
-      !repositoryRequests ||
-      match.requestPolicy?.type !== "http" ||
-      !isValidRepositoryMetadataMatch(match)
-    ) {
-      return false;
-    }
-    const gitRoot = `${match.requestPolicy.path.slice("/repos".length)}.git/`;
-    return repositoryRequests.some(
-      (request) =>
-        request.host === "github.com" &&
-        request.requestPolicy?.type === "http" &&
-        request.requestPolicy.path.startsWith(gitRoot),
-    );
-  });
+  // Admission refuses a direct request identical to a public repository request.
+  const publicRoutes = policy.networkAccessPolicy.allowed.filter(
+    (match) =>
+      !allInjected.some((injected) => isDeepStrictEqual(injectionRequestMatch(injected), match)),
+  );
   if (
     publicRoutes.length > 0 &&
     (!repository || !publicRoutes.every((match) => isValidRepositoryMetadataMatch(match)))
