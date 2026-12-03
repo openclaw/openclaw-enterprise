@@ -285,11 +285,15 @@ commands. Its real Fastify app, password authentication, Native IAM and worker
 perform namespace reads and writes while the candidate migrator runs, then
 repeat after process restart. The candidate registers a credential client,
 starts OAuth consent and completes the callback with a simulated issuer
-response. Both controllers must list the same persisted source ID. The
-released worker must still settle namespace work, including after another
-restart. The candidate migrator then checks the final history without changing
-it. A failed read disqualifies the pair. Use the same candidate image for both
-roles as a positive harness control.
+response. Both controllers must list the same persisted source ID. The released
+worker must still settle namespace work, including after another restart. The
+candidate migrator then checks the final history without changing it. A failed
+read disqualifies the pair. Use the same candidate image for both roles as a
+positive harness control.
+
+The saved ID shows that the released controller can read the source metadata.
+The test stores credentials in memory. It does not verify that credentials
+survive recovery, refresh successfully or work against the external provider.
 
 A second case tests configured IAM policy activation independently of saved
 connections. It keeps the same administrator session reading the same Namespace

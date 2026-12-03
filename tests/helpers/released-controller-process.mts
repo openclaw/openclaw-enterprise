@@ -78,7 +78,7 @@ assert.ok(
 );
 const issuer = "https://issuer.example.test";
 const tokenUrl = issuer + "/token";
-const publicOrigin = "https://occ-connections.test";
+const { origin: publicOrigin, host } = new URL(baseURL);
 const consentCode = randomUUID();
 // Only the external issuer is simulated. OCC handles the callback and publishes the source.
 const oauthIssuer: ControllerOptions["oauthIssuer"] = {
@@ -204,12 +204,12 @@ try {
   const login = await app.inject({
     method: "POST",
     url: "/api/auth/sign-in/email",
-    headers: { host: "127.0.0.1" },
+    headers: { host },
     payload: { email: "postgres-admin@openclaw.local", password: "postgres-development-password" },
   });
   assert.equal(login.statusCode, 200, login.body);
   const cookie = liveCookie(login.headers["set-cookie"]);
-  const headers = { host: "127.0.0.1", origin: baseURL, cookie };
+  const headers = { host, origin: baseURL, cookie };
   const session = await app.inject({ method: "GET", url: "/api/auth/session", headers });
   assert.equal(session.statusCode, 200, session.body);
   const { data: sessionData } = session.json<{
@@ -260,7 +260,7 @@ try {
       const signedIn = await app.inject({
         method: "POST",
         url: "/api/auth/sign-in/email",
-        headers: { host: "127.0.0.1" },
+        headers: { host },
         payload: credentials,
       });
       assert.equal(signedIn.statusCode, 200, signedIn.body);
@@ -342,7 +342,7 @@ try {
       const callback = await app.inject({
         method: "GET",
         url: callbackUrl.pathname + callbackUrl.search,
-        headers: { ...headers, host: callbackUrl.host },
+        headers: { host, cookie },
       });
       assert.equal(callback.statusCode, 303, "Complete connection");
       assert.equal(typeof callback.headers.location, "string");
