@@ -257,11 +257,16 @@ The Deployment maps `$OAUTH_HOST` to the router Service ClusterIP. The OAuth
 proxy keeps the public hostname and TLS validation for its token exchange while
 the request stays on the allowed internal ingress path.
 
-Apply the proxy and wait for the Route:
+Apply the proxy, restart it, and wait for the Route. Envoy reads
+`/etc/envoy/envoy.yaml` only at startup. Applying the ConfigMap does not
+replace the running Pod, so `rollout status` can succeed while that Pod still
+uses the previous header rules.
 
 ```bash
 oc apply --dry-run=server -f "$OCC_INPUT_DIRECTORY/control-ui-oauth-proxy.yaml"
 oc apply -f "$OCC_INPUT_DIRECTORY/control-ui-oauth-proxy.yaml"
+oc -n "$GATEWAY_NAMESPACE" rollout restart \
+  deployment/oce-agent-control-ui-oauth
 oc -n "$GATEWAY_NAMESPACE" rollout status \
   deployment/oce-agent-control-ui-oauth --timeout=3m
 oc -n "$GATEWAY_NAMESPACE" get route oce-agent-control-ui-oauth \
