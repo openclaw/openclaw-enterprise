@@ -435,6 +435,14 @@ test("creating an Agent with a direct Template-associated credential source pers
 
   await sourceSelect.selectOption(reportsSource.id);
   await directSection.getByLabel("Environment variable", { exact: true }).fill("REPORTS_TOKEN");
+  // The status line says why this Agent is saved as a draft rather than blaming the Installation.
+  await page
+    .locator("#create-agent-capability-status")
+    .getByText(
+      "This Agent will be saved as a draft with its direct API credentials. Deploy it from the Agent page after creation.",
+      { exact: true },
+    )
+    .waitFor();
 
   const agentResponse = await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
   const created = (await agentResponse.json()).data as {

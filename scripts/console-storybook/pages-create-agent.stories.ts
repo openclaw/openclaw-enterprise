@@ -11,6 +11,7 @@ export const NamespaceProvisioning = {
 };
 export const FormNamespaceProvisioning = story("createFormNamespaceProvisioning");
 export const FormNamespaceBecomesReady = story("createFormNamespaceBecomesReady");
+export const FormDirectCredentialDraft = story("createFormDirectCredentialDraft");
 export const FormNamespaceFailed = story("createFormNamespaceFailed");
 export const FormNamespaceMissing = story("createFormNamespaceMissing");
 export const CreateForm = { ...story("createForm"), name: "OpenAI with Codex harness" };
