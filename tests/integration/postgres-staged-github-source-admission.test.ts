@@ -2232,10 +2232,6 @@ test(
       mainProcessInstanceId: randomUUID(),
     });
 
-<<<<<<< HEAD
-    // After a Sandbox Driver identity-bearing configuration change both running revisions record a
-    // driver that differs from the selected one only in configurationId: they stay authorized recipients.
-=======
     const restrictedBoth = await startRenewalAPI(firstRepositoryOnly);
     const attemptsBeforeChange = deliveryAttempts;
     const deniedByCeiling = await inject("POST", renewalPath, undefined, restrictedBoth);
@@ -2252,9 +2248,8 @@ test(
     await restrictedBoth.close();
     assert.equal((await readReceipt()).deliveryPending, true);
 
-    // Restoring the ceiling allows delivery to both running revisions, even after
-    // a Sandbox policy change gives the selected Driver a new configuration ID.
->>>>>>> origin/main
+    // Restoring the ceiling allows delivery to both running revisions, even after an
+    // identity-bearing Sandbox Driver change gives the selected Driver a new configuration ID.
     const reconfigured = structuredClone(installation);
     reconfigured.backend[0]!.configuration.port = 50052;
     reconfigured.drivers.sandbox.configuration.policy.networkPolicies[0]!.endpoints[0]!.host =
