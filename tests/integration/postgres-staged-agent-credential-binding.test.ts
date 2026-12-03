@@ -5136,6 +5136,36 @@ test(
         );
         assert.match(pluginEnvCollision.error.message, /distinct environment variables/);
 
+        // A stored direct name that the current rule reserves is named as reserved, not as a
+        // collision. Saving refuses it, so only a later rule change can leave one stored.
+        const setPluginCollisionEnvironment = (environment: string) =>
+          pool.query("UPDATE occ.agents SET credential_sources=$2::jsonb WHERE id=$1", [
+            pluginCollisionAgent.id,
+            JSON.stringify([{ sourceId: modelSource.id }, { sourceId: crmSource.id, environment }]),
+          ]);
+        await setPluginCollisionEnvironment("PATH");
+        const reservedName = await directRequest(
+          "POST",
+          `${directBase}/agents/${pluginCollisionAgent.id}/deploy`,
+          {},
+          409,
+        );
+        assert.match(reservedName.error.message, /reserved environment variable name/);
+
+        // An Agent with both a Plugin and a direct binding is not told that only the Plugin failed.
+        await setPluginCollisionEnvironment("CRM_PLUGIN_TOKEN");
+        const pluginAndDirect = await directRequest(
+          "POST",
+          `${directBase}/agents/${pluginCollisionAgent.id}/deploy`,
+          {},
+          409,
+          defaultOpenShellApp,
+        );
+        assert.match(
+          pluginAndDirect.error.message,
+          /cannot enforce the Plugin or credential source policy/,
+        );
+
         // Configuration variables are reserved against direct bindings only: an Agent without
         // a direct binding keeps deploying when its Configuration names a Plugin variable.
         const pluginEnvConfig = (
