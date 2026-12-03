@@ -998,14 +998,14 @@ func TestOpenShellCandidateStartupRejectsBeforeResourceEffects(t *testing.T) {
 "info"|"compose version") ;;
 'image inspect --format {{ index .Config.Labels "org.opencontainers.image.revision" }} ` + badSource + `') ` + response + ` ;;
 'image inspect --format {{ index .Config.Labels "org.opencontainers.image.revision" }} '*) echo ` + selection["OCC_DEVELOPMENT_OPENSHELL_SOURCE_REVISION"] + ` ;;`,
-						"k3d": "", "kubectl": "", "helm": "",
+						"k3d": "", "kubectl": "", "helm": "", "python3": "", "yq": `"-o=json .") echo '{}' ;;`, "git": "",
 					})
 					err := Up(context.Background(), Options{Repository: root})
 					if err == nil || !strings.Contains(err.Error(), want) {
 						t.Fatalf("expected %q, got %v", want, err)
 					}
 					for _, command := range commands() {
-						if failure == "partial" || failure == "malformed" || (command != "docker version --format {{json .Server}}" && command != "docker info" && command != "docker compose version" && !strings.HasPrefix(command, "docker image inspect --format ") && !strings.HasPrefix(command, "docker ps --format ")) {
+						if failure == "partial" || failure == "malformed" || (command != "yq -o=json ." && command != "docker version --format {{json .Server}}" && command != "docker info" && command != "docker compose version" && !strings.HasPrefix(command, "docker image inspect --format ") && !strings.HasPrefix(command, "docker ps --format ")) {
 							t.Fatalf("effect before rejection: %s", command)
 						}
 					}
