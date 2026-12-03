@@ -20,6 +20,7 @@ import type {
 import { ProductionTuiRequestError, type ProductionTuiResponse } from "./production-tui-request.ts";
 import {
   assertProtectedEqual,
+  FixtureCommandError,
   protectedJSON,
   type FixtureRun,
   type LocalRehearsalCluster,
@@ -1171,6 +1172,121 @@ const readyCondition = Type.Object({
   lastTransitionTime: Type.Unknown(),
 });
 
+const startupReadLimit = 1_048_576;
+const startupPhases = [
+  "modules",
+  "configuration",
+  "database",
+  "identity",
+  "computePreflight",
+  "authentication",
+  "controller",
+  "routes",
+  "ready",
+  "listen",
+] as const;
+const durationMs = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+function parseApiStartup(log: string) {
+  let timing: { startupMs: number; phasesMs: Record<string, number> } | undefined;
+  for (const line of log.split("\n")) {
+    // The container can also write plain Node warnings to stderr.
+    if (!line.trimStart().startsWith("{")) {
+      continue;
+    }
+    let entry: Record<string, unknown> | undefined;
+    try {
+      entry = asRecord(protectedJSON<unknown>(line));
+      // Pino writes compact JSON. A duplicate key disappears on a round trip through JSON.parse.
+      if (JSON.stringify(entry) !== line.trim()) {
+        return undefined;
+      }
+      if (entry?.service !== "occ-api" || entry.event !== "listening") {
+        continue;
+      }
+    } catch {
+      return undefined;
+    }
+    const phases = asRecord(entry.phasesMs);
+    if (timing || !durationMs(entry.startupMs) || !phases) {
+      return undefined;
+    }
+    const phasesMs: Record<string, number> = {};
+    for (const phase of startupPhases) {
+      const value = phases[phase];
+      if (!durationMs(value)) {
+        return undefined;
+      }
+      phasesMs[phase] = value;
+    }
+    timing = { startupMs: entry.startupMs, phasesMs };
+  }
+  return timing;
+}
+
+function runningApiID(pod: Static<typeof controllerPod>) {
+  const statuses = pod.status.containerStatuses?.filter(({ name }) => name === "api");
+  const api = statuses?.length === 1 ? statuses[0] : undefined;
+  return !pod.metadata.deletionTimestamp &&
+    pod.status.phase === "Running" &&
+    Check(runningState, api?.state)
+    ? api?.containerID
+    : undefined;
+}
+
+async function readApiStartup(
+  run: FixtureRun,
+  kubeArgs: string[],
+  pod: Static<typeof controllerPod>,
+) {
+  const containerID = runningApiID(pod);
+  if (!containerID) {
+    return undefined;
+  }
+  const read = async (...args: string[]) => {
+    try {
+      return await run("kubectl", [...kubeArgs, ...args], {
+        protectedInput: true,
+        timeout: 5_000,
+        maxStdoutBytes: startupReadLimit,
+      });
+    } catch (error) {
+      if (
+        error instanceof FixtureCommandError &&
+        (error.settled || error.outcome.timeoutCleanupConfirmed)
+      ) {
+        return undefined;
+      }
+      throw error;
+    }
+  };
+  const resource = `pod/${pod.metadata.name}`;
+  // A server-side limit can hide a second listening event even in a short, complete-line prefix.
+  const log = await read("logs", resource, "-c", "api");
+  const timing = log && parseApiStartup(log);
+  if (!timing) {
+    return undefined;
+  }
+  // kubectl logs selects by name. Bracket it with the verified Pod and a fresh identity read.
+  const json = await read("get", resource, "-o", "json");
+  if (!json) {
+    return undefined;
+  }
+  let after: unknown;
+  try {
+    after = protectedJSON<unknown>(json);
+  } catch {
+    return undefined;
+  }
+  return Check(controllerPod, after) &&
+    after.metadata.name === pod.metadata.name &&
+    after.metadata.uid === pod.metadata.uid &&
+    runningApiID(after) === containerID
+    ? timing
+    : undefined;
+}
+
 export function rehearsalPlane({
   kube,
   get,
@@ -1187,6 +1303,11 @@ export function rehearsalPlane({
   get: (resource: string) => Promise<unknown>;
   recordRehearsalDetails?: boolean;
 }) {
+  const kubeArgs = [
+    `--kubeconfig=${kubeconfig}`,
+    `--context=${context}`,
+    `--namespace=${namespace}`,
+  ];
   const getInitializer = async () => {
     const job = protectedJSON<V1Job>(
       await kube("get", `job/${release}-initialization`, "-o", "json"),
@@ -1260,7 +1381,7 @@ export function rehearsalPlane({
   ) => {
     const currentPods = await pods();
     assert.equal(currentPods.length, components.length, "expected one API and one worker Pod");
-    return Promise.all(
+    const observed = await Promise.all(
       components.map(async (component) => {
         const deployment = await get(`deployment/openclaw-enterprise-${component}`);
         assert.ok(Check(controllerDeployment, deployment), "invalid controller Deployment");
@@ -1296,9 +1417,7 @@ export function rehearsalPlane({
         const selectedDatabase = await run(
           "kubectl",
           [
-            `--kubeconfig=${kubeconfig}`,
-            `--context=${context}`,
-            `--namespace=${namespace}`,
+            ...kubeArgs,
             "exec",
             `pod/${pod.metadata.name}`,
             "-c",
@@ -1339,6 +1458,14 @@ export function rehearsalPlane({
         };
       }),
     );
+    const api = currentPods.find(
+      (pod) => pod.metadata.labels["app.kubernetes.io/component"] === "api",
+    );
+    const apiStartup = recordRehearsalDetails && api && (await readApiStartup(run, kubeArgs, api));
+    return observed.map((pod) => ({
+      ...pod,
+      ...(pod.component === "api" && apiStartup && { apiStartup }),
+    }));
   };
   return { pods, verifyPodImage, controlPlane, claimIdentity, getInitializer };
 }
