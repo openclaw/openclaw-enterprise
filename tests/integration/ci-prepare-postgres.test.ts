@@ -58,9 +58,10 @@ test("PostgreSQL preparation rejects stale pnpm dependencies before starting a d
   // Simulate pnpm refusing the checkout while permitting only the read-only probe.
   const corepack = await writeCommand(
     root,
-    "corepack",
+    "private-corepack",
     `[ "$#" -eq 4 ] && [ "$1" = pnpm ] && [ "$2" = exec ] &&
   [ "$3" = node ] && [ "$4" = --version ] || exit 99
+printf '%s\\n' 'private-probe-stdout'
 printf '%s\\n' 'ERR_PNPM_VERIFY_DEPS_BEFORE_RUN' 'Run "pnpm install"' >&2
 exit 1`,
     { log: corepackLog },
@@ -80,6 +81,39 @@ exit 1`,
   assert.match(result.stderr, /ERR_PNPM_VERIFY_DEPS_BEFORE_RUN/);
   assert.match(result.stderr, /pnpm install/);
   assert.deepEqual(await readResources(statePath), []);
+
+  // The complete lifecycle reads /proc. A failed launch and a nonzero exit
+  // identify the same check, without disclosing the command or its diagnostics.
+  if (process.platform === "linux") {
+    const expected = { code: "phase-failed", reason: "workspace-node-check-failed" } as const;
+    await expectFailedPrepareLifecycle(
+      root,
+      { OCC_DOCKER_BIN: docker, OPENCLAW_CI_COREPACK_BIN: corepack },
+      expected,
+      [
+        "private-corepack",
+        "pnpm exec node --version",
+        "private-probe-stdout",
+        "ERR_PNPM_VERIFY_DEPS_BEFORE_RUN",
+      ],
+    );
+    assert.deepEqual(await commandCalls(corepackLog), [
+      "pnpm exec node --version",
+      "pnpm exec node --version",
+    ]);
+
+    const launchRoot = await temporaryDirectory(t, "ci-prepare-postgres-");
+    await expectFailedPrepareLifecycle(
+      launchRoot,
+      {
+        OCC_DOCKER_BIN: docker,
+        OPENCLAW_CI_COREPACK_BIN: join(launchRoot, "missing-private-corepack"),
+      },
+      expected,
+      ["missing-private-corepack", "ENOENT"],
+    );
+    assert.deepEqual(await commandCalls(dockerLog), []);
+  }
 });
 
 const container = "a".repeat(64);

@@ -591,6 +591,77 @@ fi
     },
   );
 
+  // Direct callers bypass the profile. Refuse even an empty fleet and a rehearsal
+  // before reserving evidence or dispatch state, regardless of the selected digest.
+  const stockInstallation = JSON.stringify({
+    drivers: {
+      sandbox: {
+        id: "strands-box-sandbox",
+        configuration: { kubernetes: { stockLauncher: { namespace: "oce-0123456789abcde" } } },
+      },
+      compute: {
+        configuration: { images: { gateway: runtimeImage, agent: baselineRuntimeImage } },
+      },
+    },
+  });
+  await writeFile(protectedFiles.installation, stockInstallation);
+  await writeFile(liveInstallation, stockInstallation);
+  for (const [name, flags] of [
+    ["apply", []],
+    ["preflight", ["--preflight-only"]],
+  ] as const) {
+    const evidence = join(directory, "stock-" + name);
+    await assert.rejects(
+      execute(upgradeScript, [...upgradeArguments(evidence, ["runtime"]), ...flags], {
+        cwd: repository,
+        env: environment,
+      }),
+      /separate Gateway and Agent images.*production-installation-changes.md/u,
+    );
+    for (const path of [evidence, evidence + ".dispatch-state"]) {
+      await assert.rejects(stat(path), { code: "ENOENT" });
+    }
+  }
+  // The initial input can change before the protected copy is made. Simulate the
+  // operator replacing it with the actual split baseline just before that copy.
+  await writeFile(protectedFiles.installation, installationDocument);
+  const copy = await writeCommand(
+    bin,
+    "cp",
+    `if [ "$1" = "$BASELINE" ]; then
+  command -p cp "$LIVE_INSTALLATION_FILE" "$BASELINE" || exit 1
+fi
+command -p cp "$@"
+`,
+  );
+  const swapped = join(directory, "stock-replaced");
+  try {
+    await assert.rejects(
+      execute(upgradeScript, upgradeArguments(swapped, ["runtime"]), {
+        cwd: repository,
+        env: { ...environment, BASELINE: protectedFiles.installation },
+      }),
+      /separate Gateway and Agent images/u,
+    );
+    assert.equal(
+      await readFile(join(swapped, "before-live-installation.yaml"), "utf8"),
+      stockInstallation,
+    );
+    await assert.rejects(stat(join(swapped, "candidate-installation.yaml")), { code: "ENOENT" });
+  } finally {
+    await rm(copy);
+  }
+  // Controller-only still reaches the fixture's Helm template failure.
+  await assert.rejects(
+    execute(upgradeScript, upgradeArguments(join(directory, "stock-controller"), ["controller"]), {
+      cwd: repository,
+      env: environment,
+    }),
+    { code: 47 },
+  );
+  await writeFile(protectedFiles.installation, installationDocument);
+  await writeFile(liveInstallation, installationDocument);
+
   // The baseline yq branch cats JSON streams; jq's object validation is real.
   // Explicit null is the JSON output real yq emits for a trailing empty document.
   // Preserve ordered mapping documents, but refuse non-mappings anywhere.
@@ -886,8 +957,8 @@ case "$*" in
     if [[ "$1" == get ]]; then
       [[ $# == 4 && "$3" == --output && "$4" == json ]] || exit 91
       read_writer "$component"
-      printf '{"metadata":{"uid":"fixture-%s","generation":%s,"resourceVersion":"%s","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":%s}}\\n' \\
-        "$component" "$generation" "$generation" "$component" "$replicas"
+      printf '{"metadata":{"name":"openclaw-enterprise-%s","uid":"fixture-%s","generation":%s,"resourceVersion":"%s","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":%s}}\\n' \\
+        "$component" "$component" "$generation" "$generation" "$component" "$replicas"
       exit
     fi
     [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* ]] || exit 91

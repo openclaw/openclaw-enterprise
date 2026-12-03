@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-11-26
-last_updated_session: authoring-run/a8ef2827-b4dd-41f7-8bc3-34d620545a0d
+updated: 2026-12-03
+last_updated_session: authoring-run/490234e1-0459-40a1-a651-2a7bb20e748b
 ---
 
 # Console Agent editing and runtime requests
@@ -72,10 +72,10 @@ With Configuration `read`, **Draft credentials** and **Draft repositories** open
 **Load older versions** appends, retaining selection and focusing the picker after pagination.
 `deploymentStatus`/`deploymentErrorCode` mark failures after reload, excluding superseded/stopped.
 
-**Deployment** shows activity, selected records and diagnostics
-(`agents/deployment-evidence.mts`). `console.css` prevents activity/label scroll anchoring.
-`detail.mts:renderTab` offers Retry for transient snapshot errors.
-After `FIRST_ACTIVITY_WAIT_MS`, completion folds unless cleanup, warnings,
+**Deployment** shows activity, records and diagnostics (`agents/deployment-evidence.mts`).
+Open panels hold their height while replacements load. `console.css` can anchor the viewed record.
+Queued responses respect the fold. Failures show recovery. `renderTab` offers Retry for transient errors.
+Completion folds after `FIRST_ACTIVITY_WAIT_MS` unless cleanup, warnings,
 repository access or overview errors need attention. Outcomes remain.
 
 **Refresh deployment** queues the latest readable record, then parallel Agent/history
@@ -84,9 +84,11 @@ viewed version, preserves focus and ignores repeats. `createDeploymentStatusPane
 polls pending deployments/cleanup across tabs and outages. `show` never calls
 `onFreshRecord`, which retries failed overviews on fresh matching terminal reads.
 `terminalOverview` shares per-outcome reads. `recordGeneration` rejects stale records.
-After success, `detail.mts:versionNotice` awaits selection. Unknown status shows
-read-only. Only post-success Agent reads confirm newer hidden selections.
-Failed refreshes preserve confirmation for the same selection.
+After success, `detail.mts:versionNotice` awaits selection. Unknown status stays read-only.
+Agent responses confirm selection. Failed Agent/history checks show **Last known selection**
+unless a newer response, including Stop, confirmed it. History warnings persist.
+Cleanup warnings preserve selection. Only post-success reads confirm
+newer hidden selections. Failures preserve that ordering for the same selection.
 Refusals clear caches/reads, opening details. Matching errors share alerts. `401` expires sessions.
 Revision changes replace **View deployment**. Otherwise focus stays.
 
@@ -115,14 +117,13 @@ syntax error. Show the message alongside it when space permits. Reduce oversized
 numbers like `1e400`.
 
 `detail.mts:saveConfiguration` rereads Agent and Configuration before PATCHing
-`{ values, expectedGeneration }`, preserving `secretBindings`. Responses must confirm
-Configuration/Namespace identity, newer generation, and submitted values/bindings.
-Reload before retrying unknown outcomes.
-
-Focused **Save Configuration** passes focus to **Checking Configuration…**.
-Success focuses **Edit Configuration** unless focus moved.
-ID/generation mismatches or stale `409` responses require **Reload draft**.
-Keep edits, focus the marked button, and reveal the alert.
+`{ values, expectedGeneration }`, preserving `secretBindings`. Confirm Configuration/Namespace
+identity, newer generation and values/bindings. Save proxy changes or
+**Cancel proxy edits** before **Save Configuration**. Proxy controls wait through save or
+recovery. Proxy edits clear prior confirmations. Unknown outcomes, mismatches or
+stale `409` require **Reload draft**. Keep edits until reload. Reveal the alert
+and focus Reload unless focus moved.
+Focused Save passes focus to **Checking Configuration…**, then **Edit Configuration** unless moved.
 During [tab return](../platform-console.md#2-resolve-the-session-before-private-reads),
 `console.mts:revalidateMountedAgent` first reconfirms access to that inert view.
 Newer focus or selection cancels restoration and scrolling.
@@ -148,19 +149,21 @@ Configuration and channel edits require Configuration `update` and bound Secret 
 Channels can replace bindings if all denied Secrets have Slack token names.
 Read-only drafts say so and omit the checklist without `deploy`.
 
-`agents/plugin-fields.mts:createPluginFields` renders **Plugins**.
-An **Available** search typed while capabilities are pending waits for the catalog.
-Closing retains the text and defers the search until the user returns to **Available**.
-Discovery can still prefetch an empty query.
-`agents/plugins.mts:savePlugins` rereads the Agent before PATCH without locking it.
-If Agent, Namespace, Configuration, selections, or approvers differ from the editor
-baseline, it sends no write. The editor clears the draft only when the response
-confirms identity and submitted settings. The page rebuilds from that response,
-including any Stop or deployment since page load.
-**Reload plugin selections** discards the draft and rereads the Agent without
-repeating PATCH. Success rebuilds the editor from saved settings. Failure reopens
-the draft page. The Plugin Driver
-validates the selections before deployment [snapshots the saved settings](../agent-plugins.md).
+**Plugins** (`agents/plugin-fields.mts:createPluginFields`) reports access failures
+immediately. Unsupported-policy warnings and JSON guidance wait for the catalog check.
+
+The picker can switch to **Available** automatically. Choosing **Available** preserves
+a pending first page. **Configured** cancels it. Searches wait for discovery. Closing
+keeps the query even if discovery prefetches an unfiltered page. **Configured** keeps
+filters and open plugins across reopening and name updates. When names arrive, focus
+stays on **Enable plugin** or **Back to plugins**.
+
+`agents/plugins.mts:savePlugins` rereads without locking. Changes to the Agent,
+Namespace, Configuration, selections or approvers block PATCH. Only a response
+confirming identity and submitted settings clears the draft. The page reflects
+intervening stops and deployments. **Reload plugin selections** discards edits and
+rereads without PATCH. Success restores saved settings. Failure reopens the draft page.
+The Plugin Driver validates selections before deployment [snapshots saved settings](../agent-plugins.md).
 
 **Repositories** uses `createRepositoryFields` with exact-Agent discovery and
 PATCHes `repositoryAccess`. Unsaved edits also block tabs; failed discovery leaves
@@ -256,6 +259,10 @@ source**. Pending access survives navigation and holds deployment until confirme
 members' unverified grants do not. Administrator Namespace IAM denials also hold deployment.
 Admission remains authoritative; confirmed access does not prove provider readiness.
 
+Direct Save refuses a changed list on reread and asks for **Reload direct API credentials**.
+After PATCH, known members skip grants. Refresh, deletion or session expiry (401) stops further
+requests. The list stays saved and the warning groups Sources by next step.
+
 Authentication and JSON Save preflight 403 call `detail.mts:retireSaveRead`. The shell's
 `onProtectedReadDenied` clears that Agent's scoped drafts and retires its view before
 completion handlers run. The causal receipt and request ID remain; history cannot restore data. Binding preflight uses the same boundary. Retry receipts preserve
@@ -327,6 +334,6 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
-- 2026-11-25 03:23: Version notices. (authoring-run/d934978e-9431-406a-9237-dbffc2d7d88b - 6850c03bd0f10b154eed337d8598417d53b62499)
+- 2026-12-03 12:59: Guard direct grants. (authoring-run/490234e1-0459-40a1-a651-2a7bb20e748b - 02eab1431fb911bed892db6b636d98df20497915)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.

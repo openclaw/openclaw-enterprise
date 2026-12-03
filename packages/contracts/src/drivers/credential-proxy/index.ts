@@ -1,6 +1,10 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { requestCovered, validateMatches } from "../../deployment-request-match.ts";
+import {
+  requestCovered,
+  validateInjectionRules,
+  validateMatches,
+} from "../../deployment-request-match.ts";
 import type {
   CredentialProxyBinding,
   CredentialProxyExchange,
@@ -607,6 +611,10 @@ const deploymentConsumer = Type.Union([
     strictDeploymentShape,
   ),
   Type.Object(
+    { kind: Type.Literal("credential_source"), sourceId: nonemptyDeploymentString },
+    strictDeploymentShape,
+  ),
+  Type.Object(
     { kind: Type.Literal("model"), providerId: nonemptyDeploymentString },
     strictDeploymentShape,
   ),
@@ -636,13 +644,6 @@ const credentialDeploymentShape = Type.Object(
           projection: Type.Object(
             {
               environment: Type.String({ pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }),
-              presentation: Type.Union([
-                Type.Literal("bearer"),
-                Type.Literal("x-api-key"),
-                Type.Literal("repository_git"),
-                Type.Literal("github_installation"),
-                Type.Literal("github_repository"),
-              ]),
             },
             strictDeploymentShape,
           ),
@@ -675,29 +676,27 @@ function validCredentialDeployment(
   }
   const bindings = new Set<string>();
   const environments = new Set<string>();
+  const credentialSourceConsumers = new Set<string>();
   for (const binding of deployment.bindings) {
-    const presentation = binding.projection.presentation;
     if (
       bindings.has(binding.bindingRef) ||
       environments.has(binding.projection.environment) ||
-      (binding.consumer.kind === "plugin" && presentation !== "bearer") ||
-      (binding.consumer.kind === "model" &&
-        presentation !== "bearer" &&
-        presentation !== "x-api-key") ||
-      (binding.consumer.kind === "repository" &&
-        presentation !== "repository_git" &&
-        presentation !== "github_installation" &&
-        presentation !== "github_repository")
+      (binding.consumer.kind === "credential_source" &&
+        (binding.consumer.sourceId !== binding.sourceRef.id ||
+          credentialSourceConsumers.has(binding.consumer.sourceId)))
     ) {
       return false;
     }
     bindings.add(binding.bindingRef);
     environments.add(binding.projection.environment);
+    if (binding.consumer.kind === "credential_source") {
+      credentialSourceConsumers.add(binding.consumer.sourceId);
+    }
   }
   for (const injection of deployment.injectionPolicies) {
     if (
       !bindings.delete(injection.bindingRef) ||
-      validateMatches(injection.allowedRequests, "").length ||
+      validateInjectionRules(injection.allowedRequests, "").length ||
       !injection.allowedRequests.every((rule) =>
         requestCovered(rule, deployment.networkAccessPolicy.allowed),
       )

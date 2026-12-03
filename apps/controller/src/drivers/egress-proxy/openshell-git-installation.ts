@@ -5,7 +5,7 @@ import {
   SandboxGatewayUnavailableError,
   TransientDependencyError,
 } from "@openclaw-enterprise/occ";
-import type { OpenShellGatewayClient } from "../sandbox/openshell-gateway-client.ts";
+import type { OpenShellGatewayClient } from "../../backends/openshell/gateway-client.ts";
 import { witnessOpenShellGitLaunch, type OpenShellGitContinuity } from "./openshell-expired-git.ts";
 import type {
   OpenShellPreparedGitBinding,

@@ -1,14 +1,62 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { writeCommand } from "../helpers/fake-commands.ts";
+import { commandCalls, writeCommand } from "../helpers/fake-commands.ts";
 
 const clusterArn = "arn:aws:eks:us-west-2:123456789012:cluster/oce-test";
 const endpoint = "https://eks.example.test";
 const ca = Buffer.from("fixture authority").toString("base64");
+
+function runPrerequisites(args: readonly string[], env: NodeJS.ProcessEnv) {
+  const result = spawnSync(
+    process.execPath,
+    ["scripts/diagnose-kubernetes-prerequisites.ts", ...args],
+    { encoding: "utf8", timeout: 15_000, env },
+  );
+  assert.ifError(result.error);
+  return result;
+}
+
+test("standalone prerequisite help explains both commands without tools or configuration", () => {
+  for (const flag of ["-h", "--help"]) {
+    const result = runPrerequisites([flag], { PATH: "" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    assert.match(result.stdout, /--config FILE \[--json\]/u);
+    assert.match(result.stdout, /--inventory-eks CLUSTER_ARN --kubeconfig FILE --context NAME/u);
+    assert.match(result.stdout, /KUBERC to the absolute path/u);
+    assert.match(result.stdout, /--require-kuberc to stop if the path is missing/u);
+  }
+});
+
+test("prerequisite argument errors give directions without quoting private inputs", () => {
+  const privateInput = "private-argument";
+  for (const [args, reason] of [
+    [[`--${privateInput}`], /--help/u],
+    [[privateInput], /--help/u],
+    [["--config"], /--help/u],
+    [["--config", privateInput, "--help"], /--help/u],
+    [["--config", privateInput, "--inventory-eks", clusterArn], /Choose either/u],
+    [["--config", `/dev/null/${privateInput}`], /readable JSON plan/u],
+    [
+      ["--inventory-eks", clusterArn, "--context", privateInput],
+      /--kubeconfig FILE and --context NAME/u,
+    ],
+    [
+      ["--inventory-eks", privateInput, "--kubeconfig", privateInput, "--context", "test"],
+      /full ARN/u,
+    ],
+  ] as const) {
+    const result = runPrerequisites(args, { PATH: "" });
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, reason);
+    assert.ok(!result.stderr.includes(privateInput));
+  }
+});
 
 async function rejectedInventory(
   t: TestContext,
@@ -71,31 +119,22 @@ process.stdout.write(JSON.stringify({
 }));`,
     helpers,
   );
-  const result = spawnSync(
-    process.execPath,
-    [
-      "scripts/diagnose-kubernetes-prerequisites.ts",
-      "--inventory-eks",
-      clusterArn,
-      "--kubeconfig",
-      kubeconfig,
-      "--context",
-      "oce-test",
-    ],
-    {
-      encoding: "utf8",
-      timeout: 15_000,
-      env: {
-        PATH: directory,
-        FAULT: fault,
-        ...(fault === "preferences-managed" ? {} : { KUBECTL_KUBERC: "false" }),
-      },
-    },
+  const stderr = expectInventoryFailure(kubeconfig, {
+    PATH: directory,
+    FAULT: fault,
+    ...(fault === "preferences-managed" ? {} : { KUBECTL_KUBERC: "false" }),
+  });
+  return { stderr, awsLog, proxyLog };
+}
+
+function expectInventoryFailure(kubeconfig: string, env: NodeJS.ProcessEnv, ...args: string[]) {
+  const result = runPrerequisites(
+    ["--inventory-eks", clusterArn, "--kubeconfig", kubeconfig, "--context", "oce-test", ...args],
+    env,
   );
-  assert.ifError(result.error);
   assert.equal(result.status, 2, result.stderr);
   assert.equal(result.stdout, "");
-  return { stderr: result.stderr, awsLog, proxyLog };
+  return result.stderr;
 }
 
 test("EKS inventory refuses mixed-cluster and partial provider observations", async (t) => {
@@ -125,4 +164,97 @@ test("EKS inventory requires the credential owner's opt-in before provider or AP
   assert.match(stderr, /requires explicit KUBECTL_KUBERC=false/u);
   await assert.rejects(readFile(awsLog), { code: "ENOENT" });
   await assert.rejects(readFile(proxyLog), { code: "ENOENT" });
+});
+
+const denyAll = {
+  apiVersion: "kubectl.config.k8s.io/v1beta1",
+  kind: "Preference",
+  credentialPluginPolicy: "DenyAll",
+};
+
+test("required kuberc rejects invalid policy or a conflicting opt-out before any command runs", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-inventory-policy-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const calls = join(directory, "commands");
+  for (const name of ["aws", "kubectl"]) {
+    await writeCommand(directory, name, "exit 1", { log: calls });
+  }
+  const path = join(directory, "kuberc");
+  const valid = JSON.stringify(denyAll);
+  async function expectRefusal(selection: string, gate: string | undefined, reason: RegExp) {
+    const stderr = expectInventoryFailure(join(directory, "kubeconfig"), {
+      PATH: directory,
+      KUBERC: selection,
+      KUBECTL_KUBERC: gate,
+    });
+    assert.match(stderr, reason);
+    await assert.rejects(readFile(calls), { code: "ENOENT" });
+  }
+
+  // An inherited opt-out cannot override even an empty or relative selection.
+  for (const [selection, gate] of [
+    ["", "false"],
+    ["policy.json", "false"],
+    ["off", "true"],
+  ] as const) {
+    await expectRefusal(selection, gate, /requires an absolute KUBERC path/u);
+  }
+  for (const contents of [
+    valid.slice(0, -1),
+    `{"credentialPluginPolicy":"AllowAll",${valid.slice(1)}`,
+    JSON.stringify({
+      ...denyAll,
+      defaults: [{ command: "proxy", options: [{ name: "address", default: "0.0.0.0" }] }],
+    }),
+    JSON.stringify({
+      ...denyAll,
+      credentialPluginPolicy: "Allowlist",
+      credentialPluginAllowlist: [{ command: "aws" }],
+    }),
+  ]) {
+    await writeFile(path, contents);
+    await expectRefusal(path, undefined, /policy-only/u);
+  }
+  await writeFile(path, valid);
+  await expectRefusal(path, "false", /KUBECTL_KUBERC unset or true/u);
+});
+
+test("required kuberc rejects unqualified kubectl releases and platforms before reading the selected context", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-inventory-client-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const policy = join(directory, "kuberc");
+  await writeFile(policy, JSON.stringify(denyAll));
+  // Only the client version probe should run. Genuine supported clients exercise
+  // both plugin policies in the installation prerequisite transport suite.
+  const calls = join(directory, "commands");
+  await writeCommand(directory, "kubectl", `printf '%s\\n' "$CLIENT_VERSION"`, { log: calls });
+  await writeCommand(directory, "aws", "exit 1", { log: calls });
+  const client = {
+    major: "1",
+    minor: "36",
+    gitVersion: "v1.36.4",
+    gitTreeState: "clean",
+    platform: "linux/amd64",
+  };
+  for (const change of [
+    { gitVersion: "v1.36.5" },
+    { minor: "35", gitVersion: "v1.35.1" },
+    { platform: "linux/arm64" },
+    { platform: "darwin/amd64" },
+  ]) {
+    await rm(calls, { force: true });
+    const stderr = expectInventoryFailure(
+      join(directory, "kubeconfig"),
+      {
+        PATH: directory,
+        KUBERC: policy,
+        CLIENT_VERSION: JSON.stringify({ clientVersion: { ...client, ...change } }),
+      },
+      "--require-kuberc",
+    );
+    const [probe, ...laterCalls] = await commandCalls(calls);
+    assert.ok(probe?.includes("--kubeconfig /dev/null version --client"));
+    assert.deepEqual(laterCalls, [], JSON.stringify(change));
+    assert.match(stderr, /stock kubectl/u);
+  }
 });

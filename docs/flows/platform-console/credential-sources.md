@@ -1,14 +1,14 @@
 ---
 created: 2026-11-25
-updated: 2026-11-26
-last_updated_session: authoring-run/ad4d58ec-acf7-489c-9bd4-41ba84682a13
+updated: 2026-12-02
+last_updated_session: authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f
 ---
 
 # Console Credential Source discovery and creation
 
 ## Overview
 
-Credentials lists readable Credential Sources in the selected Namespace. A user selects a built-in preset or approved Connection Template to create a Source. Static values go to TokenService; OAuth Sources appear only after sign-in completes. This flow ends at a confirmed Source, refusal, or uncertain result; Agent binding and deployment remain separate.
+Credentials lists readable Credential Sources in the selected Namespace. A user selects a built-in preset or available Connection Template to create a Source. Static values go to TokenService; OAuth Sources appear only after sign-in completes. This flow ends at a confirmed Source, refusal, or uncertain result; Agent binding and deployment remain separate.
 
 ## Entry Points
 
@@ -21,7 +21,7 @@ Credentials lists readable Credential Sources in the selected Namespace. A user 
 
 ```mermaid
 graph TD
-  A["Credentials: list readable Sources"] --> B["Create Credential Source: discover approved Templates"]
+  A["Credentials: list readable Sources"] --> B["Create Credential Source: discover available Templates"]
   B -->|403| C["Creation denied: show required grant"]
   B -->|static preset or Template| D["Send write-only value to TokenService"]
   B -->|Codex OAuth| E["Start and poll device login"]
@@ -59,7 +59,17 @@ For a static choice, Console sends the name and write-only value to the Source P
 
 `apps/controller/src/console/credential-sources.mts:selectionChanged`; `apps/controller/src/console/credential-consent.mts:authorizeInNewTab`, `scopeChoices`; `apps/controller/src/http/connections.ts:createConnectionCallback`
 
-For an OAuth Template, Console requests eligible Credential Clients for that Template. OCC filters by issuer, Namespace or Installation availability, selected TokenService ownership, and verified endpoint authentication method. The user chooses a Client and allowed scopes. Console starts the connection and opens the provider in a new tab. No Source exists from the start response. The callback checks the initiating browser session, Source `create`, Template and Client availability, issuer, and granted scopes before TokenService creates the Source. OCC assigns its name. Only the verified callback confirms the Source ID to the original Console tab, which refreshes the inventory.
+For OAuth, Console requests eligible Clients. OCC checks Template configuration,
+the exact issuer, the allowed token URL, availability, TokenService ownership
+and the authentication method. If setup or the public origin is missing, follow
+[Template setup](../connection-templates.md#1-save-the-template-version).
+
+The user chooses a Client and allowed scopes. Console starts consent and opens
+the provider in a new tab. OCC checks the initiating browser session, Source
+`create`, Template and Client availability, and the original callback URL. The
+shared path requires `iss` even on errors. Either path rejects a different issuer.
+After exchange, TokenService stores the grant and creates the Source. Only the
+verified callback confirms its ID to the original tab, which refreshes the list.
 
 ### 5. Complete built-in Codex OAuth
 
@@ -86,6 +96,8 @@ The next owner is [Agent creation](agent-creation.md), which lists compatible sa
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 20:11: Distinguish available Templates from eligible Clients and trace callback validation. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
 
 - 2026-11-26 14:02: Trace unified static choices and OAuth consent in the accompanying Console changes. (authoring-run/ad4d58ec-acf7-489c-9bd4-41ba84682a13 - aaba0649e4cdb56f2653826410547cde6c2a9e8f)
 

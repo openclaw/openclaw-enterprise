@@ -10,7 +10,7 @@ import {
   CredentialSourceSchema,
   type CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
 import {
   deploymentErrorForWork,
@@ -96,7 +96,7 @@ import { memberRole } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { restrict } from "../helpers/iam-grants.ts";
 import { SECRET_OPERATE_DENIED } from "../helpers/refusal-text.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
@@ -352,17 +352,12 @@ async function artifactDirectory(t: TestContext) {
 }
 
 async function launchBrowser(options: { args?: string[] } = {}) {
-  const browserExecutable =
-    process.env.OCC_TEST_BROWSER_EXECUTABLE === undefined ||
-    process.env.OCC_TEST_BROWSER_EXECUTABLE.length === 0
-      ? undefined
-      : process.env.OCC_TEST_BROWSER_EXECUTABLE;
-  const browser = await chromium.launch({
-    ...(browserExecutable === undefined ? {} : { executablePath: browserExecutable }),
+  const executablePath = process.env.OCC_TEST_BROWSER_EXECUTABLE;
+  return chromium.launch({
+    ...(executablePath ? { executablePath, chromiumSandbox: true } : {}),
     headless: true,
     ...(options.args === undefined ? {} : { args: options.args }),
   });
-  return browser;
 }
 
 // One Chromium for every test in a file (CI runs each file in its own process), launched on
@@ -1196,6 +1191,11 @@ export const recordFocusTrail = (
     },
     { loadingTexts, until },
   );
+
+export const waitForFocusFrames = async (page: Page, count: number) => {
+  const baseline = await page.evaluate(() => globalThis.focusFrames.frames);
+  await page.waitForFunction((min) => globalThis.focusFrames.frames >= min, baseline + count);
+};
 
 // Stops the focus trail recordFocusTrail() started and returns it.
 

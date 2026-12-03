@@ -43,6 +43,7 @@ type MetadataGate = (exchange: {
 export type GitHubProtocolOptions = RepositoryOptions & {
   clock: WallClock;
   expectedRepositoryIds?: readonly (number | string)[];
+  allowRequestedSubset?: boolean;
   additionalRepositories?: readonly RepositoryOptions[];
   keyPair?: { privateKey: KeyObject; publicKey: KeyObject };
   tokenLifetimeMs?: number | ((index: number) => number);
@@ -82,6 +83,7 @@ export function createGitHubProtocol({
   repository = fixtureRepository,
   repositoryId = fixtureRepositoryId,
   expectedRepositoryIds = [repositoryId],
+  allowRequestedSubset = false,
   additionalRepositories = [],
   description = null,
   keyPair = sharedRsaKeyPair("github-app"),
@@ -116,6 +118,7 @@ export function createGitHubProtocol({
     lifetimeMs: tokenLifetimeMs,
     repositoryId,
     expectedRepositoryIds,
+    allowRequestedSubset,
     repositoriesByName: new Map(
       repositoryResources.map(({ repo }) => [repo.full_name.split("/")[1]!, repo.id]),
     ),
@@ -214,12 +217,16 @@ export function createGitHubProtocol({
           return;
         }
         // The provider owns the token before response gates can delay or lose its delivery.
-        const { token, expires, permissions } = authority.issue(
+        const { token, expires, permissions, repositoryIds } = authority.issue(
           request.headers.authorization,
           body,
         );
         await beforeIssueResponse?.();
         await issueResponseGate?.();
+        const issuedIds =
+          allowRequestedSubset && Array.isArray(repositoryIds)
+            ? repositoryIds.map(String)
+            : expectedRepositoryIds.map(String);
         const issued = issueResponse({
           status: 201,
           body: tokenResponse({
@@ -228,7 +235,7 @@ export function createGitHubProtocol({
             permissions,
             repository_selection: "selected",
             repositories: repositoryResources
-              .filter((entry) => expectedRepositoryIds.map(String).includes(String(entry.repo.id)))
+              .filter((entry) => issuedIds.includes(String(entry.repo.id)))
               .map((entry) => entry.repo),
           }),
         });

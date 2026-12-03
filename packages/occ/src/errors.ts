@@ -190,6 +190,14 @@ export class DependencyUnavailableError extends AuthorizationDeniedError {
   }
 }
 
+/** Only for a definitive refusal before any Client material could be written, even later. */
+export class ClientRegistrationRefusedError extends DependencyUnavailableError {
+  constructor() {
+    super("The selected TokenService refused Client registration before writing any material.");
+    this.name = "ClientRegistrationRefusedError";
+  }
+}
+
 /** Credential custody committed, but the selected Proxy did not acknowledge delivery. */
 export class CredentialDeliveryFailedError extends DependencyUnavailableError {
   readonly credentialUpdated: boolean;
@@ -213,17 +221,30 @@ export class PostgresCommitOutcomeUnknownError extends DependencyUnavailableErro
   }
 }
 
+export class AgentChatAccessUnavailableError extends DependencyUnavailableError {}
+
 export class AgentAuditDisclosureUnavailableError extends DependencyUnavailableError {
   constructor() {
     super("The Agent audit disclosure record is unavailable.");
   }
 }
 
+export class AgentAuditRevisionUnavailableError extends Error {
+  constructor() {
+    super("The Agent revision for this audit event is not available for message lookup.");
+    this.name = "AgentAuditRevisionUnavailableError";
+  }
+}
+
 /** The database did not accept required audit evidence in the current transaction. */
 export class AuditAppendUnavailableError extends DependencyUnavailableError {
-  readonly reasonCode: "AUDIT_CAPACITY_EXCEEDED" | undefined;
+  readonly reasonCode: "AUDIT_CAPACITY_EXCEEDED" | "AUDIT_HEADROOM_EXCEEDED" | undefined;
 
-  constructor(reasonCode?: "AUDIT_CAPACITY_EXCEEDED") {
+  /**
+   * `AUDIT_HEADROOM_EXCEEDED`: a workload-produced row reached its tier below the shared
+   * storage limit; control-plane rows can still be written.
+   */
+  constructor(reasonCode?: "AUDIT_CAPACITY_EXCEEDED" | "AUDIT_HEADROOM_EXCEEDED") {
     super("The platform audit write failed.");
     this.name = "AuditAppendUnavailableError";
     this.reasonCode = reasonCode;
@@ -419,13 +440,28 @@ export class PluginDiscoveryError extends Error {
 
 /** Safe channel-directory outcomes contain no upstream response or token. */
 export class ChannelDirectoryError extends Error {
+  /** `invalid_request`: caller input that the provider refuses, such as context or a cursor. */
   readonly reason:
-    "credentials_rejected" | "missing_scope" | "rate_limited" | "invalid_response" | "unavailable";
+    | "invalid_request"
+    | "credentials_rejected"
+    | "missing_scope"
+    | "rate_limited"
+    | "invalid_response"
+    | "unavailable";
 
-  constructor(reason: ChannelDirectoryError["reason"]) {
+  /** For `invalid_request`: the refused request fields. */
+  readonly details?: readonly import("@openclaw-enterprise/contracts").ErrorDetail[];
+
+  constructor(
+    reason: ChannelDirectoryError["reason"],
+    details?: readonly import("@openclaw-enterprise/contracts").ErrorDetail[],
+  ) {
     super("Channel directory lookup failed.");
     this.name = "ChannelDirectoryError";
     this.reason = reason;
+    if (details !== undefined) {
+      this.details = details;
+    }
   }
 }
 
@@ -451,8 +487,19 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
   }
 }
 
+export type TokenServiceSourceInputReason =
+  "line_break_not_allowed" | "client_secret_invalid" | "client_endpoints_invalid";
+
 /** A submitted source field failed validation by the selected TokenService. */
-export class TokenServiceSourceInputError extends ScopeViolationError {}
+export class TokenServiceSourceInputError extends ScopeViolationError {
+  readonly reason: TokenServiceSourceInputReason | undefined;
+
+  constructor(message: string, reason?: TokenServiceSourceInputReason) {
+    super(message);
+    this.name = "TokenServiceSourceInputError";
+    this.reason = reason;
+  }
+}
 
 /** This registration was refused before the TokenService attempted any material write. */
 
@@ -509,14 +556,17 @@ export class NetworkProxyEnforcementUnavailableError extends DependencyUnavailab
 }
 
 /**
- * An Agent's `harnessAuth` names a credential source its `credentialSources` list does not
- * hold. OCC raises it only after every source authorization, and the rule depends only on
- * the request and the Agent the caller may already update, so HTTP reports it as an invalid
- * request instead of hiding it as a scope miss.
+ * An Agent's `credentialSources` or `harnessAuth` breaks a caller-fixable binding rule (such as
+ * omitting the Harness source from `credentialSources`, omitting or forbidding `environment` on a
+ * bound source, or naming a reserved or duplicate direct placeholder variable). OCC raises it from
+ * request input validation or only after every source authorization, and each text is fixed, so
+ * HTTP reports it as an invalid request instead of hiding it as a scope miss.
  */
 export class AgentCredentialSourceBindingError extends ScopeViolationError {
-  constructor() {
-    super("The Harness credential source must be listed in the Agent's credentialSources.");
+  constructor(
+    message = "The Harness credential source must be listed in the Agent's credentialSources.",
+  ) {
+    super(message);
     this.name = "AgentCredentialSourceBindingError";
   }
 }
@@ -1554,16 +1604,6 @@ export class IAMRoleInUseError extends ResourceConflictError {
   }
 }
 
-/** The Installation selects no Credential Gateway, so credential sources are unavailable. */
-export class CredentialGatewayNotConfiguredError extends Error {
-  constructor() {
-    super(
-      "This Installation has no Credential Gateway, so credential sources are unavailable. An Installation administrator must select the OpenShell Credential Gateway Driver; see https://docs-enterprise.openclaw.org/reference/credential-sources/",
-    );
-    this.name = "CredentialGatewayNotConfiguredError";
-  }
-}
-
 /**
  * A Driver rejected nonsecret source configuration before registration, or OCC rejected a
  * `config` or `secrets` field the type's catalog does not list or a required one that is
@@ -1580,25 +1620,6 @@ export class CredentialSourceConfigError extends Error {
     this.name = "CredentialSourceConfigError";
     this.field = field;
     this.group = group;
-  }
-}
-
-/**
- * A Credential Gateway refuses, at registration, a config value of the create request that
- * `validateSourceConfig` could not check, because the rule needs the Namespace's runtime
- * placement (OpenShell: a `token_url` naming the tenant's own gateway). The Driver refuses it
- * before any gateway write. A ScopeViolationError, so OCC's gateway wrapper passes it through;
- * HTTP answers 400 with the field, as for CredentialSourceConfigError (finding 2536). Raised after
- * the create grant; the message names only the type and the rule, never a submitted value.
- */
-export class CredentialSourceRegistrationConfigError extends ScopeViolationError {
-  readonly field: string;
-  readonly group = "config" as const;
-
-  constructor(field: string, message: string) {
-    super(message);
-    this.name = "CredentialSourceRegistrationConfigError";
-    this.field = field;
   }
 }
 
@@ -1626,16 +1647,14 @@ export class StoredCredentialSourceConfigError extends ResourceStateConflictErro
 }
 
 /**
- * The selected credential owner does not offer the source type. This Installation property
+ * The selected Credential Proxy does not offer the source type. This Installation property
  * is reported only after the caller's grant and source lookup, so it reveals nothing a 403
  * or 404 hides. The message identifies the configuration to check.
  */
 export class CredentialSourceTypeNotOfferedError extends ResourceStateConflictError {
-  constructor(owner: "gateway" | "proxy" = "gateway") {
+  constructor() {
     super(
-      owner === "proxy"
-        ? "The Credential Proxy does not offer this credential source type. An Installation administrator must check the selected Credential Proxy's provider configuration and any required token issuer."
-        : "The Credential Gateway does not offer this credential source type. An Installation administrator must enable it, for example toolBinaries for OpenShell bearer-token; see https://docs-enterprise.openclaw.org/reference/drivers/openshell-credential-gateway/",
+      "The Credential Proxy does not offer this credential source type. An Installation administrator must check the selected Credential Proxy's provider configuration and any required token issuer.",
     );
     this.name = "CredentialSourceTypeNotOfferedError";
   }

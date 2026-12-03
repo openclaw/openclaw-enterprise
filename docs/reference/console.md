@@ -82,11 +82,12 @@ status replaces empty-list messages. Submitted requests report acceptance, refus
 or unknown outcomes without Agent names, IDs or replay. Session expiry requires
 sign-in. Clearing search cannot restore rows.
 
-Opening an Agent shows details immediately. **Back to Agents** returns to your
-place while loading. On return, **Still checking…** appears after one second.
-Refresh rebuilds. Refocusing an unchanged page preserves
-edits, Slack searches, focus and the Namespace selector. At phone width, focus in
-the open drawer moves to **Open navigation**. Views belong to one account, session,
+**Back to Agents** can restore your place. Retained views stay visible but
+inactive during rechecks. **Still checking…** appears after one second. A slow first visit
+to the list shows **Loading…**.
+**Refresh** reloads the page. Refocusing an unchanged page preserves edits,
+Slack searches, focus and the Namespace selection. On phones, focus in the
+open drawer moves to **Open navigation**. Views belong to one account, session,
 route and Namespace. Sign-out, session changes, exit or Backend denial clear them.
 
 A previously shown Configuration denial can leave Agent metadata visible after
@@ -103,20 +104,22 @@ trigger one automatic retry. If the read still fails, the Console shows a warnin
 **Retry** checks access after any server retry delay. A successful check can restore
 the view and your place.
 
-**Namespace** switches readable scopes; Namespaces omits this selector. The account menu offers
-**Settings** (the signed-in account, with **Sign out**) and **Sign out**.
+The Namespaces page omits the **Namespace** selector. **Sign out** is in the
+account menu and under **Settings**.
 
-The URL keeps `?namespace=<id>` across navigation, reload, and Back. An unreadable
-ID shows **Namespace unavailable**: the Namespace is missing or your access does not
-include it. On Namespaces, **Choose a valid Namespace** updates the URL in place.
+Navigation, reload and Back keep `?namespace=<id>`. **Namespace unavailable**
+means the Namespace is missing or inaccessible. On Namespaces,
+**Choose a valid Namespace** updates the URL in place.
 
-During session and Namespace checks, the selector is disabled and hides its choices.
-Once the list is known, it names the destination's Namespace. On returns to the same page,
-later page reads do not block it. Without a readable Namespace, Agents and Namespaces explain how to
-get access; global pages remain available.
+Opening a page or refocusing the Agents list disables the selector and hides
+its choices until access checks finish. Refocusing Agent details leaves it
+available. Switching cannot grant access. Agents and Namespaces explain
+how to get access.
 
-Switching Namespace from Agent detail or creation returns to Agents in the new
-scope; global pages stay open. The selector cannot broaden API authorization.
+Switching Namespaces from an Agent hides its details and focuses the **Agents**
+heading. Focus can return to the row you last opened in the new Namespace,
+unless you moved focus or the row disappeared. Switching from Create also
+opens **Agents**. Global pages stay open, even without Namespace access.
 
 ## Inspect build and runtime images
 
@@ -215,9 +218,9 @@ Agent or a Slack lookup, show the API's sentence naming the missing grant; denia
 an Installation administrator, who grants access. A version link the page cannot list says the
 version does not exist or your access does not include it, because a reader granted read per
 version cannot tell the two apart.
-A rejected model credential tells a person without Agent update which grants fix it: Agent
-update to choose another credential, or, for a Secret-backed credential, Secret update on that
-Secret to replace its value. It also says who gives them.
+After startup authentication fails, the Console tells readers without Agent update
+which grants they need and who grants them. Choosing another authentication source
+requires Agent update. Replacing a Secret value requires Secret update on that Secret.
 A refusal the API explains, such as an invalid field, a name already in use or a
 lifecycle change, shows the API's sentence; a rate limit says how long to wait.
 The console also shows named dependency refusals, recorded deployment and policy
@@ -239,7 +242,7 @@ session may not be revoked.
 
 ## Set initial workspace contents
 
-The create form's **Workspace files** section contains editable OpenClaw defaults
+The create form's **Workspace files** tab contains editable OpenClaw defaults
 for `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and `USER.md`, as complete rendered
 templates: keep or replace each, or clear a field for an empty file.
 Textareas submit LF newlines. The form submits all four fields, including unchanged values,
@@ -276,15 +279,18 @@ For an unavailable gateway, follow the
 
 ## Open the native admin UI
 
-When [Agent native admin UI access](agent-native-admin.md) is enabled, all Agent
-detail tabs, including Configuration and Workspace files, show **Open chat** for chat access or **Open Agent UI** for administration
-in the header and its availability information to callers with exact Agent `operate` or `administer`. Chat access uses `operate`; native administration uses `administer`.
-It is hidden otherwise, when the Installation disables the feature, and until
-the next sign-in or new tab after a denial. The panel reports a stopped Agent
-(including before first deployment) as needing to be started, asks you to check
-deployment and refresh access when a desired-running Agent has no selected version, and reports when native admin is unsupported. Installation
-administrators can [share an Agent](console/agent-sharing.md) with an existing
-person.
+When browser access is available, the Agent header shows **Open chat** for
+`operate` or **Open Agent UI** for `administer`. See [native access](agent-native-admin.md).
+
+After a denied status check, the link stays hidden across navigation, reloads
+and background updates. If you regain access, click **Refresh** in the page
+header. The Console checks your permissions for this Agent. If they allow
+either action, it asks the Controller which link, if any, is available.
+You can also open a new tab or sign in again.
+
+The panel explains when the Agent needs to start, has no selected version
+or does not support browser access. Installation administrators can
+[share an Agent](console/agent-sharing.md) with an existing person.
 
 **Open Agent UI** opens the Agent's selected version in a new tab, even
 from a draft or older version. Its visible warning explains that Gateway managed mode restricts

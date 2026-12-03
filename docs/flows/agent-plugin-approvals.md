@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: "2026-11-26"
-last_updated_session: "authoring-run/97afbc63-ab09-45c6-bf75-044b4068cfef"
+updated: "2026-11-30"
+last_updated_session: "authoring-run/441567d0-c282-46f0-8213-4911e79e6a2a"
 ---
 
 # Agent Plugin Approvals Flow
@@ -111,10 +111,20 @@ omitting approval or selecting `none` adds no review. Compute gives the Gateway
 the selected names and review requirements for the saved revision. The worker
 keeps the MCP client and credential placeholder.
 
+`apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:configureManagedMcpPolicy`
+
 When at least one selected tool requires review, the Gateway launcher verifies
 the image-packaged policy files, adds the extension to `plugins.load.paths`,
 and writes each selected server and tool as `allow` or `ask` in its configuration.
 When the worker pairs, the launcher adds its node ID to that configuration.
+
+The native plugin registry persists across revisions of the same Agent. When
+no selected MCP tool requires review, the dedicated OpenClaw launcher sets
+`plugins.entries["oce-managed-mcp-policy"]` to `{ "enabled": false }` unless
+the operator supplied that entry. This keeps the Gateway from activating a
+previously registered extension without its required `config.servers` map.
+If a later revision requests review again, the launcher builds a new map
+from that revision's selections.
 
 `deploy/runtime/managed-mcp-policy/index.mjs:register`
 
@@ -142,10 +152,17 @@ credentialed MCP request policy.
 - Approver name lookup uses the shared channel directory caller with `sourceId`
   and requires `operate` on that exact Credential Source. Saved approver IDs and
   runtime approval enforcement are unchanged.
-  Approval enforcement needs a compatible runtime and an authorized test bot.
+  Testing Slack delivery also requires an authorized Slack bot. A Gateway
+  operator with approval permission can resolve a request directly. That
+  decision does not verify Slack delivery.
 - For a gateway that remains unready, check its runtime startup evidence and
   logs for `plugin-approvers`. A capability failure leaves the native
   configuration unchanged and does not launch an invalid gateway.
+- To check the last Ask rule, keep the tool selected and change its approval
+  from `all_actions` to `none`. Deploy the same Agent, wait for the new revision
+  to serve, and call the tool. Verify that it runs without a plugin approval
+  request. A fresh Agent has a separate registry and cannot verify this
+  transition.
 
 ## Related docs
 
@@ -158,6 +175,8 @@ credentialed MCP request policy.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 13:34: Trace how the dedicated OpenClaw Gateway disables its managed MCP policy when the last Ask rule is removed. (authoring-run/441567d0-c282-46f0-8213-4911e79e6a2a - 996b0ccebc669205e57d91e999c4587fd20ee7a5)
 
 - 2026-11-26 09:34: Clarify the accompanying local directory Source cutover required for approver name lookup. (authoring-run/97afbc63-ab09-45c6-bf75-044b4068cfef - efc73b7aad6a82bdcdd5a54975a0852488a6edde)
 

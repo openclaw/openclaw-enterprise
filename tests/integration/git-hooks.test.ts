@@ -112,6 +112,32 @@ test("hook installation refuses to replace an existing unmanaged native hook", a
   assert.notEqual((await stat(nativeHookPath)).mode & 0o111, 0);
 });
 
+test("hook installation preserves a pre-existing temporary hook on collision", async (t) => {
+  const fixtureRoot = await createRepositoryFixture(t);
+
+  // Preload the collision in the installer's own process so it uses the same PID.
+  await writeFile(
+    join(fixtureRoot, "collision.ts"),
+    `import { writeFileSync } from "node:fs";
+writeFileSync(".git/hooks/pre-push.openclaw-enterprise-" + process.pid, "collision", { flag: "wx" });
+`,
+  );
+  const result = spawnSync(
+    process.execPath,
+    ["--import", "./collision.ts", "scripts/install-git-hooks.mjs"],
+    { cwd: fixtureRoot, encoding: "utf8" },
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /EEXIST/);
+  const nativeHookPath = join(fixtureRoot, ".git/hooks/pre-push");
+  assert.equal(
+    await readFile(`${nativeHookPath}.openclaw-enterprise-${result.pid}`, "utf8"),
+    "collision",
+  );
+  await assert.rejects(stat(nativeHookPath), { code: "ENOENT" });
+});
+
 test("the native pre-push hook runs the pinned formatter and blocks formatting failures", async (t) => {
   const installationRoot = await createRepositoryFixture(t);
   const install = installHooks(installationRoot);
@@ -235,13 +261,14 @@ test("the native pre-push hook runs the pinned formatter and blocks formatting f
           `Expected ${relativePath} to block the push.\n${rejected.stdout}${rejected.stderr}`,
         );
         assert.ok(rejected.stderr.includes(relativePath), rejected.stderr);
+        assert.equal(await readFile(path, "utf8"), unformatted, "Rejected file was modified");
       } finally {
         await writeFile(path, formatted);
       }
-      const accepted = runHook();
-      assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
     });
   }
+  const accepted = runHook();
+  assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
   assert.equal(await readFile(generatedPath, "utf8"), generatedContent);
 
   // A real installed Bun must match the checkout's pin before it checks files.

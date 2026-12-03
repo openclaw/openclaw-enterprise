@@ -4,6 +4,10 @@ import {
   repositoryNetworkGrantPattern,
 } from "../repository-network-policy.ts";
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
+} from "../secret-bindings.ts";
+import {
   BACKEND_ID_MAX_CHARACTERS,
   BACKEND_ID_PATTERN,
   NAME_MAX_CHARACTERS,
@@ -407,13 +411,27 @@ export const HarnessAuthBindingSchema = Type.Union([
 
 export const MAX_AGENT_CREDENTIAL_SOURCES = 64;
 
+export const DirectCredentialEnvironment = Type.String({
+  minLength: 1,
+  maxLength: DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  pattern: DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.source,
+  description:
+    "Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names.",
+});
+
 export const AgentCredentialSourcesSchema = Type.Array(
-  Type.Object({ sourceId: CredentialSourceId }, { additionalProperties: false }),
+  Type.Object(
+    {
+      sourceId: CredentialSourceId,
+      environment: Type.Optional(DirectCredentialEnvironment),
+    },
+    { additionalProperties: false },
+  ),
   {
     maxItems: MAX_AGENT_CREDENTIAL_SOURCES,
     uniqueItems: true,
     description:
-      "Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
+      "Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values.",
   },
 );
 
@@ -614,6 +632,8 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("read_logs"),
   Type.Literal("manage_policy"),
   Type.Literal("read_audit"),
+  Type.Literal("publish_plugins"),
+  Type.Literal("read_audit_content"),
 ]);
 
 export const ResourceKindSchema = Type.Union([
@@ -982,8 +1002,35 @@ export const UpdateAgentBody = Type.Object(
   },
 );
 
+const ChannelDirectoryContextKeyPattern = "^[a-zA-Z][a-zA-Z0-9_]{0,63}$";
+// Type.Record with a key pattern does not refuse other keys; name both rules explicitly.
+const ChannelDirectoryContext = Type.Unsafe<Record<string, string>>({
+  type: "object",
+  description: "Nonsecret lookup fields that the provider's Channel Driver declares.",
+  maxProperties: 8,
+  propertyNames: { pattern: ChannelDirectoryContextKeyPattern },
+  additionalProperties: false,
+  patternProperties: {
+    [ChannelDirectoryContextKeyPattern]: Type.String({
+      minLength: 1,
+      maxLength: 200,
+      pattern: "^[^\\u0000-\\u001f\\u007f]+$",
+    }),
+  },
+});
+
 const ChannelDirectoryLookupFields = {
   sourceId: CredentialSourceId,
+  provider: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: 64,
+      pattern: "^[a-z][a-z0-9_-]*$",
+      description:
+        "Channel provider whose installed Channel Driver serves the lookup. Omitted means `slack`.",
+    }),
+  ),
+  context: Type.Optional(ChannelDirectoryContext),
   kind: Type.Union([Type.Literal("users"), Type.Literal("channels")]),
   query: Type.Optional(Type.String({ maxLength: 200, pattern: "^[^\\u0000]*$" })),
   cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048, pattern: "^[^\\u0000]*$" })),
@@ -991,6 +1038,8 @@ const ChannelDirectoryLookupFields = {
 
 const ChannelDirectoryHydrationFields = {
   sourceId: CredentialSourceId,
+  provider: ChannelDirectoryLookupFields.provider,
+  context: ChannelDirectoryLookupFields.context,
   kind: Type.Union([Type.Literal("users"), Type.Literal("channels")]),
   ids: Type.Array(
     Type.String({ minLength: 1, maxLength: 200, pattern: "^[^\\u0000-\\u001f\\u007f]+$" }),
@@ -1065,6 +1114,7 @@ export const ERROR_CODES = Object.freeze([
   "NAMESPACE_NOT_EMPTY",
   "PAYLOAD_TOO_LARGE",
   "UNSUPPORTED_MEDIA_TYPE",
+  "RATE_LIMITED",
   "UNKNOWN_OUTCOME",
   "NOT_IMPLEMENTED",
   "INTERNAL_ERROR",
@@ -1146,6 +1196,7 @@ export const ErrorResponse = Type.Object(
           Type.Literal("NAMESPACE_NOT_EMPTY"),
           Type.Literal("PAYLOAD_TOO_LARGE"),
           Type.Literal("UNSUPPORTED_MEDIA_TYPE"),
+          Type.Literal("RATE_LIMITED"),
           Type.Literal("UNKNOWN_OUTCOME"),
           Type.Literal("NOT_IMPLEMENTED"),
           Type.Literal("INTERNAL_ERROR"),
@@ -1212,10 +1263,24 @@ export const ErrorResponse = Type.Object(
         ]),
         message: Type.String({ minLength: 1, maxLength: 256 }),
         reason: Type.Optional(
-          Type.Literal("credential_registration_pending", {
-            description:
-              "On credential source DELETE with 503 DEPENDENCY_UNAVAILABLE, registration may still be completing. Retry after the whole seconds in the Retry-After header; the source remains until deletion completes.",
-          }),
+          Type.Union(
+            [
+              Type.Literal("credential_registration_pending", {
+                description:
+                  "On credential source DELETE with 503 DEPENDENCY_UNAVAILABLE, registration may still be completing. Retry after the whole seconds in the Retry-After header; the source remains until deletion completes.",
+              }),
+              Type.Literal("revision_unavailable", {
+                description: "The audit event's Agent revision cannot serve a message lookup.",
+              }),
+              Type.Literal("message_unavailable", {
+                description: "The linked message cannot be returned from chat history.",
+              }),
+            ],
+            {
+              description:
+                "`credential_registration_pending` (503 on credential source DELETE): registration may still be completing; retry after `Retry-After`. `revision_unavailable` or `message_unavailable` (404 on audit message lookup): the event's Agent revision cannot serve the lookup, or chat history cannot return the linked message.",
+            },
+          ),
         ),
         details: Type.Optional(Type.Array(ErrorDetail, { maxItems: 32 })),
         remainingResources: Type.Optional(
@@ -1342,6 +1407,7 @@ export const PresetTemplateSchema = Type.Object(
               "executionMode",
               "backendId",
               "harnessAuth",
+              "credentialSources",
               "plugins",
               "pluginApprovers",
               "repositoryAccess",

@@ -12,7 +12,7 @@
       "owner": "Driver package composition",
       "reason": "The installed Driver loader validates configured package identity, trusted root and entrypoint at runtime; its target is deliberately not a statically enumerable workspace import.",
       "removeWhen": "Remove this exception if the supported installed Driver loader is removed or replaced by static registration.",
-      "loaderIdentity": "loader:sha256:6d4fa66e0139115271d3b6e56a5680b9fb4869153f1bf6ba0e0ca9df52e2e38e"
+      "loaderIdentity": "loader:sha256:f1f3229e2b3d6669def94c8b35372653c92b0aee819ade1f25aa8f5316dae01b"
     },
     {
       "rule": "cross-provider-implementation",
@@ -64,6 +64,30 @@
       "bindings": ["*"],
       "owner": "Console asset delivery",
       "reason": "The Console serves this shared browser-compatible contract module through an explicit same-origin asset route backed by its authored source.",
+      "removeWhen": "Replace the source asset mapping with a supported packaged browser entrypoint and update its consumers."
+    },
+    {
+      "rule": "cross-package-source",
+      "from": "apps/controller/src/console-assets.ts",
+      "to": "packages/contracts/src/secret-bindings.ts",
+      "specifier": "file:packages/contracts/src/secret-bindings.ts",
+      "kind": "path",
+      "typeOnly": false,
+      "bindings": ["*"],
+      "owner": "Console asset delivery",
+      "reason": "The Console validates direct credential environment names with the shared browser-compatible contract rules through an explicit same-origin asset route backed by its authored source.",
+      "removeWhen": "Replace the source asset mapping with a supported packaged browser entrypoint and update its consumers."
+    },
+    {
+      "rule": "cross-package-source",
+      "from": "apps/controller/src/console-assets.ts",
+      "to": "packages/contracts/src/openclaw-host-env-policy.ts",
+      "specifier": "file:packages/contracts/src/openclaw-host-env-policy.ts",
+      "kind": "path",
+      "typeOnly": false,
+      "bindings": ["*"],
+      "owner": "Console asset delivery",
+      "reason": "secret-bindings.ts imports this dependency-free OpenClaw host environment policy module, so the Console serves it beside secret-bindings.mjs through an explicit same-origin asset route backed by its authored source.",
       "removeWhen": "Replace the source asset mapping with a supported packaged browser entrypoint and update its consumers."
     },
     {

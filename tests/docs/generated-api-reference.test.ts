@@ -124,6 +124,19 @@ test("generated API reference stays on the approved single page", async () => {
   }
 });
 
+test("OAuth callbacks require state on both paths and iss on the shared path", async () => {
+  const paths = contractPaths(await readContract());
+  for (const path of ["/oauth/callback", "/oauth/callback/{callbackId}"]) {
+    const operation = record(record(paths[path], path).get, path);
+    assert.ok(Array.isArray(operation.parameters));
+    const query = operation.parameters
+      .map((parameter) => record(parameter, path))
+      .filter((parameter) => parameter.in === "query");
+    assert.equal(query.find(({ name }) => name === "state")?.required, true);
+    assert.equal(query.find(({ name }) => name === "iss")?.required, path === "/oauth/callback");
+  }
+});
+
 test("every operation with a request body documents 413 and 415", async () => {
   // The controller answers an oversized body 413 and a non-JSON media type 415 on every
   // route that reads a body; updateCredentialSource and the /api/auth/* operations

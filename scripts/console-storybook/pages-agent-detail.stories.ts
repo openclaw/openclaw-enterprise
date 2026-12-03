@@ -5,8 +5,11 @@ export const PluginsApiKeySource = story("pluginsApiKeySource");
 
 export default { title: "Pages/Agent detail" };
 
+export const SelectImportedRelease = story("pluginImportAgent");
+
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
+export const NativeHeaderRefresh = story("nativeHeaderRefresh");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });
@@ -49,7 +52,7 @@ export const FailedFirstVersion = story("failedFirstVersion");
 export const EditCurrentConfiguration = story("editCurrentConfiguration");
 export const CurrentConfigurationReader = story("currentConfigurationReader");
 export const HeaderActions = story("agentHeaderActions");
-export const EarlierFailedVersion = story("earlierFailedVersion");
+export const EarlierFailedVersion = story("earlierFailedVersion", { openInNewTab: true });
 export const EarlierSupersededVersion = story("earlierSupersededVersion");
 export const LongVersionHistory = story("longVersionHistory");
 export const RetainedHarnessHistory = story("retainedHarnessHistory");
@@ -108,6 +111,8 @@ export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStart
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
 export const PluginsSearchWhileLoading = story("pluginsSearchWhileLoading");
+export const PluginsConfiguredWhileLoading = story("pluginsConfiguredWhileLoading");
+export const PluginsAvailableWhileLoading = story("pluginsAvailableWhileLoading");
 export const PluginsUpdateDenied = story("pluginsUpdateDenied");
 export const DraftReader = story("draftReader");
 export const DraftSourcesOperateDenied = story("draftSourcesOperateDenied");
@@ -117,6 +122,9 @@ export const PluginsCatalogConflict = story("pluginsCatalogConflict");
 export const PluginsDetailsConflict = story("pluginsDetailsConflict");
 export const PluginsAgentDeleting = story("pluginsAgentDeleting");
 export const PluginApproversInherited = story("pluginApproversInherited");
+export const SavedToolPolicyWhileLoading = story("savedToolPolicyWhileLoading", {
+  openInNewTab: true,
+});
 export const PluginApproversOverrides = story("pluginApproversOverrides");
 export const PluginApproversLookup = story("pluginApproversLookup");
 export const PluginApproversDirectoryUnavailable501 = story(
@@ -156,6 +164,10 @@ export const DeploymentCompletionFocus = {
 export const DeploymentRefreshFocus = {
   ...story("deploymentRefreshFocus", { openInNewTab: true }),
   name: "Refresh deployment focus when a newer version appears",
+};
+export const DeploymentReplacementFold = {
+  ...story("deploymentReplacementFold", { openInNewTab: true }),
+  name: "Fold deployment details while a newer version loads",
 };
 export const DeploymentCompletesRereadFails = story("deploymentCompletesRereadFails");
 export const DeploymentStatusReadRecovers = {

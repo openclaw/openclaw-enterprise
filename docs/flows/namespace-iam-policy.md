@@ -1,17 +1,16 @@
 ---
 created: "2026-09-20"
-updated: "2026-11-20"
-last_updated_session: "authoring-run/fda3d531-de1b-4732-984e-f4c3f1c19868"
+updated: "2026-11-30"
+last_updated_session: "authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c"
 ---
 
 # Namespace IAM Policy Flow
 
 ## Overview
 
-The OCC API and CLI list, read, and create Namespace Roles, exact AccessBindings,
-and ServicePrincipals. Callers can also delete Roles and AccessBindings. OCC
-checks authority and Namespace ownership before the selected IAM Driver writes
-policy. Policy and audit commit in the same State transaction.
+OCC lists, reads and creates Namespace Roles, AccessBindings and ServicePrincipals.
+Callers can delete Roles and AccessBindings. OCC authorizes each write in its
+Namespace. Policy and audit commit together.
 
 ## Entry Points
 
@@ -103,8 +102,10 @@ The shared configuration fence orders configured-read withdrawal with the final
 authorization checks. A denied write saves no policy change or success audit.
 Configured Roles cannot grant Installation permissions.
 
-Role creation accepts only nonempty, duplicate-free permissions for Namespace
-resource kinds; `namespace` permissions support only `read`. `iamRolePermissions`
+[Plugin publication](agent-plugins.md) uses this fence.
+
+Roles require nonempty, duplicate-free Namespace resource permissions.
+Namespace actions include `read` and `publish_plugins`. `iamRolePermissions`
 also refuses action/kind pairs outside `SUPPORTED_PERMISSION_ACTIONS` (contracts),
 because no operation checks them, and then any `create` Permission, because `create`
 is checked on the Namespace and this API binds only exact resources
@@ -296,6 +297,7 @@ behavior.
 
 ## Changelog
 
+- 2026-11-30 13:48: Explain the Namespace publication grant and policy fence. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - 4ae1eb1db6f89cc9fab76188f903ad7a5d0072ef)
 - 2026-11-20 17:01: Point to deployment grant creation in the Agent credential access module. (authoring-run/fda3d531-de1b-4732-984e-f4c3f1c19868 - 91d5a4bc0ddd450d83d4ec939dd9c377cc145f8e)
 
 - 2026-11-20 16:54: Point to Agent draft operations. (authoring-run/1d1eaa12-f12f-4086-bf6e-c99b882c7f39 - 193c5644e642321ea5c5f626cdf1d49729637cab)
@@ -307,6 +309,7 @@ behavior.
 - 2026-11-13 05:56: Authorize Agent creation before configured Backend lookup; preserve creator and catalog permissions, distinguish Namespace creation admission, and cover denial audit and unchanged State. (authoring-run/3e297b79-1580-4c10-ade8-4fa8031618a7 - 4ecf71da20e0606cb4f78fc90551462af11b4981)
 - 2026-11-12 13:00: Fence Namespace Role and AccessBinding writes against configured read withdrawal. (authoring-run/51e5643c-98f0-4498-9876-768fbfd19f63 - ea43cfdb21e17e6025b53e3d3585977b7df6dcde)
 - 2026-11-04 12:00: Replace the built-in Roles, Group, and membership routes with the configured policy and membership at account creation; deploy grants for any Role. (claude/session_01HzmRt1DGB79VEnEWHt7PRy)
+- 2026-12-02 12:00: Read IAM once for advice. (fix-7762)
 - 2026-11-04 02:25: Recheck Agent update permission under the Namespace lock. (authoring-run/fbfcb29f-156c-4cfd-af1d-fa15224dd2e5 - fdca6e74421067adc66dce4f141d153af0355f68)
 - 2026-11-02 10:00: Trace Owner bindings for every create, the default Namespace binding, and the Namespace Creator setting; drop the Namespace limit. (claude/session_01HzmRt1DGB79VEnEWHt7PRy - aba993606)
 - 2026-11-02 16:00: Trace parent checks that apply an exact Agent binding to the Agent's revisions and sandbox policy. (claude/session_01HzmRt1DGB79VEnEWHt7PRy)

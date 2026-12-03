@@ -53,6 +53,9 @@ replace it later; existing installation tokens keep their own expiry.
 
 ## 2. Grant the Agent access and deploy
 
+Before you select **Read/write Git**, check whether this grant also lets the
+Agent [open pull requests](../../reference/repository-credentials/access-levels.md#pull-request-creation).
+
 1. In the Agent draft's **Repositories** settings, choose the registered
    Client and approved test repository. Select **Read/write Git**. Selecting
    or changing the Client requires Installation administration.
@@ -102,9 +105,7 @@ the admitted target and confirm the returned pull request number.
 /usr/local/bin/gh api --hostname github.com --method POST "repos/$repo/pulls" --input pull.json
 ```
 
-The managed Codex environment supplies the binding placeholder. Review the
-[publication requirements](../../reference/repository-credentials/access-levels.md#pull-request-creation)
-before you grant this access.
+The managed Codex environment supplies the binding placeholder.
 
 ## 4. Verify the remote ref
 
