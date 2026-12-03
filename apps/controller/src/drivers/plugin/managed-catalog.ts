@@ -704,7 +704,7 @@ export function managedMcpSlotAcceptsSource(
     host === endpoint.host && port === endpoint.port && pathCovered(endpoint.path, path);
   if (source.type === "static") {
     return (
-      template.mode === "static_bearer" &&
+      template.mode === "static" &&
       template.destinations.some(
         (destination) => destination.method === "POST" && destinationMatches(destination),
       )

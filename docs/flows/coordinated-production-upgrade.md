@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-11-30
-last_updated_session: authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460
+updated: 2026-12-03
+last_updated_session: authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c
 ---
 
 # Production image upgrade flow
@@ -87,7 +87,7 @@ graph TD
 Plan checks profile, images and HEAD. `profile_input` requires colocated profile and receipt.
 `published_image_pair` checks GHCR packages, digests, source, tags and attempts.
 Operators authenticate receipts. Resume and migration apply recover journaled
-digests. Preview shows target and CA. Apply and resume recheck approval and inputs.
+digests. Preview shows target and CA. Apply and resume recheck approval.
 
 Both entrypoints refuse active kubectl preferences. Approved exec plugin environments
 must already disable preferences. Private snapshots reject built-in `auth-provider`.
@@ -105,9 +105,16 @@ UID-bound cleanup. Unknown creates retain evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
 and live mappings. Invalid inputs or unwritable evidence yield `Cannot compare upgrade YAML`.
-Projections allow Slack directory proxy, curated Codex PluginDriver selection
+For plan, new apply and preflight, `validate_candidate_inputs` rejects `slackProxy`
+and `api.channelDirectoryProxyUrl` in baseline or candidate values before dispatch.
+Installation projections allow curated Codex PluginDriver selection
 and one registration wrapper. Baseline excludes absent `agentNativeAdmin.sharedCookieDomain`. Immutable
 switches require string keys.
+
+For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
+(explicit or published) on the local baseline. `check_stock_box_images` checks before
+allocating evidence and again after matching the live Secret. Controller-only upgrades
+and prepared recovery continue.
 
 Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
 
@@ -124,34 +131,35 @@ propagates database or identity errors. `readDeploymentInventory` gives Compute
 ten seconds outside State transactions, then checks fleet authorization and
 Driver selections for drift. Owner failures return `unknown`.
 
-`scripts/upgrade-evidence.py:validate_compatibility` checks the PostgreSQL
-receipt's file binding, data, IAM, cleanup and image digests. Hashes bind
-resume inputs. See [qualification limits](../guides/deploy/production-upgrade.md#upgrade-the-control-plane).
+`scripts/upgrade-evidence.py:validate_compatibility` checks [PostgreSQL results](../guides/deploy/production-upgrade.md#upgrade-the-control-plane)
+and image digests. With reports, preview and preflight warn unless the sole history
+result is `current`. `unsupported` wins. Warnings never block.
+Qualify recovery separately. Resume verifies hashes.
 
-`verify_agent_continuity` brackets runtime inspection with authorized Agent
-reads and records the selected revision and Driver roles in `agent-continuity.json`.
+Authorized Agent reads bracket runtime inspection. `verify_agent_continuity`
+records revision and Driver roles (`agent-continuity.json`).
 
 Repository credentials require immutable images and common node architecture.
 `scripts/upgrade-image-identity.py:read_platform` verifies OCI hashes (2 MiB per
 blob, 32 MiB total). `scripts/upgrade-repository-image-probe.ts:main` probes
-before preparation and resume. Its negative control requires an absent socket
+before preparation and resume. Its negative control needs an absent socket
 and Docker-confirmed broker exit without OOM or daemon error.
 
 For immutable switches, `prepare_upgrade` validates both Secret identities,
 unrelated data and candidate YAML. `upgrade-evidence.py` binds the snapshots.
-Different immutable Secret data requires a staged successor via
+Different immutable Secret data needs a staged successor via
 `--candidate-values`. Prepared attempts keep their recorded Secret. Denied
 mutable Secret update reviews block preparation. Inconclusive reviews warn.
 
 `preflight_startup` dry-runs Certificate admission before Jobs (45-second
-timeout, including 30 seconds for the webhook). Failure retains protected
-diagnostics and blocks shutdown.
+timeout, 30 for the webhook). Failure keeps protected diagnostics, blocks shutdown.
 
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
 images, credentials, mounts, deadline and zero retries. UID changes, multiple
-children or Job failure override Pod success.
+children or Job failure override Pod success. A refusal reports an unstarted
+Pod's last Warning.
 
-`migrationMode` rejects invalid and new-install Jobs. `migrationJob` preserves
+`migrationMode` rejects invalid and new-install Jobs. `migrationJob` keeps
 policy labels. Separate mode (`--require-current`) requires
 `migration.checked-for-installation`. After cleanup, record rechecked migrator
 and CA Secret identities.
@@ -159,11 +167,11 @@ and CA Secret identities.
 `--check` and `--check-for-installation` call
 `scripts/migration-history.mjs:migrateWithHistory`.
 [0095/0097 preflight](production-startup.md) refuses cutover and OAuth blockers
-before shutdown. Cleanup advice requires a failed Job whose sole migration event
+before shutdown. Cleanup advice needs a failed Job whose sole migration event
 confirms refusal. Apply rechecks.
 
 The API Job tests themes. Both Jobs load startup and Installation configuration
-without database access and check token file readability without reading tokens.
+without database access and check token readability, not contents.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
 `OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
@@ -368,6 +376,12 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-03 14:51: Guard separate stock Box images during fresh runtime upgrades. (authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c - 58eee5100453fd08fa8879f56a15c659f60a80d4)
+
+- 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)
+
+- 2026-12-03 08:24: History warnings. (authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
+
 - 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
 
 - 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
@@ -424,20 +438,5 @@ requires no Agents or Secrets.
 
 - 2026-11-19 12:44: Compare status markers. (authoring-run/b54d6eb9-13cb-4072-96e2-2e285cde2402 - a02224a7e22516f958546a249ddcbfa9bfcd6012)
 - 2026-11-19 12:31: Trace standalone preflight status. (authoring-run/95ab0282-a9eb-46db-9c6b-bd4cce4ee6ea - a02224a7e22516f958546a249ddcbfa9bfcd6012)
-- 2026-11-19 11:30: Trace candidate rehearsal when retained Agents require the original worker. (authoring-run/099c1a03-0e25-4504-9cf7-2f62d1cfa035 - 6679017155741810c2ae1bcbacba05a3eb59f3ec)
 
-- 2026-11-19 10:56: Refuse active kuberc. (authoring-run/9c893cda-96dc-4a06-9e08-ad2aeca46de7 - 5f425af517e8ee120c7721e7559a846ce70120e9)
-
-- 2026-11-19 10:26: Trace kubeconfig decoding and snapshot authentication. (authoring-run/8620ea2f-2212-49a6-b45b-0c6b44bf7fa2 - b0171d98e4470aaad0ba5b7ddb4e16a27fb9de7a)
-
-- 2026-11-19 09:57: Trace the Helm release store guard. (authoring-run/d4ce1b5c-3a22-44f3-b1ad-40e8a771c331 - 2455e61e32e8f97a6dfb505608a665e2eca59f20)
-
-- 2026-11-19 09:47: Trace profile TLS checks. (authoring-run/2a1d437b-87cc-4839-a06a-12b3d255450f - 2455e61e32e8f97a6dfb505608a665e2eca59f20)
-
-- 2026-11-19 05:13: Trace upgrade approval, trust, and evidence. (authoring-run/def34421-d123-4fd1-bde1-e8d966d6bcad - 8bc5fe2fc916765024493c981308179a04a0e716)
-
-- 2026-11-18 19:45: Tighten the upgrade trace. (authoring-run/9b947cd8-0275-4e7f-ac7f-5dce4b0f8965 - aed2f7edd530ab336bbd6cb8c7389b24cb83e397)
-
-- 2026-11-18 19:27: Trace migration-only compatibility checks through the Helm hook and Job journal. (authoring-run/7ae70bae-f8ac-425d-abbf-7039b71997b7 - 71334bb9b104662870798a29814e7171e8905baf)
-
-[Production image upgrade flow documentation history](coordinated-production-upgrade/history.md) preserves the older dated entries.
+[History](coordinated-production-upgrade/history.md)

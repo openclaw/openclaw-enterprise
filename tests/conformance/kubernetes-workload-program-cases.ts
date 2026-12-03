@@ -305,7 +305,7 @@ export async function checkRenderedExecStringBudget() {
       const program = containerProgram(firstContainer(deploymentPod(workload)));
       assert.ok(
         [
-          gatewayRuntimeEntrypoint(revision.gatewayManagedMode),
+          gatewayRuntimeEntrypoint(revision.gatewayManagedMode, embedded ? "embedded" : undefined),
           AGENT_RUNTIME_ENTRYPOINT,
           AGENT_WITH_NODE_ENTRYPOINT,
         ].some((entrypoint) => program.endsWith(withoutLineComments(entrypoint))),

@@ -1,21 +1,16 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { createServer } from "node:http";
 import test from "node:test";
 
-import type {
-  OAuthConnectionClient,
-  OAuthConnectionGrant,
-  OAuthConnectionRegistration,
-} from "../../packages/contracts/src/index.ts";
+import type { OAuthConnectionClient } from "../../packages/contracts/src/index.ts";
 import {
   startBrowserAuthorization,
   exchangeAuthorizationCode,
 } from "../../packages/occ/src/browser-authorization.ts";
-import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { refreshPinnedOAuthGrant } from "../../packages/occ/src/index.ts";
-import { listen } from "../helpers/listen.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { controlledOAuthIssuer } from "../helpers/oauth-issuer.ts";
+import { oauthCustody, rotatingGrant, rotatedTokens } from "./oauth-connection-fixtures.ts";
+import { registerOAuthRenewalClaimCases } from "./oauth-renewal-claim-cases.ts";
 import { registerOAuthRenewalRefusalCases } from "./oauth-renewal-refusal-cases.ts";
 
 test("the browser code exchange passes only granted scopes to refresh", async (t) => {
@@ -96,28 +91,38 @@ test("the browser code exchange passes only granted scopes to refresh", async (t
   );
 });
 
-async function oauthCustody(grant: OAuthConnectionGrant, signal: AbortSignal) {
-  const driver = createTestSecretDriver();
-  const store = driver.privateSecrets;
-  const service = new OAuthGrantStore(store, refreshPinnedOAuthGrant);
-  const worker = new OAuthGrantStore(store, refreshPinnedOAuthGrant);
-  const { custody, schedule } = await service.create(
-    {
-      sourceId: "source",
-      secret: {
-        installationId: "ins_test",
-        id: JSON.stringify(["token_service", "instance", "credential_source", "ns_test", "source"]),
+test("OAuth renewal starts ten minutes before expiry, or halfway through a shorter lifetime", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
+  const provider = await controlledOAuthIssuer(t);
+  for (const [lifetimeMs, leadMs] of [
+    [3_600_000, 600_000],
+    [90_000, 45_000],
+  ] as const) {
+    const expiresAt = new Date(Date.now() + lifetimeMs).toISOString();
+    const { schedule } = await oauthCustody(
+      t,
+      provider,
+      {
+        issuer: provider.issuer,
+        tokenUrl: provider.tokenUrl,
+        clientId: "test-client",
+        tokenEndpointAuthMethod: "none",
       },
-    },
-    grant,
-    signal,
-  );
-  return { driver, custody, schedule, service, worker };
-}
-
+      {
+        accessToken: randomUUID(),
+        refreshToken: randomUUID(),
+        expiresAt,
+        requestedScopes: ["read"],
+        grantedScopes: ["read"],
+      },
+    );
+    assert.equal(Date.parse(schedule.nextRefreshAt), Date.parse(expiresAt) - leadMs);
+  }
+});
 test("the Token Service keeps the first access token in custody and serializes rotation", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
-  const requests: URLSearchParams[] = [];
+  const provider = await controlledOAuthIssuer(t);
+  const { requests } = provider;
   const first = randomUUID();
   const second = randomUUID();
   const originalGrant = randomUUID();
@@ -133,45 +138,31 @@ test("the Token Service keeps the first access token in custody and serializes r
   const nonce = randomUUID();
   const clientSecret = "test :+" + nonce;
   const rotatedClientSecret = randomUUID();
-  const server = createServer(async (req, res) => {
-    const body: Buffer[] = [];
-    const chunks: AsyncIterable<unknown> = req;
-    for await (const chunk of chunks) {
-      assert.ok(Buffer.isBuffer(chunk), "Expected raw issuer request bytes");
-      body.push(chunk);
-    }
-    const parameters = new URLSearchParams(Buffer.concat(body).toString());
+  provider.setTokenHandler(async ({ parameters, authorization }) => {
     assert.equal(parameters.get("resource"), "https://mcp.example.test/mcp");
     const expected = Buffer.from(
-      requests.length === 0
+      requests.length === 1
         ? "test%3Aclient:test+%3A%2B" + nonce
         : "test%3Aclient:" + rotatedClientSecret,
     ).toString("base64");
-    assert.ok(
-      req.headers.authorization === "Basic " + expected,
-      "OAuth Basic encodes both client credentials",
-    );
+    assert.ok(authorization === "Basic " + expected, "OAuth Basic encodes both client credentials");
     assert.equal(parameters.has("client_secret"), false);
-    requests.push(parameters);
     if (requests.length === 2) {
       renewalSent.resolve();
       await respond.promise;
     }
     const result = issuerResponses[requests.length - 1];
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ...result, token_type: "Bearer", expires_in: 120 }));
+    return Response.json({ ...result, token_type: "Bearer", expires_in: 120 });
   });
-  const port = await listen(t, server);
-  const issuer = "http://127.0.0.1:" + port;
   const request: Parameters<typeof exchangeAuthorizationCode>[0] = {
-    issuer,
+    issuer: provider.issuer,
     tokenEndpointAuthMethod: "client_secret_basic",
     clientId: "test:client",
     scopes: ["read", "write"],
     resource: "https://mcp.example.test/mcp",
-    tokenUrl: issuer + "/token",
+    tokenUrl: provider.tokenUrl,
     redirectUri: "https://oce.example.test/callback",
-    authorizationUrl: issuer + "/auth",
+    authorizationUrl: provider.authorizationUrl,
     authorizationParameters: {},
   };
   const grant = await exchangeAuthorizationCode(
@@ -180,10 +171,20 @@ test("the Token Service keeps the first access token in custody and serializes r
     "test-code",
     clientSecret,
     t.signal,
+    (init) =>
+      provider.operations.fetchToken(
+        { mode: "manual", tokenUrl: provider.tokenUrl },
+        { init, attempt: undefined },
+      ),
   );
-  const { driver, custody, schedule, service, worker } = await oauthCustody(grant, t.signal);
+  const { driver, custody, schedule, service, worker, client } = await oauthCustody(
+    t,
+    provider,
+    request,
+    grant,
+  );
   const resolveClient = async (): Promise<OAuthConnectionClient> => ({
-    registration: request,
+    ...client,
     readSecret: async () => rotatedClientSecret,
   });
   const stored = await driver.privateSecrets.withValue(custody.secret, async (value) => value);
@@ -192,6 +193,13 @@ test("the Token Service keeps the first access token in custody and serializes r
   const accepted = (await worker.observe(custody, t.signal, 0)).token;
   assert.ok(accepted);
   assert.equal(accepted.accessToken, first);
+  const verify = (version: string, credential: string) =>
+    worker.verifyProjection(custody, { version, credential }, (a, b) => a === b, t.signal);
+  const firstProjection = { version: "current", expiresAt: grant.expiresAt };
+  assert.deepEqual(await verify(accepted.version, first), firstProjection);
+  assert.deepEqual(await verify(accepted.version, second), {
+    conflict: "The projected OAuth credential does not match its Source.",
+  });
   assert.deepEqual(schedule, {
     version: accepted.version,
     nextRefreshAt: accepted.nextRefreshAt,
@@ -225,12 +233,14 @@ test("the Token Service keeps the first access token in custody and serializes r
   );
   const renewing = service.renew(custody, t.signal, resolveClient);
   await renewalSent.promise;
+  // The renewal claim has its own deadline. The projected token still has its issued expiry.
+  assert.deepEqual(await verify(accepted.version, first), firstProjection);
   t.mock.timers.tick(12_000);
   assert.equal((await worker.renew(custody, t.signal, resolveClient)).state, "pending");
   respond.resolve();
   assert.equal((await renewing).state, "ready");
   assert.equal(requests.length, 2);
-  const renewalRequest = requests[1];
+  const renewalRequest = requests[1]?.parameters;
   assert.ok(renewalRequest);
   assert.equal(renewalRequest.get("refresh_token"), originalGrant);
   assert.equal(renewalRequest.get("scope"), "read write");
@@ -238,6 +248,11 @@ test("the Token Service keeps the first access token in custody and serializes r
   assert.ok(renewed);
   assert.equal(renewed.accessToken, second);
   assert.notEqual(renewed.version, accepted.version);
+  assert.deepEqual(await verify(accepted.version, first), { version: "changed" });
+  assert.deepEqual(await verify(renewed.version, second), {
+    version: "current",
+    expiresAt: renewed.expiresAt,
+  });
 
   // The sender recovers after the successor's scheduled renewal time. Its earlier published
   // version still identifies a delivery retry, so the worker can project the unexpired successor.
@@ -258,7 +273,7 @@ test("the Token Service keeps the first access token in custody and serializes r
     (await worker.renew(custody, t.signal, resolveClient)).failureCode,
     "grant_scope_mismatch",
   );
-  const refusedRequest = requests[2];
+  const refusedRequest = requests[2]?.parameters;
   assert.ok(refusedRequest);
   assert.equal(refusedRequest.get("refresh_token"), rotatedGrant);
   assert.equal(refusedRequest.get("scope"), "read");
@@ -279,44 +294,20 @@ test("the Token Service keeps the first access token in custody and serializes r
   );
 });
 
-function connectionGrant(issuer: string): OAuthConnectionRegistration & OAuthConnectionGrant {
-  return {
-    issuer,
-    tokenUrl: issuer + "/token",
-    clientId: "test-client",
-    requestedScopes: ["read", "write"],
-    tokenEndpointAuthMethod: "none",
-    refreshToken: randomUUID(),
-    accessToken: randomUUID(),
-    grantedScopes: ["read"],
-    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-  };
-}
-
-registerOAuthRenewalRefusalCases({ oauthCustody, connectionGrant });
+registerOAuthRenewalClaimCases();
+registerOAuthRenewalRefusalCases();
 
 test("disconnect fences an in-flight OAuth refresh response", async (t) => {
+  const { driver, custody, service, worker, client, issuer } = await rotatingGrant(t);
   const received = Promise.withResolvers<void>();
   const respond = Promise.withResolvers<void>();
   t.after(() => respond.resolve());
-  const server = createServer(async (_req, res) => {
+  issuer.setTokenHandler(async () => {
     received.resolve();
     await respond.promise;
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({
-        access_token: randomUUID(),
-        refresh_token: randomUUID(),
-        token_type: "Bearer",
-        expires_in: 120,
-      }),
-    );
+    return rotatedTokens();
   });
-  const port = await listen(t, server);
-  const issuer = "http://127.0.0.1:" + port;
-  const grant = connectionGrant(issuer);
-  const { driver, custody, service, worker } = await oauthCustody(grant, t.signal);
-  const resolveClient = async (): Promise<OAuthConnectionClient> => ({ registration: grant });
+  const resolveClient = async () => client;
   assert.equal((await worker.observe(custody, t.signal)).status.state, "ready");
   const accepted = (await worker.observe(custody, t.signal, 0)).token;
   assert.ok(accepted);

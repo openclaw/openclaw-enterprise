@@ -124,11 +124,24 @@ Revoking one account's cookies needs no rotation: reset its password.
 
 ### Control Plane audit
 
-Control Plane audit is off by default. Restrict API access to approved clients and
-[check ledger capacity](../../guides/topics/audit-log.md) before enabling it.
-Rejected requests can fill the ledger and block audited actions.
-Set Helm `controlPlaneAudit.enabled: true` or set
-`OCC_CONTROL_PLANE_AUDIT_ENABLED=true` on the API and worker.
+Audit is off by default. Set Helm `controlPlaneAudit.enabled: true` or
+`OCC_CONTROL_PLANE_AUDIT_ENABLED=true` on both the API and worker.
+Restrict API access. [Check ledger capacity](../../guides/topics/audit-log.md)
+before enablement. Rejected requests can fill the ledger.
+
+With Helm-managed routing and Control Plane audit enabled, Helm sets
+`OCC_CHART_RUNTIME_AUDIT` on the API and worker with the private runtime
+audit listener's service identity and ports. Not an operator input.
+Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed
+or redeployed. See
+[Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
+Gateway runtime audit uses the Agent state volume for its delivery queue. See
+[local recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
+For the `legacy` Sandbox integration, set `controlPlaneAudit.openShellExporterSecret`
+to receive [OpenShell network decisions](../../guides/topics/openshell-audit.md).
+When the OpenShell exporter is enabled, the API requires at least two PostgreSQL
+pool connections. Set `OCC_DATABASE_POOL_MAX` to `2` or higher to override a
+smaller pool limit in the database URL.
 
 ### External sign-in and trusted proxies
 
@@ -195,9 +208,11 @@ domain that is not a DNS name.
 
 ### OIDC sign-in
 
-[OIDC controller settings](oidc.md) defines the provider URLs, client credentials,
-the provider endpoints and optional private CA trust. These API-only settings require the
-same guarded sign-in profile and recovery user and Google.
+OIDC requires the
+[single-controller external sign-in profile](../authentication/external-sign-in.md#external-sign-in-profile)
+and a recovery account. Google sign-in is optional. See
+[OIDC controller settings](oidc.md) for provider endpoints, client credentials
+and optional private CA trust.
 
 ### Production Installation bootstrap environment
 

@@ -19,6 +19,7 @@
     "tests/integration/postgres-plugin-discovery.test.ts",
     "tests/integration/postgres-platform-state.test.ts",
     "tests/integration/postgres-deployment-inventory.test.ts",
+    "tests/integration/postgres-permission-advice.test.ts",
     "tests/integration/postgres-oidc-recovery-replacement.test.ts",
     "tests/integration/postgres-production-wireup.test.ts",
     "tests/integration/compute-singleton-worker-postgres.test.ts",
@@ -149,6 +150,10 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-permission-advice.test.ts",
+      "expectedTests": ["Agent permission advice loads the IAM policy once for all its probes"]
+    },
+    {
       "path": "tests/integration/postgres-platform-state.test.ts",
       "expectedTests": [
         "PostgreSQL rejects platform writes until the singleton Installation is bootstrapped",
@@ -217,7 +222,8 @@
         "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal",
         "public managed Source enrollment and active staged Agent withdrawal preserve custody",
         "successor admission preserves a Source's Proxy policy after removing its Gateway binding",
-        "Worker honors each withdrawal requester's authority at dispatch"
+        "Worker honors each withdrawal requester's authority at dispatch",
+        "direct template-associated Credential Sources enforce AC-1 admission and isolation"
       ]
     },
     {
@@ -231,11 +237,17 @@
       "expectedTests": [
         "static Connection Templates preserve configured request destinations across scoped CRUD and immutable versions",
         "the Installation starts with an editable Google OAuth template and preserves saved destination versions",
+        "manual callbacks identify the exact issuer and endpoints across immutable versions",
+        "OAuth consent publishes a reserved Source with owner access and audit unless retirement has started",
         "an administrator registers independent OAuth clients and Namespace consent discovers compatible choices",
+        "PostgreSQL publishes a private Client receipt atomically and retains it through retirement",
+        "Namespace teardown can claim a failed registration but cannot bypass ownership confirmation",
+        "losing the first reservation commit response permits retry without a private write",
+        "an interrupted registration releases its reservation if the private write never started",
         "OAuth client secret mutations refuse an enclosing controller transaction",
         "OAuth client rotation updates its stable private reference across an unknown commit",
         "the worker removes an unpublished OAuth client after interrupted creation",
-        "MCP discovery selects one advertised issuer and saves only the administrator's approved scopes",
+        "MCP discovery selects one advertised issuer and saves the scopes the administrator chose",
         "revoking a browser session while rotation waits prevents the secret from reaching its Driver"
       ]
     },
@@ -384,6 +396,10 @@
     {
       "path": "tests/integration/postgres-worker-stale-claim.test.ts",
       "expectedTests": [
+        "a worker stopped while claiming a Namespace leaves its only attempt for the next worker",
+        "a stopping worker cannot return a Namespace claim after another worker takes it",
+        "a stopping worker leaves capped repository cleanup to lease recovery",
+        "a stopping worker returns the new attempt for repository cleanup below the cap",
         "a worker that loses its claim during Compute cannot publish Namespace status, lifecycle audit, or completion",
         "a worker whose lease renewal answers after the lease drops the claim before its Compute effect",
         "a stale worker whose held renewal succeeds after a takeover starts no Compute effect",

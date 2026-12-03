@@ -74,7 +74,6 @@ import type {
   ConfigurationValidationOptions,
   CredentialProxyDriver,
   CredentialSourceReference,
-  DeploymentPolicy,
   HarnessAuthSnapshot,
   Installation,
   InstallationCapabilities,
@@ -97,7 +96,12 @@ import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { createAgentQueries, type ActiveAgentRevisionSelection } from "./agent-queries.ts";
 import { createDeploymentChannelChecks } from "./deployment-channels.ts";
 import { createAgentDeploymentOperations } from "./agent-deployment-requests.ts";
-import type { AgentModelGrant, ModelCredentialPreset } from "./agent-deployment-admission.ts";
+import type {
+  AgentModelGrant,
+  ModelCredentialPreset,
+  ModelCredentialPresetInput,
+  SupportsCredentialDeployment,
+} from "./agent-deployment-admission.ts";
 import type { DeployAgentInput } from "./deployment-authorization.ts";
 import { createAgentDraftOperations } from "./agent-drafts.ts";
 import { createAgentPluginValidation } from "./agent-plugin-validation.ts";
@@ -184,21 +188,15 @@ export interface ControllerOptions {
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   readonly agentModelGrant?: AgentModelGrant;
-  readonly modelCredentialPreset?: (input: {
-    readonly presetId: string;
-    readonly configuration: Readonly<Record<string, unknown>>;
-    readonly harness: RevisionHarnessDescriptor;
-  }) => ModelCredentialPreset | undefined;
+  readonly modelCredentialPreset?: (
+    input: ModelCredentialPresetInput,
+  ) => ModelCredentialPreset | undefined;
   /** Bundled composition verifies finite Git Source coverage against the current Repo registry. */
   readonly repositoryCredentialAdmission?: StagedRepositoryCredentialAdmission;
   /** Qualify the exact selected native recipient without extending a Driver contract. */
   readonly supportsStagedRepositoryRecipient?: SupportsStagedRepositoryRecipient;
   /** Composition qualifies the selected implementations against the complete deployment policy. */
-  readonly supportsCredentialDeployment?: (input: {
-    readonly sandbox: SandboxDriver;
-    readonly proxy: CredentialProxyDriver;
-    readonly policy: DeploymentPolicy;
-  }) => boolean;
+  readonly supportsCredentialDeployment?: SupportsCredentialDeployment;
   readonly driverConfigurations?: readonly DriverConfigurationRegistration[];
   readonly stagedRepositoryCeiling?: import("./repository-policy.ts").StagedRepositoryCeiling;
   readonly prepareStagedRepositorySource?: import("./repository-policy.ts").PrepareStagedRepositorySource;
@@ -570,6 +568,7 @@ function createCredentialServices({
       publicController.refreshTokenServiceSource(namespaceId, sourceId),
   });
   const deviceAuthorization = createDeviceAuthorizationFlow({
+    holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     installationId,
     cipher: deviceCipher,
     nextSessionId: resourceValues.nextDeviceAuthorizationSessionId,
@@ -628,8 +627,6 @@ function createCredentialServices({
     installationId,
     transactions,
     authority,
-    tokenServiceTimeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
-    oauthIssuer,
     timestamp: resourceValues.timestamp,
   });
   const credentialClientAdministration = createCredentialClientAdministration({
@@ -643,6 +640,7 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const oauthConsent = createOAuthConsent({
+    holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
     read: transactions.read,
     transact: transactions.transact,
     authorize: authority.authorize,
@@ -785,7 +783,7 @@ export function createControllerComposition(
     tokenService: (instanceId) => managedCredentialSources.ownedTokenServiceDriver(instanceId),
     timeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
   });
-  const readAgentAuditEvents = createAgentAuditReader({
+  const agentAuditReader = createAgentAuditReader({
     installationId: admittedInstallation.id,
     platformState,
     auditState: options.agentAuditState,
@@ -1216,6 +1214,12 @@ export function createControllerComposition(
       signal,
       record,
       options,
+      (mode) =>
+        credentials.credentialClientAdministration.recoverNamespaceClients(
+          namespace.id,
+          mode,
+          signal,
+        ),
     );
   }
   function pendingOperations(): readonly Readonly<ReconciliationOperation>[] {
@@ -1261,7 +1265,7 @@ export function createControllerComposition(
     presets,
     provisioningRequests,
     provisioningWorker,
-    readAgentAuditEvents,
+    agentAuditReader,
     repositoryPolicy,
     runtimeCredentials,
     runtimeObservations,

@@ -18,7 +18,7 @@ type App = ReturnType<typeof createFastifyApp>;
 export type Database = NonNullable<ControllerAuthOptions["memoryDatabase"]>;
 export type AdapterFactory = ReturnType<ReturnType<typeof createHumanLogin>["database"]>;
 type Audit = NonNullable<ControllerAuthOptions["passwordSignInAudit"]>;
-export type Outcome = ["accepted", string] | ["refused"];
+export type Outcome = ["refused"];
 export type OperationalEvent = Parameters<
   NonNullable<ControllerAuthOptions["onOperationalEvent"]>
 >[0];
