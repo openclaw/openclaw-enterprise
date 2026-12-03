@@ -1435,7 +1435,7 @@ test("native Proxy delivers a managed Slack MCP binding and rejects broadened po
   });
 });
 
-test("native Proxy isolates model and Google Plugin delivery and rotates only the selected Source", async (t) => {
+async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string) {
   const f = await fixture(t);
   const google = managedGoogleInstall;
   const slot = Object.keys(google.credentials)[0]!;
@@ -1484,7 +1484,7 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
     },
     projection: credential.projection,
   };
-  const modelRequest = { ...request, binary: "/usr/local/bin/node" };
+  const modelRequest = { ...request, binary: modelBinary };
   const policies = [
     {
       ...injection,
@@ -1793,6 +1793,14 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
     state: "failed",
     code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
   });
+}
+
+test("native Proxy isolates model and Google Plugin delivery and rotates only the selected Source", async (t) => {
+  await isolateModelAndPluginDelivery(t, ANY_EXECUTABLE);
+});
+
+test("native Proxy isolates a retained model route on its executable from Google Plugin delivery and rotates only the selected Source", async (t) => {
+  await isolateModelAndPluginDelivery(t, "/usr/local/bin/node");
 });
 
 async function fixtureWithRetainedCopy(t: TestContext) {
