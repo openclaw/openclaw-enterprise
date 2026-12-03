@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { TestContext } from "node:test";
@@ -85,22 +86,22 @@ export async function checkReviewDelivery(
               reviewTrigger: "allowlist-miss",
             },
           });
-        const stored = async () =>
+        const stored = async (id = approvalId) =>
           (
             await input.pool.query<{ action: string; status: string | null }>(
               `SELECT action, details->>'reviewStatus' AS status FROM occ.audit_events
          WHERE resource_id=$1 AND details->>'approvalId'=$2 AND kind='runtime_activity'`,
-              [agentId, approvalId],
+              [agentId, id],
             )
           ).rows;
         const queued = () => queue.prepare("SELECT count(*) AS n FROM observations").get()?.n;
-        const visible = async () =>
+        const visible = async (id = approvalId) =>
           (await input.readPage(agentId)).events.some(
             (entry) =>
               entry.event === "runtime_activity" &&
               entry.action === "openclaw.runtime.tool_content.linked" &&
               "approvalId" in entry.details &&
-              entry.details.approvalId === approvalId,
+              entry.details.approvalId === id,
           );
 
         // Refuse just the review writes while the call request is in flight.
@@ -147,6 +148,8 @@ export async function checkReviewDelivery(
 
         toolCallId = randomUUID();
         approvalId = randomUUID();
+        const ambiguousCall = { toolCallId, approvalId };
+        const unreservedReviewId = randomUUID();
         // Reject writes for this call at the real receiver. Keep the revocation
         // out of the delivery queue so it cannot hide an already-committed link.
         queue.exec(`CREATE TRIGGER reject_conflict BEFORE INSERT ON observations
@@ -172,24 +175,53 @@ export async function checkReviewDelivery(
             );
             assert.equal(retained[2].reviewStatus, "denied");
             assert.equal(await input.post(retained[0], token, "openclaw"), 503);
+            // The rejected request also delays the next review on this revision.
+            toolCallId = randomUUID();
+            approvalId = unreservedReviewId;
+            notify(randomUUID());
+            deny();
+            assert.ok(
+              queue
+                .prepare(
+                  `SELECT 1 FROM observations WHERE json_extract(body,'$.approvalId')=?
+                   AND json_extract(body,'$.reviewStatus')='denied'`,
+                )
+                .get(unreservedReviewId),
+              "A reason approved by the original guard must be queued before it is lost.",
+            );
+            toolCallId = ambiguousCall.toolCallId;
+            approvalId = ambiguousCall.approvalId;
             notify(randomUUID());
             assert.equal(remaining(), 1, "The conflict must be durable during the outage.");
             await sink.close();
             assert.deepEqual(await stored(), []);
+            assert.deepEqual(await stored(unreservedReviewId), []);
           } finally {
             await migrator.query("ALTER TABLE occ.audit_events DROP CONSTRAINT reject_review_call");
           }
         });
 
+        // A replacement guard can register this revision, but cannot prove
+        // the queued reason has a durable revocation reserved.
+        const guardPath = join(directory, "review-guard.sqlite");
+        await rm(guardPath);
+        new DatabaseSync(guardPath).close();
         sink = open();
         await waitUntil(
           "the restored receiver to commit the verdict while the conflict is still blocked",
-          async () => !queued() && (await stored()).length > 0,
+          async () =>
+            !queued() &&
+            (await stored()).length > 0 &&
+            (await stored(unreservedReviewId)).length > 0,
         );
         assert.deepEqual(await stored(), [
           { action: "openclaw.runtime.approval.resolved", status: null },
         ]);
         assert.equal(await visible(), false);
+        assert.deepEqual(await stored(unreservedReviewId), [
+          { action: "openclaw.runtime.approval.resolved", status: null },
+        ]);
+        assert.equal(await visible(unreservedReviewId), false);
 
         queue.exec("DROP TRIGGER reject_conflict");
         child.mock.timers.tick(15_000);

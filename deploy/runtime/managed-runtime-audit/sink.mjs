@@ -334,8 +334,10 @@ function openReviewGuard(directory) {
       "SELECT revision_id FROM review_guard_revisions WHERE disabled=0",
     );
     const check = db.prepare(`
-      SELECT (SELECT disabled FROM review_guard_revisions WHERE revision_id=?) AS disabled,
-        (SELECT blocked FROM review_guard WHERE revision_id=? AND review_hash=?) AS blocked
+      SELECT r.disabled, g.blocked, g.revocation IS NOT NULL AS reserved
+      FROM review_guard_revisions r
+      LEFT JOIN review_guard g ON g.revision_id=r.revision_id AND g.review_hash=?
+      WHERE r.revision_id=?
     `);
     const snapshot = db.prepare(
       "SELECT revocation,blocked FROM review_guard WHERE revision_id=? AND review_hash=?",
@@ -405,13 +407,17 @@ function openReviewGuard(directory) {
         }
       },
       blocked(revisionId, hash) {
-        const row = check.get(revisionId, revisionId, hash);
-        return row.disabled === null || !!(row.disabled || row.blocked);
+        const row = check.get(hash, revisionId);
+        return !row || !!(row.disabled || row.blocked);
+      },
+      canLink(revisionId, hash) {
+        const row = check.get(hash, revisionId);
+        return !!row?.reserved && !row.disabled && !row.blocked;
       },
       reserve(revisionId, hash, row) {
         prune();
         claim.run(revisionId, hash, row.endpoint, JSON.stringify(row));
-        if (!snapshot.get(revisionId, hash)?.revocation || this.blocked(revisionId, hash)) {
+        if (!this.canLink(revisionId, hash)) {
           throw new Error("A failed review must remain unavailable.");
         }
       },
@@ -1038,7 +1044,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
             }
             if (
               (row.revision_id === revisionId && disableReviewLinks) ||
-              guard.blocked(row.revision_id, row.review_hash)
+              !guard.canLink(row.revision_id, row.review_hash)
             ) {
               // The revocation already represents this invalidated link.
               return true;
@@ -1080,10 +1086,11 @@ export function createAuditDelivery(destination, ca, token, directory) {
       .digest();
     try {
       if (
+        (row.revision_id === revisionId && disableReviewLinks) ||
         lstatSync(disabledReviewPath(recoveryDirectory, row.revision_id), {
           throwIfNoEntry: false,
         }) ||
-        reviewGuard?.blocked(row.revision_id, hash) ||
+        reviewGuard?.canLink(row.revision_id, hash) === false ||
         reviewLinks?.isCurrentLink(row.revision_id, hash, event.eventId) === false
       ) {
         return false;
