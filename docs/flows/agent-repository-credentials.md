@@ -145,7 +145,8 @@ identity and grants. Legacy sessions include the configured deadline.
 
 `apps/controller/src/composition/openshell-credential-admission.ts:prepareOpenShellRepositorySource`
 reuses a ready GitHub App Source only for an exact repository set; issuance drops
-unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
+unreachable permissions. Its Git and PR creation requests name `/**`, so any Sandbox
+process can send them. `admitOpenShellRepositoryCredentials` adds PR creation for
 [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
 when the Agent reads every Source repo. OCC freezes Source and rules; Worker and Proxy
 enforce them. Renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
@@ -391,6 +392,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 17:00: Let every OpenShell process use repository routes.
 
 - 2026-12-03 00:06: Trace Box Git rotation, conflict retries and observed-version limits. (authoring-run/5e09a76a-77b7-434a-8ac2-8c4afe72e102 - df96cd9cae0f7573f404cbcadf24945373156e33)
 

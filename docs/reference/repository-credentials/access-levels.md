@@ -115,8 +115,11 @@ list, conflicts with the selection and blocks deployment. Use an Agent draft
 without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 
 TokenService holds the installation token. Credential Proxy injects it only
-on the Agent's admitted Git and pull request creation requests. Read-only permits
-Git discovery, clone, and fetch. Read/write also permits push.
+on the Agent's admitted Git and pull request creation requests. On OpenShell,
+any process in the Sandbox can send them: each route names `/**`, not a list of
+Git executables. A revision deployed before this keeps its executables until the
+next deployment. Read-only permits Git discovery, clone, and fetch. Read/write
+also permits push.
 
 Stop a running Agent before deploying changed grants. Removing repositories,
 downgrading Read/write to Read-only, or changing the GitHub App Client
@@ -161,14 +164,13 @@ The Agent needs Write on the target and at least Read on every repository
 covered by the Source token. GitHub can read a fork head named in the request
 body, so a missing Read grant withholds publication for the entire Source.
 
-The Proxy rule covers `/usr/local/bin/gh` and one operation at
+The Proxy rule lets any process in the Sandbox send one operation at
 `api.github.com:443`, `POST /repos/{owner}/{repo}/pulls`. Use `gh api` with
 an authorized head and base. The GitHub endpoint also accepts an `issue` field
 to create a pull request from an issue in the target repository.
 
-Stock OpenShell can inject the token on matching plaintext HTTP port 443 and
-match descendants of `gh`. These temporary exceptions apply to the exact
-publication route. Stock `gh` uses verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
+Stock OpenShell can inject the token on a matching plaintext HTTP request on
+port 443. This temporary exception applies to the exact publication route. Stock `gh` uses verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
 
 Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
 are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).
