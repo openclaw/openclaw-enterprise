@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
 updated: "2026-12-03"
-last_updated_session: "authoring-run/a7b0b5a4-b492-4692-af5e-247e04dd7c68"
+last_updated_session: "01a1cb1a-b03e-7380-9b34-1a7470a05f64"
 ---
 
 # Agent sandbox policy flow
@@ -206,7 +206,10 @@ ownership, preserves the Sandbox's static policy and generated access, and uses
 native status/UpdateConfig RPCs. A full candidate match plus loaded active version
 is required for `applied`. If the current resource version already differs from the
 pinned version and the policy does not match, the worker fails before it sends a write.
-After a refused write, the worker reads the provider again and confirms its lease.
+An explicit provider policy rejection raises `SandboxRevisionUnsupportedError`.
+The worker records `SANDBOX_POLICY_PROVIDER_FAILED` permanently, without another
+provider read or retry. Completion diagnostics are emitted after the transaction
+commits. For other refused writes, the worker reads the provider again and confirms its lease.
 A matching policy still loading is deferred within the deadline, `applied` is recorded
 only for a loaded active match, and a changed resource version with a nonmatch fails as
 `SANDBOX_POLICY_PROVIDER_FAILED` (the pinned version cannot succeed). Worker shutdown during
@@ -310,6 +313,8 @@ counters, controls and empty rows.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-03 18:27: Trace permanent provider policy refusal and completion after commit while preserving saved-ceiling checks. (01a1cb1a-b03e-7380-9b34-1a7470a05f64 - 1cc1e7a617)
 
 - 2026-12-03 09:02: Preserve saved ceiling admission while merging direct Template Source policy and current OpenShell source paths. (authoring-run/a7b0b5a4-b492-4692-af5e-247e04dd7c68 - 9983aafc15c00a64b695ac280f4da2fe167f5741)
 
