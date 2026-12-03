@@ -678,6 +678,12 @@ export function registerKubernetesProcessorCases() {
                 line({
                   severity: "WARN",
                   event: batchRejected,
+                  status: 409,
+                  reason: "RESOURCE_CONFLICT",
+                }),
+                line({
+                  severity: "WARN",
+                  event: batchRejected,
                   status: 503.5,
                   reason: "UNREVIEWED_EXTRA",
                   reasonCode: "UNREVIEWED_EXTRA",
@@ -997,6 +1003,11 @@ export function registerKubernetesProcessorCases() {
             "event.name": batchRejected,
             "occ.reason_code": "receiver_busy",
             "http.response.status_code": "503",
+          }),
+          api("WARN", {
+            "event.name": batchRejected,
+            "occ.reason_code": "RESOURCE_CONFLICT",
+            "http.response.status_code": "409",
           }),
           api("WARN", { "event.name": batchRejected }),
           api("WARN", { "event.name": recordsDropped }),

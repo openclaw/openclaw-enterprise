@@ -385,7 +385,7 @@ export async function checkSandboxAudit(
   assert.equal(await send(deny), 200);
   assert.equal(await send(deny), 200);
   assert.equal(await send(batch(sandboxId, uid, 1)), 409);
-  warned({ status: 409, records: 1, sandboxId });
+  warned({ status: 409, reason: "RESOURCE_CONFLICT", records: 1, sandboxId });
 
   // OpenShell reports records it dropped (full queue, failed retries) in its next batch.
   // OCC logs the count and stores no Agent row for it.
