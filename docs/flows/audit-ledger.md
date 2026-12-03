@@ -269,9 +269,12 @@ IDs (`turnId` may be hashed).
 
 ### 9. The Gateway records tools, approvals, and content links
 
-`deploy/runtime/managed-runtime-audit/tools.mjs` (`createToolAudit`,
-`registerCodexGuardianSubscription`), `managed-mcp.mjs:registerManagedMcpAudit`,
-and `tool-content.mjs:createToolContentLinks`
+`deploy/runtime/managed-runtime-audit/tools.ts` (`createToolAudit`,
+`registerCodexGuardianSubscription`), `managed-mcp.ts:registerManagedMcpAudit`,
+and `tool-content.ts:createToolContentLinks`
+
+The runtime image copies the plugin directory, Node.js loads these TypeScript
+modules directly, and CI checks their types through `tests/tsconfig.json`.
 
 Gateway-gated calls—`before_tool_call` in embedded OpenClaw, dedicated Codex,
 and Gateway-hosted dedicated OpenClaw tools—wait for synchronous
@@ -281,7 +284,7 @@ synchronous request, policy, `approval.requested`, and `allow-once`
 a tool. Dedicated OpenClaw Sandbox tools are only observed asynchronously
 (`runtime`). Revision, session, turn, and `toolCallId` (`local-` UUID when
 managed MCP lacks a verified native ID) identify calls; attempts use `attemptId`
-and reviews use `approvalId`. Codex Guardian (folded into `tools.mjs`) watches
+and reviews use `approvalId`. Codex Guardian (folded into `tools.ts`) watches
 `command`, `applyPatch`, and `mcpToolCall` targets with
 `reviewTrigger: "unavailable"`.
 
@@ -290,14 +293,14 @@ OpenClaw attempt transitions (`pending -> admitted/refused -> started -> complet
 live in a bounded in-memory `Map` (4,096 entries), and deterministic UUID-v4
 `eventId`s (`util.mjs:stableId`) let PostgreSQL deduplicate retries. Duplicate
 native attempts emit a `gateway_tool_audit` denial unless aborted, leaving the
-original running. `tools.mjs` ignores plugin-tagged events
+original running. `tools.ts` ignores plugin-tagged events
 (`pluginId !== undefined`) except Codex Guardian (`pluginId === "codex"`). Human
 `approval.resolved` comes only from private `onApprovalDecision` (requiring
-`sessionId`, skipping `oce-managed-mcp-policy`) or `managed-mcp.mjs`
+`sessionId`, skipping `oce-managed-mcp-policy`) or `managed-mcp.ts`
 (`ctx.approvals.request`). Only `observedBy: "runtime"` allows
 `reviewerType: "auto"`.
 
-`tool-content.mjs` writes `tool_content.linked` (`arguments` or
+`tool-content.ts` writes `tool_content.linked` (`arguments` or
 `classifierReason`) directly to `observations.sqlite` with deterministic
 UUID-v4 `eventId`s; ambiguous, duplicate, non-terminal, or filtered
 `classifierReason` candidates emit `reviewStatus: "conflict"`. PostgreSQL
