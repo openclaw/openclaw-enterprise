@@ -296,8 +296,7 @@ exchange. Original provider settlement and cleanup outlive requests.
 
 `apps/controller/src/drivers/repo/access/service.ts:createCredentialService` closes
 sessions before cancelling exchanges. Disposal joins the exchanges, original actions,
-captures, renewal and auxiliary cleanup. A full provider queue registers a waiter
-and resumes cleanup when capacity returns.
+captures, renewal and auxiliary cleanup. A full provider queue registers a waiter to resume cleanup.
 
 `apps/controller/src/composition/repository-credentials/service.ts:runService` stops
 admission and gives terminal writes ten seconds beyond shutdown grace. The Helm
@@ -311,8 +310,8 @@ receipt, the original sender handles disposal.
 
 PostgreSQL fences finite native removal. Workers check disposal, token custody, draft
 outcomes and model authority. Retaining unprotected, Compute-owned dedicated Codex
-(prepared Git, no Sandbox Driver) requires a connected workspace node. Gateway and
-Harness Service endpoints must match their ready Pods.
+(prepared Git, no Sandbox Driver) requires a connected workspace node and Gateway/Harness
+Service endpoints matching their ready Pods. Uncertainty keeps withdrawal pending.
 
 Only committed observations survive restart. The original issuer owns unresolved
 custody. Unpublished failures count against `pendingAuxiliary` until disposed.
@@ -360,7 +359,7 @@ client and alternate-adapter checks; qualify live providers separately.
 
 ## Changelog
 
-- 2026-12-03 14:56: Codex routing. (authoring-run/5ee0e9ca-8976-4a24-bf44-a8ea5e063e8c - cc80a91cf75e09d54adcdb6b7f589365578390ed)
+- 2026-12-03 17:20: Codex routing. (authoring-run/5ee0e9ca-8976-4a24-bf44-a8ea5e063e8c - c0af8b1dd63350166231feac2accadc4cbc7147e)
 
 - 2026-12-03 13:20: Check native withdrawal endpoints. (authoring-run/85213802-995c-4d54-9338-9a11b3239fc8 - f0252bcf4718fd426064359f261b4a681a001665)
 
