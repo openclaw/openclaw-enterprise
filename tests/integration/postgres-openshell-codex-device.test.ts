@@ -135,7 +135,7 @@ test(
     assert.ok(client.getProviderRefreshStatus);
     const status = await client.getProviderRefreshStatus(workspace, name, key, t.signal);
     assert.equal(status?.strategy, "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN");
-    assert.deepEqual(status.materialSecrets, {});
+    assert.deepEqual(status.workspaceSecretNames, {});
     // The verifier can read only the access token. This does not call the real Codex issuer.
     const actual = await verifier.getProviderCredential(workspace, name, key, t.signal);
     assert.ok(actual.value === DEVICE_OAUTH_ACCESS_TOKEN);

@@ -203,9 +203,7 @@ export class OpenShellOAuth {
             provider: name,
             credentialKey: key,
             strategy: refresh.strategy,
-            material: refresh.material,
-            secretMaterialKeys: refresh.secretMaterialKeys,
-            materialSecrets: refresh.materialSecrets,
+            inputs: refresh.inputs,
             requestId: randomUUID(),
             expirationTime: grant.expiresAt,
           },
@@ -213,7 +211,7 @@ export class OpenShellOAuth {
         );
         if (
           nativeRefreshStatus(status, current, providerId, name).state !== "ready" ||
-          !isDeepStrictEqual(status.materialSecrets, refresh.materialSecrets)
+          !isDeepStrictEqual(status.workspaceSecretNames, refresh.inputs.workspaceSecretNames)
         ) {
           throw new ResourceStateConflictError(
             "The native Source has no confirmed credential or matching Client.",

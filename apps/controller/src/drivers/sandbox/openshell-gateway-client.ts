@@ -197,13 +197,20 @@ export interface OpenShellProfileCredentialRefresh {
   }[];
 }
 
-/** The issuer inputs for a single native account Provider. Only material can contain values. */
+/** Inputs to renewal. Each input comes from exactly one of these groups. */
+interface OpenShellRefreshInputs {
+  /** Public request parameters, such as client_id. */
+  readonly parameters: Readonly<Record<string, string>>;
+  /** Write-only values stored for this Provider, such as refresh_token. */
+  readonly inlineSecrets: Readonly<Record<string, string>>;
+  /** Input name to shared Workspace Secret name, such as client_secret to the Client's Secret. */
+  readonly workspaceSecretNames: Readonly<Record<string, string>>;
+}
+
 export interface OpenShellProviderRefreshConfig {
   readonly strategy: OpenShellRefreshStrategy;
   readonly tokenUrl: string;
-  readonly material: Readonly<Record<string, string>>;
-  readonly secretMaterialKeys: readonly string[];
-  readonly materialSecrets: Readonly<Record<string, string>>;
+  readonly inputs: OpenShellRefreshInputs;
 }
 
 export interface OpenShellWorkspaceSecret {
@@ -278,12 +285,10 @@ export interface OpenShellRefreshConfigureRequest {
   readonly expirationTime?: string;
   readonly workspace: string;
   readonly provider: string;
+  /** Output of renewal. The Gateway writes the access token to this Provider credential. */
   readonly credentialKey: string;
   readonly strategy: OpenShellRefreshStrategy;
-  /** Write-only material; never logged or returned by this client. */
-  readonly material: Readonly<Record<string, string>>;
-  readonly secretMaterialKeys: readonly string[];
-  readonly materialSecrets: Readonly<Record<string, string>>;
+  readonly inputs: OpenShellRefreshInputs;
   readonly requestId: string;
 }
 
@@ -293,7 +298,7 @@ export interface OpenShellRefreshStatus {
   readonly provider: string;
   readonly credentialKey: string;
   readonly strategy: string;
-  readonly materialSecrets: Readonly<Record<string, string>>;
+  readonly workspaceSecretNames: Readonly<Record<string, string>>;
   readonly status: string;
   readonly expirationTime?: string;
   readonly nextRefreshTime?: string;
@@ -1074,7 +1079,7 @@ function refreshStatus(value: unknown, operation: string): OpenShellRefreshStatu
     provider: nonempty(String(status.provider ?? ""), "refresh Provider name"),
     credentialKey: nonempty(String(status.credential_key ?? ""), "refresh credential key"),
     strategy: String(status.strategy ?? ""),
-    materialSecrets: stringMap(status.material_secrets, "refresh Secret references"),
+    workspaceSecretNames: stringMap(status.material_secrets, "refresh Secret references"),
     status: status.status,
     ...(expirationTime === undefined ? {} : { expirationTime }),
     ...(nextRefreshTime === undefined ? {} : { nextRefreshTime }),
@@ -3043,6 +3048,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     request: OpenShellRefreshConfigureRequest,
     signal: AbortSignal,
   ): Promise<OpenShellRefreshStatus> {
+    const { parameters, inlineSecrets, workspaceSecretNames } = request.inputs;
     const response = await this.unary(
       "ConfigureProviderRefresh",
       {
@@ -3052,9 +3058,9 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         ...(request.expirationTime === undefined
           ? {}
           : { expiration_time: timestampMessage(request.expirationTime) }),
-        material: { ...request.material },
-        secret_material_keys: [...request.secretMaterialKeys],
-        material_secrets: { ...request.materialSecrets },
+        material: { ...parameters, ...inlineSecrets },
+        secret_material_keys: [...Object.keys(inlineSecrets), ...Object.keys(workspaceSecretNames)],
+        material_secrets: { ...workspaceSecretNames },
         workspace_scope: { workspace: request.workspace },
         request_id: nonempty(request.requestId, "OpenShell request ID"),
       },

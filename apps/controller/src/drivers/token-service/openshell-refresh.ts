@@ -40,8 +40,6 @@ export function nativeCredentialKey(source: Pick<CredentialSource, "id" | "type"
   return openShellSourceCredentialEnvironment(source.id);
 }
 
-/** The qualified sender binds a Workspace Secret to the exact HTTPS endpoint.
- * It requires direct egress and does not enforce a public-address-only destination. */
 export function supportsOpenShellRenewal({
   tokenUrl,
   method,
@@ -51,8 +49,12 @@ export function supportsOpenShellRenewal({
   readonly method: OAuthConnectionRegistration["tokenEndpointAuthMethod"];
   readonly requirePublicAddresses: boolean;
 }) {
-  const url = URL.parse(tokenUrl);
-  return !requirePublicAddresses && url?.protocol === "https:" && method !== "none";
+  // MCP requires a public address check on every token request. The Gateway
+  // resolves the host itself and cannot enforce that check when it renews.
+  if (requirePublicAddresses) {
+    return false;
+  }
+  return URL.parse(tokenUrl)?.protocol === "https:" && method !== "none";
 }
 
 export function oauthRefresh(
@@ -67,14 +69,15 @@ export function oauthRefresh(
   return {
     strategy: "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_REFRESH_TOKEN",
     tokenUrl: registration.tokenUrl,
-    material: {
-      client_id: registration.clientId,
-      token_endpoint_auth_method: registration.tokenEndpointAuthMethod,
-      refresh_token: refreshToken,
-      ...(registration.resource && { resource: registration.resource }),
+    inputs: {
+      parameters: {
+        client_id: registration.clientId,
+        token_endpoint_auth_method: registration.tokenEndpointAuthMethod,
+        ...(registration.resource && { resource: registration.resource }),
+      },
+      inlineSecrets: { refresh_token: refreshToken },
+      workspaceSecretNames: secretName === undefined ? {} : { client_secret: secretName },
     },
-    secretMaterialKeys: confidential ? ["refresh_token", "client_secret"] : ["refresh_token"],
-    materialSecrets: secretName === undefined ? {} : { client_secret: secretName },
   };
 }
 
@@ -84,6 +87,8 @@ export function renewableProfile(
   annotations: Readonly<Record<string, string>>,
   refresh: OpenShellProviderRefreshConfig,
 ): OpenShellProviderProfile {
+  const { parameters, inlineSecrets, workspaceSecretNames } = refresh.inputs;
+  const secretNames = [...Object.keys(inlineSecrets), ...Object.keys(workspaceSecretNames)];
   return {
     id,
     displayName: "OpenClaw Enterprise renewable credential",
@@ -98,13 +103,10 @@ export function renewableProfile(
         refresh: {
           strategy: refresh.strategy,
           tokenUrl: refresh.tokenUrl,
-          material: [...Object.keys(refresh.material), ...Object.keys(refresh.materialSecrets)].map(
-            (name) => ({
-              name,
-              required: true,
-              secret: refresh.secretMaterialKeys.includes(name),
-            }),
-          ),
+          material: [
+            ...Object.keys(parameters).map((name) => ({ name, required: true, secret: false })),
+            ...secretNames.map((name) => ({ name, required: true, secret: true })),
+          ],
         },
       },
     ],

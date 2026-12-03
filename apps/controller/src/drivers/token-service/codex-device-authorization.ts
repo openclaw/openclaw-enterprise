@@ -224,6 +224,7 @@ export async function pollCodexDeviceAuthorization(
   };
 }
 
+/** Both Drivers finish the same device login. Each stores the resulting grant in createSource. */
 export async function enrollCodexDeviceAuthorization(
   privateState: string,
   context: TokenServiceDeviceAuthorizationContext,

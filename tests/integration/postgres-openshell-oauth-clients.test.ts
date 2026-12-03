@@ -476,7 +476,7 @@ async function connectAccount(fixture: Fixture, registration: Registration) {
   assert.equal(await countSourceBindings(fixture, sourceId), 1);
   const credential = openShellSourceCredentialEnvironment(sourceId);
   const refresh = await client.getProviderRefreshStatus(workspace, name, credential, signal);
-  const secretName = refresh?.materialSecrets.client_secret;
+  const secretName = refresh?.workspaceSecretNames.client_secret;
   assert.ok(secretName);
   const registered = await client.getSecret(workspace, secretName, signal);
   assert.equal(registered?.id, backendRef.secretId);
