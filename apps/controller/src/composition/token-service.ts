@@ -647,7 +647,13 @@ export async function installTokenServiceDriver(
           refuseDelivery("revision_or_source_invalid", warningEvent);
         }
         const iam = controller.selectedDriver("iam");
-        for (const { sourceRef: bound } of activeBindings) {
+        // A static or OAuth push checks only the pushed Source: a recipient's lost grant on
+        // another Source is that Source's withdrawal, not a reason to stop its peers' rotation.
+        const authorizedBindings =
+          resolved.source.type === "github-app-installation"
+            ? activeBindings
+            : activeBindings.filter(({ sourceRef: bound }) => bound.id === sourceRef.id);
+        for (const { sourceRef: bound } of authorizedBindings) {
           const decision = await iam.authorize({
             principalId: resolved.agent.servicePrincipalId,
             action: "operate",
