@@ -20,8 +20,10 @@ and Plugin limits.
 
 ## Configure the Installation
 
-Run the API and Worker in development mode. The stock Helm chart sets
-`NODE_ENV=production`, which rejects the OpenShell TokenService selection.
+Use a separate development Installation. The stock Helm chart validates
+the Installation in production mode, which rejects OpenShell TokenService.
+The default `occ dev` configuration selects OCC TokenService. Configure
+the following settings for both the API and Worker.
 
 1. Select the bundled Kubernetes Compute, OpenShell Sandbox and OpenShell
    Credential Proxy. Set `drivers.token_service` to
