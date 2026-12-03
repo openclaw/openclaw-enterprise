@@ -27,9 +27,11 @@ Let an Installation administrator do this in the Console while OpenClaw Control 
    Installation limit to Write. Give the docs Namespace Read through this Client
    and installation. Keep the selection across these steps. Leave `acme/payroll`
    unapproved.
-4. **Configure an Agent.** An authorized editor sees the assigned account and
-   `acme/site` with Read. OCC hides `payroll`. Select the repository and deploy.
-   The Agent can fetch `site`. It cannot push or fetch `payroll`.
+4. **Assign the account.** The Installation administrator selects the Client and
+   `acme` for the Agent. Only an Installation administrator can change that pair.
+5. **Choose repositories.** An Agent editor sees `acme/site` with Read and selects it.
+   OCC hides `payroll`. After an authorized deployment the Agent can fetch `site`.
+   It cannot push or fetch `payroll`.
 
 One Client can have several approved GitHub installations. Each Agent revision uses
 one Client and one installation because a GitHub token belongs to one installation.
@@ -106,9 +108,16 @@ and minimum permissions. GitHub applies one permission map across a token. Sandb
 Credential Proxy must enforce each Agent’s grants per repository. Refuse combinations
 that cannot preserve this distinction.
 
-When access narrows, block new use and record [withdrawal](../../docs/reference/credential-sources/withdrawal.md)
-for affected revisions. Existing use can continue until the Worker confirms removal.
-Preserve eligible peers. Revoke upstream for urgent containment.
+A local reduction takes effect when the administrator saves it. OCC learns of a GitHub
+change only when it checks the affected installation or repository during discovery,
+selection, deployment or activation. Independent OpenShell renewal can continue between
+checks. An outage alone does not establish loss.
+
+On a reduction or confirmed loss, OCC blocks new use and records
+[withdrawal](../../docs/reference/credential-sources/withdrawal.md) for affected queued and
+running revisions, including those using OpenShell. Administrators need no separate Source
+withdrawal. Preserve eligible peers. Existing access can continue until the Worker confirms
+removal. Revoke upstream for urgent containment.
 
 ## Interface changes
 

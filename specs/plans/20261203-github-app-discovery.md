@@ -130,14 +130,19 @@ failure cases from live evidence.
   lost rights, pagination failures, late writes and lost replies. Verify cleanup and audit.
 - **AC-2.** With a real test App, record configuration hashes, API and Worker process starts,
   Pod IDs and restart counts. Register by account name. Add a private repository at GitHub
-  after startup. Approve both limits, select it and deploy a Dedicated Agent. Fetch a known
+  after startup. As Installation administrator, set the limit, assign the Namespace and
+  select the Agent’s Client and installation. As a separate editor, verify that switching
+  the pair fails. Select the permitted repository and deploy a Dedicated Agent. Fetch a known
   commit and verify an allowed push upstream. Discover a second installation without
   uploading a key. Verify it has no automatic access. Compare processes and configuration.
   Repeat with OCC custody and development OpenShell custody with reveal enabled.
 - **AC-3.** Extend [PostgreSQL admission](../../tests/integration/postgres-staged-github-source-admission.test.ts).
   Deny cross-Namespace reads, unauthorized account switches on direct writes, reuse without rights, stale policy and
   path reuse across mixed grants. Remove membership or lower Write before admission and
-  again before activation. Verify refusal, withdrawal and no forbidden upstream send.
+  again before activation. Save a local reduction with a running peer. Separately,
+  remove access at GitHub and trigger discovery while the Gateway renews independently.
+  Verify withdrawal for affected queued and running revisions without a manual Source
+  action. Verify the eligible peer still works and no forbidden request reaches GitHub.
   Check running Box delivery separately with OCC custody after a route narrows.
 - **AC-4.** Share between readers. Isolate a writer. Rotate, renew past expiry, withdraw,
   reapprove and verify peer recovery and final retirement. Verify autonomous Gateway renewal.
