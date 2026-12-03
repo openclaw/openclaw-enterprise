@@ -125,16 +125,23 @@ the installed values intact. Check whether the
 your installation. It excludes external proxies. If only the candidate contains
 either key, remove it from the candidate and run `plan` again.
 
-With `--controller-compatibility-results FILE`, `plan` and a new `apply` check the
-PostgreSQL report against the selected controller image before approval. If
-validation fails, rerun [controller qualification](../../testing/postgresql.md#released-controller-compatibility)
-for the installed and selected images. Retry with the passing report. Live
-preflight still checks the installed image against the report.
+For `--controller-compatibility-results FILE`, use the PostgreSQL report for the
+**installed** controller and the candidate. `plan` and a new `apply` check the
+candidate before approval. Live preflight also checks the installed controller
+and refuses a report for a different image. If validation fails, rerun
+[controller qualification](../../testing/postgresql.md#released-controller-compatibility)
+for the installed controller and the candidate.
 
-Even a passing report can show that the released controller rejected the
-upgraded migration history. The preview warns you if any check reports that
-result. [Test recovery](production-upgrade-recovery.md) before maintenance,
-even if the preview shows no warning.
+When you supply a report, the preview and preflight warn if any check rejects
+the upgraded migration history or if the history result is missing or
+inconclusive. The API checks can pass even when the migrator rejects the history.
+
+Before maintenance, [obtain a PostgreSQL report](../../testing/postgresql.md#check-a-recovery-controller-before-maintenance)
+with the intended recovery image as the released controller and the same
+candidate. You can reuse the upgrade report if it covers that exact pair.
+Run `recovery-history` on the report and require exactly one `current` result.
+Even if you saw no warning, [test recovery](../../testing/postgresql.md#rehearse-an-in-place-controller-switch)
+and verify that the recovery controller can read writes the candidate acknowledged.
 
 Before the first `apply` or `preflight`,
 [bind the Installation Secret](production-upgrade.md#bind-the-installation-once).
