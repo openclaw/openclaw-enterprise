@@ -172,11 +172,15 @@ For `channel-proxy-move-deploy-a`, two log samples cover the remaining wait:
 
 For a dedicated Kubernetes replacement, `predecessorHarnessStopMs` reports the
 longest sampled stop of the predecessor Harness (after Gateway removal, before
-credential removal or channel retirement). Compare `reader-successor` with
-`codex-after-stop` cautiously because different starting states prevent
-isolating channel cost. Pod timestamps have whole-second precision and can come
-from differing clocks; missing, invalid, or out-of-range (0–60 min) offsets are
-omitted.
+credential removal or channel retirement). When the Worker reports pass timings,
+the sample also shows the passes with the longest `predecessorGatewayRemovalMs`
+and `predecessorChannelRetireMs` (first pass wins ties; shared pass prints once,
+keeping each pass's timings together, omitting missing or invalid values while
+preserving zero; `stop yielded` means that pass did not finish the stop).
+Compare `reader-successor` with `codex-after-stop` cautiously because different
+starting states prevent isolating channel cost. Pod timestamps have whole-second
+precision and can come from differing clocks; missing, invalid, or out-of-range
+(0–60 min) offsets are omitted.
 
 The `workspace reads` lines check Agent A's saved `USER.md` sequentially every
 two seconds during `channel-proxy-initial-deploy` (A and B deploy together) and

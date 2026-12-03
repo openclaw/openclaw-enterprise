@@ -7,12 +7,13 @@ import { requestFailure } from "../api-client.mjs";
 import {
   authorizeInNewTab,
   consentFailureMessage,
+  consentSetupProblem,
   scopeChoices,
   type ConsentStart,
   type OAuthTemplate,
 } from "../credential-consent.mjs";
 import { button, dismissOnBackdrop, element, field, mayReturnFocus } from "../dom.mjs";
-import { connectionTemplatesPage, credentialClientsPage } from "../navigation.mjs";
+import { connectionTemplatesPage } from "../navigation.mjs";
 import { namespacePath } from "./list.mjs";
 import type { PluginDiscoveryContext } from "./plugin-discovery.mjs";
 
@@ -191,7 +192,7 @@ export function pluginConnectionControl(
               element(
                 "option",
                 { value: template.id },
-                template.displayName + (template.current.issuerVerification ? "" : " (unverified)"),
+                template.displayName + (consentSetupProblem(template) ? " (setup needed)" : ""),
               ),
             ),
           );
@@ -204,9 +205,23 @@ export function pluginConnectionControl(
           );
           let selectionNumber = 0;
           const updateConnect = () => {
-            connect.disabled =
-              !selected?.current.issuerVerification || !selectedClient || selectedScopes === null;
+            connect.disabled = !selectedClient || selectedScopes === null;
           };
+          function showSetup(template: OAuthTemplate, message: string) {
+            status.textContent = message;
+            if (context.installationAdmin === true) {
+              const settings = new URL(`/console/${connectionTemplatesPage}`, location.origin);
+              settings.searchParams.set("namespace", context.namespaceId);
+              settings.searchParams.set("edit", template.id);
+              const edit = element(
+                "a",
+                { href: settings.href, target: "_blank", rel: "noopener noreferrer" },
+                "Edit connection template",
+              );
+              clientArea.append(element("p", {}, edit));
+            }
+            clientArea.append(refresh());
+          }
           async function select() {
             const number = ++selectionNumber;
             selected = templates.find((template) => template.id === picker.value);
@@ -220,26 +235,9 @@ export function pluginConnectionControl(
               return;
             }
             const template = selected;
-            if (!template.current.issuerVerification) {
-              status.textContent =
-                "This OAuth template is unverified. An Installation administrator must edit and save a verified version before consent can start.";
-              if (context.installationAdmin === true) {
-                const settings = new URL(`/console/${connectionTemplatesPage}`, location.origin);
-                settings.searchParams.set("namespace", context.namespaceId);
-                settings.searchParams.set("edit", template.id);
-                clientArea.append(
-                  element(
-                    "p",
-                    {},
-                    element(
-                      "a",
-                      { href: settings.href, target: "_blank", rel: "noopener noreferrer" },
-                      "Edit connection template",
-                    ),
-                  ),
-                );
-              }
-              clientArea.append(refresh());
+            const problem = consentSetupProblem(template);
+            if (problem) {
+              showSetup(template, problem);
               return;
             }
             scopeArea.append(
@@ -258,20 +256,10 @@ export function pluginConnectionControl(
                 return;
               }
               if (!Array.isArray(clients) || !clients.length) {
-                status.textContent =
-                  "No eligible OAuth client is registered for this template. Ask an Installation administrator to register one.";
-                if (context.installationAdmin === true) {
-                  const settings = new URL(`/console/${credentialClientsPage}`, location.origin);
-                  settings.searchParams.set("namespace", context.namespaceId);
-                  clientArea.append(
-                    element(
-                      "a",
-                      { href: settings.href, target: "_blank", rel: "noopener noreferrer" },
-                      "Manage OAuth clients",
-                    ),
-                  );
-                }
-                clientArea.append(refresh());
+                showSetup(
+                  template,
+                  "No eligible OAuth client is registered for this template. Ask an Installation administrator to register one for its issuer and token URL.",
+                );
                 return;
               }
               const clientPicker = element(
@@ -310,12 +298,7 @@ export function pluginConnectionControl(
         },
       );
     async function start() {
-      if (
-        !selected?.current.issuerVerification ||
-        !selectedClient ||
-        connect.disabled ||
-        selectedScopes === null
-      ) {
+      if (!selected || !selectedClient || connect.disabled || selectedScopes === null) {
         return;
       }
       attempt?.abort();

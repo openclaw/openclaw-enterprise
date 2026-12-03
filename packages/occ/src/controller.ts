@@ -801,12 +801,13 @@ export class OpenClawController {
       principalId,
       input,
       discover,
+      "configured",
       audit,
       holdSession,
     );
   }
 
-  /** Bootstrap can seed a starter without contacting an external issuer. */
+  /** An administrator must save the starter settings before anyone can connect an account. */
   async seedBootstrapConnectionTemplate(
     principalId: string,
     input: CreateConnectionTemplateInput,
@@ -816,9 +817,7 @@ export class OpenClawController {
       principalId,
       input,
       discover,
-      undefined,
-      undefined,
-      false,
+      "starter",
     );
   }
 

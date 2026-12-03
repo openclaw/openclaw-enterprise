@@ -10,6 +10,7 @@ import {
   type BackendDefinition,
   type ComputeDriver,
   type CredentialProxyDriver,
+  type CredentialInjectionRule,
   type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
   type RepositoryAccess,
@@ -126,7 +127,7 @@ export type StagedRepositoryCredentialAdmission = (input: {
   readonly sandbox?: SandboxDriver | undefined;
 }) =>
   | {
-      readonly credentialRequests: readonly DeploymentRequestMatch[];
+      readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
     }
   | undefined;

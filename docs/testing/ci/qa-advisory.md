@@ -354,6 +354,12 @@ Selected tests and cleanup must pass for the tested commit. Selection records ru
 attempt and SHA. For focused PRs, match `sourceSha` to the merge SHA; its parents
 must match the recorded base then head.
 
+If the parents differ, the selector stops before it creates the test matrix.
+The error shows the checkout SHA, the event’s base and head, and the parent count
+and the first two parent IDs. `invalid` means an ID was missing or malformed.
+Check both refs. A rerun keeps the original SHA and ref. If the source changed,
+use a fresh pull request event for the intended commits.
+
 Focused Keycloak requires both manifest cases and cleanup to pass. Focused OpenClaw
 requires one `kubernetes/OpenClaw` `matrix.json` cell with only `model-ui`, passing
 real model/browser stages and Agent/installation cleanup. `partial:selected` is

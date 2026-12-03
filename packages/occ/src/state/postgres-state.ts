@@ -1199,6 +1199,7 @@ function referencedBindingIds(
  * name is taken, so naming the kind discloses nothing new.
  */
 const NAME_CONFLICTS: Readonly<Record<string, string>> = Object.freeze({
+  oauth_template_callback_collision: "This callback belongs to different OAuth endpoints.",
   agents_namespace_id_name_unique: AGENT_NAME_CONFLICT,
   secrets_namespace_id_name_unique: SECRET_NAME_CONFLICT,
   presets_namespace_id_name_unique: PRESET_NAME_CONFLICT,
@@ -1217,7 +1218,7 @@ const AUDIT_ROW_CHECKS = new Set([
   "audit_events_outcome_valid",
   "audit_events_details_object",
 ]);
-// Tiers that refuse workload-produced rows below the shared limit (migration 0106).
+// Tiers that refuse workload-produced rows below the shared limit (migration 0109).
 const AUDIT_HEADROOM_CONSTRAINTS = new Set(["gateway_runtime_audit_capacity"]);
 
 function databaseError(error: unknown): Error {
@@ -4910,7 +4911,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             })),
         );
         if (modelTemplate) {
-          // Hold the approved version through COMMIT. Never wait here: a Template editor
+          // Hold the selected version through COMMIT. Never wait here: a Template editor
           // can hold this row while waiting for our session, or DELETE for our Source.
           const pinned = await client.query(
             `SELECT id FROM occ.connection_templates

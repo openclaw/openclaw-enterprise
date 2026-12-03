@@ -1,17 +1,22 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   ConnectionTemplateValidationError,
+  validateOAuthUrl,
   type AuditEvent,
   type CredentialClient,
   type OAuthClient,
-  type OAuthClientSecretInstance,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
-import { clientInstance, createCredentialClientCleanup } from "./credential-client-cleanup.ts";
+import { createCredentialClientCleanup } from "./credential-client-cleanup.ts";
+import {
+  clientInstance,
+  clientRegistration,
+  oauthClientInstance,
+} from "./credential-client-instance.ts";
 import { driverOperation } from "./driver-operation.ts";
 import {
   ClientRegistrationRefusedError,
@@ -25,7 +30,10 @@ import { lockNamespace } from "./resource-scope.ts";
 
 export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" | "namespaceId"> &
   (
-    | (Pick<OAuthClient, "kind" | "clientId" | "tokenEndpointAuthMethod" | "issuer"> & {
+    | (Pick<
+        OAuthClient,
+        "kind" | "clientId" | "tokenEndpointAuthMethod" | "issuer" | "allowedTokenUrls"
+      > & {
         readonly clientSecret?: string;
       })
     | { readonly kind: "github-app"; readonly appId: string; readonly privateKey: string }
@@ -99,19 +107,6 @@ export function createCredentialClientAdministration({
     return AbortSignal.timeout(tokenServiceTimeoutMs);
   }
 
-  function checkedOAuthIssuer(value: string) {
-    if (
-      !/^https:\/\/[^/?#@\s\\]+(?:[/?][^#\s\\]*)?$/.test(value) ||
-      !URL.canParse(value) ||
-      value.includes("?")
-    ) {
-      throw new ConnectionTemplateValidationError(
-        "issuer",
-        "issuer must be an approved HTTPS URL.",
-      );
-    }
-  }
-
   async function createCredentialClient(
     principalId: string,
     input: CreateCredentialClientInput,
@@ -151,7 +146,20 @@ export function createCredentialClientAdministration({
       material = input.privateKey;
     } else {
       const oauth = input;
-      checkedOAuthIssuer(oauth.issuer);
+      validateOAuthUrl("issuer", oauth.issuer);
+      if (
+        !Array.isArray(oauth.allowedTokenUrls) ||
+        !oauth.allowedTokenUrls.length ||
+        new Set(oauth.allowedTokenUrls).size !== oauth.allowedTokenUrls.length
+      ) {
+        throw new ConnectionTemplateValidationError(
+          "allowedTokenUrls",
+          "Supply one or more distinct HTTPS token URLs.",
+        );
+      }
+      for (const url of oauth.allowedTokenUrls) {
+        validateOAuthUrl("tokenUrl", url);
+      }
       if (
         !/^[!-~]{1,256}$/.test(oauth.clientId) ||
         !["none", "client_secret_basic", "client_secret_post"].includes(
@@ -178,6 +186,7 @@ export function createCredentialClientAdministration({
         kind: "oauth2",
         clientId: oauth.clientId,
         issuer: oauth.issuer,
+        allowedTokenUrls: [...oauth.allowedTokenUrls],
         tokenEndpointAuthMethod: oauth.tokenEndpointAuthMethod,
       };
       material = oauth.clientSecret;
@@ -209,7 +218,7 @@ export function createCredentialClientAdministration({
       const prepare = selected.prepareClientSecret?.bind(selected);
       const registrationRef = prepare
         ? await driverOperation(
-            () => prepare(clientInstance(registration), secret, signal(), namespace),
+            () => prepare(clientRegistration(registration), secret, signal(), namespace),
             "TokenService",
           )
         : undefined;
@@ -237,7 +246,7 @@ export function createCredentialClientAdministration({
               "The client reservation expired. Register the client again.",
             );
           }
-          const instance = clientInstance(reserved);
+          const instance = clientRegistration(reserved);
           const owner = tokenServiceDriver(instance.tokenServiceInstanceId);
           outcome = "unknown";
           const receipt = await driverOperation(
@@ -366,12 +375,12 @@ export function createCredentialClientAdministration({
         current.kind !== "oauth2" ||
         !isDeepStrictEqual(clientMetadata(current), client)
       ) {
-        throw new ResourceStateConflictError("The approved OAuth client is unavailable.");
+        throw new ResourceStateConflictError("The selected OAuth Client is unavailable.");
       }
       if (current.tokenEndpointAuthMethod === "none") {
         return undefined;
       }
-      const instance = clientInstance(current) as OAuthClientSecretInstance;
+      const instance = oauthClientInstance(current);
       const owner = tokenServiceDriver(instance.tokenServiceInstanceId);
       return driverOperation(() => owner.resolveClientSecret(instance, signal()), "TokenService");
     });

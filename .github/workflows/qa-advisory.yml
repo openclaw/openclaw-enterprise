@@ -165,7 +165,14 @@ jobs:
             assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), source.sha);
             const headers = execFileSync('git', ['cat-file', '-p', 'HEAD'], { encoding: 'utf8' }).split('\n\n')[0];
             const parents = [...headers.matchAll(/^parent ([a-f0-9]{40})$/gm)].map((match) => match[1]);
-            assert.deepEqual(parents, [event.pull_request.base.sha, event.pull_request.head.sha], 'PR merge parents must match the event base and head.');
+            const expected = [event.pull_request.base.sha, event.pull_request.head.sha];
+            try {
+              assert.deepEqual(parents, expected, 'PR merge parents must match the event base and head.');
+            } catch (error) {
+              const oid = (value) => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value) ? value : 'invalid';
+              console.log(`::error title=PR merge parent mismatch::checkout=${oid(source.sha)} event_base=${oid(expected[0])} event_head=${oid(expected[1])} parent_count=${parents.length} first_parent=${oid(parents[0])} second_parent=${oid(parents[1])}. Verify both refs before a fresh PR event. A rerun keeps the original SHA and ref.`);
+              throw error;
+            }
             Object.assign(source, { pr: event.number, ref: process.env.GITHUB_REF, parents });
           }
           for (const [name, include] of Object.entries(groups)) {
