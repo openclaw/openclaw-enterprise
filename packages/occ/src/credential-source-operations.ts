@@ -40,7 +40,9 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import type { DirectTemplateReads } from "./agent-credential-access.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
+import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 export interface CreateCredentialSourceInput {
@@ -81,6 +83,43 @@ interface CredentialSourceDependencies {
     namespaceId: string,
     sourceId: string,
   ) => Promise<CredentialRefreshStatus>;
+  readonly directTemplateCapable: (
+    state: DirectTemplateReads,
+    source: Readonly<StoredCredentialSource>,
+  ) => Promise<boolean>;
+}
+
+/** Read each Template and consent version once for a whole list. */
+function sharedTemplateReads(view: PlatformReadView): DirectTemplateReads {
+  const templates = new Map<
+    string,
+    ReturnType<PlatformReadView["connectionTemplates"]["findConnectionTemplate"]>
+  >();
+  const versions = new Map<
+    string,
+    ReturnType<PlatformReadView["connectionTemplates"]["findOAuthConnectionTemplateVersion"]>
+  >();
+  return {
+    connectionTemplates: {
+      findConnectionTemplate(templateId) {
+        let read = templates.get(templateId);
+        if (read === undefined) {
+          read = view.connectionTemplates.findConnectionTemplate(templateId);
+          templates.set(templateId, read);
+        }
+        return read;
+      },
+      findOAuthConnectionTemplateVersion(templateId, version) {
+        const key = JSON.stringify([templateId, version]);
+        let read = versions.get(key);
+        if (read === undefined) {
+          read = view.connectionTemplates.findOAuthConnectionTemplateVersion(templateId, version);
+          versions.set(key, read);
+        }
+        return read;
+      },
+    },
+  };
 }
 
 function legacySource(
@@ -458,21 +497,31 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
         sources.push(source);
       }
     }
-    return dependencies.transactions.read(async (view) =>
-      Object.freeze(
+    return dependencies.transactions.read(async (view) => {
+      const templateReads = sharedTemplateReads(view);
+      return Object.freeze(
         await Promise.all(
-          sources.map((source) =>
-            !isManagedTokenServiceSource(source)
-              ? legacyCredentialSourceMetadata(source)
-              : source.type === "static"
+          sources.map(async (source) => {
+            if (!isManagedTokenServiceSource(source)) {
+              return legacyCredentialSourceMetadata(source);
+            }
+            if (source.type === "github-app-installation") {
+              return githubAppCredentialSourceMetadata(source);
+            }
+            const metadata =
+              source.type === "static"
                 ? credentialSourceMetadata(source)
-                : source.type === "github-app-installation"
-                  ? githubAppCredentialSourceMetadata(source)
-                  : oauthCredentialSourceMetadata(view, source),
-          ),
+                : await oauthCredentialSourceMetadata(view, source);
+            return source.connectionTemplateId === undefined
+              ? metadata
+              : Object.freeze({
+                  ...metadata,
+                  directCapable: await dependencies.directTemplateCapable(templateReads, source),
+                });
+          }),
         ),
-      ),
-    );
+      );
+    });
   }
 
   return {
