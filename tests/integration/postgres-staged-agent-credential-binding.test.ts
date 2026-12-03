@@ -7003,9 +7003,9 @@ test(
       };
 
       await t.test(
-        "Codex narrows a wildcard to the inference route and enforces both the Template and ceiling",
+        "Codex narrows a wildcard to the inference route and enforces the Template, not the ceiling",
         async (codex) => {
-          const { template, source, agent } = await createTemplateCodex("Custom Codex");
+          const { template, source, config, agent } = await createTemplateCodex("Custom Codex");
           assert.equal(source.connectionTemplateId, template.id);
           assert.deepEqual(source.config, {});
 
@@ -7110,6 +7110,33 @@ test(
           );
           assert.deepEqual(unceilinged.credentialDeployment?.networkAccessPolicy.allowed, [
             unceilingedRoute,
+          ]);
+
+          // A private Template host (a cluster-local Service) is rendered for every process too.
+          const privateHost = "model.tenant.svc.cluster.local";
+          const privateTemplate = await createTemplate("Private Codex", namespaceId, [
+            post(privateHost, 443, "/v1/responses"),
+          ]);
+          const privateSource = await createStaticSource("Private Codex key", {
+            connectionTemplateId: privateTemplate.id,
+          });
+          const privateAgent = await createDedicatedAgent(`Private Codex ${randomUUID()}`, {
+            configurationId: config.id,
+            sourceId: privateSource.id,
+          });
+          const privateRevision = await deploy(
+            privateAgent.id,
+            responses(`https://${privateHost}/v1`),
+          );
+          const privateRoute = modelRequest(ANY_EXECUTABLE, privateHost, 443, "/v1/responses");
+          assert.deepEqual(privateRevision.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [{ ...privateRoute, presentation: { header: "authorization" } }],
+            },
+          ]);
+          assert.deepEqual(privateRevision.credentialDeployment?.networkAccessPolicy.allowed, [
+            privateRoute,
           ]);
         },
       );
