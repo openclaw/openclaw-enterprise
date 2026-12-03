@@ -85,7 +85,7 @@ test("inference URLs preserve canonical private IPv4 destinations and reject uns
   }
 });
 
-test("static bearer templates canonicalize and version every approved HTTP destination", () => {
+test("Static Templates canonicalize and version every approved HTTP destination", () => {
   const destinations = normalizeStaticKeyDestinations([
     { host: "service.example.org", port: 8443, path: "/reports/**", method: "GET" },
     { host: "10.77.43.42", port: 443, path: "/v1/responses", method: "POST" },
@@ -95,7 +95,7 @@ test("static bearer templates canonicalize and version every approved HTTP desti
     { host: "10.77.43.42", port: 443, path: "/v1/responses", method: "POST" },
     { host: "service.example.org", port: 8443, path: "/reports/**", method: "GET" },
   ]);
-  const template = { mode: "static_bearer" as const, destinations };
+  const template = { mode: "static" as const, destinations };
   assert.equal(
     connectionValuesChanged(template, { ...template, destinations: [...destinations].reverse() }),
     false,
@@ -131,7 +131,7 @@ test("static bearer templates canonicalize and version every approved HTTP desti
 test("a provider request must match a static template's approved method and destination", () => {
   const provider = { baseUrl: "https://10.77.43.42/v1", protocol: "openai-responses" as const };
   const request = inferenceKeyDestination(provider.baseUrl, provider.protocol);
-  const template = { mode: "static_bearer" as const, destinations: [request] };
+  const template = { mode: "static" as const, destinations: [request] };
   assert.equal(modelProviderRequestApproved(provider, template), true);
   assert.equal(
     modelProviderRequestApproved(provider, {
@@ -602,7 +602,7 @@ test("an admitted standalone credential policy cannot be retargeted through its 
     bindingRef: "model",
     sourceRef: { kind: "credential_source" as const, namespaceId, id: sourceId },
     consumer: { kind: "model" as const, providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const revision = {
     id: `rev_${randomUUID()}`,
@@ -631,7 +631,12 @@ test("an admitted standalone credential policy cannot be retargeted through its 
       proxyDriverId: "native-proxy",
       networkAccessPolicy: { allowed: [request] },
       bindings: [binding],
-      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+      ],
     },
     servicePrincipalId: "agent-principal",
     createdAt: "2026-11-20T00:00:00.000Z",

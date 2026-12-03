@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-01"
-last_updated_session: "authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9"
+updated: "2026-12-02"
+last_updated_session: "authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8"
 ---
 
 # Run the Strands Box companion
@@ -36,7 +36,7 @@ graph TD
 
 ### 1. Prepare the revision
 
-[`apps/controller/src/drivers/sandbox/strands-box.ts:provisionHarness`](../../apps/controller/src/drivers/sandbox/strands-box.ts) creates the revision’s resources or [checks the existing Deployment and refreshes its endpoint policy](#resource-adoption-and-endpoint-refresh).
+[`apps/controller/src/drivers/sandbox/strands-box/driver.ts:provisionHarness`](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) creates the revision’s resources or [checks the existing Deployment and refreshes its endpoint policy](#resource-adoption-and-endpoint-refresh).
 
 ### 2. Connect the supervisor to Box
 
@@ -44,7 +44,7 @@ graph TD
 
 ### 3. Check readiness
 
-[`apps/controller/src/drivers/sandbox/strands-box.ts:harnessStatus`](../../apps/controller/src/drivers/sandbox/strands-box.ts) sends the authenticated readiness request to the diagnostic listener over pinned TLS. Compute checks that the Harness still reports `serving` before activation. See [Kubernetes startup convergence](#kubernetes-startup-convergence) for pending, failed and lost executions.
+[`apps/controller/src/drivers/sandbox/strands-box/driver.ts:harnessStatus`](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) sends the authenticated readiness request to the diagnostic listener over pinned TLS. Compute checks that the Harness still reports `serving` before activation. See [Kubernetes startup convergence](#kubernetes-startup-convergence) for pending, failed and lost executions.
 
 ## Default receiver startup and transport
 
@@ -143,34 +143,35 @@ The key remains a startup snapshot.
 
 ### Managed Source startup
 
-The [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source)
-keeps the workload stopped while the Worker authenticates the idle launcher
-and projects the selected Source. Only the trusted launcher mounts the
-credential. Through the pinned diagnostic listener, it reports the Source
-versions, a fresh challenge and hashes of the input files `policy.dw` and
-`box.toml`. It also computes an HMAC over the challenge and the model key it
-will pass to Box. The HMAC uses a fresh random key delivered in the same Secret.
-The Worker verifies the HMAC through the pinned listener. Neither the proof
-nor its key appears in the release ConfigMap. Verify the procfs masks separately.
+In [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source),
+the Worker authenticates the idle launcher. Only the trusted launcher mounts
+credentials. Over pinned TLS it reports Source versions, policy and config hashes,
+a challenge and an HMAC. The Worker verifies the HMAC of the challenge and model
+key with a fresh key from the Secret. Neither proof nor key enters the release
+ConfigMap. Verify procfs masks separately.
 
-The Credential Proxy checks a successful create reply and reads the stored
-Secret even if the reply was lost. On adoption it reads the existing Secret
-without replacing it. TokenService checks projected values against its own
-copies at the same Source versions. The Worker rechecks authority. Compute
-checks readiness, and the Sandbox repeats the material check before creating
-or accepting the release.
+Credential Proxy checks CREATE replies, rereads the Secret even after lost
+replies and preserves it on adoption. TokenService verifies values and versions.
+The Worker rechecks authority. Immediately before each Secret or release CREATE,
+it rechecks the selected Drivers, verifier and observer. For first release it
+matches staged Git expiry against TokenService and checks the earliest deadline.
+Expiry blocks CREATE (`CREDENTIAL_ACTIVATION_PENDING`). Persistent delay fails
+at the convergence deadline (normally 15 minutes). Static credentials have no
+staged deadline. Validity can change during the write.
 
-Immediately before it calls the Kubernetes SDK to create the Secret or the
-release ConfigMap, the Worker checks that the same Sandbox, Credential Proxy
-delivery Driver and TokenService are still selected, and that the projection
-verifier and material observer are unchanged. This check runs synchronously.
-A mismatch stops the call. Selection can change after the call starts. The
-check does not lock the Source during the write or revoke material already
-delivered.
+Sandbox can recover a matching release after expiry. A replacement launcher
+cannot reuse it. Stop and redeploy to replace the immutable seed. Retirement
+confirms Pod and credential removal before settling withdrawal.
 
-A replacement launcher may mount the existing Secret but cannot reuse the
-release. Retirement must confirm the Pod and credential copies are gone before
-settling withdrawal.
+### Git renewal after release
+
+TokenService saves the replacement before the Proxy writes the refresh Secret.
+The Worker checks custody before and after reading it. Version, value and effective
+expiry must match. The local issuer checks the clock before serving the token.
+
+If delivery was pending or the version changed during the read, the Worker retries
+a stale version on the next pass. Pending delays DNS refresh without retiring the
+revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
 
 ## Kubernetes startup convergence
 
@@ -180,9 +181,9 @@ Pin its digest in `drivers.compute.configuration.images.agent` before or with
 the controller update, then redeploy affected Agents. An older companion
 rejects this check before it opens the diagnostic listener.
 
-[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) requests the Harness endpoint, then reads its status. The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box.ts) records the Deployment UID, Pod UID and pinned certificate in an owned, immutable listener receipt. Endpoint discovery keeps the original certificate pinned across Pod replacement.
+[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) requests the Harness endpoint, then reads its status. The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) records the Deployment UID, Pod UID and pinned certificate in an owned, immutable listener receipt. Endpoint discovery keeps the original certificate pinned across Pod replacement.
 
-Compute reports `running` only when the recorded Pod is the sole match and has one `Ready=True` condition. The TLS supervisor (`agent`) must be running on its first start. If the Pod has a separate Box launcher (`box-workload`), that container must also be running on its first start. A missing pinned Pod, a replacement Deployment or a confirmed exit of either process means the execution is `lost`. Compute checks for exit even during `Pending`. Failed reads and ambiguous observations return `unknown`. If the [Sandbox observer](../../apps/controller/src/drivers/sandbox/strands-box.ts) cannot initialize its Kubernetes client, the next observation retries setup. Successful setup reuses the client.
+Compute reports `running` only when the recorded Pod is the sole match and has one `Ready=True` condition. The TLS supervisor (`agent`) must be running on its first start. If the Pod has a separate Box launcher (`box-workload`), that container must also be running on its first start. A missing pinned Pod, a replacement Deployment or a confirmed exit of either process means the execution is `lost`. Compute checks for exit even during `Pending`. Failed reads and ambiguous observations return `unknown`. If the [Sandbox observer](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) cannot initialize its Kubernetes client, the next observation retries setup. Successful setup reuses the client.
 
 Before the first receipt exists, startup is pending only for an empty Pod list or one revision-labelled Pod with a valid UID, no deletion request and a verified controller chain through its ReplicaSet to the expected Deployment. Its phase must be absent, `Pending` or `Running`. The initializer must be absent, running, or waiting with no reason, `ContainerCreating` or `PodInitializing`. A terminal Pod cannot establish the first pin. Neither can a Pod whose supervisor or separate Box launcher has exited or restarted. After initializer success, discovery can pin the certificate while these containers are waiting to start or before their statuses appear.
 
@@ -192,9 +193,9 @@ The [Worker](../../apps/controller/src/worker.ts) defers pending startup, and th
 
 ## Resource adoption and endpoint refresh
 
-Before it creates a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box.ts) checks the resource names. For each rendered resource it reads or creates, it matches the returned kind, namespace and name to the request. It also checks the owner, Agent, revision, input hash and deletion state. If a create fails and the object exists, the Driver checks that object too. The input ConfigMap must be immutable, match the rendered files and contain no extra binary data.
+Before it creates a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) checks the resource names. For each rendered resource it reads or creates, it matches the returned kind, namespace and name to the request. It also checks the owner, Agent, revision, input hash and deletion state. If a create fails and the object exists, the Driver checks that object too. The input ConfigMap must be immutable, match the rendered files and contain no extra binary data.
 
-The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts). Its selector, policy types, ingress and static egress must match the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box-resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. The Driver replaces stale endpoint rules using the policy UID and `resourceVersion`. It checks the full policy spec returned after a create or patch. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
+The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts). Its selector, policy types, ingress and static egress must match the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. The Driver replaces stale endpoint rules using the policy UID and `resourceVersion`. It checks the full policy spec returned after a create or patch. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
 
 If a Deployment already exists, the Driver checks its metadata, refreshes the policy and checks the exact identity of the diagnostic Service it reads or creates. It does not render the ConfigMap again or compare the full Deployment template. The checks run on separate API responses. Another writer can change resources between checks. A refusal leaves stored mutations and existing workloads in place. Other policies can also grant traffic.
 
@@ -246,6 +247,10 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
+- 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)
+- 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)
+- 2026-12-02 14:53: Document the accompanying first-release Git expiry check (authoring-run/6bb8a2c5-444d-4c56-aa0d-b738d8ace8b2 - 648c7aee186fbe7774a599994815e8bb10c00e38)
 - 2026-12-01 06:08: Describe the ownership checks before the Secret and release writes (authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9 - df757447344833435247b8d64dc0dde91cb2ac3c)
 - 2026-12-01 02:35: Trace how the Worker verifies the cached model key before release (authoring-run/a658c926-e1e3-4413-b923-bb31dabaa5ff - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
 - 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)

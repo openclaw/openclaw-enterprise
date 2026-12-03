@@ -311,6 +311,10 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/openshell",
+                    "label": "OpenShell Custody Preview"
+                  },
+                  {
                     "page": "guides/credential-proxy",
                     "label": "Set Up Credential Proxy"
                   },
@@ -486,6 +490,10 @@
                   {
                     "group": "Sandbox",
                     "pages": [
+                      {
+                        "page": "guides/integrations/build-strands-box-companion",
+                        "label": "Build Strands Box Companion"
+                      },
                       {
                         "page": "reference/drivers/openshell-sandbox",
                         "label": "OpenShell"
@@ -1295,6 +1303,7 @@
               "guides/deploy/local-sandbox-network-policy",
               "guides/deploy/local-openshell-images",
               "guides/deploy/local-kubernetes-tools",
+              "guides/deploy/local-kubernetes-podman",
               "guides/operate/local-setup-troubleshooting",
               "guides/deploy/protected-egress-development",
               "reference/settings/development",
@@ -1313,6 +1322,7 @@
               "flows/docker-compose-development/startup",
               "flows/docker-compose-development/keycloak",
               "flows/docker-compose-development/agent-execution",
+              "flows/local-k3d-launcher",
               "flows/common-logging",
               "flows/audit-ledger",
               "flows/controller-worker",

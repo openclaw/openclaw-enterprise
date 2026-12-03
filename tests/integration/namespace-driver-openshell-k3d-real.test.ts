@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import Type from "typebox";
 import { Check } from "typebox/value";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 
 interface KubernetesObject {
   apiVersion: string;
@@ -25,8 +25,8 @@ import { composeProduction } from "../../apps/controller/src/composition/product
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
@@ -40,9 +40,9 @@ import {
   openshellHash,
   openShellChartImageValues,
   openShellGatewayNetworkPolicies,
+  openShellTestGatewayValues,
   waitForOpenShellRevisionActivation,
 } from "../helpers/openshell-kubernetes-real.mjs";
-import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import {
   createScopedController,
   apiServerPodProxySourceCidrs,
@@ -357,18 +357,9 @@ test(
     // Rendering contributes configuration only. Neither Helm nor this test creates a gateway,
     // Service, gateway data volume, signing key, or Workspace.
     const gateway = await render(env.OCC_TEST_OPENSHELL_HELM_CHART!, [
-      "--set=pkiInitJob.enabled=false",
-      "--set=server.disableTls=true",
-      "--set=server.auth.allowUnauthenticatedUsers=true",
-      "--set=server.drivers.kubernetes.allowDriverConfig=true",
-      "--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
-      "--set-string=server.drivers.kubernetes.workspaceMode=operator",
-      "--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
-      "--set=workspaceResources.enabled=false",
+      ...openShellTestGatewayValues,
       "--set=sandboxServiceAccount.create=false",
       `--set-string=sandboxServiceAccount.name=${sandboxAccount}`,
-      "--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
-      `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,
       ...openShellChartImageValues("gateway.image", env.OCC_TEST_OPENSHELL_GATEWAY_IMAGE),
       ...openShellChartImageValues("sandboxRuntime.image", env.OCC_TEST_OPENSHELL_SANDBOX_IMAGE),
       ...openShellChartImageValues("supervisor.image", env.OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE),

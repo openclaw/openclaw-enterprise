@@ -465,6 +465,22 @@ test("status keeps Helm uncertainty with absent or empty dispatch evidence and g
   assert.equal(prepared.status, 0, prepared.stderr);
   assert.match(prepared.stdout, /can stop the OCC API and Worker before Helm starts/u);
   assert.match(prepared.stdout, /check the API and Worker replica counts and readiness/u);
+  assert.match(prepared.stdout, /upgrade-preflight-resume\.\*/u);
+  assert.match(prepared.stdout, /preflight-api\.log/u);
+
+  // Earlier attempts must not supply a diagnosis or expose their private logs.
+  for (const [suffix, log] of [
+    ["zzzzzzzz", "private failure detail"],
+    ["aaaaaaaa", "installation-startup-ready"],
+  ] as const) {
+    const attempt = join(f.evidence, "upgrade-preflight-resume." + suffix);
+    await mkdir(attempt, { mode: 0o700 });
+    await writeFile(join(attempt, "preflight-api.log"), log, { mode: 0o600 });
+  }
+  const withHistory = run("status", f);
+  assert.equal(withHistory.status, 0, withHistory.stderr);
+  assert.equal(withHistory.stdout, prepared.stdout);
+  assert.equal(withHistory.stderr, prepared.stderr);
 
   await writeFile(join(f.evidence, "helm-started"), "", { mode: 0o600 });
 
@@ -479,7 +495,7 @@ test("status keeps Helm uncertainty with absent or empty dispatch evidence and g
       result.stdout,
       /verify that the original upgrade and Helm processes have stopped/u,
     );
-    assert.doesNotMatch(result.stdout, /before Helm starts/u);
+    assert.doesNotMatch(result.stdout, /before Helm starts|upgrade-preflight-resume/u);
     assert.doesNotMatch(result.stdout, /Agent deployments may|No deployment|safe to retry/iu);
   }
 
@@ -488,7 +504,10 @@ test("status keeps Helm uncertainty with absent or empty dispatch evidence and g
   const completed = run("status", f);
   assert.equal(completed.status, 0, completed.stderr);
   assert.match(completed.stdout, /Completion was recorded/u);
-  assert.doesNotMatch(completed.stdout, /Helm intent|Agent deployments may|Keep writes paused/u);
+  assert.doesNotMatch(
+    completed.stdout,
+    /Helm intent|Agent deployments may|Keep writes paused|upgrade-preflight-resume/u,
+  );
 });
 
 test("status keeps Helm uncertainty with linked, nonprivate, or unreadable dispatch evidence", async (t) => {
@@ -843,6 +862,7 @@ test("resume warns about Installation writes before approval even if the local f
   assert.match(beforeApproval, /write the recorded local Installation/);
   assert.match(beforeApproval, /replace the live mutable Installation Secret/);
   assert.match(beforeApproval, /switch to the recorded immutable Secret/);
+  assert.doesNotMatch(beforeApproval, /upgrade-preflight-resume/u);
   assertRuntimeEditWarning(beforeApproval);
   assert.match(beforeApproval, missingPodWarning);
   assert.match(declined.stdout, /Resume cancelled; no command dispatched/);
@@ -1193,15 +1213,42 @@ test("the same local candidate is explained by plan and apply without printing i
     "rendered",
   ]);
 
-  // A passing check must not hide another check's rejection.
+  // Only one current history result clears the advisory. Any rejection takes precedence.
   const [file] = compatibilityReceipt.files;
-  const current = [{ kind: "released-controller-history", status: "current" }];
+  const current = { kind: "released-controller-history", status: "current" };
+  const recoveryGuidance =
+    "Keep the report for the installed controller and candidate as the upgrade input. " +
+    "Obtain a PostgreSQL compatibility report with the intended recovery image as the released controller and the same candidate. " +
+    "You can reuse the upgrade report if it covers that exact pair. Then run recovery-history on the report for that pair. " +
+    "Before maintenance, require exactly one 'current' result and verify that the recovery controller can read writes the candidate acknowledged.";
+  const unconfirmedWarning =
+    "The report does not confirm that the released controller accepts the upgraded migration history. " +
+    recoveryGuidance;
+  const nativeRejection =
+    "The released controller rejected the candidate migration history. Qualify another recovery controller before maintenance.";
+  const runCompatibility = () =>
+    spawnSync(
+      "python3",
+      [
+        join(repository, "scripts/upgrade-evidence.py"),
+        "compatibility",
+        receipt,
+        releasedController,
+        f.input.images.controller,
+      ],
+      { encoding: "utf8", timeout: 5_000 },
+    );
   const cases = [
-    { measurements: [...current, ...file.measurements], warn: true },
-    { measurements: current, warn: false },
-    { measurements: undefined, warn: false },
+    { measurements: [current], warning: undefined },
+    { measurements: file.measurements, warning: nativeRejection },
+    { measurements: [current, ...file.measurements], warning: nativeRejection },
+    { measurements: undefined, warning: unconfirmedWarning },
+    { measurements: [{ ...current, status: "unconfirmed" }], warning: unconfirmedWarning },
+    { measurements: [current, current], warning: unconfirmedWarning },
+    { measurements: [{ ...current, status: receiptCanary }], warning: unconfirmedWarning },
+    { measurements: current, warning: unconfirmedWarning },
   ];
-  for (const { measurements, warn } of cases) {
+  for (const { measurements, warning } of cases) {
     await writeFile(
       receipt,
       JSON.stringify({ ...compatibilityReceipt, files: [{ ...file, measurements }] }),
@@ -1209,9 +1256,46 @@ test("the same local candidate is explained by plan and apply without printing i
     const result = run("plan", f, options);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /installed controller digest requires live preflight/);
-    assert.equal(historyWarning.test(result.stdout), warn);
-    assert.equal(restoreWarning.test(result.stdout), warn);
+    assert.equal(historyWarning.test(result.stdout), warning === nativeRejection);
+    assert.equal(restoreWarning.test(result.stdout), warning === nativeRejection);
+    assert.equal(result.stdout.split(recoveryGuidance).length - 1, warning ? 1 : 0);
+    assert.equal(
+      result.stdout.split(unconfirmedWarning).length - 1,
+      warning === unconfirmedWarning ? 1 : 0,
+    );
+    const preview = run("apply", f, options, { automaticEvidence: true });
+    assert.equal(preview.status, 2);
+    assert.match(preview.stderr, /--auto-approve/);
+    assert.equal(preview.stdout, result.stdout);
+    assert.ok(!(result.stdout + result.stderr + preview.stderr).includes(receiptCanary));
+
+    const native = runCompatibility();
+    assert.equal(native.status, 0, native.stderr);
+    assert.equal(native.stdout, "");
+    const nativeWarnings = warning ? [warning] : [];
+    if (warning === nativeRejection) {
+      nativeWarnings.push(recoveryGuidance);
+    }
+    assert.equal(native.stderr, nativeWarnings.map((line) => `warning: ${line}\n`).join(""));
   }
+
+  // A different recovery image can match the offline candidate but cannot stand in for the installed controller.
+  const recoveryController = `sha256:${"c".repeat(64)}`;
+  await writeFile(
+    receipt,
+    JSON.stringify(postgresCompatibilityReport(recoveryController, candidateController, "current")),
+  );
+  const recoveryPreview = run("plan", f, options);
+  assert.equal(recoveryPreview.status, 0, recoveryPreview.stderr);
+  const wrongPair = runCompatibility();
+  assert.equal(wrongPair.status, 1);
+  assert.equal(wrongPair.stderr, "controller compatibility receipt verification failed\n");
+
+  const noReport = run("plan", f);
+  assert.equal(noReport.status, 0, noReport.stderr);
+  assert.doesNotMatch(noReport.stdout, historyWarning);
+  assert.ok(!noReport.stdout.includes(unconfirmedWarning));
+  assert.ok(!noReport.stdout.includes(recoveryGuidance));
 
   const valid = JSON.stringify(compatibilityReceipt);
   for (const invalid of [

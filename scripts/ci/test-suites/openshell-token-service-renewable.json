@@ -1,0 +1,35 @@
+{
+  "env": {
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_RENEWABLE": "1"
+  },
+  "requiredEnv": [
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_GATEWAY_ENDPOINT",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_CA_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_MANAGEMENT_CERT_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_MANAGEMENT_KEY_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_OPERATOR_CERT_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_OPERATOR_KEY_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_ISSUER_CERT_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_ISSUER_KEY_FILE"
+  ],
+  "prepare": {
+    "postgres": true,
+    "requiresPreparedStateForFile": true
+  },
+  "files": [
+    {
+      "path": "tests/integration/postgres-openshell-codex-device.test.ts",
+      "expectedTests": [
+        "OpenShell enrolls the built-in Codex account through device authorization without a Client Secret"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-openshell-oauth-clients.test.ts",
+      "expectedTests": [
+        "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret",
+        "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant",
+        "OpenShell retires an OAuth Source while its Workspace is terminating"
+      ]
+    }
+  ]
+}

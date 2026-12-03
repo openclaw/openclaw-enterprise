@@ -11,28 +11,26 @@ import {
   type StaticKeyTemplateValues,
   type McpAuthorizationMetadata,
   type OAuthClient,
+  type OAuthRefreshAttempt,
 } from "@openclaw-enterprise/contracts";
 
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
-import {
-  DependencyUnavailableError,
-  ResourceStateConflictError,
-  ScopeViolationError,
-} from "./errors.ts";
+import { ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
 
-interface ApprovedTemplateSettings {
+interface OAuthTemplateSettings {
   readonly scopes: readonly string[];
   readonly authorizationParameters?: Readonly<Record<string, string>>;
 }
 type TemplateInput =
   | StaticKeyTemplateValues
-  | (ApprovedTemplateSettings &
+  | (OAuthTemplateSettings &
       (
         | {
             readonly mode: "manual";
+            readonly useSharedCallback?: boolean;
             readonly issuer: string;
             readonly authorizationUrl: string;
             readonly tokenUrl: string;
@@ -55,27 +53,34 @@ export type DiscoverMcp = (serverUrl: string, issuer?: string) => Promise<McpAut
 
 /** Code-only collaborator for issuer-owned endpoint validation and pinned token requests. */
 export interface OAuthIssuerOperations {
-  verifyTemplate(
-    template: ConnectionTemplateValues,
-    signal: AbortSignal,
-  ): Promise<NonNullable<ConnectionTemplateValues["issuerVerification"]>>;
+  /** Check the selected renewal transport before offering a Client or exchanging a code. */
+  supportsRenewal?(requirements: {
+    readonly tokenUrl: string;
+    readonly method: OAuthClient["tokenEndpointAuthMethod"];
+    readonly requirePublicAddresses: boolean;
+  }): boolean;
   revalidate(
     template: ConnectionTemplateValues & {
       readonly tokenEndpointAuthMethod: OAuthClient["tokenEndpointAuthMethod"];
     },
     signal: AbortSignal,
   ): Promise<void>;
-  fetchToken(template: ConnectionTemplateValues, init: RequestInit): Promise<Response>;
+  fetchToken(
+    template: ConnectionTemplateValues,
+    request: { readonly init: RequestInit; readonly attempt: OAuthRefreshAttempt | undefined },
+  ): Promise<Response>;
 }
 
 async function effectiveConnectionTemplate(
   input: TemplateInput,
   discover: DiscoverMcp,
+  configured = true,
 ): Promise<ConnectionTemplateSettings> {
-  if (input.mode === "static_bearer") {
+  if (input.mode === "static") {
     return { mode: input.mode, destinations: normalizeStaticKeyDestinations(input.destinations) };
   }
   const settings = {
+    configured,
     scopes: [...input.scopes],
     authorizationParameters: input.authorizationParameters ?? {},
   };
@@ -84,6 +89,7 @@ async function effectiveConnectionTemplate(
     values = {
       ...settings,
       mode: input.mode,
+      useSharedCallback: configured && input.useSharedCallback === true,
       issuer: input.issuer,
       authorizationUrl: input.authorizationUrl,
       tokenUrl: input.tokenUrl,
@@ -101,8 +107,11 @@ async function effectiveConnectionTemplate(
     const offered = [...observed.requestedScopes, ...(observed.resourceScopes ?? [])];
     const allowed = new Set(offered.length ? offered : observed.supportedScopes);
     const supported = observed.supportedScopes && new Set(observed.supportedScopes);
-    const approved = new Set(settings.scopes);
-    if (approved.size && observed.requestedScopes.some((scope) => !approved.has(scope))) {
+    const configuredScopes = new Set(settings.scopes);
+    if (
+      configuredScopes.size &&
+      observed.requestedScopes.some((scope) => !configuredScopes.has(scope))
+    ) {
       throw new ConnectionTemplateValidationError(
         "scopes",
         "Include the scopes required by the MCP server or choose no template limit.",
@@ -120,6 +129,7 @@ async function effectiveConnectionTemplate(
     values = {
       ...settings,
       mode: input.mode,
+      useSharedCallback: configured && observed.authorizationResponseIssParameterSupported === true,
       issuer: observed.issuer,
       authorizationUrl: observed.authorizationUrl,
       tokenUrl: observed.tokenUrl,
@@ -143,8 +153,6 @@ interface ConnectionAdministrationDependencies {
   readonly installationId: string;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authority: Pick<ControllerAuthority, "authorize">;
-  readonly tokenServiceTimeoutMs: number;
-  readonly oauthIssuer: OAuthIssuerOperations | undefined;
   readonly timestamp: () => string;
 }
 
@@ -152,8 +160,6 @@ export function createConnectionAdministration({
   installationId,
   transactions,
   authority,
-  tokenServiceTimeoutMs,
-  oauthIssuer,
   timestamp,
 }: ConnectionAdministrationDependencies) {
   const { read, transact } = transactions;
@@ -208,12 +214,12 @@ export function createConnectionAdministration({
     principalId: string,
     input: CreateConnectionTemplateInput,
     discover: DiscoverMcp,
+    setup: "starter" | "configured",
     audit?: (id: string) => AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
-    verifyIssuer = true,
   ): Promise<Readonly<ConnectionTemplate>> {
     await authorizeAdministration(principalId);
-    const values = await approvedTemplate(input, discover, verifyIssuer);
+    const values = await effectiveConnectionTemplate(input, discover, setup === "configured");
     return transact(async (state) => {
       await authorizeAdministration(principalId);
       await lockTemplateScope(state, input.namespaceId);
@@ -244,15 +250,12 @@ export function createConnectionAdministration({
   ) {
     // Resolve the exact authorized target and immutable authentication method before discovery.
     const template = await getConnectionTemplate(principalId, id);
-    if (
-      "mode" in input &&
-      (template.current.mode === "static_bearer") !== (input.mode === "static_bearer")
-    ) {
+    if ("mode" in input && (template.current.mode === "static") !== (input.mode === "static")) {
       throw new ResourceStateConflictError(
         "Create a new connection template to change its authentication method.",
       );
     }
-    const values = "mode" in input ? await approvedTemplate(input, discover) : undefined;
+    const values = "mode" in input ? await effectiveConnectionTemplate(input, discover) : undefined;
     return transact(async (state) => {
       await authorizeAdministration(principalId);
       const current = await state.connectionTemplates.lockConnectionTemplate(id);
@@ -299,21 +302,6 @@ export function createConnectionAdministration({
         await state.audit.append(audit);
       }
     });
-  }
-
-  async function approvedTemplate(input: TemplateInput, discover: DiscoverMcp, verify = true) {
-    const values = await effectiveConnectionTemplate(input, discover);
-    if (values.mode === "static_bearer" || !verify) {
-      return values;
-    }
-    if (!oauthIssuer) {
-      throw new DependencyUnavailableError("OAuth issuer verification is unavailable.");
-    }
-    const issuerVerification = await oauthIssuer.verifyTemplate(
-      values,
-      AbortSignal.timeout(tokenServiceTimeoutMs),
-    );
-    return { ...values, issuerVerification };
   }
 
   return {

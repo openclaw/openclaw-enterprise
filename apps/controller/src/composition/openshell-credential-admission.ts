@@ -10,22 +10,23 @@ import {
   type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
 
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
-import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell-repository-policy.ts";
+import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
+import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
 import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
 } from "../drivers/repo/access/delivery.ts";
 import {
+  githubCredentialRule,
   githubPullRequestCreationRequest,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
-import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell.ts";
-import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell-credential-policy.ts";
-import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell-git-network-policy.ts";
+import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
+import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell/credential-policy.ts";
+import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
 import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
@@ -51,7 +52,7 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
       sandbox.admitNetworkPolicy([], 1).defaults,
       proxy.nativeSourceOwner,
     );
-    // TODO(1.0 strict policy): require HTTPS scheme, exact executable, and Bearer matching when native support is available.
+    // TODO(1.0 strict policy): require HTTPS and exact executable matching when native support is available.
     return true;
   } catch {
     return false;
@@ -250,7 +251,10 @@ export function admitOpenShellRepositoryCredentials(
     const publication = eligibility.pullRequestRepositories.map((repository) =>
       githubPullRequestCreationRequest(repository),
     );
-    return { credentialRequests: [...gitRequests, ...publication], publicNetworkRequests };
+    return {
+      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      publicNetworkRequests,
+    };
   } catch {
     return undefined;
   }

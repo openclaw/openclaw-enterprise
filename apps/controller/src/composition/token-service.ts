@@ -28,15 +28,17 @@ import {
 import type { FastifyInstance } from "fastify";
 
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
+import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
-import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
-import { OCCTokenServiceDriver } from "../drivers/token-service/occ.ts";
+import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
+import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
+import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
 import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
-import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell.ts";
+import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
+import { supportsOpenShellRenewal } from "../drivers/token-service/openshell/refresh.ts";
+import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
 import { resolveOpenShellRepositoryBinding } from "./openshell-credential-admission.ts";
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
@@ -86,6 +88,12 @@ async function credentialStoreIdentity(
   return value;
 }
 
+export function oauthIssuerForTokenService(drivers: InstallationRuntimeDrivers | undefined) {
+  return drivers?.openShellTokenServiceBackend
+    ? { ...oauthIssuerOperations, supportsRenewal: supportsOpenShellRenewal }
+    : oauthIssuerOperations;
+}
+
 /** Activate and install the selected TokenService owner. */
 export async function installTokenServiceDriver(
   controller: OpenClawController,
@@ -116,11 +124,12 @@ export async function installTokenServiceDriver(
       `openshell:${backend.id}:${storeIdentity}`,
     );
     const owner = new OpenShellTokenServiceDriver({
-      id: selection.id,
+      driverId: selection.id,
       tokenServiceInstanceId: instanceId,
       backend,
       storeIdentity,
       state,
+      resolveConnectionClient: controller.resolveConnectionClient.bind(controller),
       resolveNamespace: async (namespace) => {
         const placed = await drivers.computeDriver.resolveSandboxNamespace?.(namespace);
         if (!placed) {
@@ -341,7 +350,7 @@ export async function installTokenServiceDriver(
   }
   if (delivery instanceof OpenShellCredentialProxyDriver) {
     const { OpenShellCredentialDeliveryRefusedError } =
-      await import("../drivers/credential-proxy/openshell-pushed-provider.ts");
+      await import("../drivers/credential-proxy/openshell/pushed-provider.ts");
     delivery.bindSourceNamespaceResolver(async (sourceRef, signal) => {
       signal.throwIfAborted();
       if (controller.selectedDriver("credential_proxy_delivery") !== delivery) {

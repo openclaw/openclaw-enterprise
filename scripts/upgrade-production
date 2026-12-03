@@ -354,6 +354,12 @@ def report_status(parser, directory, *, standalone=False):
             "Keep writes paused and preserve this evidence. On the original cluster, check the API and "
             "Worker replica counts and readiness, then check the Helm release status."
         )
+        if standalone:
+            print(
+                "If a startup check failed during resume, look for private logs such as preflight-api.log "
+                "in this run's upgrade-preflight-resume.* directories. "
+                "Use a log only if you can match it to that attempt."
+            )
     elif observed[startup] and not (observed[".upgrade-lock"] or observed["native-command-failures.tsv"]):
         if observed[blocker]:
             print("Candidate startup and migration checks passed and temporary resources were removed in this attempt.")
@@ -715,13 +721,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
         elif check_compatibility:
             try:
                 evidence = runpy.run_path("scripts/upgrade-evidence.py")
-                if evidence["validate_compatibility_preview"](content, controller):
-                    effects.extend([
-                        "The released controller rejected the upgraded migration history in at least one reported check.",
-                        "Helm rollback leaves committed migrations in place. Restoring an earlier backup can discard later writes.",
-                        "Before maintenance, test the recovery controller. Its migrator must accept the upgraded "
-                        "history, and the controller must be able to read later writes.",
-                    ])
+                effects.extend(evidence["validate_compatibility_preview"](content, controller))
             except (OSError, AttributeError, TypeError, ValueError, RecursionError):
                 parser.error(
                     "Supply a passing PostgreSQL compatibility report for the selected controller and retry."

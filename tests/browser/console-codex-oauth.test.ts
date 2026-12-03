@@ -1,5 +1,6 @@
 import { submitCreateAgent } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import type { APIResponse, Page, Route } from "playwright";
 import type { Agent, HarnessAuthBinding, Namespace } from "@openclaw-enterprise/contracts";
@@ -98,9 +99,13 @@ async function createOAuthConsoleNamespace(
     },
   });
   assert.ok(state);
-  const { owner } = await installDeviceTokenService(result.fixture.controller, state, secrets);
+  const { owner, instanceId } = await installDeviceTokenService(
+    result.fixture.controller,
+    state,
+    secrets,
+  );
   const issuer = controlDeviceIssuer(t, issuerOptions);
-  return { ...result, issuer, owner };
+  return { ...result, issuer, owner, instanceId };
 }
 
 async function sourceCount(
@@ -132,6 +137,59 @@ async function signInReady(page: Page, advanceApiClock: (ms: number) => void) {
     )
     .waitFor();
 }
+
+test("An administrator can disconnect a registering OAuth Source but cannot select it for an Agent", async (t) => {
+  const { fixture, namespace, instanceId } = await createOAuthConsoleNamespace(
+    t,
+    "Unfinished OAuth",
+    {
+      agentProvisioning: true,
+    },
+  );
+  // Simulate interrupted enrollment. Listing and retirement use the actual controller and owner.
+  const id = `cs_${randomUUID()}`;
+  await fixture.controller.transact(({ credentialSources }) =>
+    credentialSources.createCredentialSource({
+      id,
+      namespaceId: namespace.id,
+      name: "Unfinished login",
+      type: "oauth2-refresh-token",
+      state: "registering",
+      ownerCapability: "token_service",
+      tokenServiceInstanceId: instanceId,
+      createdAt: new Date().toISOString(),
+      consent: {
+        kind: "builtin_codex",
+        ownerPrincipalId: fixture.principal.id,
+        account: { accountId: DEVICE_ACCOUNT_ID, planType: "demo", isFedramp: false },
+        requestedScopes: ["openid"],
+        grantedScopes: ["openid"],
+      },
+    }),
+  );
+
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.getByLabel("Provider", { exact: true }).selectOption("openai");
+  await page.getByLabel("Harness", { exact: true }).selectOption("codex");
+  await page.getByLabel("Authentication method").selectOption("credential_source");
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.waitFor();
+  await page.getByRole("button", { name: "Refresh Source list", exact: true }).waitFor();
+  assert.equal(await picker.locator(`option[value="${id}"]`).count(), 0);
+
+  await page.goto(`${fixture.origin}/console/secrets?namespace=${namespace.id}`);
+  const row = page.getByRole("row").filter({ hasText: id });
+  await row.getByText("Registering", { exact: true }).waitFor();
+  assert.deepEqual(await row.getByRole("button").allTextContents(), ["Disconnect"]);
+  await row.getByRole("button", { name: "Disconnect", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Disconnect Credential Source", exact: true });
+  await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await page.getByText("was disconnected.", { exact: false }).waitFor();
+  await row.waitFor({ state: "detached" });
+  assert.equal(await sourceCount(fixture, namespace.id), 0);
+});
 
 test("Credentials keeps an in-flight Codex sign-in and offers a fresh login after Source creation", async (t) => {
   let apiClockAheadMs = 0;
@@ -609,6 +667,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
       kind: "oauth2",
       namespaceId: namespace.id,
       issuer: externalIssuer,
+      allowedTokenUrls: [`${externalIssuer}/token`],
       displayName: "External account client",
       clientId: "public-fixture-client",
       tokenEndpointAuthMethod: "none",

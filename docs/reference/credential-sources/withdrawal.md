@@ -127,6 +127,76 @@ requesting [Source deletion](../credential-sources.md#delete-a-source).
 
 Stock OpenShell addresses detach by Sandbox name. A replacement with the same name can race that operation; see [current OpenShell limits](../credential-sources.md#implementation-status). Withdrawal also cannot interrupt a send that already passed its final authorization check.
 
+## Remove Git write access from one Strands Box Agent
+
+For an Agent with a managed OpenAI Source, Stop and withdrawal both leave the
+saved repository selection intact. A new deployment can restore write access.
+Coordinate with other operators and pause automation so nobody else edits
+or deploys this Agent until you verify the replacement. Leave the shared
+GitHub App Source in place.
+
+Box enforces the new selection. A read-only revision can receive the same
+write-capable token from the shared Source.
+
+1. Run `occ --namespace NS agent get AGENT -o json`. Note the active revision,
+   Configuration ID, model Source and repository selection. If you get
+   `configurationReadError`, resolve it before you continue.
+2. Run `occ --namespace NS agent stop AGENT --if-active-revision OLD_REV`.
+   Stop interrupts chat. Wait until the Agent has no active revision and the
+   Worker has retired the old Pod and its credential copies. See
+   [Stop and resume](../agents/deployment.md#stop-and-resume).
+3. Save one of these updates as `patch.json`. Substitute the saved IDs.
+   `repositoryAccess` replaces the complete selection. To keep read access,
+   list every repository to keep and set its access to `read`.
+
+   ```json
+   {
+     "configurationId": "<cfg_id>",
+     "repositoryAccess": {
+       "defaultProfile": "github-repository",
+       "githubAppClientId": "<ccr_id>",
+       "repositories": [{ "repositoryRef": "<repository_ref>", "access": "read" }]
+     }
+   }
+   ```
+
+   To remove Git access entirely, omit the Client and use an empty selection.
+
+   ```json
+   {
+     "configurationId": "<cfg_id>",
+     "repositoryAccess": { "defaultProfile": "github-repository", "repositories": [] }
+   }
+   ```
+
+4. Run `occ --namespace NS agent update AGENT --file patch.json`. Read the
+   saved Agent again. Check the full repository selection and the model Source
+   before you deploy. If either is wrong, leave the Agent stopped.
+5. Check the [Harness destination](../../guides/topics/agent-revisions.md#choose-a-harness-destination).
+   Run `occ --namespace NS agent deploy AGENT` to use the Installation defaults.
+   To keep the previous overrides, add `--retain-harness-overrides OLD_REV`.
+   Use the returned revision ID as `NEW_REV`.
+6. Run `occ --namespace NS agent deployment-status AGENT NEW_REV -o json`.
+   Wait for `status` to be `succeeded` and `currentAgent.activeRevisionId` to
+   match `NEW_REV`. Verify that the Agent can chat.
+
+Use an authorized test repository the Agent could write to before. If you
+kept read access, choose a repository you downgraded and verify that the
+replacement can fetch it. If you removed Git entirely, verify that fetch fails.
+
+In that repository, choose a disposable branch where a successful push and
+any automation it triggers are safe. Record the branch tip using an account
+outside the Agent. From the replacement Agent, try to push a new commit
+directly on top of that tip. Check the tip again with the outside account
+and verify that it stayed unchanged.
+
+With read access, GitHub can answer the initial push discovery request
+before Box blocks the write. Without Git access, Box can prevent Git from
+starting. Ask your installation administrator whether a Box policy decision
+matches the attempt. If the push failed and the branch stayed unchanged,
+but you cannot tell where the push stopped, record Box enforcement as
+unverified.
+
 ## Chat after model Source withdrawal
 
 The Agent can still show `active` and **Selected for service**. If HTTP chat
