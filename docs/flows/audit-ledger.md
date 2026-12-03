@@ -309,7 +309,7 @@ link on both list (`SELECT_AGENT_AUDIT`) and `/message`
 
 ### 10. OpenShell enrolls a Sandbox for network observations
 
-`apps/controller/src/drivers/sandbox/openshell.ts:OpenShellSandboxDriver`,
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:OpenShellSandboxDriver`,
 `apps/controller/src/http/openshell-runtime-audit.ts`, and
 `apps/controller/src/http/openshell-network-audit.ts`
 

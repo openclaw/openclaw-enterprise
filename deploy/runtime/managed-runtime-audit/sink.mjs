@@ -26,12 +26,6 @@ const minRetryAfterMs = 1_000;
 const closeFlushMs = 1500;
 const maxEventBytes = 4096;
 
-// The scope expression is always SQL owned here (a bound parameter or the row being retried).
-function hasQueueSpace(scope) {
-  return `(SELECT count(*) FROM observations WHERE held_status IS NULL) < ${totalCapacity}
-    AND (SELECT count(*) FROM observations WHERE scope = ${scope} AND held_status IS NULL) < ${scopeCapacity}`;
-}
-
 function encodeReference(value) {
   return typeof value === "string" ? runtimeAuditReference(value) : value;
 }
@@ -121,11 +115,15 @@ function checkedPath(directory, filename, existingOnly = false) {
 }
 
 // A retained queue may be opened by the retry CLI before its first new Gateway.
+// SQLite trigger DDL does not accept bound parameters; capacities are module constants.
 function protectRetries(db) {
   db.exec(`
     CREATE TRIGGER IF NOT EXISTS retry_needs_pending_slot
     BEFORE UPDATE OF held_status ON observations
-    WHEN OLD.held_status IS NOT NULL AND NEW.held_status IS NULL AND NOT (${hasQueueSpace("NEW.scope")})
+    WHEN OLD.held_status IS NOT NULL AND NEW.held_status IS NULL AND NOT (
+      (SELECT count(*) FROM observations WHERE held_status IS NULL) < ${totalCapacity}
+      AND (SELECT count(*) FROM observations WHERE scope = NEW.scope AND held_status IS NULL) < ${scopeCapacity}
+    )
     BEGIN
       SELECT RAISE(ABORT, 'The queue is full. The event is still held. Retry when a slot is free.');
     END;
@@ -243,7 +241,9 @@ export function createAuditDelivery(destination, ca, token, directory) {
   const agent = new Agent({ ca, keepAlive: true });
   const enqueue = db.prepare(`
     INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature)
-    SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${hasQueueSpace("?")}
+    SELECT ?, ?, ?, ?, ?, ?, ?
+    WHERE (SELECT count(*) FROM observations WHERE held_status IS NULL) < ?
+      AND (SELECT count(*) FROM observations WHERE scope = ? AND held_status IS NULL) < ?
   `);
   const next = db.prepare(
     `SELECT rowid, scope, revision_id, source, endpoint, body, verifier, signature
@@ -464,8 +464,18 @@ export function createAuditDelivery(destination, ca, token, directory) {
           body,
         });
         if (
-          enqueue.run(scope, revisionId, source, endpoint.href, body, verifier, signature, scope)
-            .changes === 1
+          enqueue.run(
+            scope,
+            revisionId,
+            source,
+            endpoint.href,
+            body,
+            verifier,
+            signature,
+            totalCapacity,
+            scope,
+            scopeCapacity,
+          ).changes === 1
         ) {
           startDrain();
           return;

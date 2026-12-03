@@ -240,13 +240,13 @@ function resolveToolAdmissionBudget(config) {
 function createService(runtime, config) {
   let subscriptions;
   let closeSink;
-  const nativeWorker = Boolean(process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
   return {
     id,
     start(context) {
       if (subscriptions) {
         return;
       }
+      const nativeWorker = Boolean(process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
       using setup = new DisposableStack();
       let sink;
       try {
@@ -309,13 +309,13 @@ function createService(runtime, config) {
         runtime.events.onSessionTranscriptUpdate((update) => {
           recordInput(owner, update);
           tools.observeTranscript(update);
-          if (sink.source === "openclaw" && process.env.OPENCLAW_NATIVE_WORKER_PROFILE) {
+          if (workerRunsTools) {
             recordDedicatedModel(sink.emit, update);
           }
         }),
       );
       if (sink.source === "openclaw") {
-        if (process.env.OPENCLAW_NATIVE_WORKER_PROFILE) {
+        if (nativeWorker) {
           setup.defer(subscribeDedicatedCalls(sink.emit));
         } else {
           owner.embedded = subscribeOpenClawAttempts(sink.emit);
