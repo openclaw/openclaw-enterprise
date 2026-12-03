@@ -69,12 +69,12 @@ export function openShellRepositoryCredentialRequests(
  * A retained revision names one request per Git executable. Compare destinations only, so
  * it still renders, reads back and withdraws with the executables it was admitted with.
  */
-function destination<T extends DeploymentRequestMatch>({ host, ports, requestPolicy }: T) {
+function destination({ host, ports, requestPolicy }: DeploymentRequestMatch) {
   return { host, ports, requestPolicy };
 }
 
 function requestDestinations(requests: readonly DeploymentRequestMatch[]) {
-  const destinations: ReturnType<typeof destination<DeploymentRequestMatch>>[] = [];
+  const destinations: ReturnType<typeof destination>[] = [];
   for (const request of requests) {
     const candidate = destination(request);
     if (!destinations.some((existing) => isDeepStrictEqual(existing, candidate))) {
@@ -118,14 +118,16 @@ export function narrowOpenShellRepositoryRoutes(
     if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
       return [];
     }
-    const request = destination(githubPullRequestCreationRequest(repository));
-    return requests.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
+    const request = githubPullRequestCreationRequest(repository);
+    return requests.some((allowed) => isDeepStrictEqual(destination(request), allowed))
+      ? [request]
+      : [];
   });
   if (
-    !isDeepStrictEqual(requests, [
-      ...requestDestinations(openShellRepositoryCredentialRequests(grants)),
-      ...publication,
-    ])
+    !isDeepStrictEqual(
+      requests,
+      requestDestinations([...openShellRepositoryCredentialRequests(grants), ...publication]),
+    )
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }

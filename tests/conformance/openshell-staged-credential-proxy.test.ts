@@ -3487,10 +3487,15 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
   const publish: DeploymentRequestMatch = retained
     ? { ...publication, binary: "/usr/local/bin/gh" }
     : publication;
-  const requests = [
+  const requests: DeploymentRequestMatch[] = [
     ...(retained
       ? RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
-          gitRequests.map((request) => ({ ...request, binary })),
+          gitRequests.map(({ host, ports, requestPolicy }) => ({
+            binary,
+            host,
+            ports,
+            ...(requestPolicy && { requestPolicy }),
+          })),
         )
       : gitRequests),
     publish,
@@ -3633,9 +3638,11 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
     DependencyUnavailableError,
   );
   // A Git request for a repository without a grant is refused, whichever process may use it.
-  const ungranted = {
-    ...requests[0]!,
-    requestPolicy: { type: "http" as const, method: "POST", path: "/fixture/other.git/git-upload-pack" },
+  const ungranted: DeploymentRequestMatch = {
+    binary: retained ? "/usr/bin/git" : ANY_EXECUTABLE,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: "/fixture/other.git/git-upload-pack" },
   };
   const ungrantedInjections = [
     {
