@@ -14,10 +14,10 @@ The [earlier RFC](20261126-credential-source-consolidation.md#driver-contracts)
 already proposes replacing user-managed Namespace Secrets with Credential
 Sources. It keeps a separate storage interface for TokenService.
 
-**Move the five operations from `SecretDriver.privateSecrets` onto
-`SecretDriver` and remove the nested interface.** Once public Namespace
-Secrets retire, the Driver stores TokenService credentials and the marker
-that identifies the Installation’s store.
+**Use the five existing `SecretDriver` methods for Source and Client
+storage.** Adapt them to accept the internal addresses TokenService already
+uses. Then remove the duplicate `SecretDriver.privateSecrets` interface.
+Keep the marker that identifies the Installation’s store.
 
 For example, an operator saves an OpenAI key as a Source and selects it for
 a dedicated Agent. The Console shows the Source. With the Kubernetes Secret
@@ -47,9 +47,9 @@ credentials. Compute removes that copy after the revision’s Pods stop.
 
 ### Driver contracts
 
-Replace `PrivateSecretStore` in the
-[current contract](../../packages/contracts/src/drivers/secret/index.ts)
-with these internal operations on `SecretDriver`.
+The [current contract](../../packages/contracts/src/drivers/secret/index.ts)
+declares these methods on both `SecretDriver` and `PrivateSecretStore`.
+Keep them on `SecretDriver` and delete `PrivateSecretStore`.
 
 | Operation        | What the Driver does                                                                              |
 | ---------------- | ------------------------------------------------------------------------------------------------- |
@@ -63,8 +63,8 @@ Check ownership on every operation. For example, TokenService locates the
 OpenAI key by Installation, TokenService instance, Namespace and
 Source ID. A request for another Namespace cannot access it.
 
-Keep the existing addresses and store marker. For a Client, use its ID
-and include its Namespace when present. Check the
+For a Client, use its existing address, including the Client ID and its
+Namespace when present. Check the
 Client’s purpose and its OAuth issuer or GitHub App ID.
 
 ### API
