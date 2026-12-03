@@ -13,15 +13,16 @@ import type {
 } from "@openclaw-enterprise/contracts";
 
 /**
- * Repository requests without the executable or subject that may send them, deduplicated.
- * A revision admitted before every process could use the Git routes names one request per
- * Git executable; it must still deploy, refresh and withdraw.
+ * Repository requests without the executable that may send them, deduplicated. A revision
+ * admitted before every process could use the Git routes names one request per Git
+ * executable; it must still deploy, refresh and withdraw. The subject is kept: a request
+ * shaped for a whole-Agent Sandbox is not the same request.
  */
 export function repositoryRequestDestinations(
   requests: readonly (DeploymentRequestMatch | CredentialInjectionRule)[],
 ): readonly Readonly<Record<string, unknown>>[] {
   const destinations: Record<string, unknown>[] = [];
-  for (const { binary: _binary, subject: _subject, ...destination } of requests) {
+  for (const { binary: _binary, ...destination } of requests) {
     if (!destinations.some((existing) => isDeepStrictEqual(existing, destination))) {
       destinations.push(destination);
     }

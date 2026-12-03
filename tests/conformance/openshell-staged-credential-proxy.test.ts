@@ -3532,6 +3532,16 @@ test("the Worker re-admits a retained repository revision by destination, not by
     ),
     false,
   );
+  // A request shaped for a whole-Agent Sandbox is not the OpenShell request.
+  assert.equal(
+    approved(
+      retained.map(({ binary: _binary, ...request }) => ({
+        ...request,
+        subject: "agent" as const,
+      })),
+    ),
+    false,
+  );
 });
 
 async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
