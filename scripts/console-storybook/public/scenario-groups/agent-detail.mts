@@ -705,13 +705,39 @@ export function createAgentDetailScenarios({
         deployed: true,
         revisionHistory: 3,
         earlierFailedVersion: 2,
+        candidateCredentialRejected: true,
+        rules: [
+          {
+            suffix: "/agents/agt_00000000-0000-4000-8000-000000000001/permissions",
+            // Allow the draft and v2. Revoke deploy for the first recheck, then restore it.
+            skip: 2,
+            once: true,
+            data: {
+              update: true,
+              deploy: false,
+              operate: true,
+              delete: true,
+              administer: true,
+              configurationUpdate: true,
+              configurationRead: true,
+              configurationSecretsOperate: true,
+              configurationSecretsOperateDeniedBindings: [],
+              agentSourcesOperate: true,
+              sandboxPolicyRead: true,
+              readLogs: true,
+            } satisfies AgentPermissions,
+          },
+        ],
         description:
-          "v2's deployment failed and v3 now serves. The version picker marks v2 from the list's own outcome, so the mark shows on load, before v2 is opened.",
+          "v2 failed model authentication. v3 is selected for service. The advice on v2's deployment record changes with the operator's Agent deploy permission.",
         steps: [
           'Check Viewing version: v3 includes "Selected for service" and v2 includes "Failed" without opening it; v1 has no outcome label.',
-          "Reload the page: v2 keeps its Failed label.",
+          "Choose Reset story. After the preview reloads, v2 keeps its Failed label.",
+          "Choose Open preview in its own tab. Select v2 and open Deployment. The v2 record tells you to deploy a new version after fixing the credential.",
+          "Switch to another browser tab and return. The same record now asks you to request Agent deploy.",
+          "Switch tabs once more and return. The original deployment advice reappears. v3 remains selected for service.",
         ],
-        gap: "The deployment records are simulated; the API reports each listed version's outcome the same way.",
+        gap: "The preview simulates deployment records and permission answers. Reopen the preview in its own tab to repeat the permission changes.",
       },
       earlierSupersededVersion: {
         group: "Pages/Agent detail",
