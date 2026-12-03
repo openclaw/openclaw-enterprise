@@ -283,12 +283,13 @@ qualified, even when the other case passes.
 The released image bootstraps and migrates a fresh database with its canonical
 commands. Its real Fastify app, password authentication, Native IAM and worker
 perform namespace reads and writes while the candidate migrator runs, then
-repeat after process restart. The candidate starts a saved connection through
-its API. Both controllers must list the same persisted source ID. The released
-worker must still settle namespace work, including after another restart. The candidate migrator
-then checks the final history without changing it. A failed read is failed
-compatibility; there is no option to accept incompatibility. Use the same
-candidate image for both roles as a positive harness control.
+repeat after process restart. The candidate registers a credential client,
+starts OAuth consent and completes the callback with a simulated issuer
+response. Both controllers must list the same persisted source ID. The
+released worker must still settle namespace work, including after another
+restart. The candidate migrator then checks the final history without changing
+it. A failed read disqualifies the pair. Use the same candidate image for both
+roles as a positive harness control.
 
 A second case tests configured IAM policy activation independently of saved
 connections. It keeps the same administrator session reading the same Namespace
