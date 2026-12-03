@@ -4026,11 +4026,15 @@ test(
               revisionId: revision.id,
               actorId: principal.id,
             });
+            let last: unknown;
             const work = await waitFor(`maintenance with a ${label} delivery`, async () => {
               const found = await maintenanceQueue.findWork(maintenanceKey);
+              last = found;
               return found?.reasonCode !== undefined && found.state !== "claimed"
                 ? found
                 : undefined;
+            }).catch((error: unknown) => {
+              throw new Error(`${String(error)} ${JSON.stringify(last)} ${prepare.mock.callCount()}`);
             });
             assert.equal(prepare.mock.callCount(), 0);
             return work;
