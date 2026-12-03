@@ -27,7 +27,8 @@
       "path": "tests/integration/runtime-image-gateway-retained-state.test.ts",
       "expectedTests": [
         "runtime image embedded Gateway serves its first turn after operator-confirmed recovery from an unclean stop",
-        "runtime image Docker Compute replaces a Gateway on retained state after a controller restart and on redeploy"
+        "runtime image Docker Compute replaces a Gateway on retained state after a controller restart and on redeploy",
+        "runtime image audit retry keeps a full retained queue within its limits"
       ]
     },
     {
