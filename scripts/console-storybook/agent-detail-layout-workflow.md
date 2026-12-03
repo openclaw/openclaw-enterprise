@@ -18,6 +18,8 @@ Test desktop clicks, then keyboard at 390 px.
 Check focus before Enter and with Shift+Tab. Only the selection has a solid
 2 px bottom border matching its text color.
 
+Try **Workspace / Late Reload**.
+
 Select **Plugins** in **Pages / Agent detail / Plugin selections, viewer cannot
 update the Agent** and **Plugins in admitted version**. At 390 and 920 px,
 the full plugin ID and indented JSON fit the card without horizontal scrolling.
