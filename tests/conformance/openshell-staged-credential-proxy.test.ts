@@ -5788,7 +5788,7 @@ test("OpenShell staged saved rules: a route for every executable replaces each e
   // The model route names one executable: it replaces that executable's one exact rule ...
   assert.deepEqual(
     render([exact("model", request.binary, request.host)], { direct: false }),
-    rendered([[[{ path: request.binary }], request.host, [443], "/v1/responses"]]),
+    rendered([[[{ path: request.binary }], request.host, [443], null]]),
   );
   // ... and refuses a second exact rule of that executable on the same host and port ...
   assert.throws(
