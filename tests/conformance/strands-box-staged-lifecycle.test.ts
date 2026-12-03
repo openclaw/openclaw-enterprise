@@ -20,6 +20,7 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
@@ -2390,6 +2391,25 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
     assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   }
 
+  // Custody renews before its push reaches the Pod, or the push is refused. The Pod's
+  // unexpired token keeps the revision pending; once that token expires it fails.
+  currentCredentials[oauthDirectId] = {
+    credential: "lin-oauth-direct-unpushed-1234",
+    version: randomUUID(),
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  };
+  assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "pending");
+  const expired = {
+    credential: "lin-oauth-direct-expired-1234",
+    version: randomUUID(),
+    expiresAt: new Date(Date.now() - 1_000).toISOString(),
+  };
+  await proxy.notifyCredentialUpdated(notify, async () => expired, context.signal);
+  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
+    state: "failed",
+    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  });
+
   // Direct OAuth renewal fails closed BEFORE resolve() when renewalAuthorizer denies.
   renewalAllowed = false;
   await assert.rejects(
@@ -2432,6 +2452,149 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
   assert.equal(resources.has(`Secret/${name}-material`), false);
   assert.equal(resources.has(`Secret/${name}-refresh`), false);
   assert.equal(resources.has(`ConfigMap/${name}-release`), false);
+});
+
+test("staged Box verifies a direct OAuth Source against its grant store through renewal and expiry", async (t) => {
+  const grantedScopes = ["read"];
+  const deliver = async (seedExpiresAt?: string) => {
+    const box = await stagedDirectBox(t, 1);
+    const oauthRef = box.oauth[0]!.binding.sourceRef;
+    const store = new OAuthGrantStore(createTestSecretDriver().privateSecrets);
+    const { custody } = await store.create(
+      {
+        sourceId: oauthRef.id,
+        secret: {
+          installationId: "ins_test",
+          id: JSON.stringify(["token_service", "instance", "credential_source", oauthRef.id]),
+        },
+      },
+      {
+        accessToken: "lin-oauth-seed-" + randomUUID(),
+        refreshToken: randomUUID(),
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        grantedScopes,
+      },
+      t.signal,
+    );
+    const token = async () => {
+      const current = (await store.observe(custody, t.signal, 0)).token;
+      assert.ok(current);
+      return {
+        credential: current.accessToken,
+        version: current.version,
+        expiresAt: current.expiresAt,
+      };
+    };
+    const statics: Record<string, { version: string; credential: string }> = {
+      [box.sourceId]: { version: randomUUID(), credential: "sk-model-direct-test-1234" },
+      [box.staticDirectId]: { version: randomUUID(), credential: "sk-stripe-direct-test-5678" },
+    };
+    box.proxy.bindProjectionVerifier(async (source, projected, signal) => {
+      const checkSelection = () => undefined;
+      if (source.sourceRef.id === oauthRef.id) {
+        const check = await store.verifyProjection(custody, projected, (a, b) => a === b, signal);
+        return "version" in check ? { ...check, checkSelection } : check;
+      }
+      const value = statics[source.sourceRef.id]!;
+      assert.equal(projected.credential, value.credential);
+      return { version: "current", checkSelection };
+    });
+    box.proxy.bindRenewalAuthorizer(async () => true);
+    const seed = await token();
+    await box.proxy.configureDeployment(box.context, {
+      ...box.expected,
+      injectionPolicies: box.directDeployment.injectionPolicies,
+      bindings: box.directDeployment.bindings.map((binding) => ({
+        binding,
+        resolveCredential: async () =>
+          binding.sourceRef.id === oauthRef.id
+            ? { ...seed, expiresAt: seedExpiresAt ?? seed.expiresAt }
+            : statics[binding.sourceRef.id]!,
+      })),
+    });
+    const data = (box.resources.get(`ConfigMap/${box.name}`) as V1ConfigMap).data!;
+    const material = box.resources.get(`Secret/${box.name}-material`) as V1Secret;
+    const { proofKey } = JSON.parse(
+      Buffer.from(material.data!["material.json"]!, "base64").toString("utf8"),
+    );
+    const challenge = "e".repeat(64);
+    const proof = createHmac("sha256", Buffer.from(proofKey, "hex")).update(challenge);
+    for (const sourceId of [box.sourceId, box.staticDirectId]) {
+      proof.update("\0").update(sourceId).update("\0").update(statics[sourceId]!.credential);
+    }
+    const report = {
+      challenge,
+      versions: {
+        [box.sourceId]: statics[box.sourceId]!.version,
+        [box.staticDirectId]: statics[box.staticDirectId]!.version,
+        [oauthRef.id]: seed.version,
+      },
+      policyHash: sha256Hex(data["policy.dw"]!),
+      configHash: sha256Hex(data["box.toml"]!),
+      materialProof: proof.digest("hex"),
+    };
+    box.setReceipt({ ...report, released: false });
+    const driverContext = { ...box.context, kubernetes: box.objects };
+    const status = async () => box.proxy.getDeploymentStatus(box.context, box.expected);
+    const renew = async (expiresAt: string) => {
+      const renewed = await store.renew(
+        custody,
+        t.signal,
+        async () => ({
+          refreshGrant: async ({ attempt }) => {
+            await attempt.claim();
+            attempt.sending();
+            return {
+              accessToken: "lin-oauth-renewed-" + randomUUID(),
+              refreshToken: randomUUID(),
+              expiresAt,
+              grantedScopes,
+            };
+          },
+        }),
+        (await token()).version,
+      );
+      assert.equal(renewed.state, "ready");
+    };
+    return { box, oauthRef, token, status, renew, driverContext, report };
+  };
+
+  // A seed whose expiry differs from custody is never released.
+  const mismatch = await deliver(new Date(Date.now() + 7_200_000).toISOString());
+  assert.equal((await mismatch.status()).state, "ready");
+  await assert.rejects(mismatch.box.driver.activateStagedHarness(mismatch.driverContext), {
+    name: "ResourceStateConflictError",
+    message: "The projected Box credential expiry differs from its Source.",
+  });
+
+  // A seed that expires while the launcher is held is never released.
+  const held = await deliver();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 3_601_000 });
+  await assert.rejects(held.box.driver.activateStagedHarness(held.driverContext), {
+    code: "CREDENTIAL_ACTIVATION_PENDING",
+    message: "The held Box credential has expired.",
+  });
+  t.mock.timers.reset();
+
+  // Custody renews before its push reaches the Pod: pending, then ready once pushed.
+  const live = await deliver();
+  await live.box.driver.activateStagedHarness(live.driverContext);
+  live.box.setReceipt({ ...live.report, released: true });
+  assert.equal((await live.status()).state, "ready");
+  await live.renew(new Date(Date.now() + 1_800_000).toISOString());
+  assert.equal((await live.status()).state, "pending");
+  await live.box.proxy.notifyCredentialUpdated({ sourceRef: live.oauthRef }, live.token, t.signal);
+  assert.equal((await live.status()).state, "ready");
+
+  // A renewal that never reaches the Pod fails the revision once the Pod's token expires.
+  await live.renew(new Date(Date.now() + 3_600_000).toISOString());
+  assert.equal((await live.status()).state, "pending");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1_801_000 });
+  assert.deepEqual(await live.status(), {
+    state: "failed",
+    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  });
+  t.mock.timers.reset();
 });
 
 test("staged Box refuses oversized escaped material before creating the immutable Secret", async (t) => {

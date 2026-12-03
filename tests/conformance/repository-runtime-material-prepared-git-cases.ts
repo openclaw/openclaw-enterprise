@@ -253,6 +253,48 @@ test("prepared Git admits only the dedicated Harness peer and retires it without
   assert.deepEqual((await read()).ingress, []);
 });
 
+test("prepared Git leaves out the gh api publication skill", async () => {
+  const { f, prepare } = await preparedIngressFixture({
+    hostname: "git.credentials.svc.cluster.local",
+  });
+  await prepare();
+  // The prepared sender opens drafts with oce-github, which the gh api skill never mentions.
+  const gateway = parseRecord(preparedNativeDocument(f));
+  assert.equal(gateway.skills, undefined);
+});
+
+test("prepared Git keeps reconciling a revision the previous worker prepared with the gh api skill", async () => {
+  // The previous worker rendered the skill into this immutable ConfigMap.
+  const previous = await fixture("dedicated");
+  await previous.driver.prepareRevision(previous.revision, previous.context([runtimeBinding()]));
+  const retained = [...previous.objects.values()].filter(
+    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+  );
+  assert.equal(retained.length, 1);
+  const { f, prepare } = await preparedIngressFixture({
+    hostname: "git.credentials.svc.cluster.local",
+  });
+  for (const object of retained) {
+    f.save(structuredClone(object));
+  }
+  const skill = preparedNativeDocument(f);
+  assert.match(skill, /github-repository-rest/);
+
+  // Maintenance prepares the same active revision again: the retained document stays.
+  await prepare();
+  assert.equal(preparedNativeDocument(f), skill);
+
+  // Any other difference from a rendering Compute can produce is still refused.
+  const document = parseRecord(skill);
+  document.logging = { level: "debug" };
+  const [configMap] = retained;
+  f.save({
+    ...structuredClone(present(configMap)),
+    data: { "openclaw.json": JSON.stringify(document) },
+  });
+  await assert.rejects(prepare(), /invalid immutable Kubernetes ConfigMap/);
+});
+
 test("prepared Git binds the session origin to the selected broker Service", async (t) => {
   const custom = "git.credentials.svc.cluster.internal";
   for (const scenario of [

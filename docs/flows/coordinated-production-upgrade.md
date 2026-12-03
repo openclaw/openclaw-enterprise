@@ -87,7 +87,7 @@ graph TD
 Plan checks profile, images and HEAD. `profile_input` requires colocated profile and receipt.
 `published_image_pair` checks GHCR packages, digests, source, tags and attempts.
 Operators authenticate receipts. Resume and migration apply recover journaled
-digests. Preview shows target and CA. Apply and resume recheck approval and inputs.
+digests. Preview shows target and CA. Apply and resume recheck approval.
 
 Both entrypoints refuse active kubectl preferences. Approved exec plugin environments
 must already disable preferences. Private snapshots reject built-in `auth-provider`.
@@ -99,9 +99,9 @@ other Helm stores, [endpoint and TLS overrides](../guides/deploy/production-upgr
 source mismatch, chart edits or symlinks, and evidence or baseline aliases.
 Preview rejects `preprovisionedNamespace` bindings. Preparation rechecks the baseline (`preprovisioned-namespace.err`).
 
-`check_migration` matches rendered and deployed migrator inputs and checks the
-revision around a read-only Job. Success requires recognized history and
-UID-bound cleanup. Unknown creates retain evidence and lock.
+`check_migration` matches deployed and rendered inputs, checks revision around
+the read-only Job and requires recognized history and UID-bound cleanup.
+Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
 and live mappings. Invalid inputs or unwritable evidence yield `Cannot compare upgrade YAML`.
@@ -142,24 +142,24 @@ records revision and Driver roles (`agent-continuity.json`).
 Repository credentials require immutable images and common node architecture.
 `scripts/upgrade-image-identity.py:read_platform` verifies OCI hashes (2 MiB per
 blob, 32 MiB total). `scripts/upgrade-repository-image-probe.ts:main` probes
-before preparation and resume. Its negative control requires an absent socket
+before preparation and resume. Its negative control needs an absent socket
 and Docker-confirmed broker exit without OOM or daemon error.
 
 For immutable switches, `prepare_upgrade` validates both Secret identities,
 unrelated data and candidate YAML. `upgrade-evidence.py` binds the snapshots.
-Different immutable Secret data requires a staged successor via
+Different immutable Secret data needs a staged successor via
 `--candidate-values`. Prepared attempts keep their recorded Secret. Denied
 mutable Secret update reviews block preparation. Inconclusive reviews warn.
 
 `preflight_startup` dry-runs Certificate admission before Jobs (45-second
-timeout, including 30 seconds for the webhook). Failure retains protected
-diagnostics and blocks shutdown.
+timeout, 30 for the webhook). Failure keeps protected diagnostics, blocks shutdown.
 
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
 images, credentials, mounts, deadline and zero retries. UID changes, multiple
-children or Job failure override Pod success.
+children or Job failure override Pod success. A refusal reports an unstarted
+Pod's last Warning.
 
-`migrationMode` rejects invalid and new-install Jobs. `migrationJob` preserves
+`migrationMode` rejects invalid and new-install Jobs. `migrationJob` keeps
 policy labels. Separate mode (`--require-current`) requires
 `migration.checked-for-installation`. After cleanup, record rechecked migrator
 and CA Secret identities.
@@ -167,11 +167,11 @@ and CA Secret identities.
 `--check` and `--check-for-installation` call
 `scripts/migration-history.mjs:migrateWithHistory`.
 [0095/0097 preflight](production-startup.md) refuses cutover and OAuth blockers
-before shutdown. Cleanup advice requires a failed Job whose sole migration event
+before shutdown. Cleanup advice needs a failed Job whose sole migration event
 confirms refusal. Apply rechecks.
 
 The API Job tests themes. Both Jobs load startup and Installation configuration
-without database access and check token file readability without reading tokens.
+without database access and check token readability, not contents.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
 `OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
@@ -258,30 +258,30 @@ Conflicts may leave the API stopped. Worker acknowledgment requires UID,
 next generation and zero replicas. Recheck Deployments and receipt after drain.
 
 Separate mode verifies Secrets, records writer UIDs and generations, then exits 3.
-Match both generations before Helm. Keep writers stopped and Secrets unchanged.
-Managed apply requires irreversible SQL approval. Recheck writers and Worker receipt before intent or submission.
-[Pending apply](../guides/deploy/separate-database-upgrade.md) locks existing tables and rechecks
-Installation ownership transactionally. Unknown effects retain lock and kubeconfig.
-Clean up failed verification before retry. Resume requires verified completed history, confirmed Job
-and Pod cleanup, and unchanged Secret identities.
+Keep writers stopped and Secrets unchanged. Recheck generations before Helm.
+[Managed apply](../guides/deploy/separate-database-upgrade.md) requires irreversible
+SQL approval. Check writers and Worker receipt before intent and submission.
+With pending SQL, apply locks tables and rechecks Installation ownership transactionally.
+Unknown outcomes retain lock and kubeconfig. Clean up Jobs and Pods before
+retrying verification. Resume requires both.
 
 Preserve evidence and [reconcile partial quiescence](../guides/deploy/production-upgrade-recovery.md#restore-incumbent-api-access-after-partial-quiescence).
 Destructive recovery requires human risk review.
 
-After quiescence, `verify_pair_nodes` rechecks nodes. Helm status must match
-the reconciled state except live `.info.resources` on Helm v4. Drift blocks writes.
-
-Replace settings atomically. Resource-version checks preserve unrelated Secret
-data. Reference switches preserve both Secrets and select the successor and
-checksum in both writer templates.
+After drain, run `verify_pair_nodes`. Helm status drift blocks writes
+except live Helm v4 `.info.resources`. Replace settings atomically. Resource-version
+checks preserve unrelated Secret data. Switches retain both Secrets and select
+the successor and checksum in both writer templates.
 
 `upgrade-helm-state.py:new_attempt` renders and dry-runs immutable values.
 Hooks and initializer Pods receive `installation.upgradeAttemptId`.
 `record_submission` saves intent and predecessor before `helm-started`.
-Matching interrupted staging can finish. Published intent survives retries.
-`scripts/migration-history.mjs:migrateWithHistory` checks Installation identity
-and recognized history under lock for separate Jobs. Verification and the
-separate Helm hook require completed history. Hook mode applies pending SQL.
+Staging can resume if it matches. Intent survives retries.
+
+`migrateWithHistory` checks Installation identity and history under lock.
+Separate mode permits pending SQL before handoff. Resume requires fresh
+`completed` history before changing settings or submitting Helm. Upgrade checks
+again in the hook. Recovery skips it. Hook mode applies pending SQL.
 
 ### 4. Verify control-plane recovery
 
@@ -381,6 +381,8 @@ requires no Agents or Secrets.
 - 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)
 
 - 2026-12-03 08:24: History warnings. (authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
+
+- 2026-12-02 05:58: Recheck migration completion. (authoring-run/55e8d4e6-9798-4719-8baf-d4cee6b0a212 - 90feaddeb2acf9cd3b3bcc0e17865550ddc39d9d)
 
 - 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
 

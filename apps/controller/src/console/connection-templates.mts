@@ -44,11 +44,13 @@ function oauthDestinationMethodsSummary(destinations: readonly ConnectionEndpoin
   if (withMethods.length === 0) {
     return "Plugin-only";
   }
+  if (withMethods.length < destinations.length) {
+    // Direct access needs methods on every destination; a partial list is refused on attach.
+    return `Not direct (${withMethods.length}/${destinations.length} destinations have methods)`;
+  }
   const present = new Set(withMethods.flatMap((destination) => destination.methods ?? []));
   const methods = STANDARD_HTTP_METHODS.filter((method) => present.has(method));
-  return withMethods.length === destinations.length
-    ? `Methods: ${methods.join(", ")}`
-    : `Methods: ${methods.join(", ")} (${withMethods.length}/${destinations.length} destinations)`;
+  return `Methods: ${methods.join(", ")}`;
 }
 
 export async function connectionTemplates(context: Context) {
@@ -240,7 +242,7 @@ function destinationEditor(
           element(
             "p",
             { className: "hint" },
-            "Leave HTTP methods unchecked for Plugin-only OAuth templates. Select allowed methods (GET, POST, PUT, PATCH, DELETE, HEAD) for direct Agent API access.",
+            "Leave HTTP methods unchecked for Plugin-only OAuth templates. Select allowed methods (GET, POST, PUT, PATCH, DELETE, HEAD) for direct Agent API access. Direct access needs at least one method on every destination.",
           ),
         ]
       : []),
