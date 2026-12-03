@@ -29,6 +29,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { failureAfterCleanup } from "../compute/cleanup-failure.ts";
+import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../repo/github/actions-downloads.ts";
 import type { OpenShellSandboxDriver } from "../sandbox/openshell.ts";
 import { OpenShellSandboxConfigurationFailure } from "../sandbox/openshell-sandbox-errors.ts";
 import {
@@ -1011,6 +1012,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               expected,
               { ...scope, sandbox },
               new Set(bindings.map((binding) => this.providerName(binding))),
+              routes,
             ),
           );
         }
@@ -1230,6 +1232,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     expected: CredentialDeploymentConfiguration,
     target: Awaited<ReturnType<OpenShellCredentialProxyDriver["readSandboxTarget"]>>,
     providers: ReadonlySet<string>,
+    routes: readonly OpenShellCredentialRoute[],
   ): Promise<void> {
     const { client, workspace, name, sandbox } = target;
     const stopped = (value: OpenShellSandboxResponse) =>
@@ -1241,7 +1244,49 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const { policy } = await client.getPolicyStatus(request, context.signal);
     const networks = asRecord(policy.network_policies) ?? {};
     const remaining = { ...networks };
-    for (const [name, value] of Object.entries(networks)) {
+    // Signed downloads have no Provider. Retire their exact admitted group with the Repository.
+    if (
+      context.revision.credentialDeployment?.networkAccessPolicy.allowed.some(({ host }) =>
+        GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(host.toLowerCase()),
+      ) &&
+      routes.some(
+        (route) => route.binding.consumer.kind === "repository" && providers.has(route.provider),
+      )
+    ) {
+      const { combined, repositoryPublicRuleNames } = this.repositoryPolicies(
+        context,
+        sandbox,
+        routes,
+      );
+      const admitted = asRecord(combined.network_policies);
+      for (const name of repositoryPublicRuleNames) {
+        if (
+          !admitted ||
+          (Object.hasOwn(networks, name) && !sameOpenShellPolicy(networks[name], admitted[name]))
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "The stored Repository download rule differs from the revision.",
+          );
+        }
+        delete remaining[name];
+        const endpoints = asRecord(admitted[name])?.endpoints;
+        if (
+          !Array.isArray(endpoints) ||
+          endpoints.some((entry) => {
+            const host = asRecord(entry)?.host;
+            return (
+              typeof host !== "string" ||
+              openShellNetworkRouteMayOverlap(remaining, { host, port: 443 })
+            );
+          })
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "Another stored rule overlaps the withdrawn Repository download route.",
+          );
+        }
+      }
+    }
+    for (const [name, value] of Object.entries(remaining)) {
       const rule = asRecord(value);
       if (!rule || !Array.isArray(rule.endpoints)) {
         continue;
@@ -1328,6 +1373,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const withdrawingRepository = routes.some(
       ({ binding }) => binding.bindingRef === bindingRef && binding.consumer.kind === "repository",
     );
+    const retainingRepository =
+      !withdrawingRepository &&
+      [...owned].some(
+        ([name, route]) =>
+          route.binding.consumer.kind === "repository" && Object.hasOwn(currentNetworks, name),
+      );
     if (
       owned.size !== routes.length ||
       !routes.some(({ binding }) => binding.bindingRef === bindingRef) ||
@@ -1335,7 +1386,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         (name) =>
           !Object.hasOwn(currentNetworks, name) &&
           !owned.has(name) &&
-          !repositoryPublicRuleNames.has(name),
+          (retainingRepository || !repositoryPublicRuleNames.has(name)),
       ) ||
       !sameOpenShellPolicy(current.policy, {
         ...admitted,

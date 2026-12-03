@@ -191,6 +191,7 @@ async function fixture(
   t: TestContext,
   workspaceNamespace: string = namespace.name,
   namespaceId: string = namespace.id,
+  workspaceStorage?: "provider",
 ) {
   const placedNamespace = { ...namespace, id: namespaceId, name: workspaceNamespace };
   const sandbox = {
@@ -828,6 +829,7 @@ async function fixture(
   });
   const runtimeProvider = "fixture-runtime-files";
   const selectedSandbox = {
+    workspaceStorage,
     id: "sandbox",
     implementation: "openshell",
     gitRuntimeProviderName: () => runtimeProvider,
@@ -4439,47 +4441,107 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   assert.equal(Object.hasOwn(withdrawnNetworks, groupRuleName!), false);
 
   // Live proxy withdrawal of "repository" removes both repo credential routes AND the grouped Actions download rule!
-  const repoContext = { ...f.context, revision: repoRevision };
-  f.sandbox.spec.policy = structuredClone(deployedPolicies.idle) as Wire;
-  f.state.policyStatus = {
-    active_version: 1,
-    revision: {
-      version: 1,
-      status: "POLICY_STATUS_LOADED",
-      policy: structuredClone(deployedPolicies.idle),
-      policy_hash: "a".repeat(64),
-    },
-  };
-  await f.proxy.configureDeployment(repoContext, {
-    ...configuration,
-    bindings: [
-      f.suppliedBinding,
-      {
-        binding: repoBinding,
-        resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+  async function configureActions(target: typeof f) {
+    const context = { ...target.context, revision: repoRevision };
+    target.sandbox.spec.policy = structuredClone(deployedPolicies.idle) as Wire;
+    target.state.policyStatus = {
+      active_version: 1,
+      revision: {
+        version: 1,
+        status: "POLICY_STATUS_LOADED",
+        policy: structuredClone(deployedPolicies.idle),
+        policy_hash: "a".repeat(64),
       },
-    ],
-    injectionPolicies: deployment.injectionPolicies,
-  });
-  const loadedBeforeWithdraw = record(
-    record(record(f.state.policyStatus!.revision).policy).network_policies,
-  );
-  assert.equal(Object.hasOwn(loadedBeforeWithdraw, groupRuleName!), true);
-  // Populate effective config for withdrawal readback verification.
-  const effectiveBefore = structuredClone(record(record(f.state.policyStatus!.revision).policy));
-  for (const rule of Object.values(record(effectiveBefore.network_policies))) {
-    for (const endpoint of record(rule).endpoints as Wire[]) {
-      if (endpoint.credential_binding) {
-        endpoint.provider_credentialed = true;
+    };
+    await target.proxy.configureDeployment(context, {
+      ...configuration,
+      bindings: [
+        target.suppliedBinding,
+        {
+          binding: repoBinding,
+          resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+        },
+      ],
+      injectionPolicies: deployment.injectionPolicies,
+    });
+    const stored = record(target.state.policyStatus!.revision);
+    const policy = record(stored.policy);
+    const networks = record(policy.network_policies);
+    assert.ok(Object.hasOwn(networks, groupRuleName!));
+    const setEffective = () => {
+      const effective = structuredClone(policy);
+      for (const rule of Object.values(record(effective.network_policies))) {
+        for (const endpoint of record(rule).endpoints as Wire[]) {
+          if (endpoint.credential_binding) {
+            endpoint.provider_credentialed = true;
+          }
+        }
       }
-    }
+      target.state.config = {
+        workspace: target.sandbox.metadata.workspace,
+        version: stored.version,
+        configuration_admitted: true,
+        policy: effective,
+      };
+    };
+    return { context, networks, setEffective };
   }
-  f.state.config = {
-    workspace: f.sandbox.metadata.workspace,
-    version: record(f.state.policyStatus!.revision).version,
-    configuration_admitted: true,
-    policy: effectiveBefore,
-  };
+  const { context: repoContext, setEffective } = await configureActions(f);
+  setEffective();
+  for (const scenario of [
+    "stopped",
+    "renamed",
+    "duplicate",
+    "wildcard",
+    "missing-retained",
+    "intact-retained",
+  ] as const) {
+    await t.test(scenario, async (child) => {
+      const live = scenario === "missing-retained" || scenario === "intact-retained";
+      const other = await fixture(child, namespace.name, namespace.id, "provider");
+      const { context, networks, setEffective: updateEffective } = await configureActions(other);
+      if (scenario === "renamed" || scenario === "duplicate") {
+        networks.copy = { ...record(networks[groupRuleName!]), name: "copy" };
+      }
+      if (scenario === "renamed" || scenario === "missing-retained") {
+        delete networks[groupRuleName!];
+      }
+      if (scenario === "wildcard") {
+        networks.extra = {
+          name: "extra",
+          endpoints: [{ host: "*.blob.core.windows.net", ports: [443] }],
+        };
+      }
+      if (live) {
+        updateEffective();
+      } else {
+        other.sandbox.status.phase = "SANDBOX_PHASE_STOPPED";
+        other.sandbox.spec.policy = structuredClone(deployedPolicies.idle) as Wire;
+      }
+      const writes = other.state.policyUpdates.length;
+      const detaches = other.state.detaches.length;
+      const remove = () =>
+        other.proxy.removeDeployment(context, {
+          targetRef: configuration.targetRef,
+          ...(live ? { bindingRefs: ["model"] } : {}),
+        });
+      if (scenario === "stopped" || scenario === "intact-retained") {
+        await remove();
+        const remaining = record(
+          record(record(other.state.policyStatus!.revision).policy).network_policies,
+        );
+        assert.equal(Object.hasOwn(remaining, groupRuleName!), live);
+        assert.equal(other.state.policyUpdates.length, writes + 1);
+        await remove();
+        assert.equal(other.state.policyUpdates.length, writes + 1);
+      } else {
+        await assert.rejects(remove(), CredentialWithdrawalRefusedError);
+        assert.equal(other.state.policyUpdates.length, writes);
+        assert.equal(other.state.detaches.length, detaches);
+      }
+    });
+  }
+
   await f.proxy.removeDeployment(repoContext, {
     targetRef: configuration.targetRef,
     bindingRefs: ["repository"],
