@@ -105,10 +105,12 @@ decision. One tool call can open multiple connections. Background traffic
 can produce decisions outside a turn.
 
 OpenShell exports after enforcement. A full queue or an extended outage can
-lose decisions. OpenShell retries a refused batch, then drops it. OCC
-accepts records for the enrolled Sandbox while the revision has an active
-audit grant. The OCC logs show each loss with the Sandbox ID and a count,
-never record contents:
+lose decisions. Each API process handles one export at a time, using at most
+one database connection for exports. While busy it returns HTTP 503
+(`receiver_busy`). OpenShell retries refused batches and eventually drops them.
+OCC accepts records for an enrolled Sandbox while the revision has an active
+audit grant. The local OCC API logs include the Sandbox ID and count when
+available. To trace a loss to a Sandbox, read the local logs.
 
 - `openshell_audit.batch_rejected` (API): OCC refused a batch. `status` and
   `reason` give the cause, for example `invalid_record`.
@@ -118,6 +120,11 @@ never record contents:
   Sandbox. OCC acknowledged and dropped its decisions.
 - `worker.openshell-audit-unbound-warning` (worker): the revision has no
   audit grant, so OCC cannot enroll its Sandbox.
+
+The bundled Collector exports the event names. For `openshell_audit.batch_rejected`,
+it also exports recognized refusal codes as `occ.reason_code` and the HTTP status
+as `http.response.status_code`. Sandbox IDs, counts, and loss timestamps stay in
+the local API logs.
 
 If records are missing, check these log events, the supervisor’s exporter
 status, workspace egress, CA, and listener port. If
