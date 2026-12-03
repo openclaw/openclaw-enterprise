@@ -19929,6 +19929,11 @@
                                 "required": ["defaultProfile", "repositories"],
                                 "type": "object"
                               },
+                              "repositoryAssignmentVersion": {
+                                "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                                "pattern": "^[a-f0-9]{32}$",
+                                "type": "string"
+                              },
                               "sandboxPolicyEditing": { "type": "boolean" },
                               "servicePrincipalId": {
                                 "maxLength": 200,
@@ -20041,6 +20046,11 @@
                               },
                               "namespaceId": {
                                 "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "repositoryAssignmentVersion": {
+                                "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                                "pattern": "^[a-f0-9]{32}$",
                                 "type": "string"
                               },
                               "sandboxPolicyEditing": { "type": "boolean" },
@@ -20804,6 +20814,11 @@
                           },
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
+                        },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
                         },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
@@ -24912,6 +24927,11 @@
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
                         },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
+                        },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
                           "maxLength": 200,
@@ -25377,6 +25397,11 @@
                               "required": ["defaultProfile", "repositories"],
                               "type": "object"
                             },
+                            "repositoryAssignmentVersion": {
+                              "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                              "pattern": "^[a-f0-9]{32}$",
+                              "type": "string"
+                            },
                             "sandboxPolicyEditing": { "type": "boolean" },
                             "servicePrincipalId": {
                               "maxLength": 200,
@@ -25489,6 +25514,11 @@
                             },
                             "namespaceId": {
                               "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
+                            },
+                            "repositoryAssignmentVersion": {
+                              "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                              "pattern": "^[a-f0-9]{32}$",
                               "type": "string"
                             },
                             "sandboxPolicyEditing": { "type": "boolean" },
@@ -25713,6 +25743,11 @@
                       { "const": "embedded", "type": "string" },
                       { "const": "dedicated", "type": "string" }
                     ]
+                  },
+                  "expectedRepositoryAssignmentVersion": {
+                    "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                    "pattern": "^[a-f0-9]{32}$",
+                    "type": "string"
                   },
                   "gatewayManagedMode": {
                     "description": "Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment.",
@@ -26277,6 +26312,11 @@
                           },
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
+                        },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
                         },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
@@ -41695,6 +41735,11 @@
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
                         },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
+                        },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
                           "maxLength": 200,
@@ -42456,6 +42501,11 @@
                           },
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
+                        },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
                         },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {

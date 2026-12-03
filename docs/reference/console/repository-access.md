@@ -12,6 +12,8 @@ An Agent editor can then choose repositories within the Namespace assignments.
 Choose the same access for all selected repositories. For Write, they must
 also agree on pull request creation. See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access).
 If a name or permission changes, refresh and review the selection before deployment.
+Clearing an assigned account checks the version you last read. If someone saves a
+new assignment or repository choice, reload the draft before clearing it.
 
 Leave repositories unselected for a model-only Agent, including when a Git
 Credential Proxy is configured. Selected repositories require approved access

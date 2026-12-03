@@ -4569,6 +4569,56 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       }
       const assignedResponse = await active.request("PATCH", agentPath, body(assigned));
       assert.equal(assignedResponse.statusCode, 200, assignedResponse.body);
+      if (scenario.when === "serving") {
+        await t.test(
+          "a stale Clear preserves the replacement empty GitHub assignment",
+          async () => {
+            const prior = await active.request("GET", agentPath);
+            assert.equal(prior.statusCode, 200, prior.body);
+            assert.deepEqual(prior.json().data.repositoryAccess, assigned);
+            const priorVersion = prior.json().data.repositoryAssignmentVersion;
+            assert.match(priorVersion, /^[a-f0-9]{32}$/);
+            const clear = body({ defaultProfile: assigned.defaultProfile, repositories: [] });
+
+            const currentClear = await active.request("PATCH", agentPath, {
+              ...clear,
+              expectedRepositoryAssignmentVersion: priorVersion,
+            });
+            assert.equal(currentClear.statusCode, 200, currentClear.body);
+            assert.equal(currentClear.json().data.repositoryAssignmentVersion, undefined);
+            const replacement = await active.request("PATCH", agentPath, body(assigned));
+            assert.equal(replacement.statusCode, 200, replacement.body);
+            const replacementVersion = replacement.json().data.repositoryAssignmentVersion;
+            assert.match(replacementVersion, /^[a-f0-9]{32}$/);
+            assert.notEqual(replacementVersion, priorVersion);
+            assert.deepEqual(replacement.json().data.repositoryAccess, assigned);
+            const unchanged = await active.request("PATCH", agentPath, body(assigned));
+            assert.equal(unchanged.statusCode, 200, unchanged.body);
+            assert.equal(unchanged.json().data.repositoryAssignmentVersion, replacementVersion);
+
+            const stale = await active.request("PATCH", agentPath, {
+              ...clear,
+              expectedRepositoryAssignmentVersion: priorVersion,
+            });
+            assert.equal(stale.statusCode, 409, stale.body);
+            assert.equal((await active.request("PATCH", agentPath, clear)).statusCode, 409);
+            const after = await active.request("GET", agentPath);
+            assert.equal(after.statusCode, 200, after.body);
+            assert.deepEqual(after.json().data.repositoryAccess, assigned);
+            assert.equal(after.json().data.repositoryAssignmentVersion, replacementVersion);
+
+            const fresh = await active.request("PATCH", agentPath, {
+              ...clear,
+              expectedRepositoryAssignmentVersion: replacementVersion,
+            });
+            assert.equal(fresh.statusCode, 200, fresh.body);
+            assert.equal(fresh.json().data.repositoryAssignmentVersion, undefined);
+            assert.equal(fresh.json().data.repositoryAccess.githubInstallationId, undefined);
+            const restored = await active.request("PATCH", agentPath, body(assigned));
+            assert.equal(restored.statusCode, 200, restored.body);
+          },
+        );
+      }
       // A separate Namespace editor can select an approved repository but cannot
       // change the account or use a guessed installation to trigger another reveal.
       const credentials = { email: `editor-${randomUUID()}@example.test`, password: randomUUID() };
@@ -4637,9 +4687,21 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           },
         ],
       };
+      const empty = await edit("GET", agentPath);
+      assert.equal(empty.statusCode, 200, empty.body);
       const saved = await edit("PATCH", agentPath, body(selected));
       assert.equal(saved.statusCode, 200, saved.body);
       assert.deepEqual(saved.json().data.repositoryAccess, selected);
+      const emptyVersion = empty.json().data.repositoryAssignmentVersion;
+      assert.match(emptyVersion, /^[a-f0-9]{32}$/);
+      assert.notEqual(saved.json().data.repositoryAssignmentVersion, emptyVersion);
+      const staleClear = await active.request("PATCH", agentPath, {
+        ...body({ defaultProfile: assigned.defaultProfile, repositories: [] }),
+        expectedRepositoryAssignmentVersion: emptyVersion,
+      });
+      assert.equal(staleClear.statusCode, 409, staleClear.body);
+      const stillSelected = await edit("GET", agentPath);
+      assert.deepEqual(stillSelected.json().data.repositoryAccess, selected);
       // Dropping access under the assigned account works without a GitHub read.
       const afterSave = github.issuesOfTokens.length;
       const removed = await edit("PATCH", agentPath, body(assigned));

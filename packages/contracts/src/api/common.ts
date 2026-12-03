@@ -782,6 +782,11 @@ export const RepositoryReview = Type.String({
     "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
 });
 
+export const RepositoryAssignmentVersion = Type.String({
+  pattern: "^[a-f0-9]{32}$",
+  description: "Opaque version of the GitHub account and repository choices saved on this Agent.",
+});
+
 export const RepositoryOptionsQuery = Type.Object(
   {
     githubAppClientId: Type.Optional(CredentialClientId),
@@ -974,6 +979,7 @@ export const ValidateAgentCreateBody = Type.Object(
 
 export const UpdateAgentBody = Type.Object(
   {
+    expectedRepositoryAssignmentVersion: Type.Optional(RepositoryAssignmentVersion),
     repositoryStandingApproval: Type.Optional(
       Type.Union([
         Type.Object(
