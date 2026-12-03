@@ -1,7 +1,7 @@
 ---
 created: "2026-10-14"
-updated: 2026-11-19
-last_updated_session: authoring-run/8062b878-7f8a-4aa8-a012-826e230839f4
+updated: 2026-12-03
+last_updated_session: authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62
 ---
 
 # Protected credential request flow
@@ -22,10 +22,9 @@ and [threat model](../reference/security/credential-proxy.md).
 
 - Deployment establishes a [source route](../reference/credential-sources.md#bind-a-source-to-an-agent);
   current enforcement evidence is required.
-- The supervisor opens
-  `HttpInstallationExchange.Exchange`, for credential resolution, send
-  authorization and response release
-  (`apps/controller/src/drivers/sandbox/openshell-middleware/openshell-authority.ts:createOpenShellEgressAuthority`).
+- The supervisor opened `HttpInstallationExchange.Exchange` for credential
+  resolution, send authorization and response release. See
+  [`openshell-authority.ts:createOpenShellEgressAuthority`](https://github.com/openclaw/openclaw-enterprise/blob/0799a22b596b49dda05ec8fbd99237fff49a997f/apps/controller/src/drivers/sandbox/openshell-middleware/openshell-authority.ts#L158).
 
 ## Flow
 
@@ -150,9 +149,9 @@ its supervisor with 32 random bytes. Up to 1,024 openings, 256 per Sandbox, wait
 for acceptance, closure or a 30-second deadline. The owner rechecks the bearer,
 gateway-signed `exchange_key` and supervisor Ed25519 signature over
 `openshell-exchange-v1`, zero byte, challenge and binary opening. Request JSON
-cannot supply a key; bearer-only calls refuse. Online authorization
-(`apps/controller/src/drivers/sandbox/openshell-middleware/openshell-online-authority.ts:createAuthority`)
-has the same capacity limits.
+cannot supply a key; bearer-only calls refuse. The
+[online authorization handler](https://github.com/openclaw/openclaw-enterprise/blob/0799a22b596b49dda05ec8fbd99237fff49a997f/apps/controller/src/drivers/sandbox/openshell-middleware/openshell-online-authority.ts#L225)
+used the same capacity limits.
 
 Before awaiting work, the adapter copies the request and binds a private capability
 to the stream. Credential Proxy bounds body size, reserves capacity and copies
@@ -335,6 +334,8 @@ Caller refusals stay generic.
 None.
 
 ## Changelog
+
+- 2026-12-03 16:36: Link the retired exchanges to their implementation before removal. (authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62 - 7ec128c324a6908da0f182cba1022a9318cbd559)
 
 - 2026-11-19 10:37: Check admitted provider identity. (authoring-run/8062b878-7f8a-4aa8-a012-826e230839f4 - 6ff25175b)
 - 2026-11-19 09:31: Check static source lifecycles. (authoring-run/176872aa-dcf6-4c9b-9f11-31d19a4c5dcf - d3749595bd)

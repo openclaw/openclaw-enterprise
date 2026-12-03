@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-02
-last_updated_session: authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8
+updated: 2026-12-03
+last_updated_session: authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -356,7 +356,7 @@ Compute deletes the Kubernetes namespace only after cleanup succeeds.
 resolves the Repository binding's exact TokenService Source and rechecks its owner.
 Compute asks the native Credential Proxy to remove delivery for that binding.
 
-`apps/controller/src/drivers/credential-proxy/openshell.ts:withdrawRepositoryDeploymentRoute`
+[`withdrawRepositoryDeploymentRoute`](../../apps/controller/src/drivers/credential-proxy/openshell.ts)
 checks the loaded Sandbox policy against the admitted revision. It removes the
 rules bound to the Repository Provider and verifies the reduced policy before
 detaching the Provider. Other credential routes and the credential-free public
@@ -394,6 +394,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 16:36: Link Git withdrawal to the native Credential Proxy implementation. (authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62 - 7ec128c324a6908da0f182cba1022a9318cbd559)
 
 - 2026-12-02 09:37: Enable Harness service routing in the Gateway chart. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 - 2026-11-22 10:40: Link the exposure sweep. (authoring-run/88a02f98-14c3-4a30-af11-58217411a763 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
