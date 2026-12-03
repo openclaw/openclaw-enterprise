@@ -4394,6 +4394,10 @@ test(
           directInstallation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
         directBaseline.name = "baseline";
         directBaseline.endpoints[0]!.host = "baseline.example.test";
+        directBaseline.endpoints.push({
+          ...directBaseline.endpoints[0]!,
+          host: "*.wild.example.test",
+        });
 
         const directTransport = await controlledRetirementTransport(
           sub,
@@ -5596,6 +5600,22 @@ test(
           assert.ok(
             shadowedByDefault.error.message.includes(cause),
             shadowedByDefault.error.message,
+          );
+        }
+        // A wildcard default rule reaches every host under it.
+        const wildcardSource = await directSourceFor(
+          "Wildcard Host Source",
+          "api.wild.example.test",
+          "/v1/**",
+        );
+        const shadowedByWildcard = await deployWithDirect(
+          [{ sourceId: wildcardSource.id, environment: "WILDCARD_TOKEN" }],
+          409,
+        );
+        for (const cause of ["Installation default", "api.wild.example.test", "WILDCARD_TOKEN"]) {
+          assert.ok(
+            shadowedByWildcard.error.message.includes(cause),
+            shadowedByWildcard.error.message,
           );
         }
 
