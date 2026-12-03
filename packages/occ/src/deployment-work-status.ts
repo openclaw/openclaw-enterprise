@@ -398,6 +398,8 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The retained Sandbox uses an unsupported workload configuration. Preserve its files, create a replacement Agent and restore the files before deleting the original Agent.";
     case "SANDBOX_POD_LABELS_NOT_PERMITTED":
       return "The Sandbox gateway refuses this revision's Harness Pod labels. Ask an admin to allow them in the gateway configuration, then deploy again.";
+    case "SANDBOX_POLICY_REJECTED":
+      return "The Sandbox gateway rejected this revision's Sandbox policy, so the controller did not retry. Ask an administrator to correct the Sandbox policy, then deploy again.";
     case "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT":
       return "Two credential sources the Agent binds use the same environment variable. Bind only one source per variable, for example one openai source and bearer-token sources with distinct env_var values, then deploy again.";
     case "GATEWAY_CREDENTIAL_DELIVERY_REFUSED":
@@ -412,6 +414,8 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The protected egress provider this revision's Harness source was admitted with is no longer selected or available. Ask an Installation administrator to reselect it, or bind a source admitted under the selected provider, then deploy again.";
     case "CREDENTIAL_SOURCE_UNAVAILABLE":
       return "A credential source this revision lists is missing, being deleted, or changed since admission. Bind available sources, then deploy again.";
+    case "OAUTH_RECONNECT_REQUIRED":
+      return "Reconnect required. Connect the OAuth account again, select the new credential source for this Agent, then deploy again.";
     case "PLUGIN_DRIVER_MISMATCH":
       return "This revision's Plugin Driver is unavailable for its Harness. Enable the matching Driver or update the Agent's selections, then deploy again.";
     case "SECRET_DRIVER_MISMATCH":

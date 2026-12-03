@@ -1,5 +1,5 @@
 import { repositoryAccessSelections } from "../../packages/contracts/src/index.ts";
-import { createAgentThroughForm } from "./console-agents-ui-test-support.ts";
+import { createAgentThroughForm, openCreateTab } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -22,7 +22,7 @@ import {
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
 import { expectDeploymentOutcome } from "./console-deployment-activity-helpers.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 function assertChannelOnlySlackAccess(configuration: unknown) {
   const channels = asRecord(asRecord(configuration)?.channels);
@@ -82,10 +82,11 @@ test("a Dedicated Agent admits repository access and keeps it when a draft adds 
   const { id: presetId }: PresetWire = preset.data;
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(presetId);
+  await page.getByLabel("Preset", { exact: true }).selectOption(presetId);
   await page.getByRole("button", { name: "Use Preset" }).click();
   await page.getByLabel("Agent name").fill("Repository teammate");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/documentation").check();
   const profile = "git-write";
   const label = "Contributor · no issue management";

@@ -121,6 +121,12 @@ resource version and verifies the result. OCE starts the Sandbox after readback
 matches and reports it ready after OpenShell loads the latest policy.
 Final Agent deletion removes the Sandbox and runtime Provider.
 
+After a Sandbox Driver or OpenShell Backend configuration change, Stop,
+retirement and credential withdrawal of earlier revisions use the current
+Gateway. Stop all Agents before a configuration change that moves the Gateway
+(`endpoint` or `serviceName`). Otherwise a Sandbox left on the old Gateway can
+read as absent, and its revision is recorded as stopped while it keeps running.
+
 A revision can replace Credential Source Providers and change network rules.
 OCE clears base rules before changing attachments, detaches obsolete Providers,
 attaches replacements, then installs the final policy. Detachment preserves

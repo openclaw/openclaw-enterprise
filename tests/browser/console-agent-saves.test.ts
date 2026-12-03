@@ -25,7 +25,7 @@ import type {
 } from "../../packages/contracts/src/api/resources.ts";
 
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { apiErrorResponse } from "../helpers/api-error-response.ts";
+import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { responseTo } from "./console-action-helpers.ts";
 import {
@@ -49,11 +49,17 @@ import {
   stopFocusTrail,
   takeLayoutShifts,
   waitForEnabled,
+  waitForFocusFrames,
   waitForInputValue,
   waitForShownInputValue,
   secretOptionLabel,
 } from "./console-agents-browser-helpers.ts";
-import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
+import {
+  settledFetches,
+  trackSettledFetches,
+  waitForIdleFetches,
+  waitForSettledFetches,
+} from "./console-fetch-accounting.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import { createRepositoryLaunchFixture } from "./console-agents-test-support.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
@@ -83,11 +89,6 @@ type Draft = {
 };
 type Requests = ReturnType<typeof apiRequests>;
 type Viewport = NonNullable<ReturnType<Page["viewportSize"]>>;
-
-declare global {
-  // recordFocusTrail()'s record in the page.
-  var focusFrames: { trail: string[]; frames: number; loadingShown: boolean; stopped: boolean };
-}
 
 const scrollY = (page: Page) => page.evaluate(() => globalThis.scrollY);
 // A refresh in place rereads the Agent's permission answer, so a grant applies to the rebuilt
@@ -839,22 +840,15 @@ test("Refresh sharing, the Configuration editor and the Create Agent shortcuts k
   await page.getByRole("button", { name: "Edit Configuration" }).waitFor();
   assert.equal(await focusedText(page), "Edit Configuration");
 
-  for (const shortcut of ["Start with default Preset", "Start without Preset"]) {
-    await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-    const start = page.getByRole("button", { name: shortcut });
-    await page
-      .getByRole("button", { name: "Start with default Preset", disabled: false })
-      .waitFor();
-    await start.focus();
-    await page.keyboard.press("Enter");
-    await page.getByLabel("Agent name").waitFor();
-    await page.waitForFunction(() => globalThis.document.activeElement?.tagName !== "BODY");
-    assert.equal(
-      await page.evaluate(() => globalThis.document.activeElement?.tagName),
-      "H1",
-      shortcut,
-    );
-  }
+  // Use Preset replaces the form, and with it the button that had focus: focus goes to the page
+  // heading, not the document.
+  await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption({ label: "default-codex" });
+  await page.getByRole("button", { name: "Use Preset", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  await page.waitForFunction(() => globalThis.document.activeElement?.tagName !== "BODY");
+  assert.equal(await page.evaluate(() => globalThis.document.activeElement?.tagName), "H1");
 });
 
 test("saving and reloading plugin selections update the Agent page in place", async (t) => {
@@ -2039,35 +2033,30 @@ test("carried channel Source choices survive the page load after a failed reread
   assert.deepEqual(saved.secretBindings.SLACK_APP_TOKEN, envBinding(otherApp));
 });
 
-// After Save Configuration the rebuilt summary showed "Bound Secret · sec_… · Loading
-// metadata…" on two lines until the Secret was reread, then collapsed to its name and moved the
-// cards below (CLS 0.073, finding 1482). It now keeps the name it already showed.
-test("a saved Configuration's summary keeps the Secret name while it rereads it", async (t) => {
+// Hold the real save's answer and the metadata reread separately so readers can reach the
+// Summary link while saving and move again before the reread completes.
+async function holdSummaryModelKeySave(
+  t: TestContext,
+  {
+    viewport,
+    metadataUnavailable = false,
+  }: { viewport?: Viewport; metadataUnavailable?: boolean } = {},
+) {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Summary Name");
   const model = await fixture.createSecret(namespace.id, "Summary model key", "hidden-model");
   const agent = await fixture.createAgent(namespace.id, "Summary Name", nativeValues("before"), {
     harnessAuth: { method: "api_key", source: model.ref },
   });
-  let reads = 0;
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
-  const { promise: rereading, resolve: markRereading } = Promise.withResolvers<void>();
-  t.after(() => release());
   const page = await openTab(t, fixture, namespace, agent, "configuration", {
-    // The rebuilt summary's metadata read waits, as on a slow link (a hand-written count, not
-    // Playwright's { times }).
-    beforeLogin: (routed) =>
-      routed.route(`**/namespaces/${namespace.id}/secrets/${model.id}`, async (route) => {
-        reads += 1;
-        if (reads === 2) {
-          markRereading();
-          await held;
-        }
-        await route.continue().catch(() => {});
-      }),
+    viewport,
+    beforeLogin: trackSettledFetches,
   });
   await page.getByRole("heading", { name: "Summary Name" }).waitFor();
-  const name = page.getByRole("link", { name: "Summary model key", exact: true });
-  await name.waitFor();
+  const link = page.getByRole("link", { name: "Summary model key", exact: true });
+  await link.waitFor();
+  const href = await link.getAttribute("href");
+  assert.ok(href);
+  const linkIsFocused = () => link.evaluate((node) => node === globalThis.document.activeElement);
   const metadataLoading = await page.evaluateHandle(() => {
     const seen: string[] = [];
     new globalThis.MutationObserver(() => {
@@ -2082,14 +2071,150 @@ test("a saved Configuration's summary keeps the Secret name while it rereads it"
   await page.getByRole("button", { name: "Edit Configuration" }).click();
   await openAdvancedSettings(page);
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(nativeValues("after"), null, 2));
-  await page.getByRole("button", { name: "Save Configuration" }).click();
-  await page.getByRole("status").filter({ hasText: "Configuration saved." }).waitFor();
-  // The reread can reach this route after the status shows, so wait for it rather than count
-  // (finding 2223); the name must stay while the reread is held.
-  await within(rereading, "the rebuilt summary's held Secret reread");
-  assert.ok(reads >= 2, "the rebuilt summary rereads the Secret");
-  assert.equal(await name.isVisible(), true);
-  assert.deepEqual(await metadataLoading.jsonValue(), []);
+
+  const patch = await holdRequests(t, page, `**${configurationPath({ namespace, agent })}`, {
+    once: true,
+    method: "PATCH",
+    afterServer: true,
+  });
+  const secretPath = `/namespaces/${namespace.id}/secrets/${model.id}`;
+  const metadata = await holdRequests(t, page, `**${secretPath}`, {
+    once: true,
+    method: "GET",
+    fulfill: metadataUnavailable ? proxyErrorResponse(503) : null,
+  });
+  await page.getByRole("button", { name: "Save Configuration" }).focus();
+  await page.keyboard.press("Enter");
+  assert.equal((await patch.requested)?.status(), 200);
+  assert.equal(await focusedText(page), "Checking Configuration…");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await linkIsFocused(), true, "the model key link is reachable while saving");
+
+  return {
+    page,
+    origin: fixture.origin,
+    link,
+    href,
+    linkIsFocused,
+    model,
+    agent,
+    async refresh() {
+      patch.release();
+      await page.getByRole("status").filter({ hasText: "Configuration saved." }).waitFor();
+      await metadata.requested;
+      assert.equal(await link.isVisible(), true);
+      assert.equal(await link.getAttribute("href"), href);
+      assert.deepEqual(await metadataLoading.jsonValue(), []);
+      assert.equal(
+        await linkIsFocused(),
+        true,
+        "the rebuilt Summary keeps focus on the model key link",
+      );
+    },
+    async finishReread() {
+      const priorReads = await settledFetches(page, secretPath);
+      const response = responseTo(page, "GET", fixture.origin + secretPath);
+      metadata.release();
+      assert.equal((await response).status(), metadataUnavailable ? 503 : 200);
+      await waitForSettledFetches(page, secretPath, priorReads + 1);
+    },
+  };
+}
+
+// The cached name avoids "Loading metadata…" moving the cards below during a save
+// (CLS 0.073, finding 1482). The reader can still follow the link after the reread.
+test("a Configuration save keeps the focused Summary model key link through the Secret reread", async (t) => {
+  const { page, link, href, linkIsFocused, model, agent, refresh, finishReread } =
+    await holdSummaryModelKeySave(t);
+  await refresh();
+  await finishReread();
+  assert.equal(await link.getAttribute("href"), href);
+  assert.equal(
+    await linkIsFocused(),
+    true,
+    "the metadata response leaves the model key link focused",
+  );
+
+  const opened = page.context().waitForEvent("page");
+  await page.keyboard.press("Enter");
+  const metadataPage = await opened;
+  await metadataPage
+    .getByRole("dialog", { name: model.name, exact: true })
+    .getByRole("link", { name: agent.name, exact: true })
+    .waitFor();
+  await metadataPage.close();
+});
+
+test("a Configuration save keeps the reader below the focused Summary model key after scrolling away", async (t) => {
+  const viewport = { width: 1280, height: 360 };
+  const { page, link, linkIsFocused, refresh, finishReread } = await holdSummaryModelKeySave(t, {
+    viewport,
+  });
+  const keyIsAboveViewport = () => link.evaluate((node) => node.getBoundingClientRect().bottom < 0);
+  // Wheel over the page margin to read the lower cards while the key still holds keyboard focus.
+  await page.mouse.move(viewport.width - 10, viewport.height - 40);
+  const pageHeight = await page.evaluate(() => globalThis.document.documentElement.scrollHeight);
+  await page.mouse.wheel(0, pageHeight);
+  await page.waitForFunction(() => {
+    const root = globalThis.document.scrollingElement;
+    return root !== null && root.scrollHeight - root.scrollTop - root.clientHeight <= 1;
+  });
+  assert.equal(await keyIsAboveViewport(), true, "the wheel moved the key above the viewport");
+  assert.equal(await linkIsFocused(), true);
+
+  await refresh();
+  await finishReread();
+  assert.equal(await linkIsFocused(), true);
+  assert.equal(
+    await keyIsAboveViewport(),
+    true,
+    "restoring focus keeps the key above the viewport",
+  );
+});
+
+test("a failed Summary model key reread focuses its unavailable status without offering an action", async (t) => {
+  const { page, origin, link, refresh, finishReread } = await holdSummaryModelKeySave(t, {
+    metadataUnavailable: true,
+  });
+  await refresh();
+  await finishReread();
+  const status = page.getByRole("status").filter({ hasText: "Metadata unavailable" });
+  await status.waitFor();
+  assert.equal(await link.count(), 0, "the failed reread removes the cached link");
+  assert.equal(
+    await status.evaluate((node) => node === globalThis.document.activeElement),
+    true,
+    "the reader stays on the model key status when its focused link disappears",
+  );
+
+  const requests = apiRequests(page, origin);
+  const url = page.url();
+  const pageCount = page.context().pages().length;
+  await page.keyboard.press("Enter");
+  assert.equal(await status.evaluate((node) => node === globalThis.document.activeElement), true);
+  assert.equal(page.url(), url);
+  assert.equal(page.context().pages().length, pageCount, "Enter does not open Secret metadata");
+  assert.deepEqual(nonAuthWriteRequests(requests), [], "Enter does not send another save");
+});
+
+test("a failed Summary model key reread leaves focus where the reader moved it", async (t) => {
+  const { page, link, linkIsFocused, refresh, finishReread } = await holdSummaryModelKeySave(t, {
+    metadataUnavailable: true,
+  });
+  await refresh();
+  await page.keyboard.press("Tab");
+  const elsewhere = await page.locator(":focus:not(body)").elementHandle();
+  assert.equal(await linkIsFocused(), false, "Tab moves focus to another control");
+
+  await finishReread();
+  await page.getByRole("status").filter({ hasText: "Metadata unavailable" }).waitFor();
+  assert.equal(await link.count(), 0);
+  assert.equal(
+    await elsewhere.evaluate((node) => node === globalThis.document.activeElement),
+    true,
+    "the asynchronous status leaves the reader's new focus alone",
+  );
 });
 
 // A channel save's own state clears before the saved draft refreshes, so only the refresh keeps
@@ -2221,8 +2346,7 @@ test("a keyboard Configuration save keeps focus on its status while the save is 
   await recordFocusTrail(page, [], { until: "^BUTTON#\\d+: Edit Configuration$" });
   await page.keyboard.press("Enter");
   await reread.requested;
-  const held = await page.evaluate(() => globalThis.focusFrames.frames);
-  await page.waitForFunction((held) => globalThis.focusFrames.frames >= held + 12, held);
+  await waitForFocusFrames(page, 12);
   reread.release();
   await page.waitForFunction(() => globalThis.focusFrames.stopped);
   const { trail } = await stopFocusTrail(page);
@@ -2469,6 +2593,18 @@ test("Edit current Configuration opens the editor of a kept draft it returns to"
         }),
       }),
   );
+  // A serving Agent with browser chat turned off offers a context link to the draft.
+  await page.route(
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/native-admin`,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          data: { status: "unsupported", reason: "not-enabled" },
+          meta: { requestId: "req_test_edit_kept_chat" },
+        },
+      }),
+  );
   await page.clock.install({ time: new Date("2026-10-20T12:00:00Z") });
   await login(
     page,
@@ -2480,25 +2616,85 @@ test("Edit current Configuration opens the editor of a kept draft it returns to"
   await start.click();
   await page.waitForURL(/revision=draft/);
   await draftEditorInView(page);
-  // The kept draft is the same node when it comes back.
-  await page.locator(".agent-version-detail").evaluate((node) => {
-    node.dataset.kept = "";
-  });
-  // The editor can be in view before the draft's other reads land (its Secret's name, say); a
-  // draft left with one still pending is rebuilt on return, not kept.
-  await waitForIdleFetches(page);
-  await page.goBack();
-  await page.waitForURL((next) => next.searchParams.get("revision") === revision.id);
-  await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
-  await page.evaluate(() => {
-    const active = globalThis.document.activeElement;
-    if (active instanceof HTMLElement) {
-      active.blur();
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const original = await editor.elementHandle();
+  const requests = apiRequests(page, fixture.origin);
+  const hasFocus = (control: Locator) =>
+    control.evaluate((node) => node === document.activeElement);
+  async function reopenDraft(via: "button" | "picker" | "header" | "link") {
+    // A draft left with a read still pending is rebuilt on return.
+    await waitForIdleFetches(page);
+    await page.goBack();
+    await page.waitForURL((next) => next.searchParams.get("revision") === revision.id);
+    await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
+    await page.evaluate(() => {
+      const active = globalThis.document.activeElement;
+      if (active instanceof HTMLElement) {
+        active.blur();
+      }
+    });
+    if (via === "button") {
+      await start.scrollIntoViewIfNeeded();
+      await start.click();
+      await page.waitForURL(/revision=draft/);
+      await draftEditorInView(page);
+    } else {
+      if (via === "link") {
+        await page.getByRole("link", { name: "Open draft", exact: true }).press("Enter");
+      } else if (via === "header") {
+        await page.getByRole("button", { name: "Open draft", exact: true }).press("Enter");
+      } else {
+        await page.getByRole("combobox", { name: "Viewing version", exact: true }).press("Home");
+      }
+      await page.waitForURL(/revision=draft/);
+      await editor.waitFor();
+      if (via === "link") {
+        const tab = page.getByRole("tab", { name: "Configuration", exact: true });
+        assert.ok(await hasFocus(tab));
+      } else {
+        await page.waitForFunction(() => document.activeElement?.tagName === "H1");
+      }
+      for (let i = 0; i < 20 && !(await hasFocus(editor)); i++) {
+        await page.keyboard.press("Tab");
+      }
+      assert.ok(await hasFocus(editor));
     }
-  });
-  await start.scrollIntoViewIfNeeded();
-  await start.click();
-  await page.waitForURL(/revision=draft/);
-  await draftEditorInView(page);
-  assert.equal(await page.locator(".agent-version-detail[data-kept]").count(), 1);
+    assert.ok(await editor.evaluate((node, previous) => node === previous, original));
+  }
+  await reopenDraft("button");
+
+  // Returning to this same textarea must leave an insertion point at the active end.
+  const draft = '{ "note": "first draft here" }';
+  const left = draft.indexOf("draft");
+  const right = left + "draft".length;
+  for (const via of ["button", "picker", "header", "link"] as const) {
+    for (const [direction, caret, expected] of [
+      ["backward", left, "first Xdraft here"],
+      ["forward", right, "first draftX here"],
+    ] as const) {
+      await t.test(via + " with a " + direction + " selection", async () => {
+        await editor.fill(draft);
+        const selection = await editor.evaluate(
+          (node: HTMLTextAreaElement, { left, right, direction }) => {
+            node.setSelectionRange(left, right, direction);
+            return [node.selectionStart, node.selectionEnd, node.selectionDirection];
+          },
+          { left, right, direction },
+        );
+        assert.deepEqual(selection, [left, right, direction]);
+        await reopenDraft(via);
+        const range = await editor.evaluate((node: HTMLTextAreaElement) => [
+          node.selectionStart,
+          node.selectionEnd,
+        ]);
+        await page.keyboard.type("X");
+        assert.deepEqual(
+          { range, text: await editor.inputValue() },
+          { range: [caret, caret], text: draft.replace("first draft here", expected) },
+        );
+      });
+    }
+  }
+  await original.dispose();
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
 });

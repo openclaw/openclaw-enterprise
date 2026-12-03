@@ -12,6 +12,7 @@ import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
 import { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
 import { runQaCommand } from "./qa-command.ts";
 import { prepareHybridInstallation } from "./qa-hybrid.mjs";
+import { stopQaAgentForCleanup } from "./qa-repository.ts";
 import { grantQaRepositoryBranch, readQaRepositoryRegistry } from "./qa-repository-preparation.ts";
 import { dumpYaml, loadYaml } from "./kubernetes-yaml.ts";
 import { waitFor } from "./qa-wait.ts";
@@ -179,7 +180,7 @@ export async function createQaInstallation(
       const path = await f.write(`apply-${randomUUID()}.json`, object);
       await f.kubectl("apply", "-f", path);
     },
-    async api(method, path, body, { onMeta } = {}) {
+    async api(method, path, body, { onMeta, onNamespaceNotReady } = {}) {
       const response = await fetch(f.apiUrl + path, {
         method,
         headers: {
@@ -192,13 +193,18 @@ export async function createQaInstallation(
       const text = await response.text();
       let code = "unknown";
       if (!response.ok) {
+        let namespaceNotReady = false;
         try {
           const candidate = JSON.parse(text).error?.code;
+          namespaceNotReady = candidate === "NAMESPACE_NOT_READY";
           if (typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate)) {
             code = redactedQaTail(candidate, f.env, { lines: 1, lineChars: 80 });
           }
         } catch {
           // Do not print an unstructured error body or provider response.
+        }
+        if (!response.redirected && response.status === 409 && namespaceNotReady) {
+          onNamespaceNotReady?.();
         }
       }
       assert.ok(response.ok, `OCC ${method} ${path}: HTTP ${response.status} (${code})`);
@@ -367,6 +373,10 @@ export async function createQaInstallation(
   // must be retained. Later-acquired browsers, trust entries, and relays close first.
   context.after(() => f.resources.close());
   f.resources.after(async () => {
+    f.closing = true;
+    if (f.pendingAgentCreates) {
+      f.retained = true;
+    }
     for (const child of f.forwards) {
       child.kill("SIGTERM");
     }
@@ -375,6 +385,14 @@ export async function createQaInstallation(
         continue;
       }
       try {
+        if (agent.qaOwner) {
+          if (!agent.qaOwner.closed) {
+            f.retained = true;
+            continue;
+          }
+          await stopQaAgentForCleanup(f, agent);
+          continue;
+        }
         await f.api("POST", `/namespaces/${agent.namespaceId}/agents/${agent.id}/stop`);
         await waitFor(
           "Agent stop",
@@ -608,14 +626,35 @@ export async function prepareQaPluginCatalogs(f) {
   await f.record("plugin-catalogs", catalogs);
 }
 
-export async function createQaAgent(
-  f,
-  presetName,
-  browserOrigin,
-  nameSuffix = "",
-  { apiKeyAuth = false, httpChat = false } = {},
-) {
-  assert.ok(!f.retained, "unresolved repository cleanup prevents new Agent work");
+export async function cleanupQaScenario(f, owner, step) {
+  owner.closed = true;
+  for (const agent of f?.agents ?? []) {
+    if (agent.qaOwner === owner && !agent.stopped) {
+      await step("ordinary Agent cleanup", async () => {
+        const stopped = await stopQaAgentForCleanup(f, agent);
+        assert.ok(stopped, "QA Agent cleanup requires recovery");
+        return true;
+      });
+    }
+  }
+}
+
+export function createQaChatPeer(f, agent) {
+  return createQaAgent(f, agent.preset, undefined, `${agent.qaScenario}-other`, {
+    apiKeyAuth: true,
+    httpChat: true,
+    owner: agent.qaOwner,
+  });
+}
+
+/**
+ * @param {string} [browserOrigin]
+ * @param {{ apiKeyAuth?: boolean, httpChat?: boolean, owner?: { closed: boolean } }} [options]
+ */
+export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "", options = {}) {
+  const { apiKeyAuth = false, httpChat = false, owner } = options;
+  assert.ok(!f.closing && !owner?.closed, "QA cleanup already started");
+  assert.ok(!f.retained, "unresolved cleanup prevents new Agent work");
   // The Preset list returns summaries; the exact Preset carries the template.
   const selected = f.presets.find((value) => value.name === `Standard ${presetName}`);
   assert.ok(selected, `Standard ${presetName} Preset must be available`);
@@ -677,14 +716,38 @@ export async function createQaAgent(
     ...rendered.configuration,
     kind: "agent",
   });
-  const agent = await f.api("POST", `/namespaces/${f.namespace.id}/agents`, {
-    ...rendered.agent,
-    configurationId: configuration.id,
-    harnessAuth: auth,
-  });
-  f.agents.push(agent);
-  agent.preset = presetName;
-  agent.qaScenario = nameSuffix;
+  // A create can commit without returning its ID. Never guess which Agent to
+  // stop. Once identified, bind it to this worker before provisioning can fail.
+  assert.ok(!f.closing && !owner?.closed, "QA cleanup already started");
+  assert.ok(!f.retained, "unresolved cleanup prevents new Agent work");
+  f.pendingAgentCreates = (f.pendingAgentCreates ?? 0) + 1;
+  let agent;
+  try {
+    agent = await f.api("POST", `/namespaces/${f.namespace.id}/agents`, {
+      ...rendered.agent,
+      configurationId: configuration.id,
+      harnessAuth: auth,
+    });
+    assert.ok(
+      typeof agent?.id === "string" &&
+        /^[A-Za-z0-9_-]+$/.test(agent.id) &&
+        agent.namespaceId === f.namespace.id &&
+        agent.name === rendered.agent.name &&
+        !f.agents.some((known) => known.id === agent.id) &&
+        !("qaPending" in agent || "stopped" in agent),
+      "Expected a unique QA Agent in the selected Namespace",
+    );
+    agent.qaOwner = owner;
+    agent.preset = presetName;
+    agent.qaScenario = nameSuffix;
+    f.agents.push(agent);
+    assert.ok(!f.closing && !owner?.closed, "QA Agent created during cleanup");
+  } catch (error) {
+    f.retained = true;
+    throw error;
+  } finally {
+    f.pendingAgentCreates--;
+  }
   agent.configuration = configuration;
   agent.harnessAuth = auth;
   if (f.controlPlane === "kubernetes" && !httpChat) {

@@ -3,13 +3,11 @@ import type { TestContext } from "node:test";
 
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import type { ConnectionTemplate } from "../../packages/contracts/src/index.ts";
-import {
-  ConnectionTemplateResponse,
-  CredentialClientResponse,
-} from "../../packages/contracts/src/api/connection-templates.ts";
+import { ConnectionTemplateResponse } from "../../packages/contracts/src/api/connection-templates.ts";
+import { CredentialClientResponse } from "../../packages/contracts/src/api/credential-clients.ts";
 import { DEVICE_ACCOUNT_ID, DEVICE_OAUTH_ACCESS_TOKEN } from "../helpers/device-token-service.ts";
 import { CredentialSourceResponse } from "../../packages/contracts/src/api/resources.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
 import { startProviderServer } from "../helpers/provider-http-transport.ts";
 import { createFixture, readyLogin } from "./device-authorization-api-fixture.ts";
@@ -109,7 +107,7 @@ export async function discoversTokenServiceAccountApps(t: TestContext) {
     permissions: { credential_source: ["operate"] },
     resource: source,
   });
-  // An approved Template/client grant is a valid OAuth Source, but it cannot claim
+  // A grant from a configured Template and Client is a valid OAuth Source, but it cannot claim
   // the built-in Codex account provenance required by the hosted Apps catalog.
   const template = fixture.fixtureResponse(
     await fixture.request("POST", "/connection-templates", {
@@ -136,6 +134,7 @@ export async function discoversTokenServiceAccountApps(t: TestContext) {
         issuer,
         displayName: "External application",
         clientId: "public-fixture-client",
+        allowedTokenUrls: [issuer + "/token"],
         tokenEndpointAuthMethod: "none",
       },
     }),

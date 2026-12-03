@@ -6,6 +6,7 @@
 {{- end }}
 {{- if not .Values.preprovisionedNamespace }}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName -}}
+{{- $openShellAudit := and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled .Values.controlPlaneAudit.openShellExporterSecret -}}
 {{- $jobName := printf "%s-initialization" .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- /* On install, preserve evidence from an earlier attempt before Helm runs any hooks.
       This is a point-in-time lookup, not a lock or proof the installation is new. */ -}}
@@ -117,6 +118,10 @@ spec:
             - name: OCC_CONFIG_PATH
               value: /etc/openclaw/installation/installation.yaml
             {{- include "openclaw.listenerEnv" . | trim | nindent 12 }}
+            {{- if $openShellAudit }}
+            - name: OCC_CHART_OPENSHELL_AUDIT
+              value: "true"
+            {{- end }}
             {{- if .Values.api.consoleTheme.configMapName }}
             - name: OCC_CONSOLE_THEME_DIR
               value: /etc/openclaw/console-theme

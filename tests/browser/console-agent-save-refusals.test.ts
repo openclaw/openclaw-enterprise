@@ -784,6 +784,14 @@ test("a member without Agent operate sees workspace Saves unavailable with the r
     member.credentials,
   );
   await page.getByText(OPERATE_REASON, { exact: true }).waitFor();
+  const focusRing = (node: Element) => {
+    const style = globalThis.getComputedStyle(node);
+    return node.matches(":focus-visible") &&
+      style.outlineStyle !== "none" &&
+      Number.parseFloat(style.outlineWidth) > 0
+      ? { outline: style.outline, opacity: style.opacity }
+      : null;
+  };
   for (const name of ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"]) {
     await page
       .getByRole("tablist", { name: "Workspace file", exact: true })
@@ -807,8 +815,15 @@ test("a member without Agent operate sees workspace Saves unavailable with the r
       node.value = "changed";
       node.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await save.focus();
-    assert.equal(await save.evaluate((node) => node === document.activeElement), true);
+    const reload = page.getByRole("button", { name: `Reload ${name}`, exact: true });
+    await editor.focus();
+    await page.keyboard.press("Tab");
+    const reloadRing = await reload.evaluate(focusRing);
+    assert.equal(reloadRing?.opacity, "1");
+    await page.keyboard.press("Tab");
+    const saveRing = await save.evaluate(focusRing);
+    assert.equal(saveRing?.outline, reloadRing?.outline);
+    assert.equal(saveRing?.opacity, reloadRing?.opacity, "Save must not dim its focus ring");
     await page.keyboard.press("Enter");
   }
   await nextFrames(page);

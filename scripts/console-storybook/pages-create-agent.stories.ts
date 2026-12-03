@@ -4,13 +4,14 @@ export const CreateNetworkProxy = { ...story("createNetworkProxy"), name: "Gatew
 
 export default { title: "Pages/Create Agent" };
 
-export const CreateStart = { ...story("createStart"), name: "Choose a starting point" };
+export const CreateStart = { ...story("createStart"), name: "New form" };
 export const NamespaceProvisioning = {
   ...story("createNamespaceProvisioning"),
   name: "Namespace still provisioning",
 };
 export const FormNamespaceProvisioning = story("createFormNamespaceProvisioning");
 export const FormNamespaceBecomesReady = story("createFormNamespaceBecomesReady");
+export const FormDirectCredentialDraft = story("createFormDirectCredentialDraft");
 export const FormNamespaceFailed = story("createFormNamespaceFailed");
 export const FormNamespaceMissing = story("createFormNamespaceMissing");
 export const CreateForm = { ...story("createForm"), name: "OpenAI with Codex harness" };
@@ -39,6 +40,10 @@ export const CreateRepositoryNotConfigured = {
 export const CreateInvalidConfiguration = {
   ...story("createInvalidConfiguration"),
   name: "Invalid Configuration JSON",
+};
+export const CreateInvalidPluginSelections = {
+  ...story("createInvalidPluginSelections", { frameHeight: "480px" }),
+  name: "Invalid Plugin selections JSON",
 };
 export const PluginsUnavailable = {
   ...story("createPluginsUnavailable"),
@@ -74,6 +79,7 @@ export const PluginsSetupReminder = story("createPluginsSetupReminder");
 export const PluginsSecondPage = story("createPluginsSecondPage");
 export const PluginsEmpty = story("createPluginsEmpty");
 export const PluginsLoading = story("createPluginsLoading");
+export const PluginsRefreshDenied = story("createPluginsRefreshDenied");
 export const PluginsRejected = story("createPluginsRejected");
 export const PluginsError = story("createPluginsError");
 export const PluginsDetailsError = story("createPluginsDetailsError");
@@ -292,10 +298,6 @@ export const CreateNoPresets = { ...story("createNoPresets"), name: "No Presets"
 export const CreateNoDefaultPreset = {
   ...story("createNoDefaultPreset"),
   name: "Other Presets, no default",
-};
-export const CreateWithoutPreset = {
-  ...story("createWithoutPreset"),
-  name: "Start without Preset",
 };
 export const CreateAnthropic = {
   ...story("createAnthropic"),
