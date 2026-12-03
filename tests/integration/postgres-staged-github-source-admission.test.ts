@@ -970,7 +970,7 @@ function openShellGitCase(mode: "configured" | "live") {
       const model = await createModel(owner);
       const config = await request("POST", `${base}/configurations`, {
         kind: "agent",
-        values: createHarnessConfiguration("codex", "gpt-4.1"),
+        values: createHarnessConfiguration("codex", "fixture"),
       });
       assert.equal(config.statusCode, 201, config.body);
       const create = (repositoryAccess: ReturnType<typeof selection>) =>
