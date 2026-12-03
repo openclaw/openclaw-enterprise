@@ -66,10 +66,12 @@ const MAINTENANCE_HANDED_OVER = new Set([
  * The permanent maintenance failure that retired an activated revision, if one did: its latest
  * maintenance failed and its runtime retirement was registered. That failure is the deployment's
  * outcome; otherwise its status kept the first deployment's success after the runtime was gone.
+ * A caller that already read the retirement row passes it.
  */
 async function retiringMaintenanceFailure(
   state: PlatformReadView,
   revision: Pick<AgentRevision, "id" | "namespaceId" | "agentId">,
+  loadedRetirement?: Readonly<ControllerWork>,
 ): Promise<Readonly<ControllerWork> | undefined> {
   const { id: revisionId, namespaceId, agentId } = revision;
   const key = await state.operations.latestRevisionMaintenanceKey({
@@ -81,14 +83,20 @@ async function retiringMaintenanceFailure(
     return undefined;
   }
   const retirementKey = repositoryRetirementWorkKey(revisionId);
-  const found = await state.operations.findWorkByKeys([key, retirementKey]);
+  const found = await state.operations.findWorkByKeys(
+    loadedRetirement === undefined ? [key, retirementKey] : [key],
+  );
   const maintenance = found.get(key);
-  return maintenance?.state === "failed_permanent" &&
-    workMatchesRevision(maintenance, revision) &&
-    !MAINTENANCE_HANDED_OVER.has(maintenance.reasonCode ?? "") &&
-    found.get(retirementKey) !== undefined
-    ? maintenance
-    : undefined;
+  const retirement = loadedRetirement ?? found.get(retirementKey);
+  if (
+    retirement === undefined ||
+    maintenance?.state !== "failed_permanent" ||
+    !workMatchesRevision(maintenance, revision) ||
+    MAINTENANCE_HANDED_OVER.has(maintenance.reasonCode ?? "")
+  ) {
+    return undefined;
+  }
+  return maintenance;
 }
 
 export interface AgentRevisionListPage {
@@ -364,11 +372,12 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
               : undefined;
           const status = matches ? deploymentStatusForWork(work, attempt, deps.clock()) : null;
           // As the deployment read reports it; only a revision with a retirement can qualify.
+          const retirement = workByKey.get(retirementKeys[index]!);
           const retired =
             status === "succeeded" &&
             agent.activeRevisionId !== revision.id &&
-            workByKey.get(retirementKeys[index]!) !== undefined
-              ? await retiringMaintenanceFailure(state, revision)
+            retirement !== undefined
+              ? await retiringMaintenanceFailure(state, revision, retirement)
               : undefined;
           revisions.push(
             Object.freeze({
