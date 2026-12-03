@@ -784,6 +784,30 @@ function repositoryFailure(error: RepositoryCredentialAuthorityError): RevisionD
 }
 
 /**
+ * Box drops a staged binding only with its Pod, so a deployment that a pending withdrawal of one
+ * of its staged Sources kept from finishing activation can never finish it before Stop. With
+ * Repository access the repository authority check refuses each pass, and the exhausted work is
+ * not continued: it fails, which retires the runtime, instead of leaving a published revision
+ * that no maintenance would ever check again.
+ */
+async function boxActivationWithdrawn(
+  unit: PlatformUnitOfWork,
+  revision: Readonly<AgentRevision>,
+): Promise<boolean> {
+  const policy = revision.credentialDeployment;
+  if (
+    policy?.driver.implementation !== "strands-box" ||
+    revision.repositoryCredentials === undefined
+  ) {
+    return false;
+  }
+  const staged = new Set(policy.bindings.map(({ sourceRef }) => sourceRef.id));
+  return (
+    await unit.credentialSources.listCredentialWithdrawals(revision.namespaceId, revision.id)
+  ).some(({ state, credentialSourceId }) => state === "pending" && staged.has(credentialSourceId));
+}
+
+/**
  * The permanent result of an active Box revision's maintenance that found a delivered credential
  * failed (an expired OAuth token, a changed static version). Box drops a staged binding only with
  * its Pod, so the Pod would keep the failed credential and every withdrawal would wait for Stop.
@@ -8389,7 +8413,8 @@ export class ControllerWorker {
         // Agent keeps a version that has none.
         (!gitReady &&
           this.gatesRepositoryGitMaterial(claim, continuing.revision) &&
-          !(await this.activatedEarlierRevision(unit, queue, continuing.revision)))
+          !(await this.activatedEarlierRevision(unit, queue, continuing.revision))) ||
+        (!maintenance && (await boxActivationWithdrawn(unit, continuing.revision)))
       ) {
         return false;
       }

@@ -3630,6 +3630,10 @@ const boxGitCases = [
     "Strands Box with Repository access reads only the OAuth delivery status behind a pending withdrawal",
     { kind: "withdrawal" },
   ],
+  [
+    "Strands Box with Repository access retires a revision whose activation a pending withdrawal stopped",
+    { kind: "activation-withdrawal" },
+  ],
 ] as const;
 
 for (const [name, scenario] of boxGitCases) {
@@ -4085,6 +4089,82 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         maxAttempts: 5,
         emit() {},
       });
+      if (scenario.kind === "activation-withdrawal") {
+        // A withdrawal filed while the first activation still waits for the Box execution: the
+        // repository authority check refuses every later pass, and the exhausted deployment is
+        // not kept as a published revision that no maintenance checks again. It fails, and the
+        // terminal-runtime cleanup retires the Pod, closes the withdrawal and clears the pointer.
+        const compute = active.runtime.computeDriver;
+        assert.ok(compute instanceof KubernetesComputeDriver);
+        const reconcileKey = `agent_revision:${revisionId}:reconcile`;
+        const pendingActivation = t.mock.method(compute, "activateRevision", async () => {
+          throw new ActivationPendingError(
+            "CREDENTIAL_ACTIVATION_PENDING",
+            "Awaiting the retained Box execution.",
+          );
+        });
+        const queue = new PostgresWorkQueue(pool);
+        const findAgent = () => state.read((view) => view.agents.findAgent(namespaceId, agentId));
+        // Retries and readiness rechecks wait between passes; run each one now.
+        const due = () =>
+          pool.query(
+            `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2 AND state='queued'`,
+            [namespaceId, revisionId],
+          );
+        try {
+          await worker.start();
+          await waitFor("the activation to wait for the Box execution", async () => {
+            const attempt = await queue.findWorkAttempt(
+              reconcileKey,
+              "CREDENTIAL_ACTIVATION_PENDING",
+            );
+            return attempt && (await findAgent())?.activeRevisionId === revisionId
+              ? attempt
+              : undefined;
+          });
+          await pool.query(
+            `INSERT INTO occ.credential_withdrawals
+               (namespace_id, agent_id, revision_id, credential_source_id, state, requested_by, requested_at)
+             VALUES ($1, $2, $3, $4, 'pending', $5, now())`,
+            [namespaceId, agentId, revisionId, sourceId, principal.id],
+          );
+          pendingActivation.mock.restore();
+          const failed = await waitFor("the withdrawn activation to fail", async () => {
+            await due();
+            const work = await state.read((view) => view.operations.findWork(reconcileKey));
+            return work?.state === "failed_permanent" ? work : undefined;
+          });
+          assert.equal(failed.reasonCode, "DEPENDENCY_UNAVAILABLE");
+          await waitFor("the withdrawn activation to retire", async () => {
+            await due();
+            const [agent, withdrawal] = await Promise.all([
+              findAgent(),
+              state.read((view) =>
+                view.credentialSources.findCredentialWithdrawal(namespaceId, revisionId, sourceId),
+              ),
+            ]);
+            return agent?.activeRevisionId === undefined &&
+              !harness.hasObject("Deployment", harness.harnessName) &&
+              withdrawal?.state === "revoked"
+              ? true
+              : undefined;
+          });
+          assert.equal(
+            (
+              await state.read((view) =>
+                view.operations.findWork(repositoryRetirementWorkKey(revisionId)),
+              )
+            )?.state,
+            "succeeded",
+          );
+          assert.equal((await findAgent())?.desiredRuntimeState, "running");
+        } finally {
+          pendingActivation.mock.restore();
+          await worker.stop();
+        }
+        return;
+      }
       if (scenario.kind === "withdrawal") {
         // Box drops a withdrawn binding only at Stop. Until then the repository authority check
         // refuses maintenance; the status read runs first and only an expired OAuth token ends it.
