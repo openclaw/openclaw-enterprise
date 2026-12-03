@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import {
   admitRepositoryNetworkPolicy,
@@ -77,11 +77,12 @@ function render(context: Context, options = selection(context.namespace.name)) {
     inputs,
     [strandsBoxEndpointEgress({ cidr: "192.0.2.7/32", port: 443 })],
   );
-  const pod = (resources.find(({ kind }) => kind === "Deployment") as V1Deployment).spec!.template
-    .spec!;
+  const deployment = resources.find(({ kind }) => kind === "Deployment") as V1Deployment;
+  const pod = deployment.spec!.template.spec!;
   const data = (resources.find(({ kind }) => kind === "ConfigMap") as V1ConfigMap).data!;
   const network = (resources.find(({ kind }) => kind === "NetworkPolicy") as V1NetworkPolicy).spec!;
   return {
+    deployment,
     pod,
     data,
     network,
@@ -1404,6 +1405,113 @@ test("admission policy renderer restricts stock-refresh Secret exclusively to st
   assert.ok(rendered.includes("stock-refresh"));
   assert.ok(rendered.includes("/run/strands-refresh"));
   assert.ok(rendered.includes("tokens.json"));
+});
+
+test("admission check fails fast on TTY or empty stdin and runs checks for a piped manifest", async (t) => {
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/check.mjs");
+
+  for (const input of ["", "   \n"]) {
+    const empty = spawnSync(process.execPath, [script], { input, encoding: "utf8" });
+    assert.equal(empty.status, 1);
+    assert.match(empty.stderr, /empty input/u);
+    assert.match(empty.stderr, /Usage:/u);
+  }
+
+  const tty = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "data:text/javascript,Object.defineProperty(process.stdin,'isTTY',{value:true})",
+        script,
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("check.mjs hung when stdin was a TTY"));
+    }, 5000);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ status, stderr });
+    });
+  });
+  assert.equal(tty.status, 1);
+  assert.match(tty.stderr, /TTY/u);
+  assert.match(tty.stderr, /Usage:/u);
+
+  const binDir = await temporaryDirectory(t, "strands-admission-check-");
+  const logPath = join(binDir, "kubectl-calls.jsonl");
+  const kubectlPath = join(binDir, "kubectl");
+  await writeFile(
+    kubectlPath,
+    `#!${process.execPath}
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const pod = JSON.parse(readFileSync(0, "utf8"));
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, namespace: pod.metadata.namespace, kind: pod.kind }) + "\\n");
+if (!pod.spec.runtimeClassName) {
+  process.stderr.write('Error from server (Forbidden): violates PodSecurity "restricted:latest"\\n');
+  process.exit(1);
+}
+const isApproved =
+  args[0] === "--as" &&
+  pod.metadata.namespace !== "default" &&
+  pod.spec.containers[1].image !== "invalid.example/unapproved:latest" &&
+  pod.spec.containers[1].command[0] !== "/bin/true" &&
+  !pod.spec.containers[1].lifecycle &&
+  !pod.spec.containers[1].env.some((entry) => entry.name === "UNEXPECTED") &&
+  pod.spec.containers[1].volumeMounts[0].mountPath !== "/opt/oce" &&
+  Boolean(pod.spec.containers[1].securityContext.appArmorProfile) &&
+  pod.spec.containers[1].securityContext.seccompProfile?.type !== "RuntimeDefault" &&
+  pod.spec.containers[0].securityContext.procMount !== "Unmasked" &&
+  !pod.spec.initContainers[0].securityContext.capabilities.add &&
+  !pod.spec.volumes.some((volume) => volume.hostPath);
+if (isApproved) {
+  process.exit(0);
+}
+process.stderr.write("Error from server (Forbidden): ValidatingAdmissionPolicy 'oce-strands-box' denied request\\n");
+process.exit(1);
+`,
+    "utf8",
+  );
+  await chmod(kubectlPath, 0o755);
+
+  const context = await preparedHarness();
+  const { deployment } = render(context);
+  const customController = "system:serviceaccount:kube-system:custom-replicaset";
+  const piped = spawnSync(process.execPath, [script, customController], {
+    input: JSON.stringify(deployment),
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+    },
+  });
+  assert.equal(piped.status, 0, piped.stderr);
+  assert.match(piped.stdout, /^rendered Agent approved$/mu);
+  assert.match(piped.stdout, /^wrong creator denied$/mu);
+  assert.match(piped.stdout, /^ordinary tenant enforcement denied$/mu);
+  const calls = (await readFile(logPath, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { args: string[]; namespace: string; kind: string });
+  assert.equal(calls.length, 14);
+  assert.deepEqual(calls[0], {
+    args: ["--as", customController, "create", "--dry-run=server", "-f", "-"],
+    namespace: deployment.metadata?.namespace,
+    kind: "Pod",
+  });
+  assert.deepEqual(calls[1]?.args, ["create", "--dry-run=server", "-f", "-"]);
 });
 
 test("custom Dedicated Codex configurations reach the revision listener in stock and receiver modes", async () => {

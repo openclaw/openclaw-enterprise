@@ -113,6 +113,18 @@ Use the chart-owned Installation settings procedure to change the Gateway and
 Box companion separately. The image upgrade helper accepts one runtime for
 both fields, even when you supply candidate files.
 
+If the controller will change, pause deployments and manual rotations. Keep the
+original API, Worker, companion and grants available. Stop affected managed
+Agents and wait for Stop work to succeed. Verify that the active revision cleared
+and the Pods and managed credential copies are gone. Check for unfinished cleanup
+even when an Agent is already stopped or deleting. A `202` only confirms receipt.
+The repository restart assessment covers repository access.
+
+Drain API and Worker writers and settle submitted changes before switching
+controllers. If an outcome is unknown, keep the switch on hold. This applies to
+upgrades and rollbacks. Restarting the same software with unchanged configuration
+does not require this handoff. For dedicated keys, use the image-pair steps below.
+
 1. Review the new Gateway digest and a companion built on that Gateway for the
    target architecture. The companion bridge must match the controller that
    will serve the Agents. Check whether the companion must be installed
@@ -153,9 +165,11 @@ both fields, even when you supply candidate files.
    child isolation with a disposable value, and an approved request. Deploy the
    remaining affected Agents from their reviewed drafts and verify each result.
 
-For rollback, Stop affected Agents, restore the previous compatible image pair
-and policy pin, then repeat the Secret selection, checksum, Helm rollout and
-qualification steps. If a mutable Secret patch or initialization check fails,
+For rollback, complete the same retirement and writer drain with the current
+controller before restoring the previous compatible image pair and policy pin.
+Confirm the recovery controller can read the retained schema and data. Repeat
+the Secret selection, checksum, Helm rollout and qualification steps. If a
+mutable Secret patch or initialization check fails,
 reconcile and restore the protected inputs before restarting writers. Retain
 immutable Secrets while referenced. Restoring images does not reverse database
 or workload-data changes.
