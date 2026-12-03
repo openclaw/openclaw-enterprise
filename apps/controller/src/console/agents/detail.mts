@@ -1040,7 +1040,7 @@ export async function renderAgentDetail(
     callerPermissionsSettled &&
     callerPermissions?.configurationRead !== false &&
     !context.deniedReads?.has(draftPath) &&
-    !limitedAccess();
+    !(callerPermissions?.deploy === false && draftReadOnly());
   function draftLandingTab() {
     if (!configurationReadOnly()) {
       return "configuration";

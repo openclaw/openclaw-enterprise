@@ -3399,7 +3399,8 @@ test("an editor without operate on a bound Secret views the version draft read-o
   await page.goto(
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
   );
-  await page.getByText("View access", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByText("View access", { exact: true }).isVisible(), false);
   assert.equal(await page.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
