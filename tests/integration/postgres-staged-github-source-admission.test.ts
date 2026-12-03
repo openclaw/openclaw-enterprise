@@ -22,6 +22,7 @@ import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryDeploymentPolicy,
 } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import {
@@ -3390,7 +3391,19 @@ test(
   boxGitCase("expired"),
 );
 
-function boxGitCase(scenario: "renewal" | "valid" | "expired") {
+test(
+  "Strands Box keeps a released revision active when Git rotation overlaps maintenance",
+  boxGitOptions,
+  boxGitCase("overlap"),
+);
+
+test(
+  "Strands Box keeps a released revision active when Git rotation starts after maintenance preparation",
+  boxGitOptions,
+  boxGitCase("activation"),
+);
+
+function boxGitCase(scenario: "renewal" | "valid" | "expired" | "overlap" | "activation") {
   return async (t: TestContext) => {
     const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
       t,
@@ -3797,12 +3810,7 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
       const materialName = `${harness.harnessName}-material`;
       const release = () => harness.getObject("ConfigMap", releaseName);
       const materialUid = () => harness.getObject("Secret", materialName)?.metadata?.uid;
-      const activate = sandbox.activateStagedHarness.bind(sandbox);
-      const first = callbackGate<{ result: Promise<void> }>("first Worker Box release");
-      // Compute has checked ready. Exercise the real release with both clocks on the boundary.
-      const exercise = async (context: Parameters<typeof activate>[0]) => {
-        const uid = materialUid();
-        assert.ok(uid);
+      const assertSeed = () => {
         const material = harness.getObject("Secret", materialName);
         assert.ok(material && "data" in material);
         const payload = asRecord(material.data)?.["material.json"];
@@ -3815,9 +3823,204 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
           deliveries.map(asRecord).find((delivery) => delivery?.sourceId === id),
         );
         assert.equal(git?.version, receipt.version);
+        assert.ok(git?.value === receipt.credential);
         assert.equal(git?.expiresAt, receipt.expiresAt);
         assert.equal(model?.version, modelVersion);
         assert.equal(model?.expiresAt, undefined);
+      };
+      const worker = createControllerWorker({
+        pool: new pg.Pool({ connectionString: databaseUrl }),
+        drivers: withInstallationSecret(active.runtime, driver),
+        pollIntervalMs: 15,
+        maxAttempts: 5,
+        emit() {},
+      });
+      if (scenario === "overlap" || scenario === "activation") {
+        const proxy = active.boxed.selectedDriver("credential_proxy_delivery");
+        assert.ok(proxy instanceof StrandsBoxCredentialProxyDriver);
+        const notify = proxy.notifyCredentialUpdated.bind(proxy);
+        const name = harness.harnessName;
+        const refreshName = `${name}-refresh`;
+        const prefix = `agent_revision:${revisionId}:`;
+        const settled = (key: string) =>
+          waitFor(key, async () => {
+            const work = await state.read((view) => view.operations.findWork(key));
+            return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
+          });
+        // Advance only the time at which the Worker's own maintenance row can be claimed.
+        const runMaintenance = async () => {
+          const due = await pool.query<{ idempotency_key: string }>(
+            `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2
+               AND starts_with(idempotency_key,$3) AND state='queued'
+             RETURNING idempotency_key`,
+            [namespaceId, revisionId, `${prefix}maintenance:`],
+          );
+          assert.equal(due.rowCount, 1);
+          return settled(due.rows[0]!.idempotency_key);
+        };
+        const releases = t.mock.method(sandbox, "activateStagedHarness");
+        try {
+          await worker.start();
+          const initial = await settled(`${prefix}reconcile`);
+          assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
+          const releaseUid = release()?.metadata?.uid;
+          const seedUid = materialUid();
+          assert.ok(releaseUid && seedUid);
+          assertSeed();
+          const listener = harness.getObject("ConfigMap", `${name}-listener`);
+          assert.ok(listener && "data" in listener);
+          assert.equal(asRecord(listener.data)?.podUid, harness.podUid);
+          const mints = github.issuesOfTokens.length;
+          // In the late overlap, start maintenance first and pause after preparation is ready.
+          // Let the real activation recheck custody while the first refresh is still blocked.
+          const compute = active.runtime.computeDriver;
+          assert.ok(compute instanceof KubernetesComputeDriver);
+          const activate = compute.activateRevision.bind(compute);
+          const entered =
+            scenario === "activation" ? callbackGate<void>("retained activation") : undefined;
+          const resume = Promise.withResolvers<void>();
+          const activation = entered
+            ? t.mock.method(
+                compute,
+                "activateRevision",
+                async (...args: Parameters<typeof activate>) => {
+                  assert.equal(args[0].id, revisionId);
+                  assert.equal(args[1]?.existingHarnessOnly, true);
+                  entered.resolve(undefined);
+                  await resume.promise;
+                  return activate(...args);
+                },
+              )
+            : undefined;
+          let maintenance: ReturnType<typeof runMaintenance> | undefined;
+          const observed = callbackGate<Awaited<ReturnType<typeof runMaintenance>>>("overlap");
+          const hook = t.mock.method(
+            proxy,
+            "notifyCredentialUpdated",
+            async (...args: Parameters<typeof notify>) => {
+              await observed.run(async () => {
+                const [event] = args;
+                assert.equal(event.sourceRef.id, sourceId);
+                const pending = await readReceipt();
+                assert.ok(event.version && pending.version === event.version);
+                assert.notEqual(event.version, receipt.version);
+                assert.equal(pending.deliveryPending, true);
+                assert.ok(Date.now() < deadline && Date.now() < Date.parse(pending.expiresAt));
+                assert.equal(harness.hasObject("Secret", refreshName), false);
+                resume.resolve();
+                const work = await (maintenance ?? runMaintenance());
+                assert.equal(harness.hasObject("Secret", refreshName), false);
+                assert.equal((await readReceipt()).deliveryPending, true);
+                observed.resolve(work);
+              });
+              return notify(...args);
+            },
+          );
+          const rotate = async () => {
+            try {
+              if (entered) {
+                maintenance = runMaintenance();
+                await Promise.race([
+                  entered.reached(),
+                  maintenance.then((work) =>
+                    assert.fail(
+                      `Maintenance ended before activation: ${work.state}/${work.reasonCode}`,
+                    ),
+                  ),
+                ]);
+              }
+              return await active.request("POST", `${base}/credential-sources/${sourceId}/rotate`);
+            } finally {
+              resume.resolve();
+              activation?.mock.restore();
+              hook.mock.restore();
+              await maintenance;
+            }
+          };
+          const response = await rotate();
+          assert.equal(hook.mock.callCount(), 1);
+          const overlap = await observed.reached();
+          assert.equal(
+            response.statusCode,
+            200,
+            `Rotation after ${overlap.state}/${overlap.reasonCode}`,
+          );
+          assert.equal(overlap.state, "failed_permanent");
+          assert.equal(
+            overlap.reasonCode,
+            scenario === "activation" ? "REVISION_FINALIZATION_INCOMPLETE" : "REVISION_INCOMPLETE",
+          );
+          const stored = await readReceipt();
+          assert.equal(stored.version, hook.mock.calls[0]!.arguments[0].version);
+          assert.equal(stored.deliveryPending, undefined);
+          const refresh = harness.getObject("Secret", refreshName);
+          assert.ok(refresh && "data" in refresh);
+          const encoded = asRecord(refresh.data)?.["tokens.json"];
+          assert.ok(typeof encoded === "string");
+          const tokens = asRecord(
+            JSON.parse(Buffer.from(encoded, "base64").toString("utf8")),
+          )?.tokens;
+          const token = asRecord(asRecord(tokens)?.[sourceId]);
+          assert.ok(
+            token?.version === stored.version &&
+              token.value === stored.credential &&
+              token.expiresAt === stored.expiresAt,
+          );
+
+          if (scenario === "activation") {
+            // Recheck the actual release after changing only the acknowledged refresh expiry.
+            const call = releases.mock.calls[0];
+            assert.ok(call);
+            const context = { ...call.arguments[0], signal: t.signal };
+            const data = asRecord(refresh.data);
+            assert.ok(data && token);
+            assert.ok(Date.parse(stored.providerExpiresAt) > Date.parse(stored.expiresAt));
+            await sandbox.activateStagedHarness(context);
+            token.expiresAt = stored.providerExpiresAt;
+            data["tokens.json"] = Buffer.from(JSON.stringify({ tokens })).toString("base64");
+            try {
+              await assert.rejects(
+                sandbox.activateStagedHarness(context),
+                /The projected Box credential version changed/,
+              );
+            } finally {
+              data["tokens.json"] = encoded;
+            }
+            await sandbox.activateStagedHarness(context);
+          }
+
+          // A stale delivery observation must preserve the release and its next maintenance.
+          const next = await runMaintenance();
+          assert.equal(next.state, "succeeded");
+          assert.equal(next.reasonCode, "REVISION_ALREADY_ACTIVE");
+          const inventory = await pool.query<{ idempotency_key: string }>(
+            `SELECT idempotency_key FROM occ.controller_work WHERE namespace_id=$1 AND revision_id=$2
+             AND ((starts_with(idempotency_key,$3) AND state='queued') OR starts_with(idempotency_key,$4))`,
+            [namespaceId, revisionId, `${prefix}maintenance:`, `${prefix}repository_cleanup:`],
+          );
+          assert.equal(inventory.rowCount, 1);
+          assert.ok(inventory.rows[0]!.idempotency_key.startsWith(`${prefix}maintenance:`));
+          const agent = await state.read((view) => view.agents.findAgent(namespaceId, agentId));
+          assert.equal(agent?.activeRevisionId, revisionId);
+          assert.equal(agent?.desiredRuntimeState, "running");
+          assert.equal(release()?.metadata?.uid, releaseUid);
+          assert.equal(materialUid(), seedUid);
+          assertSeed();
+          assert.equal(harness.releaseCreates(), 1);
+          assert.equal(github.issuesOfTokens.length, mints + 1);
+        } finally {
+          await worker.stop();
+        }
+        return;
+      }
+      const activate = sandbox.activateStagedHarness.bind(sandbox);
+      const first = callbackGate<{ result: Promise<void> }>("first Worker Box release");
+      // Compute has checked ready. Exercise the real release with both clocks on the boundary.
+      const exercise = async (context: Parameters<typeof activate>[0]) => {
+        const uid = materialUid();
+        assert.ok(uid);
+        assertSeed();
         assert.equal(harness.hasObject("ConfigMap", releaseName), false);
         assert.equal(harness.releaseCreates(), 0);
         const issued = github.issuesOfTokens.length;
@@ -3882,13 +4085,6 @@ function boxGitCase(scenario: "renewal" | "valid" | "expired") {
         await first.run(async () => first.resolve(await exercise(context)));
         // Both observers see a failed check. Otherwise the Worker gets the original release outcome.
         return (await first.reached()).result;
-      });
-      const worker = createControllerWorker({
-        pool: new pg.Pool({ connectionString: databaseUrl }),
-        drivers: withInstallationSecret(active.runtime, driver),
-        pollIntervalMs: 15,
-        maxAttempts: 5,
-        emit() {},
       });
       try {
         await worker.start();
