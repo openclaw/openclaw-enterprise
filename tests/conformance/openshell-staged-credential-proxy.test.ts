@@ -30,6 +30,7 @@ import {
   openShellPushedPolicyMatches,
 } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
 import {
+  narrowOpenShellRepositoryRoutes,
   openShellRepositoryCredentialRequests,
   openShellRepositoryDeploymentPolicy,
 } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
@@ -3546,6 +3547,87 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
     // effective Repository binding after optional Plugin withdrawal.
     injectionPolicies: [repositoryInjection, pluginInjection],
   };
+  // The endpoint written to OpenShell must agree with the admitted POST, even
+  // when the inner method and path already match.
+  const publicationPath = publish.requestPolicy!.path;
+  const publicationRoute = {
+    binding: repository,
+    provider: "fixture-provider",
+    binary: publish.binary,
+    host: publish.host,
+    port: 443,
+    protocol: "rest" as const,
+    path: publicationPath,
+    endpointPath: publicationPath,
+    rules: [{ allow: { method: "POST", path: publicationPath } }],
+  };
+  assert.deepEqual(narrowOpenShellRepositoryRoutes(context.revision, [publicationRoute]), [
+    publicationRoute,
+  ]);
+  for (const endpointPath of [undefined, "/repos/fixture/write/**", "/repos/fixture/other/pulls"]) {
+    const mismatch = { ...publicationRoute };
+    if (endpointPath === undefined) {
+      Reflect.deleteProperty(mismatch, "endpointPath");
+    } else {
+      mismatch.endpointPath = endpointPath;
+    }
+    for (const routes of [[mismatch], [publicationRoute, mismatch]]) {
+      assert.throws(
+        () => narrowOpenShellRepositoryRoutes(context.revision, routes),
+        /repository route differs from its admitted grant/,
+      );
+    }
+  }
+  // Git smart-HTTP routes must also match their admitted endpointPath, not omit,
+  // wildcard, or redirect it to another repository.
+  for (const { method, gitPath, wildcardPath, otherPath } of [
+    {
+      method: "GET",
+      gitPath: "/fixture/write.git/info/refs",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/info/refs",
+    },
+    {
+      method: "POST",
+      gitPath: "/fixture/write.git/git-upload-pack",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/git-upload-pack",
+    },
+    {
+      method: "POST",
+      gitPath: "/fixture/write.git/git-receive-pack",
+      wildcardPath: "/fixture/write.git/**",
+      otherPath: "/fixture/other.git/git-receive-pack",
+    },
+  ]) {
+    const gitRoute = {
+      binding: repository,
+      provider: "fixture-provider",
+      binary: "/usr/bin/git",
+      host: "github.com",
+      port: 443,
+      protocol: "rest" as const,
+      path: gitPath,
+      endpointPath: gitPath,
+      rules: [{ allow: { method, path: gitPath } }],
+    };
+    const [narrowedGitRoute] = narrowOpenShellRepositoryRoutes(context.revision, [gitRoute]);
+    assert.equal(narrowedGitRoute?.endpointPath, gitPath);
+    for (const endpointPath of [undefined, wildcardPath, otherPath]) {
+      const mismatch = { ...gitRoute };
+      if (endpointPath === undefined) {
+        Reflect.deleteProperty(mismatch, "endpointPath");
+      } else {
+        mismatch.endpointPath = endpointPath;
+      }
+      for (const routes of [[mismatch], [gitRoute, mismatch]]) {
+        assert.throws(
+          () => narrowOpenShellRepositoryRoutes(context.revision, routes),
+          /repository route differs from its admitted grant/,
+        );
+      }
+    }
+  }
   // A generic allow at the same GitHub destination would bypass the saved Repo grant.
   const overlapping = {
     ...context,
