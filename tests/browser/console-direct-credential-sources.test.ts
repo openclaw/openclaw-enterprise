@@ -211,10 +211,16 @@ async function createDirectSourceFixture(
               protocol: "openai-responses" as const,
             },
             destinations: [
-              { method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" },
+              {
+                method: "POST",
+                host: "api.openai.com",
+                port: 443,
+                path: "/v1/responses",
+                presentation: { header: "authorization" as const },
+              },
             ],
             binaries: ["/usr/bin/codex"],
-            projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+            projection: { environment: "OPENAI_API_KEY" },
           }),
           supportsCredentialDeployment: () => true,
           gatewayStartupSourceDelivery: (compute: { id: string }, owner: unknown) =>
@@ -1199,4 +1205,188 @@ test("direct API credential saves show the API's conflict and keep a saved list 
       .inputValue(),
     "REPORTS_TOKEN",
   );
+});
+
+test("direct API credential and Harness Authentication saves serialize and never clobber each other", async (t) => {
+  const {
+    fixture,
+    namespace,
+    createStaticTemplate,
+    enrollTemplateSource,
+    enrollOpenAiModelSource,
+  } = await createDirectSourceFixture(t, "Serialized credential saves");
+  const reportsTemplateId = await createStaticTemplate("Reports API", "reports.example.test");
+  const reportsSource = await enrollTemplateSource("Reports API key", reportsTemplateId);
+  const modelSourceA = await enrollOpenAiModelSource("OpenAI model key A");
+  const modelSourceB = await enrollOpenAiModelSource("OpenAI model key B");
+
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Serialized Credentials Agent",
+    nativeValues("serialized-creds", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSourceA.id },
+      credentialSources: [
+        { sourceId: modelSourceA.id },
+        { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+      ],
+    },
+  );
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").toString(),
+  );
+
+  let patchCount = 0;
+  let holdPatch = false;
+  let patchReached!: () => void;
+  let releasePatch!: () => void;
+  const armPatchGate = () => {
+    holdPatch = true;
+    const arrived = new Promise<void>((resolve) => {
+      patchReached = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releasePatch = resolve;
+    });
+    return { arrived, gate };
+  };
+  let activeGate: Promise<void> = Promise.resolve();
+  await page.route(`${fixture.origin}${agentPath}`, async (route) => {
+    if (route.request().method() !== "PATCH") {
+      await route.continue();
+      return;
+    }
+    patchCount += 1;
+    if (holdPatch) {
+      holdPatch = false;
+      patchReached();
+      await activeGate;
+    }
+    await route.continue();
+  });
+
+  // Case 1: Remove REPORTS_TOKEN and save direct API credentials while holding the PATCH.
+  // Harness Authentication must become inert and ignore programmatic submits until the save settles.
+  const directCard = page.locator("section.direct-credentials-card");
+  await directCard
+    .getByRole("button", { name: "Remove direct API credential", exact: true })
+    .click();
+  const firstGate = armPatchGate();
+  activeGate = firstGate.gate;
+  await directCard
+    .getByRole("button", { name: "Save direct API credentials", exact: true })
+    .click();
+  await firstGate.arrived;
+
+  const authForm = page.locator("form:has(#harness-auth-method)");
+  assert.equal(await authForm.evaluate((node) => (node as HTMLElement).inert), true);
+  // Attempt a competing programmatic submit on Harness Authentication while direct save is in flight.
+  await authForm.evaluate((node) => {
+    node.dispatchEvent(new Event("submit", { cancelable: true }));
+  });
+  // Yield briefly to confirm no second PATCH is started.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  assert.equal(patchCount, 1);
+
+  releasePatch();
+  await page
+    .locator("section.direct-credentials-card")
+    .getByText("Direct API credentials saved.", { exact: true })
+    .waitFor();
+  await page.waitForFunction(
+    () => !(document.querySelector("form:has(#harness-auth-method)") as HTMLElement | null)?.inert,
+  );
+
+  // Now save Harness Authentication with modelSourceB; REPORTS_TOKEN must remain removed.
+  const refreshedAuthForm = page.locator("form:has(#harness-auth-method)");
+  const authSourceSelect = refreshedAuthForm.locator("#harness-auth-existing-source");
+  await authSourceSelect
+    .locator(`option[value="${modelSourceB.id}"]`)
+    .waitFor({ state: "attached" });
+  await authSourceSelect.selectOption(modelSourceB.id);
+  await refreshedAuthForm
+    .getByRole("button", { name: "Save authentication source", exact: true })
+    .click();
+  await page
+    .locator("form:has(#harness-auth-method)")
+    .getByText("Authentication source saved.", { exact: true })
+    .waitFor();
+
+  const afterRemovalAndAuth = fixture.fixtureResponse(
+    await fixture.request("GET", agentPath),
+    200,
+    AgentResponse,
+    "read Agent after serialized direct removal then authentication save",
+  ).data;
+  assert.deepEqual(afterRemovalAndAuth.credentialSources, [{ sourceId: modelSourceB.id }]);
+
+  // Case 2: Stage REPORTS_TOKEN back in Direct API credentials, hold Harness Authentication PATCH,
+  // and verify Direct API credentials is inert and ignores programmatic submits until auth settles.
+  const refreshedDirectCard = page.locator("section.direct-credentials-card");
+  await refreshedDirectCard
+    .getByRole("button", { name: "Add API credential", exact: true })
+    .click();
+  const sourceSelect = refreshedDirectCard.getByLabel("Credential Source", { exact: true });
+  await sourceSelect.locator(`option[value="${reportsSource.id}"]`).waitFor({ state: "attached" });
+  await sourceSelect.selectOption(reportsSource.id);
+  await refreshedDirectCard
+    .getByLabel("Environment variable", { exact: true })
+    .fill("REPORTS_TOKEN");
+
+  const authForm2 = page.locator("form:has(#harness-auth-method)");
+  const authSourceSelect2 = authForm2.locator("#harness-auth-existing-source");
+  await authSourceSelect2
+    .locator(`option[value="${modelSourceA.id}"]`)
+    .waitFor({ state: "attached" });
+  await authSourceSelect2.selectOption(modelSourceA.id);
+  const countBeforeAuth = patchCount;
+  const secondGate = armPatchGate();
+  activeGate = secondGate.gate;
+  await authForm2.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  await secondGate.arrived;
+
+  const directForm = page.locator("section.direct-credentials-card form");
+  assert.equal(await directForm.evaluate((node) => (node as HTMLElement).inert), true);
+  await directForm.evaluate((node) => {
+    node.dispatchEvent(new Event("submit", { cancelable: true }));
+  });
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  assert.equal(patchCount, countBeforeAuth + 1);
+
+  releasePatch();
+  await page
+    .locator("form:has(#harness-auth-method)")
+    .getByText("Authentication source saved.", { exact: true })
+    .waitFor();
+  await page.waitForFunction(
+    () =>
+      !(document.querySelector("section.direct-credentials-card form") as HTMLElement | null)
+        ?.inert,
+  );
+
+  // Retained direct edit is now saved cleanly on top of modelSourceA.
+  await page
+    .locator("section.direct-credentials-card")
+    .getByRole("button", { name: "Save direct API credentials", exact: true })
+    .click();
+  await page
+    .locator("section.direct-credentials-card")
+    .getByText("Direct API credentials saved.", { exact: true })
+    .waitFor();
+
+  const finalAgent = fixture.fixtureResponse(
+    await fixture.request("GET", agentPath),
+    200,
+    AgentResponse,
+    "read Agent after serialized authentication then direct save",
+  ).data;
+  assert.deepEqual(finalAgent.credentialSources, [
+    { sourceId: modelSourceA.id },
+    { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+  ]);
 });

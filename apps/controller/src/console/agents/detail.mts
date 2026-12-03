@@ -276,6 +276,7 @@ interface AuthenticationDraft {
 interface DirectCredentialsDraft {
   rows: DirectCredentialSourceRowDraft[];
   originalRows: DirectCredentialSourceRowDraft[];
+  outcomeUnknown?: boolean;
 }
 
 interface DraftDetails {
@@ -299,6 +300,7 @@ interface DraftDetails {
   setAuthenticationSaveState(state: SaveState): void;
   setDirectCredentialsSaveState(state: SaveState): void;
   setAuthenticationForm(form: HTMLElement): void;
+  setDirectCredentialsForm(form: HTMLElement): void;
   setPluginEditorState(state: Partial<EditorState>): void;
   // Whether this draft's IAM policy shows the harness authentication grant missing; the first
   // call reads it (finding 2260).
@@ -4115,6 +4117,7 @@ export async function renderAgentDetail(
       }
     }
     let authenticationForm: HTMLElement | undefined;
+    let directCredentialsForm: HTMLElement | undefined;
     const retainedAuthentication = context.drafts.get("authentication") as
       AuthenticationDraft | undefined;
     // A member's save is finished when it saves and is never retained, so it holds nothing
@@ -4127,8 +4130,13 @@ export async function renderAgentDetail(
     const retainedDirect = context.drafts.get("directCredentials") as
       DirectCredentialsDraft | undefined;
     let directCredentialsUnsaved = Boolean(
-      retainedDirect && !sameValue(retainedDirect.rows, retainedDirect.originalRows),
+      retainedDirect &&
+      !retainedDirect.outcomeUnknown &&
+      !sameValue(retainedDirect.rows, retainedDirect.originalRows),
     );
+    if (retainedDirect?.outcomeUnknown) {
+      directCredentialsSaveState = "uncertain";
+    }
     const retainedEditor = context.drafts.get("configuration") as ConfigurationDraft | undefined;
     const draftEditorState = {
       dirty: Boolean(
@@ -4565,8 +4573,19 @@ export async function renderAgentDetail(
     function updateDeployControls() {
       harnessControls.hidden = callerPermissions?.deploy !== true;
       harnessControls.toggleAttribute("inert", deployPending || sourceDestinationChecking);
-      authenticationForm?.toggleAttribute("inert", Boolean(credentials?.mutationPending()));
-      credentials?.section?.toggleAttribute("inert", authenticationSaveState !== "idle");
+      const channelCredentialsBusy = Boolean(credentials?.mutationPending());
+      authenticationForm?.toggleAttribute(
+        "inert",
+        channelCredentialsBusy || directCredentialsSaveState !== "idle",
+      );
+      directCredentialsForm?.toggleAttribute(
+        "inert",
+        channelCredentialsBusy || authenticationSaveState !== "idle",
+      );
+      credentials?.section?.toggleAttribute(
+        "inert",
+        authenticationSaveState !== "idle" || directCredentialsSaveState !== "idle",
+      );
       const retainedConfiguration = retainedConfigurationState();
       if (managedMode.action && managedMode.control) {
         managedMode.control.hidden = callerPermissions?.update !== true;
@@ -4664,6 +4683,9 @@ export async function renderAgentDetail(
           deployMessage = "Wait for the direct API credentials save to finish before deploying.";
         } else if (authenticationSaveState === "uncertain") {
           deployMessage = "Authentication may have been saved. Reload this draft before deploying.";
+        } else if (directCredentialsSaveState === "uncertain") {
+          deployMessage =
+            "Direct API credentials may have been saved. Reload this draft before deploying.";
         } else if (harnessGrantChecking) {
           // A read that settles within 250 ms never shows this text (finding 2576).
           setDelayedText(deployStatus, "", CHECKING_CREDENTIAL_ACCESS);
@@ -5469,6 +5491,10 @@ export async function renderAgentDetail(
       },
       setAuthenticationForm(form) {
         authenticationForm = form;
+        updateDeployControls();
+      },
+      setDirectCredentialsForm(form) {
+        directCredentialsForm = form;
         updateDeployControls();
       },
       harnessGrantMissing() {
@@ -6772,7 +6798,15 @@ export async function renderAgentDetail(
       // saved Secret restores it. A submit since the read began still owns the status line.
       let submitted = false;
       form.addEventListener("submit", () => {
-        submitted = true;
+        if (
+          !pending &&
+          !saveUnavailable &&
+          !form.inert &&
+          directCredentialsSaveState === "idle" &&
+          !credentials?.mutationPending()
+        ) {
+          submitted = true;
+        }
       });
       let savedGrantMissing = false;
       // A reader whose Agent update is refused, such as an administrator whose administration
@@ -6870,8 +6904,18 @@ export async function renderAgentDetail(
       });
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
+        // Serialize credential-card saves so competing Agent PATCHes cannot overwrite each other.
+        if (
+          pending ||
+          saveUnavailable ||
+          form.inert ||
+          directCredentialsSaveState !== "idle" ||
+          Boolean(credentials?.mutationPending())
+        ) {
+          return;
+        }
         // The console's own errors under each field, not the browser's bubble (UX plan C3).
-        if (!validateFields([...form.elements]) || saveUnavailable) {
+        if (!validateFields([...form.elements])) {
           return;
         }
         let harnessAuth: HarnessAuthBinding | null;
@@ -6880,6 +6924,17 @@ export async function renderAgentDetail(
         } catch (error) {
           // Incomplete fields (no Secret, unfinished ChatGPT sign-in) say what to do next.
           say(error instanceof Error ? error.message : message(error), "danger");
+          return;
+        }
+        // Re-check after awaiting readBinding in case another credential card began saving.
+        if (
+          !context.isCurrent() ||
+          pending ||
+          saveUnavailable ||
+          form.inert ||
+          directCredentialsSaveState !== "idle" ||
+          Boolean(credentials?.mutationPending())
+        ) {
           return;
         }
         setSaveUnavailable(true);
@@ -7156,24 +7211,31 @@ export async function renderAgentDetail(
         element("div", { className: "form-actions" }, directSave, directReload),
         directFeedback,
       );
+      data.setDirectCredentialsForm(directForm);
       const directCard = element(
         "section",
         { className: "agent-card direct-credentials-card" },
         directForm,
       );
       directCredentialsLeaveAnchor = directCard;
+      let directOutcomeUnknown = retainedDirect?.outcomeUnknown ?? false;
       const captureDirectCredentials = (): DirectCredentialsDraft | undefined => {
         const rows = directEditor.capture();
         return directPending ||
+          directOutcomeUnknown ||
           serializeDirectRows(rows) !== serializeDirectRows(originalDirectRows)
-          ? { rows, originalRows: originalDirectRows }
+          ? {
+              rows,
+              originalRows: originalDirectRows,
+              ...(directOutcomeUnknown || directPending ? { outcomeUnknown: true } : {}),
+            }
           : undefined;
       };
       context.drafts.track("directCredentials", captureDirectCredentials);
       syncUnsavedDirectCredentials = () => {
         const changed =
           serializeDirectRows(directEditor.capture()) !== serializeDirectRows(originalDirectRows);
-        data.setDirectCredentialsUnsaved(!directPending && changed);
+        data.setDirectCredentialsUnsaved(!directPending && !directOutcomeUnknown && changed);
         context.drafts.record("directCredentials", captureDirectCredentials);
         if (
           changed &&
@@ -7190,11 +7252,21 @@ export async function renderAgentDetail(
         directSaveUnavailable = value;
         setUnavailable(directSave, value, directUpdateDenied ? updateNote : null);
       };
+      if (directOutcomeUnknown) {
+        setDirectSaveUnavailable(true);
+        directEditor.setDisabled(true);
+        setStatusTone(directFeedback, "danger");
+        directFeedback.textContent =
+          "Outcome unknown. Reload direct API credentials before saving again.";
+      }
       const applyDirectUpdateDenial = (reason: string | undefined) => {
         directUpdateDenied = reason !== undefined;
         if (!directPending) {
-          setDirectSaveUnavailable(directUpdateDenied);
-          directEditor.setDisabled(directUpdateDenied, directUpdateDenied ? updateNote : null);
+          setDirectSaveUnavailable(directOutcomeUnknown || directUpdateDenied);
+          directEditor.setDisabled(
+            directOutcomeUnknown || directUpdateDenied,
+            directUpdateDenied ? updateNote : null,
+          );
         }
       };
       void agentSaveDenied.then(() => {
@@ -7209,7 +7281,15 @@ export async function renderAgentDetail(
       });
       directForm.addEventListener("submit", async (event) => {
         event.preventDefault();
-        if (directPending || directSaveUnavailable || !directEditor.validate()) {
+        // Serialize credential-card saves so competing Agent PATCHes cannot overwrite each other.
+        if (
+          directPending ||
+          directSaveUnavailable ||
+          directForm.inert ||
+          authenticationSaveState !== "idle" ||
+          Boolean(credentials?.mutationPending()) ||
+          !directEditor.validate()
+        ) {
           return;
         }
         const directEntries = directEditor.entries();
@@ -7262,7 +7342,6 @@ export async function renderAgentDetail(
           if (context.isCurrent()) {
             context.drafts.forget("directCredentials");
             data.setDirectCredentialsUnsaved(false);
-            data.setDirectCredentialsSaveState("idle");
             directCredentialsSavedNotice =
               directEntries.length > 0 && context.installationAdmin === false
                 ? `Direct API credentials saved. ${credentialCheckedAtDeploy("credential source")}`
@@ -7295,6 +7374,10 @@ export async function renderAgentDetail(
             await refreshDraftInPlace({ agent: saved, focus: "Save direct API credentials" });
             return;
           }
+          const fields = responseFields(error);
+          directOutcomeUnknown =
+            fields.outcomeUnknown === true ||
+            (mutationStarted && !refusedWriteStatuses.includes(failure.status));
           const namedDirectSource = directEntries
             .map((entry) => credentialSourceOperateDenial(error, entry.sourceId))
             .find((reason) => reason !== undefined);
@@ -7307,11 +7390,14 @@ export async function renderAgentDetail(
         } finally {
           directPending = false;
           if (context.isCurrent()) {
-            data.setDirectCredentialsSaveState("idle");
+            data.setDirectCredentialsSaveState(directOutcomeUnknown ? "uncertain" : "idle");
             if (directForm.isConnected) {
               directReload.disabled = false;
-              setDirectSaveUnavailable(directUpdateDenied);
-              directEditor.setDisabled(directUpdateDenied, directUpdateDenied ? updateNote : null);
+              setDirectSaveUnavailable(directOutcomeUnknown || directUpdateDenied);
+              directEditor.setDisabled(
+                directOutcomeUnknown || directUpdateDenied,
+                directUpdateDenied ? updateNote : null,
+              );
               syncUnsavedDirectCredentials();
             }
           }
