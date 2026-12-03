@@ -171,19 +171,28 @@ import { loadInstallationPresets, type ShadowedDefaultPreset } from "./installat
 export { loadOperationalLoggingConfiguration } from "./startup-file.ts";
 
 /**
- * Transport, placement, and security-boundary identity of the bundled OpenShell Sandbox
- * configuration. Operational defaults (network policies, filesystem/process defaults,
- * Agent resources, readiness waits, startupDelayMs, logLevel, etc.) are excluded so
- * routine Installation config edits do not invalidate existing revisions' registrations.
+ * Gateway transport and placement identity of the bundled OpenShell Sandbox configuration.
+ * Operational defaults (network policies, filesystem/process defaults, Agent resources,
+ * readiness waits, startupDelayMs, logLevel, etc.) are excluded so routine Installation
+ * config edits do not invalidate existing revisions' registrations. `kubernetes.sandboxDataMount`
+ * is included because legacy mode freezes `mountPath` into admitted Agent configurations while
+ * mounting the approved PVC at the configured path on launch.
  */
 function openShellSandboxRegistrationIdentity(
   configuration: OpenShellSandboxDriverOptions,
 ): Readonly<Record<string, unknown>> {
   const integrationMode = configuration.integrationMode ?? "legacy";
+  const { claimName, subPath, mountPath, readOnly } = configuration.kubernetes.sandboxDataMount;
   return {
     integrationMode,
     sandboxNamePrefix:
       configuration.sandboxNamePrefix ?? (integrationMode === "service" ? "oc" : "sb"),
+    sandboxDataMount: {
+      ...(claimName === undefined ? {} : { claimName }),
+      subPath,
+      mountPath,
+      readOnly,
+    },
     ...(configuration.gateway?.managedPluginMiddleware === undefined
       ? {}
       : { managedPluginMiddleware: configuration.gateway.managedPluginMiddleware }),

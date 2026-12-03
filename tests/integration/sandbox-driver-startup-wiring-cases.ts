@@ -393,6 +393,63 @@ export function registerSandboxDriverStartupWiringCases() {
     const changedPrefix = (await loadInstallationFile(t, changedPrefixConfig))!;
     assert.notDeepEqual(changedPrefix.credentialDeliveryRegistration!.ref, initialOwner.ref);
 
+    const changedMountPathConfig = standalone();
+    const mountPathSandbox = changedMountPathConfig.drivers.sandbox
+      .configuration as Mutable<OpenShellSandboxDriverOptions>;
+    mountPathSandbox.kubernetes = {
+      ...mountPathSandbox.kubernetes,
+      sandboxDataMount: {
+        ...mountPathSandbox.kubernetes.sandboxDataMount,
+        mountPath: "/sandbox/data-b",
+      },
+    };
+    const changedMountPath = (await loadInstallationFile(t, changedMountPathConfig))!;
+    await state.syncDriverRegistrationAliases([changedMountPath.credentialDeliveryRegistration]);
+    assert.notDeepEqual(changedMountPath.credentialDeliveryRegistration!.ref, initialOwner.ref);
+    assert.equal(
+      driverRegistrationMatchesRef(changedMountPath.credentialDeliveryRegistration, legacyRef),
+      false,
+    );
+
+    const changedMountSubPathConfig = standalone();
+    const mountSubPathSandbox = changedMountSubPathConfig.drivers.sandbox
+      .configuration as Mutable<OpenShellSandboxDriverOptions>;
+    mountSubPathSandbox.kubernetes = {
+      ...mountSubPathSandbox.kubernetes,
+      sandboxDataMount: {
+        ...mountSubPathSandbox.kubernetes.sandboxDataMount,
+        subPath: "workspace-b",
+      },
+    };
+    const changedMountSubPath = (await loadInstallationFile(t, changedMountSubPathConfig))!;
+    assert.notDeepEqual(changedMountSubPath.credentialDeliveryRegistration!.ref, initialOwner.ref);
+
+    const changedMountClaimConfig = standalone();
+    const mountClaimSandbox = changedMountClaimConfig.drivers.sandbox
+      .configuration as Mutable<OpenShellSandboxDriverOptions>;
+    mountClaimSandbox.kubernetes = {
+      ...mountClaimSandbox.kubernetes,
+      sandboxDataMount: {
+        ...mountClaimSandbox.kubernetes.sandboxDataMount,
+        claimName: "workspace-b",
+      },
+    };
+    const changedMountClaim = (await loadInstallationFile(t, changedMountClaimConfig))!;
+    assert.notDeepEqual(changedMountClaim.credentialDeliveryRegistration!.ref, initialOwner.ref);
+
+    const changedMountReadOnlyConfig = standalone();
+    const mountReadOnlySandbox = changedMountReadOnlyConfig.drivers.sandbox
+      .configuration as Mutable<OpenShellSandboxDriverOptions>;
+    mountReadOnlySandbox.kubernetes = {
+      ...mountReadOnlySandbox.kubernetes,
+      sandboxDataMount: {
+        ...mountReadOnlySandbox.kubernetes.sandboxDataMount,
+        readOnly: true,
+      },
+    };
+    const changedMountReadOnly = (await loadInstallationFile(t, changedMountReadOnlyConfig))!;
+    assert.notDeepEqual(changedMountReadOnly.credentialDeliveryRegistration!.ref, initialOwner.ref);
+
     const changedMiddlewareConfig = standalone();
     const middlewareSandbox = changedMiddlewareConfig.drivers.sandbox
       .configuration as Mutable<OpenShellSandboxDriverOptions>;

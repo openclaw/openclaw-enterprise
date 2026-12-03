@@ -171,13 +171,14 @@ OpenShell pair still has to validate the policy.
 
 For bundled OpenShell registrations, `apps/controller/src/composition/installation-config.ts`
 derives `ref.configurationId` from Gateway transport and placement fields
-only: `integrationMode`, `sandboxNamePrefix`, `gateway.managedPluginMiddleware`,
-`egress`, the Backend's `id`, `type`, `drivers`, and connection/auth/TLS settings
-(excluding `requestTimeoutMs`), plus `credential_proxy`, repository authority
-identity, and Namespace binding when configured. All other Sandbox fields
-(`policy.*`, `kubernetes.*`, other `gateway.*` settings, `startupDelayMs`,
-`logLevel`, `providers`) are excluded, so routine Installation edits keep
-earlier staged and protected revisions launchable. Managed
+only: `integrationMode`, `sandboxNamePrefix`, `kubernetes.sandboxDataMount`,
+`gateway.managedPluginMiddleware`, `egress`, the Backend's `id`, `type`,
+`drivers`, and connection/auth/TLS settings (excluding `requestTimeoutMs`),
+plus `credential_proxy`, repository authority identity, and Namespace binding
+when configured. All other Sandbox fields (`policy.*`, other `kubernetes.*`
+and `gateway.*` settings, `startupDelayMs`, `logLevel`, `providers`) are
+excluded, so routine Installation edits keep earlier staged and protected
+revisions launchable. Managed
 Workspaces still enforce `SANDBOX_WORKLOAD_IMMUTABLE` on `agentResources`
 changes and static-policy refusals on `policy.filesystem` or `policy.process`
 changes during in-place Harness replacement.
