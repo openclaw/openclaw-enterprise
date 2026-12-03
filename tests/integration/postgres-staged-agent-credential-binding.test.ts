@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -6507,12 +6508,138 @@ test(
           | undefined;
         assert.equal(typeof sourceRevisionResolver, "function");
 
+        const target = {
+          installationId: controller.installation.id,
+          namespaceId: directNamespaceId,
+          agentId: storedOpenClaw.agentId,
+          revisionId: storedOpenClaw.id,
+        };
+        const checkRender = (selection: typeof target, status: number) => {
+          const child = spawnSync(
+            process.execPath,
+            [
+              join(import.meta.dirname, "../../scripts/check-openshell-return-policy.ts"),
+              "--installation-id",
+              selection.installationId,
+              "--namespace-id",
+              selection.namespaceId,
+              "--agent-id",
+              selection.agentId,
+              "--revision-id",
+              selection.revisionId,
+            ],
+            {
+              encoding: "utf8",
+              env: { ...process.env, OCC_DATABASE_URL: databaseUrl, OCC_DATABASE_AUTH: "password" },
+              timeout: 30000,
+            },
+          );
+          assert.ifError(child.error);
+          assert.equal(child.status, status, child.stdout);
+          return JSON.parse(child.stdout) as unknown;
+        };
+        const check = "openshell-saved-policy-render";
+        // The exact retained row is readable, but it is not yet the active selection.
+        assert.deepEqual(checkRender(target, 1), {
+          check,
+          result: "inconclusive",
+          reason: "agent-or-active-revision-mismatch",
+        });
         await pool.query(
           `UPDATE occ.agents
              SET active_revision_id = $1, desired_runtime_state = 'running'
            WHERE namespace_id = $2 AND id = $3`,
           [admittedOpenClaw.id, directNamespaceId, openclawAgent.id],
         );
+        assert.deepEqual(checkRender(target, 0), {
+          check,
+          result: "rendered",
+          target,
+          modes: { occ: "rendered", openshell: "rendered" },
+        });
+        assert.deepEqual(checkRender({ ...target, installationId: randomUUID() }, 1), {
+          check,
+          result: "inconclusive",
+          reason: "installation-mismatch",
+        });
+
+        // Simulate a retained revision from a different release. Its routes compile
+        // on their own, but its saved defaults already allow the direct destination.
+        const snapshot = storedOpenClaw.sandboxPolicy;
+        assert.ok(snapshot);
+        const overlapping = { ...target, revisionId: `rev_${randomUUID()}` };
+        await state.transact(async (unit) => {
+          const previous = await unit.revisions.listRevisions(
+            directNamespaceId,
+            storedOpenClaw.agentId,
+          );
+          await unit.revisions.createRevision({
+            ...storedOpenClaw,
+            id: overlapping.revisionId,
+            revision: Math.max(...previous.map((row) => row.revision)) + 1,
+            sandboxPolicy: {
+              ...snapshot,
+              defaults: {
+                ...snapshot.defaults,
+                overlap: { name: "overlap", endpoints: [{ host: crmGrant.host, ports: [443] }] },
+              },
+            },
+          });
+          const active = await unit.agents.compareAndSetActiveRevision(
+            directNamespaceId,
+            target.agentId,
+            target.revisionId,
+            overlapping.revisionId,
+          );
+          assert.equal(active?.activeRevisionId, overlapping.revisionId);
+        });
+        try {
+          assert.deepEqual(checkRender(overlapping, 1), {
+            check,
+            result: "rejected",
+            target: overlapping,
+            modes: { occ: "render-rejected", openshell: "render-rejected" },
+          });
+        } finally {
+          await state.transact((unit) =>
+            unit.agents.compareAndSetActiveRevision(
+              directNamespaceId,
+              target.agentId,
+              overlapping.revisionId,
+              target.revisionId,
+            ),
+          );
+        }
+
+        // The whole-Agent fixture above overrides admission on the OpenShell pair.
+        // Its saved row decodes, but the executable-scoped OpenShell compiler rejects it.
+        const unsupported = { ...target, agentId: storedBox.agentId, revisionId: storedBox.id };
+        const selected = await state.transact((unit) =>
+          unit.agents.compareAndSetActiveRevision(
+            directNamespaceId,
+            storedBox.agentId,
+            undefined,
+            storedBox.id,
+          ),
+        );
+        assert.equal(selected?.activeRevisionId, storedBox.id);
+        try {
+          assert.deepEqual(checkRender(unsupported, 1), {
+            check,
+            result: "rejected",
+            target: unsupported,
+            modes: { occ: "compile-rejected", openshell: "compile-rejected" },
+          });
+        } finally {
+          await state.transact((unit) =>
+            unit.agents.compareAndClearActiveRevision(
+              directNamespaceId,
+              storedBox.agentId,
+              storedBox.id,
+            ),
+          );
+        }
+
         const billingSourceRef = {
           kind: "credential_source" as const,
           namespaceId: directNamespaceId,
