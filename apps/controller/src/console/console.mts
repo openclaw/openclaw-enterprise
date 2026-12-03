@@ -2888,7 +2888,7 @@ async function loadPage({
     // immediately before either shell replacement, only for the same admitted Agent.
     const versionHeaderFocus = () =>
       (switchingVersion || sameRefresh) &&
-      agentId !== null &&
+      agentId &&
       document.hasFocus() &&
       previousOwner !== null &&
       owner === previousOwner &&
