@@ -3320,63 +3320,6 @@ test(
           assert.equal(pending.state, "pending");
           assert.equal(pending.lastReason, "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT");
           assert.equal(pending.completedAt, undefined);
-          // Maintenance stays blocked by the pending withdrawal and never reaches Compute
-          // preparation. It only reads the retained delivery, which fails the revision once a
-          // rotating token in the Pod expired without a newer delivery.
-          const maintainWhilePending = async (
-            status: { state: "ready" | "pending" } | { state: "failed"; code: string },
-            label: string,
-          ) => {
-            const compute = box.drivers.computeDriver;
-            assert.ok(compute instanceof KubernetesComputeDriver);
-            const observe = t.mock.method(compute, "observeCredentialDeployment", async () => status);
-            const prepare = t.mock.method(compute, "prepareRevision");
-            const maintenanceKey = `agent_revision:${revision.id}:maintenance:withdrawal-${label}`;
-            try {
-              await queue.enqueue({
-                idempotencyKey: maintenanceKey,
-                namespaceId,
-                agentId: approved.id,
-                revisionId: revision.id,
-                actorId: principal.id,
-              });
-              const work = await waitFor(`maintenance with a ${label} delivery`, async () => {
-                const found = await queue.findWork(maintenanceKey);
-                return found?.reasonCode !== undefined && found.state !== "claimed"
-                  ? found
-                  : undefined;
-              });
-              assert.deepEqual(
-                observe.mock.calls.map(({ arguments: [observed] }) => observed?.id),
-                [revision.id],
-                JSON.stringify(work),
-              );
-              assert.equal(prepare.mock.callCount(), 0);
-              return work;
-            } finally {
-              observe.mock.restore();
-              prepare.mock.restore();
-            }
-          };
-          // Static material only, or an unexpired rotating token: today's retry.
-          for (const [label, status] of [
-            ["static", { state: "ready" }],
-            ["unexpired", { state: "pending" }],
-          ] as const) {
-            const work = await maintainWhilePending(status, label);
-            assert.equal(work.reasonCode, "DEPENDENCY_UNAVAILABLE");
-            assert.notEqual(work.state, "failed");
-            const agent = await state.read((view) =>
-              view.agents.findAgent(namespaceId, approved.id),
-            );
-            assert.equal(agent?.activeRevisionId, revision.id);
-          }
-          const expired = await maintainWhilePending(
-            { state: "failed", code: "CREDENTIAL_SOURCE_VERSION_CHANGED" },
-            "expired",
-          );
-          assert.equal(expired.state, "failed");
-          assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
           await request("POST", `${approvedPath}/stop`, undefined, 202, box.app);
           await waitUntil(
             "Box withdrawal closed by confirmed Stop",
@@ -4064,6 +4007,79 @@ test(
             .revision?.id,
           revision.id,
           "Withdrawing a non-model direct Source must keep POST /chat unblocked",
+        );
+
+        // Maintenance stays blocked by the pending withdrawal and never reaches Compute
+        // preparation. It only reads the retained delivery: an unexpired one keeps today's
+        // retry, and an expired rotating token ends the revision as on the unblocked path.
+        const compute = box.drivers.computeDriver;
+        assert.ok(compute instanceof KubernetesComputeDriver);
+        const maintenanceQueue = new PostgresWorkQueue(pool);
+        const maintainWhilePending = async (label: string) => {
+          const prepare = t.mock.method(compute, "prepareRevision");
+          const maintenanceKey = `agent_revision:${revision.id}:maintenance:withdrawal-${label}`;
+          try {
+            await maintenanceQueue.enqueue({
+              idempotencyKey: maintenanceKey,
+              namespaceId,
+              agentId: directBoxAgent.id,
+              revisionId: revision.id,
+              actorId: principal.id,
+            });
+            const work = await waitFor(`maintenance with a ${label} delivery`, async () => {
+              const found = await maintenanceQueue.findWork(maintenanceKey);
+              return found?.reasonCode !== undefined && found.state !== "claimed"
+                ? found
+                : undefined;
+            });
+            assert.equal(prepare.mock.callCount(), 0);
+            return work;
+          } finally {
+            prepare.mock.restore();
+          }
+        };
+        await withWorker(
+          box.drivers,
+          async () => {
+            const observe = t.mock.method(compute, "observeCredentialDeployment");
+            try {
+              const current = await maintainWhilePending("current");
+              assert.equal(current.reasonCode, "DEPENDENCY_UNAVAILABLE");
+              assert.notEqual(current.state, "failed");
+              assert.equal(observe.mock.callCount(), 1);
+              assert.deepEqual(await observe.mock.calls[0]!.result, { state: "ready" });
+            } finally {
+              observe.mock.restore();
+            }
+            const unexpired = t.mock.method(compute, "observeCredentialDeployment", async () => ({
+              state: "pending" as const,
+            }));
+            try {
+              const work = await maintainWhilePending("unexpired");
+              assert.equal(work.reasonCode, "DEPENDENCY_UNAVAILABLE");
+              assert.notEqual(work.state, "failed");
+              assert.equal(unexpired.mock.callCount(), 1);
+            } finally {
+              unexpired.mock.restore();
+            }
+            assert.equal(
+              (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
+              revision.id,
+            );
+            const expired = t.mock.method(compute, "observeCredentialDeployment", async () => ({
+              state: "failed" as const,
+              code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+            }));
+            try {
+              const work = await maintainWhilePending("expired");
+              assert.equal(work.state, "failed");
+              assert.equal(work.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+              assert.equal(expired.mock.callCount(), 1);
+            } finally {
+              expired.mock.restore();
+            }
+          },
+          5,
         );
 
         // 6. Stop retires the Pod/ConfigMap, closes withdrawal as revoked, and unblocks static PATCH (200)!
