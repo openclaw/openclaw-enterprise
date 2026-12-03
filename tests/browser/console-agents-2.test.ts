@@ -1231,9 +1231,21 @@ test("Dedicated Agent creation opens the Agent's deployment at handoff", async (
         .getByText(`Update delayed. Last recorded: ${POD_QUOTA_FULL}`, { exact: true })
         .waitFor();
       assert.equal(await details.getAttribute("open"), null);
+      // The full last-known remedy follows the reader below the tabs, including when
+      // Configuration restores a cached snapshot. Leave it there for the refusal.
+      const delayed = page.getByText(
+        `Deployment v1. Update delayed. Last recorded: ${POD_QUOTA_FULL}`,
+        { exact: true },
+      );
+      for (const name of ["Configuration", "Workspace files", "Configuration"]) {
+        await page.getByRole("tab", { name, exact: true }).click();
+        await delayed.waitFor();
+      }
     }
   }
   await waitForIdleFetches(page);
+  assert.equal(await page.getByText(POD_QUOTA_FULL).count(), 0);
+  await page.getByRole("tab", { name: "Deployment", exact: true }).click();
   await deployment
     .getByText("Recorded deployment status could not be read.", { exact: true })
     .waitFor();

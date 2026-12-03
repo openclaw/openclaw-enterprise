@@ -140,9 +140,9 @@ ends deployment checks for this attempt. If the read is unavailable or times out
 any wait reported by the job and checks the deployment again on the next poll. A 401 sends the
 caller to sign in again. If Create sees job success before opening Deployment, it opens Configuration.
 
-The **Latest visible deployment** summary shows the version's recorded wait, even with Deployment
-details folded. A temporary read failure labels a retained wait as last recorded. A refused read
-clears it.
+For v1, **Workspace files** and **Configuration** can show the wait below the tabs.
+Elsewhere, **Latest visible deployment** shows it with details folded. Temporary
+failures label retained waits as last recorded. Refusals clear them.
 
 Admission, status, and retry report the stored client `requestId`.
 If absent or different, Create keeps the original request and any confirmed job.

@@ -413,9 +413,12 @@ export function createAgentLifecycle(
           ? "queued"
           : "succeeded",
       cleanup: null,
-      progress: null,
+      progress: scenario.firstDeploymentQueued
+        ? { lastAttempt: null, nextAttemptAt: currentRevision.createdAt }
+        : null,
       error: scenario.firstDeploymentFailed ? deploymentError(currentRevision.createdAt) : null,
       warnings: [],
+      ...(scenario.firstDeploymentQueued && scenario.candidateActivates ? { reads: 0 } : {}),
     });
     if (scenario.candidateDeploymentStatus) {
       const candidate = snapshot(agent, candidateRevisionId, 7);

@@ -153,6 +153,11 @@ export const DeploymentPending = story("deploymentPending");
 export const DeploymentDeferred = story("deploymentDeferred");
 export const DeploymentRetrying = story("deploymentRetrying");
 export const DeploymentRunning = story("deploymentRunning");
+export const FirstDeploymentActivates = story("firstDeploymentActivates", { openInNewTab: true });
+export const FirstDeploymentActivatesConfiguration = story(
+  "firstDeploymentActivatesConfiguration",
+  { openInNewTab: true },
+);
 export const DeploymentRunningActivates = story("deploymentRunningActivates");
 export const DeploymentCompletionFocus = {
   ...story("deploymentCompletionFocus", { openInNewTab: true }),

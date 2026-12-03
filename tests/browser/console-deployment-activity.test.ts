@@ -972,7 +972,8 @@ async function openDeploymentNotice(t: TestContext) {
   await login(page, fixture, configuration, member.credentials);
   await readRecord(initial, revisionId, "queued");
   await configurationTab.waitFor();
-  await banner.getByText(pendingDeploymentNotice, { exact: true }).waitFor();
+  await latestDeployment.getByRole("link", { name: "Deployment v1", exact: true }).waitFor();
+  assert.equal(await banner.isVisible(), false);
   await waitForIdleFetches(page);
   await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100));
 
@@ -1027,7 +1028,7 @@ test("Latest visible deployment keeps keyboard focus during status updates", asy
     assertDeploymentOpened,
     pollMs,
   } = await openDeploymentNotice(t);
-  const link = latestDeployment.getByRole("link", { name: "v1", exact: true });
+  const link = latestDeployment.getByRole("link", { name: "Deployment v1", exact: true });
   const original = await focusLink(link);
   const queued = latestDeployment.getByText("Queued", { exact: true });
   await queued.waitFor();
@@ -1077,6 +1078,10 @@ test("View deployment keeps keyboard focus when the same deployment starts clean
     assertDeploymentOpened,
     pollMs,
   } = await openDeploymentNotice(t);
+  // Plugins keeps the separate notice. Exercise a change to that notice while its own
+  // shortcut has focus, independently of the summary link's in-place updates.
+  await page.getByRole("tab", { name: "Plugins", exact: true }).click();
+  await banner.getByText(pendingDeploymentNotice, { exact: true }).waitFor();
   const original = await focusLink();
   const route = page.url();
   const href = await original.getAttribute("href");
@@ -1120,7 +1125,7 @@ test("View deployment opens the new latest revision without taking focus", async
   } = await openDeploymentNotice(t);
   const route = page.url();
   const original = await latestDeployment
-    .getByRole("link", { name: "v1", exact: true })
+    .getByRole("link", { name: "Deployment v1", exact: true })
     .elementHandle();
   assert.ok(original);
   await configurationTab.focus();

@@ -53,5 +53,10 @@ files** stays selected. **Deployment** keeps visible focus and remains the tab
 strip’s only Tab stop. Press Enter. The completed deployment record opens for
 the same version, and no second deployment starts. Repeat at phone width.
 
+In the simulated **First deployment activates from Workspace files** and **First
+deployment activates from Configuration** previews, also Tab to **Deployment v1**
+in **Latest visible deployment**. Keep focus there through **Completed**, then
+press Enter and check v1's record. Inspect both previews at desktop and phone widths.
+
 The **First version** steps above check navigation before deployment. This
 check exercises the same keys while the files panel changes.

@@ -100,12 +100,12 @@ the next page. It marks the version **Selected for service** and deployment
 outcomes. **Version details** expands the version ID, creation time, and
 Configuration generation. Browsing does not deploy or activate a version.
 
-Open **Deployment** for the latest visible deployment activity, the viewed
-version's own record, and diagnostics. Pending work, startup warnings, and
-incomplete cleanup appear above the tabs. If the summary warns that version
-information may be out of date, choose **Refresh deployment**. From other tabs,
-choose **View deployment** first. Failed deployments keep their recovery message
-above the summary. These records do not prove live health.
+Open **Deployment** for recent activity, the viewed version's record and diagnostics.
+On **Workspace files** and **Configuration**, **Deployment v1** stays in the
+summary from queued to completed. If the record includes a wait reason, it
+appears below the tabs. Warnings and unfinished cleanup can show **View deployment**
+above them instead. For stale status, open **Deployment** and choose **Refresh deployment**.
+Failure recovery stays above the summary.
 
 **Run diagnostics for this version** requests fresh, on-demand observations of
 the viewed version. A failed version that is not current has no runtime to check,

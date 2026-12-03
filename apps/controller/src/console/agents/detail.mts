@@ -1284,12 +1284,18 @@ export async function renderAgentDetail(
   setDelayedText(latestDeploymentNote, "", "Reading deployment history.");
   // A recorded outcome is the version and a status badge (spec 3.5). The separator stays in the
   // text for screen readers and text matching ("v7 · Failed"); the badge's gap shows it.
-  function setDeploymentOutcome(revision: Revision, label: string, tone?: string) {
+  function setDeploymentOutcome(
+    revision: Revision,
+    linkLabel: string,
+    label: string,
+    tone?: string,
+  ) {
     const href = context.pageUrl(target(revision.id, "deployment"));
     const link = latestDeploymentValue.querySelector(":scope > a");
     const badge = latestDeploymentValue.querySelector<HTMLElement>(":scope > .badge");
     if (badge && link?.getAttribute("href") === href) {
       // Keep the version link mounted so a status update does not take away keyboard focus.
+      setText(link, linkLabel);
       if (badge.dataset.tone !== tone) {
         if (tone) {
           badge.dataset.tone = tone;
@@ -1301,7 +1307,7 @@ export async function renderAgentDetail(
       return;
     }
     latestDeploymentValue.replaceChildren(
-      versionLink(`v${revision.revision}`, revision.id, "deployment"),
+      versionLink(linkLabel, revision.id, "deployment"),
       element("span", { className: "visually-hidden" }, " · "),
       element("span", { className: "badge", ...(tone ? { "data-tone": tone } : {}) }, label),
     );
@@ -1397,6 +1403,13 @@ export async function renderAgentDetail(
     showDeleting(options);
   }
 
+  function firstDeploymentView() {
+    return (
+      visibleRevisions[0]?.revision === 1 &&
+      (selectedTab === "workspace" || selectedTab === "configuration")
+    );
+  }
+
   function renderLiveServing() {
     syncHarnessRead();
     const expected = harnessExpected();
@@ -1443,8 +1456,16 @@ export async function renderAgentDetail(
       tone === undefined && !deleting && currentRuntimeState === "running" && currentRevisionId
         ? "OpenClaw Enterprise sends no test request."
         : "";
+    // Put the reason beside “Not running”. The first selection then changes the serving
+    // note in place, without moving the deployment link above it in the phone layout.
+    const noSelection =
+      !currentRevisionId && !agentRereadFailed
+        ? "No version is currently selected for service."
+        : "";
+    const explainNotRunning = firstDeploymentView() && nothingRunning && tone === undefined;
+    setText(currentVersionNote, explainNotRunning ? "" : noSelection);
     if (!expected) {
-      setText(liveServingNote, unchecked);
+      setText(liveServingNote, explainNotRunning ? noSelection : unchecked);
     } else if (answer === null) {
       setDelayedText(liveServingNote, "", "Checking Sandbox…");
     } else if (lost) {
@@ -1594,10 +1615,6 @@ export async function renderAgentDetail(
     setText(
       viewSelectionLabel,
       agentRereadFailed ? "View last known selection" : "View current version",
-    );
-    setText(
-      currentVersionNote,
-      currentRevisionId || agentRereadFailed ? "" : "No version is currently selected for service.",
     );
     const stopRequested =
       currentRuntimeState === "stopped" &&
@@ -2012,7 +2029,8 @@ export async function renderAgentDetail(
   };
   tabs.addEventListener("scroll", fadeTabEdges, { passive: true });
   versionSummary.append(detailHeading);
-  detailPane.append(tabs, tabNotice, deploymentPanels, content);
+  const deploymentWait = element("p", { className: "agent-deployment-wait hint" });
+  detailPane.append(tabs, tabNotice, deploymentWait, deploymentPanels, content);
   if (selected !== "draft") {
     detailPane.append(pageDisclosure);
   }
@@ -3119,6 +3137,9 @@ export async function renderAgentDetail(
     }
   }
 
+  // A pending deployment can fail before the permission read lets recovery render. Track
+  // that version even when the summary already provides its only visible shortcut.
+  let attentionRevisionId: string | undefined;
   function updateLatestDeployment() {
     markVersionOutcomes();
     // A post-completion overview can change the label of an unreadable selection.
@@ -3131,37 +3152,63 @@ export async function renderAgentDetail(
     const selectionDescription = agentRereadFailed ? "last known selection" : "current version";
     const latest = visibleRevisions[0];
     setHidden(deploymentEmpty, Boolean(latest) || latestRevisionResult?.status !== "fulfilled");
-    // Keep an existing notice in place until permissions settle and recovery can render.
+    const acceptedId = acceptedHiddenVersion(latest?.revision ?? 0);
+    const pending = deploymentPending(latestDeploymentStatus);
+    let attentionWarning: string | undefined;
+    if (latestOverviewUnavailable) {
+      attentionWarning = "Current version and version history could not be refreshed.";
+    } else if (
+      latestDeploymentRecord?.cleanup &&
+      latestDeploymentRecord.cleanup.status !== "succeeded"
+    ) {
+      attentionWarning = "Deployment resource cleanup needs attention.";
+    } else if (latestDeploymentRecord?.warnings?.length) {
+      attentionWarning = "The latest deployment has startup warnings.";
+    }
+
+    // Lay out the version and its status before the first record arrives. Only a
+    // matching, readable record can replace the version with a deployment action.
+    const firstDeployment =
+      latest !== undefined &&
+      firstDeploymentView() &&
+      visibleRevisionsLoaded &&
+      !unlisted(currentRevisionId) &&
+      !unlisted(selected) &&
+      !acceptedId;
+    latestDeploymentValue.classList.toggle("agent-first-deployment", firstDeployment);
+    const summaryAction =
+      firstDeployment &&
+      !attentionWarning &&
+      latestDeploymentRecord?.deploymentId === latest.id &&
+      latestDeploymentRecord.status === latestDeploymentStatus &&
+      (pending || latestDeploymentStatus === "succeeded");
+    const wait = pending ? latestDeploymentRecord?.progress?.lastAttempt?.message : undefined;
+    const recordedWait =
+      wait && latestDeploymentUnavailable ? `Update delayed. Last recorded: ${wait}` : wait;
+    setText(
+      deploymentWait,
+      summaryAction && recordedWait ? `Deployment v${latest.revision}. ${recordedWait}` : "",
+    );
+
+    // Visiting Deployment hides the duplicate notice, but the same failed version
+    // still needs it on return until permissions let recovery take its place.
     const awaitingFailureRecovery =
       latestDeploymentStatus === "failed" &&
       !callerPermissionsSettled &&
-      !deploymentAttention.hidden &&
-      deploymentAttention.dataset.rendered === latest?.id;
-    const needsAttention =
-      latest &&
-      (deploymentPending(latestDeploymentStatus) ||
-        awaitingFailureRecovery ||
-        latestOverviewUnavailable ||
-        latestDeploymentRecord?.warnings?.length ||
-        (latestDeploymentRecord?.cleanup && latestDeploymentRecord.cleanup.status !== "succeeded"));
-    setHidden(deploymentAttention, !needsAttention || selectedTab === "deployment");
-    let attentionText = awaitingFailureRecovery
-      ? "The latest visible deployment failed."
-      : "A deployment is queued or in progress.";
-    if (latestDeploymentRecord?.warnings?.length) {
-      attentionText = "The latest deployment has startup warnings.";
-    }
-    if (latestDeploymentRecord?.cleanup && latestDeploymentRecord.cleanup.status !== "succeeded") {
-      attentionText = "Deployment resource cleanup needs attention.";
-    }
-    if (latestOverviewUnavailable) {
-      attentionText = "Current version and version history could not be refreshed.";
-    }
-    const attentionKey = needsAttention ? `${latest.id}:${attentionText}` : "";
-    if (deploymentAttention.dataset.message !== attentionKey) {
-      deploymentAttention.dataset.message = attentionKey;
-    }
-    if (needsAttention) {
+      attentionRevisionId !== undefined &&
+      attentionRevisionId === latest?.id;
+    const needsAttention = latest && (attentionWarning || pending || awaitingFailureRecovery);
+    setHidden(
+      deploymentAttention,
+      !needsAttention || selectedTab === "deployment" || summaryAction,
+    );
+    attentionRevisionId = needsAttention ? latest.id : undefined;
+    if (needsAttention && !summaryAction) {
+      const attentionText =
+        attentionWarning ??
+        (awaitingFailureRecovery
+          ? "The latest visible deployment failed."
+          : "A deployment is queued or in progress.");
       const message = deploymentAttention.firstElementChild;
       if (message && deploymentAttention.dataset.rendered === latest.id) {
         // Update the status without removing the link from the keyboard's focus.
@@ -3177,20 +3224,19 @@ export async function renderAgentDetail(
     if (!latest) {
       showRecovery(null);
       delete latestDeploymentValue.dataset.outcome;
-      const accepted = acceptedHiddenVersion(0);
       if (latestRevisionResult) {
         const rejected = latestRevisionResult.status === "rejected";
         // A version this tab deployed exists, so a first deployment the caller cannot read gets
         // the same card as a redeploy, not "None" (finding D755).
         setText(
           latestDeploymentValue,
-          rejected ? "Unavailable" : accepted ? "Deployment accepted" : "None",
+          rejected ? "Unavailable" : acceptedId ? "Deployment accepted" : "None",
         );
         setText(
           latestDeploymentNote,
           rejected
             ? "Version history could not be read."
-            : accepted
+            : acceptedId
               ? DEPLOYED_VERSION_UNREADABLE
               : "No readable deployments.",
         );
@@ -3198,7 +3244,7 @@ export async function renderAgentDetail(
         setDelayedText(latestDeploymentValue, "", "Loading…");
         setDelayedText(latestDeploymentNote, "", "Reading deployment history.");
       }
-      const hidden = accepted ?? [selected, currentRevisionId].find(revisionHidden);
+      const hidden = acceptedId ?? [selected, currentRevisionId].find(revisionHidden);
       setHidden(statusLine, hidden === undefined);
       // The current version is known to exist, and so is one this tab deployed; a requested one
       // that is neither, such as one from an edited link, may not (findings D750, D751).
@@ -3222,7 +3268,6 @@ export async function renderAgentDetail(
     }
     // This tab deployed a version newer than every listed one, which the caller cannot read: the
     // listed latest outcome is an earlier version's, whichever entry is viewed (finding D751).
-    const acceptedId = acceptedHiddenVersion(latest.revision);
     const acceptedHidden = acceptedId !== undefined;
     // The latest readable outcome sets only Stop's confirmation copy: it says Stop cancels a first
     // deployment still queued or in progress (findings 2385, 2580, D691). A failed one can hide
@@ -3280,10 +3325,15 @@ export async function renderAgentDetail(
       );
     } else if (!latestDeploymentStatus && !latestDeploymentUnavailable) {
       setDelayedText(latestDeploymentValue, `v${latest.revision} · `, "Loading…");
-      setDelayedText(latestDeploymentNote, "", "Reading recorded deployment status.");
+      setDelayedText(
+        latestDeploymentNote,
+        "",
+        firstDeployment ? "Reading recorded status." : "Reading recorded deployment status.",
+      );
     } else {
       setDeploymentOutcome(
         latest,
+        summaryAction ? `Deployment v${latest.revision}` : `v${latest.revision}`,
         label ?? (latestDeploymentUnavailable ? "Unavailable" : "Loading…"),
         latestDeploymentStatus ? DEPLOYMENT_OUTCOME_TONES[latestDeploymentStatus] : undefined,
       );
@@ -3294,12 +3344,11 @@ export async function renderAgentDetail(
             ? `${NEUTRAL_DEPLOYMENT_NOTES.stopped}. Deploy a new version when you want it running.`
             : `${NEUTRAL_DEPLOYMENT_NOTES.superseded}.`;
       } else if (!latestDeploymentStatus) {
-        note = "Recorded deployment status could not be read.";
-      } else if (deploymentPending(latestDeploymentStatus)) {
-        const wait = latestDeploymentRecord?.progress?.lastAttempt?.message;
-        if (wait) {
-          note = latestDeploymentUnavailable ? `Update delayed. Last recorded: ${wait}` : wait;
-        }
+        note = firstDeployment
+          ? "Could not read recorded status."
+          : "Recorded deployment status could not be read.";
+      } else if (recordedWait && !summaryAction) {
+        note = recordedWait;
       }
       if (latestOverviewUnavailable) {
         const warning = "Current version and history may be out of date.";
@@ -5885,16 +5934,23 @@ export async function renderAgentDetail(
     // page the heading stays in view instead.
     const stripTop = activated && window.scrollY > 0 ? tabs.getBoundingClientRect().top : null;
     renderDetailHeading();
-    // A Logs visit may have just been denied: the recovery stops offering its Logs link.
-    if (activated && !recovery.section.hidden) {
-      updateLatestDeployment();
+    // The first deployment's action and wait follow the selected tab. A denied Logs
+    // visit can also change the links offered by recovery.
+    if (activated) {
+      if (visibleRevisions[0]?.revision === 1 || !recovery.section.hidden) {
+        updateLatestDeployment();
+      } else {
+        setHidden(deploymentAttention, selectedTab === "deployment" || !attentionRevisionId);
+      }
+    }
+    // Keep the wait on the page even when a snapshot is loading or cannot be opened.
+    if (deploymentWait.parentElement !== detailPane) {
+      tabNotice.after(deploymentWait);
     }
     deploymentPanels.hidden = selectedTab !== "deployment";
     versionRecord?.render();
     content.hidden = selectedTab === "deployment";
     pageDisclosure.hidden = selected !== "draft" && !["deployment", "access"].includes(selectedTab);
-    deploymentAttention.hidden =
-      selectedTab === "deployment" || !deploymentAttention.dataset.message;
     setLayoutShape();
     restoreVerticalPosition(stripTop);
     const tab = selectedTab;
@@ -5933,6 +5989,9 @@ export async function renderAgentDetail(
       mountedTab = retained;
       showDraftEditorNavigationBlock = retained.showBlock ?? showBlockInPanel;
       content.replaceChildren(...retained.nodes);
+      if (tab === "configuration") {
+        content.querySelector(".agent-version-heading")?.after(deploymentWait);
+      }
       // The deployment may have settled while this tab was parked.
       renderVersionNotice();
       retained.resumeDrafts?.();
@@ -7169,6 +7228,8 @@ export async function renderAgentDetail(
           "section",
           { className: "agent-card" },
           snapshotHeading ?? element("h2", {}, "Configuration draft"),
+          // A wrapped wait must not displace the snapshot's draft links when it clears.
+          snapshotHeading ? deploymentWait : null,
           summary(values, details),
           !(draft && (reviewRepositories || agent.repositoryAccess?.githubAppClientId)) &&
             repositoryBindings?.some((binding) => repositoryProfile(binding.profile)?.writes)
