@@ -5603,11 +5603,11 @@ test("Plugin JSON drafts refuse out-of-range numbers before requests or picker e
   const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
   const alert = dialog.getByRole("alert");
   const status = dialog.locator(".plugin-browser-status [role=status]");
-  const counts = page.locator(".plugin-fields > p.hint");
+  const plugins = page.getByRole("region", { name: "Plugins", exact: true });
   const empty = dialog.getByText("No plugins configured. Choose Available plugins to add one.");
 
   await input.fill("{}");
-  assert.match(await counts.innerText(), /^0 plugins configured\./);
+  await plugins.getByText(/^0 plugins configured\./).waitFor();
   await configure.click();
   await configured.click();
   await empty.waitFor();
@@ -5616,10 +5616,9 @@ test("Plugin JSON drafts refuse out-of-range numbers before requests or picker e
 
   const beforePicker = agentRequests().length;
   await input.fill(bad);
-  assert.equal(
-    await counts.textContent(),
-    "Fix Plugin selections JSON to see which plugins are configured.",
-  );
+  await plugins
+    .getByText("Fix Plugin selections JSON to see which plugins are configured.", { exact: true })
+    .waitFor();
   await configure.click();
   await configured.click();
   assert.equal(await alert.textContent(), `${numberError} Your JSON has been kept.`);
@@ -5645,7 +5644,7 @@ test("Plugin JSON drafts refuse out-of-range numbers before requests or picker e
 
   // Repair to a disabled selection: disabled is still configured.
   await input.fill(JSON.stringify({ [id]: { enabled: false } }));
-  assert.match(await counts.innerText(), /^1 plugin configured\./);
+  await plugins.getByText(/^1 plugin configured\./).waitFor();
   await configure.click();
   await configured.click();
   await pluginRow(dialog, id).getByText("Disabled", { exact: true }).waitFor();

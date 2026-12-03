@@ -1795,11 +1795,14 @@ export function createAgentDetailScenarios({
         description:
           "Edit Agent-owned plugin selections on the draft while the admitted version keeps its original snapshot.",
         steps: [
+          "At 1440 px, find Configure plugins beside the heading and count. Narrow the window to 390 px, then 320 px. Check that Configure wraps below the count and both save and discard labels fit. Return to desktop width.",
+          "Tab to Save plugin selections and Discard changes. Both are unavailable and share the explanation “No plugin changes to save.”",
           "The first catalog page loads in the background when the Plugins tab opens, using the simulated saved ChatGPT login. Open Configure plugins to review Calendar's saved policy.",
           "Open Calendar and inspect the tool IDs beneath their titles. Type create into Filter tools, then clear it; filtering should keep the cursor in the search box.",
           "In Available, select Calendar, filter tools by create, and expand Create event. Switch to Configured, filter plugins by Calendar, and choose Calendar with a different tool filter. Round-trip the tabs: each keeps its selection, query, tool filter, and expanded rows without another catalog request.",
           "In Configured, open More actions and choose Remove Calendar. Its details clear even though Available still lists it. Add Calendar again from Available; Configured must not restore the removed detail state.",
           "In Configure plugins, change Calendar's tool policy, add Documents from the next page, and select Done.",
+          "Check that the message changes to “Unsaved plugin changes.” Save and Discard are now available in the same positions, with Save highlighted.",
           "Select Save plugin selections. The tab updates in place: the page keeps its scroll and focus moves to Plugin selections saved. Then select Deploy new version and compare the new version with the earlier immutable plugin snapshot.",
         ],
         gap: "The saved ChatGPT login, catalog, and deployment responses are simulated. This does not verify plugin access, installation, policy enforcement, or a live Agent turn.",

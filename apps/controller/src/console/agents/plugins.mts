@@ -538,22 +538,20 @@ export function renderAgentPlugins(
     reload.disabled = true;
     void onReload();
   });
-  const intro = element(
-    "p",
-    { className: "muted" },
-    "Save selections on this Agent, then deploy a new version to apply them.",
-  );
   const section = element(
     "section",
     { className: "agent-card" },
-    intro,
     sourceNotice,
     apiKeyNotice,
     discovery.fields.section,
     pendingApprovers,
     capabilitiesStatus,
-    element("div", { className: "form-actions" }, save, discard, reload),
-    feedback,
+    element(
+      "div",
+      { className: "plugin-save-bar" },
+      feedback,
+      element("div", { className: "form-actions" }, save, discard, reload),
+    ),
     saveError,
   );
 
