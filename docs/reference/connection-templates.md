@@ -4,8 +4,10 @@ Installation administrators can create a Connection Template for the Installatio
 
 For OAuth, [save the Template](#create-a-template) to get the [callback URL](#register-the-callback).
 Register it with the provider, then register a compatible Client in OCC. The
-account owner selects both at consent. A Namespace can use an Installation
-Client or a Client registered for that Namespace.
+account owner selects both at consent. With OCC TokenService, a Namespace can
+use an Installation Client or one registered for that Namespace.
+If you selected the [OpenShell custody preview](credential-sources/managed-static.md#preview-openshell-custody),
+check its Namespace registration and consent limits first.
 
 ## Register a client
 
@@ -23,7 +25,7 @@ that list, use `client_secret_basic`.
 
 A public client uses `none`. For `client_secret_basic` or `client_secret_post`,
 enter the write-only secret. The selected TokenService keeps the private value.
-An Installation administrator can register either Client kind for the Installation
+With OCC TokenService, an Installation administrator can register either Client kind for the Installation
 or one Namespace. In the Console, choose **Availability**. With
 `POST /credential-clients`, supply `kind: "oauth2"` or `kind: "github-app"` and the
 fields for that kind. Include `allowedTokenUrls` for OAuth. Include `namespaceId` for a Namespace Client. Omit it for

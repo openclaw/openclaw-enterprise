@@ -14,6 +14,13 @@ function required(name: string): string {
   return value;
 }
 
+export function operatorTls() {
+  return {
+    certificatePath: required("OPERATOR_CERT_FILE"),
+    privateKeyPath: required("OPERATOR_KEY_FILE"),
+  };
+}
+
 export function openShellSourceBackend(sandbox: string, operator: boolean) {
   const endpoint = new URL(required("GATEWAY_ENDPOINT"));
   assert.equal(endpoint.protocol, "https:");
@@ -30,12 +37,7 @@ export function openShellSourceBackend(sandbox: string, operator: boolean) {
         certificatePath: required("MANAGEMENT_CERT_FILE"),
         privateKeyPath: required("MANAGEMENT_KEY_FILE"),
       },
-      operatorTls: operator
-        ? {
-            certificatePath: required("OPERATOR_CERT_FILE"),
-            privateKeyPath: required("OPERATOR_KEY_FILE"),
-          }
-        : undefined,
+      ...(operator && { operatorTls: operatorTls() }),
     },
   };
 }

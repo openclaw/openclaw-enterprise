@@ -107,17 +107,76 @@ If the private-store write cannot be confirmed, registration can fail while leav
 
 ### Preview OpenShell custody
 
-A development Installation can select `drivers.token_service: { id: openshell, configuration: {} }` and add `token_service: openshell` to the selected OpenShell Backend's `drivers`. Use the bundled Kubernetes Compute and OpenShell Sandbox and Credential Proxy. Configure one fixed HTTPS Gateway endpoint with authenticated management access. Direct Provider attachment uses that management connection. Configure separate operator mTLS only for authorized control-plane callers that need to read the credential.
+Use this preview only in a disposable development Installation. Select the bundled Kubernetes Compute, OpenShell Sandbox and OpenShell Credential Proxy.
+Set `drivers.token_service: { id: openshell, configuration: {} }` and add
+`token_service: openshell` to the OpenShell Backend's `drivers`.
 
-Use a Gateway that keeps its Provider records and credentials in its own database. OCC requires an active built-in `default` Workspace UUID and exactly one advertised credential driver: `openshell-driver-db-credstore` of type `openshell/openshell-driver-db-credstore`. TokenService rechecks the store identity before Workspace operations. The management identity must be able to read Gateway info and the default Workspace. PostgreSQL stores each Source's private Workspace and Provider IDs. TokenService stores the credential in that Provider, which Proxy attaches directly.
+Configure one fixed HTTPS Gateway. Its database must hold Providers and credentials.
+OCC requires the active built-in `default` Workspace UUID and exactly one advertised credential driver,
+`openshell-driver-db-credstore` of type `openshell/openshell-driver-db-credstore`.
+TokenService rechecks store identity before Workspace operations.
 
-The preview accepts static credentials, including Sources without a model preset, `openai` API keys, and `codex-pat` credentials. OAuth and GitHub App Sources and client registrations are unsupported. Custody uses one Provider per Source, independent of the consumer's environment. Every Sandbox request that uses the credential must use the Provider’s approved `Authorization` header. The client chooses the prefix. The Sandbox maps the Provider's native placeholder to the binding's environment at launch. One Sandbox cannot bind the same native Source more than once because OpenShell cannot issue distinct placeholders for those bindings. An earlier preview profile cannot be used or updated, but it can be withdrawn and its Source deleted.
+Use a dedicated Platform Admin identity for management. It must read Gateway info
+and the default Workspace. Keep management and operator credentials outside tenant workloads.
 
-Console and hosted Apps discovery need operator mTLS to read a PAT outside the Sandbox. The same operator connection supports Slack validation, directory lookup, and explicit Gateway bindings. See [operator access and Gateway delivery](../drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview). Redeploy the Agent after a Source change to update its Gateway copy.
+#### Static Sources
 
-Credentials must not exceed 8,192 UTF-8 bytes and must not contain NUL, CR, or LF characters. TokenService rejects an invalid credential before creating or changing Gateway resources. Provider RPCs still select by name. If an administrator deletes and recreates a Workspace, Provider, or Profile between verification and mutation, the Gateway can act on the replacement. Keep this preview in disposable development state. [OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931)
+The preview accepts static credentials, including Sources without presets, `openai` keys
+and `codex-pat`. OAuth and GitHub App Sources are unavailable.
+TokenService rejects values over 8,192 UTF-8 bytes or containing NUL, CR or LF before any Gateway write.
 
-At `5c41b32aa`, a live Dedicated OpenClaw Agent completed an OpenAI model turn; the run observed a synthetic replacement, confirmed withdrawal, and deleted the Source. Live Codex PAT authentication and Plugin execution with OpenShell custody remain unverified. [Verification record](https://github.com/openclaw/openclaw-enterprise/pull/7349)
+TokenService stores each Source credential in its own Provider. PostgreSQL stores the Workspace and Provider IDs.
+The Proxy attaches the Provider over the management connection without exporting credentials.
+Console and hosted Apps discovery require separate operator mTLS to retrieve a PAT outside the Sandbox.
+OCC uses the same operator connection for Slack validation, directory lookup and
+[explicit Gateway bindings](../drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview).
+Redeploy the Agent to update the Gateway copy after a Source change.
+
+Bind each Source once per Sandbox. OpenShell provides one placeholder, which the Sandbox
+maps to the binding's environment at launch. Send it in `Authorization` with the client's
+chosen prefix. Earlier preview profiles support only withdrawal and Source deletion.
+
+Provider RPCs select by name. Recreating a Workspace, Provider or Profile between verification
+and mutation can change which resource the Gateway modifies. See [OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931).
+
+[Live verification at `5c41b32aa`](https://github.com/openclaw/openclaw-enterprise/pull/7349)
+covered a Dedicated OpenClaw Agent's OpenAI turn, synthetic replacement, withdrawal and Source deletion.
+Live Codex PAT authentication and Plugin execution remain unverified.
+
+#### Namespace OAuth Clients
+
+You can [register Clients](../connection-templates.md#register-a-client).
+This Driver cannot renew OAuth grants yet, so OCC hides these Clients from the consent
+picker and rejects direct consent requests before authorization.
+
+Configure the Backend's separate `operatorTls` identity. Start the Gateway with
+`--enable-workspace-secrets true --enable-operator-auth true --enable-secret-reveal true`.
+Confidential Clients require a ready Namespace with generated placement.
+Never reuse a managed Workspace name. Pending writes can outlive the Workspace.
+
+Give OCC exclusive control. Leave the member list empty, even for OCC.
+Before accessing a Client Secret, TokenService calls
+[`ListWorkspaceMembers`](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/workspace.rs#L616-L657)
+and refuses access if it finds any explicit Workspace User or Workspace Admin.
+Someone can still add members after this check.
+
+Restrict [Platform Admins and authenticated operators](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/auth/workspace_authz.rs#L125-L205)
+separately. Both can administer Workspaces without membership. An empty Gateway
+admin role gives every authenticated user Platform Admin access to Workspaces.
+
+Each confidential Client uses one Workspace Secret (maximum 8,192 UTF-8 bytes).
+Supply up to 16 exact canonical HTTPS token URLs without queries (maximum 2,048 UTF-8 bytes each).
+Rotation preserves the Secret and destinations.
+
+Retire Clients before deleting the Workspace. If deletion has already started,
+the Worker can still remove a retired Client's matching Secret. Retry Workspace
+deletion after cleanup. If the original Gateway confirms the Workspace is gone,
+the Worker finishes retirement. A replacement with the same name blocks cleanup.
+
+After failed registration, the Worker checks the original Workspace and records
+the Secret ID before deleting an orphan. A missing Secret can mean a write is still in progress.
+Follow [registration recovery](../connection-templates.md#recover-an-interrupted-client-registration).
+Never delete a replacement by name alone.
 
 ## Deploy an Agent with the source
 

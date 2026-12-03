@@ -1,4 +1,3 @@
-import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
 import {
   injectionRequestMatch,
   isNativeStagedRepositoryRevision,
@@ -158,6 +157,7 @@ import {
 import type { InstallationRuntimeDrivers } from "./composition/installation-config.ts";
 import {
   installTokenServiceDriver,
+  oauthIssuerForTokenService,
   gatewayStartupSourceDelivery,
 } from "./composition/token-service.ts";
 import { resolveApprovedHarness } from "./composition/production-harness.ts";
@@ -1731,7 +1731,7 @@ export class ControllerWorker {
       this.tokenServiceDrivers?.installation,
     );
     const provisioningOptions = {
-      oauthIssuer: oauthIssuerOperations,
+      oauthIssuer: oauthIssuerForTokenService(this.tokenServiceDrivers),
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
       gatewayStartupSourceDelivery: this.qualifiesStartupDelivery,

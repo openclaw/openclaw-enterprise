@@ -17,7 +17,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
-import { openShellSourceBackend } from "./openshell-token-service-fixture.ts";
+import { openShellSourceBackend } from "../helpers/openshell-token-service.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";

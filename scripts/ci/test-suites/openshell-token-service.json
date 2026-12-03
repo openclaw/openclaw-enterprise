@@ -1,5 +1,7 @@
 {
-  "env": { "OCC_TEST_OPENSHELL_TOKEN_SERVICE_REAL": "1" },
+  "env": {
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_REAL": "1"
+  },
   "requiredEnv": [
     "OCC_TEST_OPENSHELL_TOKEN_SERVICE_GATEWAY_ENDPOINT",
     "OCC_TEST_OPENSHELL_TOKEN_SERVICE_CA_FILE",
@@ -8,7 +10,10 @@
     "OCC_TEST_OPENSHELL_TOKEN_SERVICE_OPERATOR_CERT_FILE",
     "OCC_TEST_OPENSHELL_TOKEN_SERVICE_OPERATOR_KEY_FILE"
   ],
-  "prepare": { "postgres": true, "requiresPreparedStateForFile": true },
+  "prepare": {
+    "postgres": true,
+    "requiresPreparedStateForFile": true
+  },
   "files": [
     {
       "path": "tests/integration/postgres-openshell-token-service-lifecycle.test.ts",
@@ -20,6 +25,15 @@
       "path": "tests/integration/postgres-openshell-token-service-gateway.test.ts",
       "expectedTests": [
         "the Worker stages the bound OpenShell Source for the admitted Gateway revision"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-openshell-client-secrets.test.ts",
+      "expectedTests": [
+        "OpenShell Client administration does not offer consent without grant renewal",
+        "OpenShell preserves a Client's endpoint list and refuses a same-name replacement",
+        "OpenShell retires a Client during Workspace deletion and finishes after a lost reply",
+        "OpenShell recovers lost Client writes and waits for the original Workspace on uncertain teardown"
       ]
     }
   ]

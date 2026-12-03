@@ -36,6 +36,7 @@ import { OCCTokenServiceDriver } from "../drivers/token-service/occ.ts";
 import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
 import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
+import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
 import { resolveOpenShellRepositoryBinding } from "./openshell-credential-admission.ts";
@@ -63,7 +64,7 @@ export function gatewayStartupSourceDelivery(drivers: InstallationRuntimeDrivers
       owner instanceof OCCTokenServiceDriver ||
       (destination === "gateway" &&
         owner instanceof OpenShellTokenServiceDriver &&
-        drivers.openShellTokenServiceBackend?.client.operatorConfigured === true)
+        drivers.openShellTokenServiceBackend?.client.hasOperatorTls === true)
     );
   };
 }
@@ -97,6 +98,14 @@ async function credentialStoreIdentity(
   return value;
 }
 
+export function oauthIssuerForTokenService(drivers: InstallationRuntimeDrivers | undefined) {
+  // Workspace Secret custody supports Client administration. The native owner
+  // cannot yet renew a grant, so do not start consent or exchange an OAuth code.
+  return drivers?.openShellTokenServiceBackend
+    ? { ...oauthIssuerOperations, supportsRenewal: () => false }
+    : oauthIssuerOperations;
+}
+
 /** Activate and install the selected TokenService owner. */
 export async function installTokenServiceDriver(
   controller: OpenClawController,
@@ -127,7 +136,7 @@ export async function installTokenServiceDriver(
       `openshell:${backend.id}:${storeIdentity}`,
     );
     const owner = new OpenShellTokenServiceDriver({
-      id: selection.id,
+      driverId: selection.id,
       tokenServiceInstanceId: instanceId,
       backend,
       storeIdentity,

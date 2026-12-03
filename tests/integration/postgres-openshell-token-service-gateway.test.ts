@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
-import { createSourceWorkspace } from "./openshell-token-service-fixture.ts";
+import { createSourceWorkspace } from "../helpers/openshell-token-service.ts";
 import { gatewaySourceWorkerFixture } from "./postgres-worker-credential-scenarios.ts";
 
 const cases = createWorkerRevisionFixtures(import.meta.url, { lane: "openshell-token-service" });

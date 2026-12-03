@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import {
   MANAGED_BY,
   MANAGED_BY_LABEL,
@@ -10,25 +9,13 @@ import {
   openShellProviderName,
   openShellStaticBearerProfile,
 } from "../../apps/controller/src/backends/openshell.ts";
-import { credentialSourceDeliveryBinding } from "../../apps/controller/src/composition/installation-config.ts";
-import {
-  gatewayStartupSourceDelivery,
-  installTokenServiceDriver,
-} from "../../apps/controller/src/composition/token-service.ts";
-import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import type { OpenShellStoredProviderProfile } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell.ts";
-import {
-  createSourceWorkspace,
-  openShellSourceBackend,
-} from "./openshell-token-service-fixture.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
-import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
-import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
-import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl } from "../helpers/postgres-database.mjs";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
+import {
+  connectPostgresOpenShellTokenService,
+  createPostgresOpenShellTokenService,
+} from "../helpers/postgres-openshell-token-service.ts";
 
 function credentialEnvironment(profile: OpenShellStoredProviderProfile | undefined): string {
   const credentials = profile?.definition?.credentials;
@@ -48,96 +35,20 @@ test(
     timeout: 120_000,
   },
   async (t) => {
-    assert.ok(databaseUrl, "Prepare an owned PostgreSQL database before running this test.");
-    const database = new URL(databaseUrl);
-    assert.ok(
-      database.protocol === "postgresql:" &&
-        database.hostname === "127.0.0.1" &&
-        database.username === "occ_app" &&
-        database.pathname.startsWith("/openclaw_ci_"),
-      "Use an isolated loopback PostgreSQL database with the limited application role.",
-    );
-    const installationFixture = createCredentialProxyInstallationConfiguration();
-    const { configuration, iam, compute, secret, sandbox } = installationFixture.drivers;
-    async function connect(operator: boolean) {
-      const drivers = await loadInstallationFile(
-        t,
-        {
-          occ: installationFixture.occ,
-          presets: { includeDefaults: false },
-          drivers: {
-            configuration,
-            iam,
-            compute,
-            secret,
-            sandbox,
-            token_service: { id: "openshell", configuration: {} },
-          },
-          backend: [openShellSourceBackend(sandbox.id, operator)],
-        },
-        { mode: "development" },
-      );
-      assert.ok(drivers?.openShellTokenServiceBackend);
-      const proxy = drivers.credentialDeliveryRegistration?.require("credential_proxy_delivery");
-      assert.ok(proxy);
-      const fixture = await createPostgresAgentApp(t, {
-        label: "openshell-token-service",
-        authSecret: "openshell-token-service-test-session-secret",
-        requestAudit: true,
-        controllerOptions: {
-          iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
-          credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
-          gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
-        },
-        appOptions: {
-          provisionAuthAccount: (
-            ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
-          ) => provision(...args),
-        },
-      });
-      const { controller, state } = fixture;
-      const provision = createPostgresAuthAccountProvisioner({
-        state,
-        installationId: controller.installation.id,
-      });
-      // Keep Namespace provisioning on the fixture lifecycle. Installed Compute uses the
-      // fixture Kubernetes API for normal placement lookup and is selected for Slack below.
-      const { core, driver: secretDriver } = useInstallationSecretDriver(controller);
-      Object.assign(drivers.computeDriver, { apiClients: Promise.resolve({ core }) });
-      controller.registerDriver(drivers.computeDriver);
-      controller.registerDriver(proxy);
-      controller.selectDriver("credential_proxy_delivery", proxy.id);
-      await installTokenServiceDriver(controller, { ...drivers, secretDriver }, state);
-      return {
-        ...fixture,
-        backend: drivers.openShellTokenServiceBackend,
-        computeId: drivers.computeDriver.id,
-        occSecretStorage: core,
-      };
-    }
-
-    const management = await connect(false);
-    const { app, controller, inject, pool, principal, state, backend, occSecretStorage } =
-      management;
-    await controller.applyIAMConfiguration();
-
-    // The fixture creates the Workspace that the Kubernetes Sandbox Driver would provision.
-    // Source ownership and mutations use the production installer, HTTP handlers and Gateway.
-    const createdNamespace = await inject("POST", "/namespaces", {
-      name: "OpenShell custody proof",
-    });
-    assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
-    const namespaceId: string = createdNamespace.json().data.id;
-    const workspace = occSecretStorage.addNamespace(namespaceId);
-    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
-    const { client, workspaceId } = await createSourceWorkspace(
-      t,
-      backend.client,
-      workspace,
+    const management = await createPostgresOpenShellTokenService(t);
+    const {
+      app,
+      inject,
+      pool,
+      state,
       namespaceId,
-    );
-    const owner = controller.selectedDriver("token_service");
-    assert.ok(owner instanceof OpenShellTokenServiceDriver);
+      workspace,
+      workspaceId,
+      client,
+      verifier,
+      owner,
+      occSecretStorage,
+    } = management;
 
     const original = randomUUID();
     const deniedValue = randomUUID();
@@ -220,17 +131,17 @@ test(
       owner.resolveCredential({ sourceRef, tokenServiceInstanceId }, t.signal),
       /requires operatorTls/,
     );
-    // A second controller opens the same store with the separate operator identity.
-    const operator = await connect(true);
-    t.after(() => operator.backend.client.close());
-    operator.occSecretStorage.addNamespace(namespaceId);
-    const verifier = operator.backend.client.credentialClientForNamespace(workspace);
+    // The test verifier has its own operator identity. The application has only management access.
     const readNativeValue = async () =>
       (await verifier.getProviderCredential(workspace, name, nativeEnvironment, t.signal)).value;
     assert.ok(
       (await readNativeValue()) === original,
       "The native Provider must contain the enrolled key.",
     );
+
+    const operator = await connectPostgresOpenShellTokenService(t, { operatorTls: true });
+    t.after(() => operator.backend.client.close());
+    operator.occSecretStorage.addNamespace(namespaceId);
 
     // Both controllers authorize the same caller and Source. Only the operator can supply
     // the bot credential to Slack. Capture that outbound request without contacting Slack.
