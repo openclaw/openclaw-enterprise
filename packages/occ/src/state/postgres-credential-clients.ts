@@ -43,7 +43,12 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
     ...(row.backend_ref === null ? {} : { backendRef: row.backend_ref as Record<string, string> }),
   };
   if (row.kind === "github-app") {
-    return immutableCopy({ ...common, kind: "github-app", appId: text(row, "app_id") });
+    return immutableCopy({
+      ...common,
+      kind: "github-app",
+      appId: text(row, "app_id"),
+      allowedTokenUrls: row.allowed_token_urls as string[],
+    });
   }
   if (row.kind !== "oauth2") {
     return invalid();
@@ -222,7 +227,7 @@ export function postgresCredentialClients(
           cleanupAfter ?? null,
           cleanupAfter === undefined ? "published" : "reserved",
           registration.registrationRef ?? null,
-          oauth?.allowedTokenUrls ?? [],
+          registration.allowedTokenUrls,
         ],
       );
       return immutableCopy(registration);

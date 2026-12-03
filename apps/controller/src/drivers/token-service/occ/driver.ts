@@ -18,7 +18,6 @@ import type {
   PrivateSecretRef,
   PrivateSecretStore,
   JSONSchema,
-  RepositoryNetworkPolicyCeiling,
   ResolvedCredential,
   SourceLifecycleConfig,
   SourceRefreshOperation,
@@ -44,7 +43,6 @@ import type { OAuthAccountTokens } from "../../../backends/token-service/oauth-c
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
 import { parseGitHubNumericId } from "../../repo/github/access/repository-grant.ts";
 import { providerClockSkewMs } from "../../repo/github/access/driver/lifetime.ts";
-import type { GitHubRepositoryRegistry } from "../../repo/github/access/registry.ts";
 import {
   enrollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,
@@ -55,23 +53,19 @@ import {
   type GitHubAppSourceIssuer,
 } from "../github-app-issuer.ts";
 import {
+  type GitHubAppEnrollment,
   admitGitHubAppSourceScope,
+  requireInstallationTokenUrl,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
 } from "../github-app-source.ts";
-import { buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
+
+import { buildGitHubAppSource, buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 
 const maxSecretValueBytes: number = Reflect.get(SecretValue, "maxLength");
 const removedCredential = JSON.stringify({ removed: true });
-// Renew before the next ordinary maintenance sweep; every new token has at least one minute of life.
-const githubAppRenewalLeadMs = 45_000;
-
-interface GitHubAppEnrollment {
-  readonly registry: GitHubRepositoryRegistry;
-  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
-}
 
 function checkLifecycle(config: SourceLifecycleConfig): void {
   if (Object.keys(config.settings).length !== 0) {
@@ -134,6 +128,9 @@ function encodeGitHubAppCredential(
   }
   return { stored, version };
 }
+
+// Renew before the next ordinary maintenance sweep.
+const githubAppRenewalLeadMs = 45_000;
 
 function sourceMaintenanceResult(
   sources: ReadonlyArray<{ readonly id: string }>,
@@ -223,6 +220,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     this.oauth = oauth;
     this.githubApp = githubApp;
     this.githubAppIssuer = createGitHubAppSourceIssuer(githubAppIssuerOptions);
+  }
+
+  get githubAppRegistration() {
+    return this.githubApp && this.githubAppIssuer.registration(this.githubApp.registry);
   }
 
   private ownedRef(source: TokenServiceSourceInstance): CredentialSourceReference {
@@ -487,24 +488,26 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       return credentialClients.find(input.clientId);
     });
     this.assertGitHubAppClient(client, ref.namespaceId, scope.appId);
+    requireInstallationTokenUrl(
+      client.allowedTokenUrls,
+      this.githubAppIssuer.installationTokenUrl(scope.installationId),
+    );
     const signingKeyRef = this.clientSecretRef(client);
     const installationToken = await withComputeAbortSignal(signal, () =>
       this.store.withValue(signingKeyRef, (privateKey) =>
         this.githubAppIssuer.mintInstallationToken(scope, privateKey, signal),
       ),
     );
-    const source: GitHubAppInstallationCredentialSource = {
-      id: ref.id,
-      namespaceId: ref.namespaceId,
-      name: input.name,
-      type: "github-app-installation",
-      clientId: input.clientId,
-      ownerCapability: "token_service",
-      tokenServiceInstanceId: this.tokenServiceInstanceId,
-      state: "ready",
-      scope: { ...scope, repositories: installationToken.repositories },
-      createdAt: new Date().toISOString(),
-    };
+    const source = buildGitHubAppSource(
+      input,
+      ref,
+      this.tokenServiceInstanceId,
+      {
+        ...scope,
+        repositories: installationToken.repositories,
+      },
+      "ready",
+    );
     try {
       this.assertCurrentGitHubAppRegistryScope(source);
       return await this.state.transact(async (state) => {
@@ -518,7 +521,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           source.namespaceId,
           source.scope.appId,
         );
-        await state.credentialSources.createCredentialSource(source);
+        await state.credentialSources.createCredentialSource(
+          source,
+          input.deploymentPermissions !== undefined,
+        );
         const { stored } = encodeGitHubAppCredential(installationToken);
         await withComputeAbortSignal(signal, () => this.store.create(this.storageRef(ref), stored));
         signal.throwIfAborted();
@@ -963,6 +969,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         }
         const client = await credentialClients.find(current.clientId);
         this.assertGitHubAppClient(client, current.namespaceId, current.scope.appId);
+        requireInstallationTokenUrl(
+          client.allowedTokenUrls,
+          this.githubAppIssuer.installationTokenUrl(current.scope.installationId),
+        );
         const signingKeyRef = this.clientSecretRef(client);
         const installationToken = await withComputeAbortSignal(signal, () =>
           this.store.withValue(signingKeyRef, (privateKey) =>

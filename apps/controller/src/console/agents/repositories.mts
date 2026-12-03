@@ -5,6 +5,7 @@ import type {
   RepositoryOption as CatalogOption,
   RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
+import { loadCredentialClients } from "../credential-clients.mjs";
 import { resourceActionIcon } from "../resource-actions.mjs";
 import { requestFailure, responseFields } from "../api-client.mjs";
 import type { NamespacePageContext } from "../namespaces.mjs";
@@ -312,7 +313,7 @@ export function createRepositoryFields(
   mode.value = intent?.githubAppClientId || initial.scopedGrants ? "scoped" : "profiles";
   let selectedClientId = intent?.githubAppClientId ?? "";
   let clientState: "idle" | "loading" | "ready" | "failed" = "idle";
-  let clients: Pick<GitHubAppClient, "id" | "displayName" | "appId" | "namespaceId">[] = [];
+  let clients: GitHubAppClient[] = [];
   const clientSelect = element("select", { id: "github-app-client" });
   const clientStatus = element("p", { className: "hint", role: "status" });
   const retryClients = button("Retry GitHub App Clients", () => void loadClients());
@@ -338,35 +339,19 @@ export function createRepositoryFields(
     clientState = "loading";
     renderClient();
     try {
-      const result = await context.request("/credential-clients", {
-        installationAdministration: "required",
-        expectedStatus: 200,
-      });
+      const catalog = await loadCredentialClients(context);
       if (!context.isCurrent()) {
         return;
       }
-      if (!Array.isArray(result)) {
-        throw new Error("Invalid Client catalog response.");
-      }
-      clients = result.flatMap((entry) => {
-        const item = responseFields(entry);
-        return item.kind === "github-app" &&
-          typeof item.id === "string" &&
-          typeof item.displayName === "string" &&
-          typeof item.appId === "string" &&
-          (item.namespaceId === undefined || item.namespaceId === context.namespaceId)
-          ? [
-              {
-                id: item.id,
-                displayName: item.displayName,
-                appId: item.appId,
-                ...(item.namespaceId === context.namespaceId && {
-                  namespaceId: context.namespaceId,
-                }),
-              },
-            ]
-          : [];
-      });
+      const { githubApp } = catalog;
+      clients = catalog.clients.filter(
+        (item): item is GitHubAppClient =>
+          item.kind === "github-app" &&
+          githubApp !== undefined &&
+          item.appId === githubApp.appId &&
+          item.allowedTokenUrls.includes(githubApp.tokenUrl) &&
+          (item.namespaceId === undefined || item.namespaceId === context.namespaceId),
+      );
       clientState = "ready";
     } catch (error) {
       if (requestFailure(error).status === 401) {

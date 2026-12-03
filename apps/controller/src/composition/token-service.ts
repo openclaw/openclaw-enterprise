@@ -43,7 +43,12 @@ import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import { supportsOpenShellRenewal } from "../drivers/token-service/openshell/refresh.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
-import { resolveOpenShellRepositoryBinding } from "./openshell-credential-admission.ts";
+import {
+  resolveOpenShellRepositoryBinding,
+  admitOpenShellRepositoryCredentials,
+  stagedRepositoryRequestsApproved,
+} from "./openshell-credential-admission.ts";
+import { admitStrandsBoxRepositoryCredentials } from "./strands-box-credential-admission.ts";
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -107,12 +112,16 @@ export async function installTokenServiceDriver(
     readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
     readonly logger?: OccLogger;
   } = {},
-): Promise<OCCTokenServiceDriver | undefined> {
+): Promise<OCCTokenServiceDriver | OpenShellTokenServiceDriver | undefined> {
   const selection = drivers?.installation.drivers.token_service;
   if (!selection || !drivers) {
     return;
   }
   const delivery = drivers.credentialDeliveryRegistration?.require("credential_proxy_delivery");
+  const githubApp = drivers.repositoryRegistry && {
+    registry: drivers.repositoryRegistry,
+    repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
+  };
   if (selection.implementation === OpenShellTokenServiceDriver.implementation) {
     const backend = drivers.openShellTokenServiceBackend;
     if (!backend || !(delivery instanceof OpenShellCredentialProxyDriver)) {
@@ -132,6 +141,11 @@ export async function installTokenServiceDriver(
       backend,
       storeIdentity,
       state,
+      credentialProxy: delivery,
+      ...(options.githubAppIssuerOptions && {
+        githubAppIssuerOptions: options.githubAppIssuerOptions,
+      }),
+      ...(githubApp && { githubApp }),
       resolveConnectionClient: controller.resolveConnectionClient.bind(controller),
       resolveNamespace: async (namespace) => {
         const placed = await drivers.computeDriver.resolveSandboxNamespace?.(namespace);
@@ -142,7 +156,6 @@ export async function installTokenServiceDriver(
         }
         return placed;
       },
-      credentialProxy: delivery,
     });
     delivery.bindNativeSourceResolver((sourceRef, signal, purpose) =>
       owner.resolveNativeProvider(
@@ -153,7 +166,7 @@ export async function installTokenServiceDriver(
     );
     controller.registerDriver(owner);
     controller.selectDriver("token_service", owner.id);
-    return;
+    return owner;
   }
   const store = drivers.secretDriver.privateSecrets;
   const role = options.role ?? "api";
@@ -207,12 +220,7 @@ export async function installTokenServiceDriver(
       role,
     ),
     options.githubAppIssuerOptions,
-    drivers.repositoryRegistry === undefined
-      ? undefined
-      : {
-          registry: drivers.repositoryRegistry,
-          repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
-        },
+    githubApp,
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
@@ -364,17 +372,46 @@ export async function installTokenServiceDriver(
             revisionCredentialSourceSnapshot(revision, sourceRef.id),
           ) ||
           withdrawals.length > 0 ||
-          withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined) ||
-          (isRepositorySource &&
-            (!isNativeStagedRepositoryRevision(revision) ||
-              !repositoryAccessAuthorizesStagedRevision(
-                agent.repositoryAccess,
-                revision,
-                source,
-                resolveBinding,
-              )))
+          withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined)
         ) {
           return false;
+        }
+        if (source.type === "github-app-installation") {
+          const recipient = deployment.bindings.find(
+            ({ consumer, sourceRef: bound }) =>
+              consumer.kind === "repository" && bound.id === source.id,
+          );
+          if (
+            !recipient ||
+            !isNativeStagedRepositoryRevision(revision) ||
+            !repositoryAccessAuthorizesStagedRevision(
+              agent.repositoryAccess,
+              revision,
+              source,
+              resolveBinding,
+            )
+          ) {
+            return false;
+          }
+          // A token can still fit the registry after an Installation narrows a repository route.
+          // Check the same routes as the Worker before refreshing a running Box.
+          const approved = admitStrandsBoxRepositoryCredentials(drivers.repositoryRegistry, {
+            namespaceId: sourceRef.namespaceId,
+            source,
+            bindings: revision.repositoryCredentials?.bindings ?? [],
+            grants: revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [],
+            ceiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
+            sandbox,
+          });
+          if (
+            !stagedRepositoryRequestsApproved(
+              deployment,
+              recipient.bindingRef,
+              approved?.credentialRequests,
+            )
+          ) {
+            return false;
+          }
         }
         const iam = controller.selectedDriver("iam");
         for (const { sourceRef: bound } of deployment.bindings) {
@@ -537,11 +574,12 @@ export async function installTokenServiceDriver(
           if (!isNativeStagedRepositoryRevision(resolved.revision)) {
             refuseDelivery("revision_or_source_invalid");
           }
+          const recipient = activeBindings.find(
+            ({ sourceRef: bound, consumer }) =>
+              consumer.kind === "repository" && bound.id === sourceRef.id,
+          );
           if (
-            !activeBindings.some(
-              ({ sourceRef: bound, consumer }) =>
-                consumer.kind === "repository" && bound.id === sourceRef.id,
-            ) ||
+            !recipient ||
             withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined)
           ) {
             refuseDelivery("repository_withdrawal_pending");
@@ -621,6 +659,26 @@ export async function installTokenServiceDriver(
             );
             refuseDelivery("repository_access_revoked");
           }
+          // A repository can lose write or PR access while the shared token's
+          // aggregate permissions stay the same. Check each OCC delivery route.
+          const { repositoryCredentials, sandboxPolicy, credentialDeployment } = resolved.revision;
+          const approved = admitOpenShellRepositoryCredentials(drivers.repositoryRegistry, {
+            namespaceId: sourceRef.namespaceId,
+            source: resolved.source,
+            bindings: repositoryCredentials?.bindings ?? [],
+            grants: sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [],
+            ceiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
+          });
+          if (
+            !credentialDeployment ||
+            !stagedRepositoryRequestsApproved(
+              credentialDeployment,
+              recipient.bindingRef,
+              approved?.credentialRequests,
+            )
+          ) {
+            refuseDelivery("repository_policy_changed");
+          }
         } else if (resolved.source.type === "oauth2-refresh-token") {
           if (
             resolved.source.consent.revocationRequestedBy !== undefined ||
@@ -674,24 +732,55 @@ export async function installTokenServiceDriver(
   return owner;
 }
 
-/** The API renews Sources in the private store and drains in-flight exchanges before closing. */
+/** Only the OCC owner needs an API renewal loop. */
 export function scheduleTokenServiceMaintenance(
   app: FastifyInstance,
-  owner: OCCTokenServiceDriver,
+  owner: OCCTokenServiceDriver | OpenShellTokenServiceDriver,
+  controller: OpenClawController,
   logger?: OccLogger,
 ): () => Promise<void> {
   const stop = new AbortController();
   let running: Promise<void> | undefined;
   app.addHook("onReady", async () => {
-    running = Promise.all([
-      maintainSources(owner.maintainGitSources.bind(owner), "git-source", stop.signal, logger),
-      maintainSources(owner.maintainOAuthSources.bind(owner), "oauth-source", stop.signal, logger),
-    ]).then(() => undefined);
+    const tasks = [cleanupSources(controller, stop.signal, logger)];
+    if (owner instanceof OCCTokenServiceDriver) {
+      tasks.push(
+        maintainSources(owner.maintainGitSources.bind(owner), "git-source", stop.signal, logger),
+        maintainSources(
+          owner.maintainOAuthSources.bind(owner),
+          "oauth-source",
+          stop.signal,
+          logger,
+        ),
+      );
+    }
+    running = Promise.all(tasks).then(() => undefined);
   });
   return async () => {
     stop.abort();
     await running;
   };
+}
+
+// Run with the same custody permissions as an explicit Source deletion.
+async function cleanupSources(
+  controller: OpenClawController,
+  stop: AbortSignal,
+  logger?: OccLogger,
+) {
+  while (!stop.aborted) {
+    try {
+      await controller.cleanupDeploymentSources();
+    } catch {
+      if (logger) {
+        emitOccLogEvent(logger, {
+          event: "git-source.maintenance-failed",
+          code: "GIT_SOURCE_SCAN_FAILED",
+        });
+      }
+    }
+    await delay(30_000, undefined, { signal: stop, ref: false }).catch(() => undefined);
+  }
 }
 
 async function maintainSources(

@@ -11,6 +11,7 @@ import { createControlledClock } from "../fixtures/repository-credentials/clock.
 import {
   createGitHubProtocol,
   fixtureAppId,
+  fixtureInstallationId,
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
 import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys.ts";
@@ -153,6 +154,18 @@ async function clientConsoleFixture(
     undefined,
     undefined,
     issuer,
+    issuer && {
+      registry: {
+        version: 1,
+        backendId: "console-repository",
+        providerInstanceId: "console-github",
+        appId: fixtureAppId,
+        githubInstallationId: fixtureInstallationId,
+        maximumDurationSeconds: 600,
+        repositories: [],
+      },
+      repositoryNetworkPolicyCeiling: [],
+    },
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
@@ -778,6 +791,14 @@ test("an administrator registers independent OAuth clients with exact availabili
   await sections.getByRole("link", { name: "Credential clients", exact: true }).click();
   await page.getByRole("button", { name: "Register client" }).click();
   const form = dialog(page, "Register credential client");
+  // Without a repository registry the administrator can still register OAuth clients.
+  await form.getByLabel("Client type").selectOption("github-app");
+  await form
+    .getByText(/GitHub App registration requires a configured repository registry/)
+    .waitFor();
+  assert.equal(await form.getByRole("button", { name: "Register client" }).isDisabled(), true);
+  assert.equal(await form.getByLabel("Private key file").count(), 0);
+  await form.getByLabel("Client type").selectOption("oauth2");
   assert.equal(await form.getByLabel("Connection template").count(), 0);
   assert.equal(await form.getByLabel("Callback URL").count(), 0);
   await form.getByLabel("Availability").selectOption(namespace.id);
@@ -887,7 +908,7 @@ test("a Template neither assigns nor fences an independent credential client", a
   assert.equal(Object.hasOwn(current.data.current, "oauthClientId"), false);
 });
 
-test("an administrator registers and rotates a verified GitHub App signing key", async (t) => {
+test("an administrator registers a GitHub App, rotates its key and sees a pending Source", async (t) => {
   // Exercise the real TokenService verifier against the existing signed TLS issuer fixture.
   const clock = createControlledClock();
   const tls = await createTlsMaterial(t);
@@ -913,7 +934,14 @@ test("an administrator registers and rotates a verified GitHub App signing key",
   assert.equal(await availability.inputValue(), "installation");
   await availability.selectOption(namespace.id);
   await form.getByLabel("Client name").fill("Repository App");
-  await form.getByLabel("GitHub App ID").fill(String(Number(fixtureAppId) + 1));
+  const endpoint = `${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`;
+  const appId = form.getByLabel("GitHub App ID");
+  const tokenUrl = form.getByLabel("Installation token URL");
+  assert.equal(await appId.inputValue(), fixtureAppId);
+  assert.equal(await tokenUrl.inputValue(), endpoint);
+  assert.equal(await appId.isEditable(), false);
+  assert.equal(await tokenUrl.isEditable(), false);
+  github.setAppIdentityId(Number(fixtureAppId) + 1);
   const privateKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   await form.getByLabel("Private key file").setInputFiles({
     name: "app.pem",
@@ -927,13 +955,13 @@ test("an administrator registers and rotates a verified GitHub App signing key",
   assert.equal((await refused).status(), 404);
   await form
     .getByText(
-      "GitHub App verification failed. Check the App ID and matching private key, and OCC connectivity to GitHub.",
+      "GitHub App verification failed. Check that the key belongs to the configured App and that OCC can reach GitHub.",
       { exact: true },
     )
     .waitFor();
   assert.equal(await submit.isEnabled(), true);
   assert.equal(await form.getByRole("button", { name: /Refresh/i }).count(), 0);
-  await form.getByLabel("GitHub App ID").fill(fixtureAppId);
+  github.setAppIdentityId(Number(fixtureAppId));
   await form.getByLabel("Private key file").setInputFiles({
     name: "app.pem",
     mimeType: "application/x-pem-file",
@@ -949,6 +977,7 @@ test("an administrator registers and rotates a verified GitHub App signing key",
     { kind: "github-app", appId: fixtureAppId, namespaceId: namespace.id },
   );
   assert.equal(Object.hasOwn(client, "privateKey"), false);
+  assert.deepEqual(client.allowedTokenUrls, [endpoint]);
   const row = page
     .getByRole("row")
     .filter({ has: page.getByRole("rowheader", { name: "Repository App", exact: true }) });
@@ -985,6 +1014,40 @@ test("an administrator registers and rotates a verified GitHub App signing key",
   assert.equal((await rotated.json()).data.namespaceId, namespace.id);
   await page.getByText("Rotated Repository App.", { exact: true }).waitFor();
   assert.equal((await page.locator("body").innerText()).includes("BEGIN PRIVATE KEY"), false);
+
+  // Simulate the interval between saving the Provider identity and receiving the first token.
+  const controller = fixture.controller;
+  assert.ok(controller instanceof OpenClawController);
+  const id = `cs_${randomUUID()}`;
+  await controller.transact(({ credentialSources }) =>
+    credentialSources.createCredentialSource({
+      id,
+      namespaceId: namespace.id,
+      name: "Repository access",
+      type: "github-app-installation",
+      state: "registering",
+      ownerCapability: "token_service",
+      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+      createdAt: new Date().toISOString(),
+      clientId: client.id,
+      scope: {
+        appId: fixtureAppId,
+        installationId: fixtureInstallationId,
+        repositories: [{ repository: "example/widgets", repositoryId: "42" }],
+        permissions: { metadata: "read", contents: "read" },
+      },
+    }),
+  );
+  const pending = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/credential-sources/${id}`,
+  );
+  assert.equal(pending.status, 200);
+  assert.equal(pending.data.state, "registering");
+  await page.goto(fixture.origin + secretsUrl(namespace));
+  const source = page.getByRole("row").filter({ hasText: id });
+  await source.getByText("GitHub App installation", { exact: true }).waitFor();
+  await source.getByText("Registering", { exact: true }).waitFor();
 });
 
 for (const outcome of [
