@@ -4135,7 +4135,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             const work = await state.read((view) => view.operations.findWork(reconcileKey));
             return work?.state === "failed_permanent" ? work : undefined;
           });
-          assert.equal(failed.reasonCode, "DEPENDENCY_UNAVAILABLE");
+          // The retries read as an outage; the failure names the withdrawal.
+          assert.equal(failed.reasonCode, "CREDENTIAL_WITHDRAWN");
           await waitFor("the withdrawn activation to retire", async () => {
             await due();
             const [agent, withdrawal] = await Promise.all([
@@ -4159,6 +4160,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             "succeeded",
           );
           assert.equal((await findAgent())?.desiredRuntimeState, "running");
+          const read = await active.request(
+            "GET",
+            `${base}/agents/${agentId}/deployments/${revisionId}`,
+          );
+          assert.equal(read.statusCode, 200, read.body);
+          assert.equal(read.json().data.status, "failed");
+          assert.equal(read.json().data.error.code, "CREDENTIAL_WITHDRAWN");
+          assert.match(read.json().data.error.message, /credential source was withdrawn/);
         } finally {
           pendingActivation.mock.restore();
           await worker.stop();

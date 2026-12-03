@@ -405,7 +405,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "GATEWAY_CREDENTIAL_DELIVERY_REFUSED":
       return "The selected Compute Driver refused Gateway credential delivery. Ask a platform operator to check the worker diagnostic, then correct the credential bindings and deploy again.";
     case "CREDENTIAL_WITHDRAWN":
-      return "The Harness credential source was withdrawn from this revision, so the revision cannot start. Bind a replacement source or another authentication method, then deploy again.";
+      return "A credential source was withdrawn from this revision, so the revision cannot finish starting. Bind a replacement source, remove the binding or choose another authentication method, then deploy again.";
     case "CREDENTIAL_GATEWAY_MISMATCH":
       return "The Installation no longer selects the Credential Gateway this revision was admitted with. Bind sources registered through the selected gateway, or remove them and change harnessAuth, then deploy again.";
     case "HARNESS_AUTH_SOURCE_UNAVAILABLE":
