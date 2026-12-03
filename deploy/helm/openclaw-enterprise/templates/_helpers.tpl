@@ -873,7 +873,7 @@ capabilities:
 {{- if .Values.metrics.enabled -}}
 {{- $ports = append $ports (int .Values.metrics.port) -}}
 {{- end -}}
-{{- range $candidate := list 10445 10446 10447 10448 -}}
+{{- range $candidate := list 10445 10446 10447 -}}
 {{- if not (has $candidate $ports) -}}
 {{- $candidate -}}
 {{- break -}}
