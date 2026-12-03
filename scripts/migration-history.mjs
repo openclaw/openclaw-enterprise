@@ -615,6 +615,7 @@ async function checkMigration0115(client, installedCount, targetCount) {
       new Error(
         "Migration 0115 is blocked by legacy authenticated Network proxy selections. " +
           "Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. " +
+          "Back up any data you need. Deletion permanently removes the workspace and version history. " +
           "Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade.",
       ),
       { code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
