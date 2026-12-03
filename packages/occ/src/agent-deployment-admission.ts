@@ -783,10 +783,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     for (const { environment, source, destinations } of directBindings) {
       // Configuration and Secret binding names are reserved against direct bindings only, so
       // Agents without one keep the model, Plugin and repository names they deployed with.
-      if (
-        !isAllowedDirectCredentialEnvironment(environment) ||
-        expandEnvironmentNames(environment).some((name) => reservedEnvironments.has(name))
-      ) {
+      if (!isAllowedDirectCredentialEnvironment(environment)) {
+        throw new ResourceStateConflictError(
+          "A direct credential Source uses a reserved environment variable name. Choose another name.",
+        );
+      }
+      if (expandEnvironmentNames(environment).some((name) => reservedEnvironments.has(name))) {
         throw new ResourceStateConflictError(
           "Credential bindings require distinct environment variables.",
         );
@@ -916,11 +918,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }
     if (!supported) {
       throw new ResourceStateConflictError(
-        descriptions.size > 0
-          ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path."
-          : directBindings.length > 0
-            ? "The selected Sandbox and Credential Proxy cannot enforce the credential source policy."
-            : "The staged model credential and network policy cannot be enforced.",
+        descriptions.size > 0 && directBindings.length > 0
+          ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin or credential source policy. On OpenShell, a Plugin Template that permits GET must also permit HEAD for the same host, port and path."
+          : descriptions.size > 0
+            ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path."
+            : directBindings.length > 0
+              ? "The selected Sandbox and Credential Proxy cannot enforce the credential source policy."
+              : "The staged model credential and network policy cannot be enforced.",
       );
     }
     return immutableCopy({

@@ -4575,6 +4575,25 @@ test(
           connectionTemplateId: ipv4Template.id,
         });
 
+        const percentTemplate = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "Percent-escaped Static",
+              mode: "static",
+              destinations: [
+                { method: "GET", host: "api.crm.example", port: 443, path: "/v1/my%20report" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        const percentSource = await createDirectStaticSource("Percent-escaped Source", {
+          connectionTemplateId: percentTemplate.id,
+        });
+
         const pluginOnlyOAuthTemplate = (
           await directRequest(
             "POST",
@@ -5042,6 +5061,7 @@ test(
           ["wildcard method", wildcardMethodSource],
           ["non-443 port", non443Source],
           ["IPv4 host", ipv4Source],
+          ["percent-escaped path", percentSource],
           ["manual OAuth without methods", pluginOnlyOAuthSource],
           ["unverified manual OAuth", unverifiedOAuthSource],
           ["mcp_discovery", mcpSource],
@@ -5062,6 +5082,9 @@ test(
             409,
           );
           assert.equal(res.error.code, "RESOURCE_CONFLICT", label);
+          if (badSource === percentSource) {
+            assert.match(res.error.message, /without percent-escapes/);
+          }
         }
 
         // Configuration secretBindings env collision on createAgent (409) & updateAgent (409).
@@ -5574,6 +5597,36 @@ test(
         );
         assert.match(pluginEnvCollision.error.message, /distinct environment variables/);
 
+        // A stored direct name that the current rule reserves is named as reserved, not as a
+        // collision. Saving refuses it, so only a later rule change can leave one stored.
+        const setPluginCollisionEnvironment = (environment: string) =>
+          pool.query("UPDATE occ.agents SET credential_sources=$2::jsonb WHERE id=$1", [
+            pluginCollisionAgent.id,
+            JSON.stringify([{ sourceId: modelSource.id }, { sourceId: crmSource.id, environment }]),
+          ]);
+        await setPluginCollisionEnvironment("PATH");
+        const reservedName = await directRequest(
+          "POST",
+          `${directBase}/agents/${pluginCollisionAgent.id}/deploy`,
+          {},
+          409,
+        );
+        assert.match(reservedName.error.message, /reserved environment variable name/);
+
+        // An Agent with both a Plugin and a direct binding is not told that only the Plugin failed.
+        await setPluginCollisionEnvironment("CRM_PLUGIN_TOKEN");
+        const pluginAndDirect = await directRequest(
+          "POST",
+          `${directBase}/agents/${pluginCollisionAgent.id}/deploy`,
+          {},
+          409,
+          defaultOpenShellApp,
+        );
+        assert.match(
+          pluginAndDirect.error.message,
+          /cannot enforce the Plugin or credential source policy/,
+        );
+
         // Configuration variables are reserved against direct bindings only: an Agent without
         // a direct binding keeps deploying when its Configuration names a Plugin variable.
         const pluginEnvConfig = (
@@ -5726,7 +5779,7 @@ test(
             assert.equal(conflict.statusCode, 409, conflict.body);
             assert.equal(
               conflict.json().error.message,
-              "A Connection Template changed during deployment. Review the Agent before deploying.",
+              "A Connection Template changed or is being edited. Retry, or review the Agent before deploying.",
             );
           } finally {
             await editor.query("ROLLBACK");

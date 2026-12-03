@@ -4327,6 +4327,41 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       data: { "ca.crt": tls.ca.toString("utf8") },
     });
 
+    // The same Source and namespace do not authorize another revision or an
+    // unattributed recipient. Restore the original target for the positive rotation.
+    const target = harness.getObject("ConfigMap", harness.harnessName);
+    assert.ok(target?.metadata?.labels);
+    const recipientLabels = target.metadata.labels;
+    assert.equal(recipientLabels["openclaw.dev/agent"], agentId);
+    assert.equal(recipientLabels["openclaw.dev/revision"], revisionId);
+    assert.equal(harness.hasObject("Secret", refreshName), false);
+    const otherId = (id: string) => id.slice(0, -1) + (id.endsWith("0") ? "1" : "0");
+    for (const [label, value] of [
+      ["openclaw.dev/agent", otherId(agentId)],
+      ["openclaw.dev/revision", otherId(revisionId)],
+      ["openclaw.dev/agent", undefined],
+      ["openclaw.dev/revision", undefined],
+    ] as const) {
+      const original = recipientLabels[label];
+      assert.ok(original);
+      try {
+        if (value === undefined) {
+          delete recipientLabels[label];
+        } else {
+          recipientLabels[label] = value;
+        }
+        const prior = github.issuesOfTokens.length;
+        const refusedTarget = await active.request("POST", rotatePath);
+        assert.equal(refusedTarget.statusCode, 503);
+        assert.equal(refusedTarget.json().error.code, "DEPENDENCY_UNAVAILABLE");
+        assert.equal(github.issuesOfTokens.length, prior + 1);
+        assert.equal((await readLatestMint()).deliveryPending, true);
+        assert.equal(harness.hasObject("Secret", refreshName), false);
+      } finally {
+        recipientLabels[label] = original;
+      }
+    }
+
     // A signed-in rotation delivers the newly issued token to this exact target.
     const rotated = await active.request("POST", rotatePath);
     assert.equal(rotated.statusCode, 200, rotated.body);

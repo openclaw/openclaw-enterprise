@@ -205,6 +205,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preOAuthSourcePublication";
   }
   if (count === 109 && completedCount > 109) {
+    return "preRuntimeAudit";
+  }
+  if (count === 110 && completedCount > 110) {
     return "preDirectTemplateCredentialSources";
   }
   if (count === completedCount) {
