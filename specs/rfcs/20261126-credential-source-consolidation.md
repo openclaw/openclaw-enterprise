@@ -8,6 +8,11 @@ author: stevenlee-oai
 
 **RFC-20261126-credential-source-consolidation** · Created 2026-11-26 · Depends on [Gateway startup credentials](20261125-gateway-startup-credentials.md).
 
+The [delivery plan](../plans/20261126-credential-source-consolidation.md) separates
+the Gateway, proxy and provisioning changes from later model and public API
+work. The [Secret Driver amendment](https://github.com/openclaw/openclaw-enterprise/pull/7939)
+covers storage and its implementation separately.
+
 ## Decision
 
 OCC currently exposes Secret Driver storage as a top-level Namespace Secret resource alongside Credential Sources. Operators must choose between two ways to create, authorize, bind, and retire credentials. Direct Secret bindings also require consumers to implement a separate path outside the TokenService Source lifecycle.
@@ -24,8 +29,8 @@ Move Secret Driver out of the top-level credential resource model:
 
 ## Public resources and private storage
 
-- **Public Namespace Secret, removed:** A top-level OCC resource with its own ID, IAM, and CRUD API. Reads return metadata only.
-- **Private credential material, retained:** OCC TokenService stores Source values and Client keys through the top-level Secret Driver methods. The Console lists authorized Source and Client records from OCC. The storage backend has no separate user-facing inventory.
+- **Public Namespace Secret, pending removal:** A top-level OCC resource with its own ID, IAM, and CRUD API. Reads return metadata only.
+- **Private credential material, retained:** OCC TokenService stores Source values and Client keys through Secret Driver. Users manage the owning Source or Client. Its value has no separate Namespace Secret entry.
 - **Delivery copies, retained:** Compute owns workload copies; Credential Proxy owns its delivery copies. An OpenShell-owned Source can use its authoritative Provider directly instead of a copy.
 - **Platform secrets, retained:** Operators provision database, OCC signing, and TLS credentials separately. Kubernetes Deployments keep references to those Secrets across Pod restarts.
 
@@ -141,26 +146,9 @@ Use Source IAM and existing target permissions. Remove the public Secret IAM cat
 
 - **Channel:** Change `ChannelCredentialReader` from a Secret Driver callback to transient TokenService Source use. Recheck target, Source, and owner around provider I/O, outside the write transaction.
 - **Compute:** Use Gateway startup delivery for admitted embedded credentials. Keep the credential input expected by the embedded runtime. For the upstream proxy, pin the Source ID and TokenService instance in the revision. Worker supplies `authorize(signal): Promise<void>` and `resolve(signal): Promise<{ value: string; version: string }>` in Compute's revision context. Compute authorizes before reuse and resolves only for Envoy. Remove `secretEnvironment` after its callers have replacements.
-
-### Secret Driver custody
-
-Keep the top-level storage operations and remove `SecretDriver.privateSecrets`.
-TokenService derives the storage address from the Installation, its owning
-instance, and the exact Source or Client. The address includes the resource's
-Namespace when it has one. Preserve existing addresses. The Driver verifies
-ownership before use or deletion. It replaces an exact value atomically for
-OAuth rotation. Cleanup after an interrupted create uses the same address
-and requires proof of ownership.
-
-Kubernetes stores custody in the configured Installation credential storage
-namespace, including for Namespace-scoped Sources and Clients. Gateway and
-Harness use only the admitted delivery path. Any selected backend, including
-Vault when integrated, implements the same contract. Use the original Driver
-to discard old public material before removing the legacy records.
+- **Secret:** The [original proposal](https://github.com/openclaw/openclaw-enterprise/pull/7456) retained `SecretDriver.privateSecrets`. Gateway and proxy delivery require no change to that interface. Keep the methods for public material until callers have switched and cleanup succeeds.
 
 ## Delivery order
-
-See the [implementation plan](../plans/20261126-credential-source-consolidation.md).
 
 1. Complete Gateway Source delivery while preserving the current Slack Namespace Secret path.
 2. Switch Slack validation, bindings, directory APIs, Console callers, and generated contracts together. Qualify actual Gateway Slack startup before claiming support.
@@ -177,5 +165,4 @@ Hiding the Secret page while retaining its API would still leave duplicate crede
 - **Real callers:** Register regular Agent workflow integration for PostgreSQL Worker/Compute, Gateway Slack startup, model Proxy admission, authenticated channel egress, repair, and Namespace teardown.
 - **Embedded model:** On Kubernetes, run an embedded OpenClaw turn using a directly delivered Source. Verify the runtime receives the expected credential input and uses its configured endpoint. Verify a managed redeploy picks up a replacement, Stop clears the old copy, and another Agent can still use the Source.
 - **Lifecycle:** Verify redeploy, revocation, Stop, retirement, abandonment, and Pod-before-Secret cleanup. Distinguish fixtures or process-environment proof from native provider use; live Slack messages require separate authorization.
-- **Custody:** Exercise Source and Client storage through TokenService. Verify existing material remains readable, a stale OAuth replacement cannot overwrite the current value, and an owner mismatch blocks reads and deletion. Qualify each selected Driver against these behaviors.
 - **Removal:** The Console Credentials tab has one inventory and one create action for Credential Sources. Verify no supported caller or new work uses public Secret CRUD, references, IAM, or persistence. A backend identity mismatch prevents deletion. Uncertain cleanup retains the record and blocks schema removal. Private Source and Client custody and Compute copies remain intact.

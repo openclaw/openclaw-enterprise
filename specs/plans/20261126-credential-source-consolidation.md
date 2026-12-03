@@ -17,8 +17,10 @@ storage. Compute keeps its workload delivery copies.
 1. **Move remaining callers.** Use exact Source references for model auth,
    Presets, guided provisioning, authenticated Gateway channel egress, and
    Gateway startup credentials. Include the first-Agent CLI and bundled
-   Presets. The [draft PR](https://github.com/openclaw/openclaw-enterprise/pull/7486)
-   tracks the cutover.
+   Presets. [Gateway and proxy delivery](https://github.com/openclaw/openclaw-enterprise/pull/7486)
+   covers Gateway startup, channel proxy authentication and guided provisioning.
+   The [Secret Driver amendment and implementation](https://github.com/openclaw/openclaw-enterprise/pull/7939)
+   can proceed independently. Model conversion and public removal remain separate.
 2. **Qualify embedded model delivery.** Worker resolves the admitted Sources.
    Compute puts the values in the revision's Gateway Secret and starts the
    testing-only embedded Pod with its normal credential inputs. Verify an
