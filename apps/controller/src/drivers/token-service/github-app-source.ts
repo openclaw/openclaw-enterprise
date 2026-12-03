@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
-
 import type {
   GitHubAppInstallationCredentialSource,
   RepositoryNetworkPolicyCeiling,
@@ -19,11 +17,22 @@ import {
 } from "../repo/github/access/registry.ts";
 import type { GitHubAppRepositorySelection } from "../repo/github/access/repository-grant.ts";
 
+export const minimumGitHubAppRenewalLeadMs = 45_000;
+export const maximumGitHubAppRenewalLeadMs = 120_000;
+
+export interface GitHubAppEnrollment {
+  readonly registry: GitHubRepositoryRegistry;
+  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
+}
+
 interface GitHubAppSourceReceipt extends Required<
   Pick<ResolvedCredential, "credential" | "version" | "expiresAt">
 > {
   readonly providerExpiresAt: string;
+  readonly providerRevoked?: true;
   readonly deliveryPending?: true;
+  readonly mintBeforeRedelivery?: true;
+  readonly renewalLeadMs?: number;
 }
 
 function parseJsonRecord(value: string): Record<string, unknown> | undefined {
@@ -35,11 +44,38 @@ function parseJsonRecord(value: string): Record<string, unknown> | undefined {
   }
 }
 
+/** Check the exact destination before a signing key can authorize issuance. */
+export function requireInstallationTokenUrl(allowed: readonly string[], endpoint: string) {
+  if (!allowed.includes(endpoint)) {
+    throw new ResourceStateConflictError(
+      "Register a GitHub App Client that allows this installation access token URL.",
+    );
+  }
+}
+
+function withinPermissions(
+  requested: Readonly<Record<string, string>>,
+  approved: Readonly<Record<string, string>>,
+) {
+  return (
+    requested.metadata === "read" &&
+    (requested.contents === "read" || requested.contents === "write") &&
+    Object.entries(requested).every(
+      ([key, level]) => approved[key] === level || (level === "read" && approved[key] === "write"),
+    )
+  );
+}
+
 export function admitGitHubAppSourceScope(
   {
     namespaceId,
     repositoryRefs,
-  }: { readonly namespaceId: string; readonly repositoryRefs: readonly string[] },
+    deploymentPermissions,
+  }: {
+    readonly namespaceId: string;
+    readonly repositoryRefs: readonly string[];
+    readonly deploymentPermissions?: Readonly<Record<string, string>>;
+  },
   registry: GitHubRepositoryRegistry,
 ): GitHubAppRepositorySelection {
   try {
@@ -48,11 +84,14 @@ export function admitGitHubAppSourceScope(
       namespaceId,
       repositoryRefs,
     );
+    if (deploymentPermissions && !withinPermissions(deploymentPermissions, permissions)) {
+      throw new Error("Repository permissions exceed the registry.");
+    }
     return {
       appId: registry.appId,
       installationId: registry.githubInstallationId,
       repositories,
-      permissions,
+      permissions: deploymentPermissions ?? permissions,
     };
   } catch {
     throw new TokenServiceSourceInputError(
@@ -130,7 +169,7 @@ export function isGitHubAppSourceScopeCurrent(
     return (
       current.appId === scope.appId &&
       current.installationId === scope.installationId &&
-      isDeepStrictEqual(current.permissions, scope.permissions)
+      withinPermissions(scope.permissions, current.permissions)
     );
   } catch {
     return false;
@@ -146,6 +185,14 @@ export function decodeGitHubAppSourceCredential(value: string): GitHubAppSourceR
     !Number.isFinite(Date.parse(record.expiresAt)) ||
     typeof record.providerExpiresAt !== "string" ||
     !Number.isFinite(Date.parse(record.providerExpiresAt)) ||
+    (record.providerRevoked !== undefined && record.providerRevoked !== true) ||
+    (record.renewalLeadMs !== undefined &&
+      (typeof record.renewalLeadMs !== "number" ||
+        !Number.isSafeInteger(record.renewalLeadMs) ||
+        record.renewalLeadMs < minimumGitHubAppRenewalLeadMs ||
+        record.renewalLeadMs > maximumGitHubAppRenewalLeadMs)) ||
+    (record.mintBeforeRedelivery !== undefined &&
+      (record.mintBeforeRedelivery !== true || record.deliveryPending !== true)) ||
     (record.deliveryPending !== undefined && record.deliveryPending !== true)
   ) {
     throw new ResourceStateConflictError("The stored GitHub App Source credential is invalid.");
@@ -156,6 +203,9 @@ export function decodeGitHubAppSourceCredential(value: string): GitHubAppSourceR
     version,
     expiresAt,
     providerExpiresAt,
+    ...(record.providerRevoked === true && { providerRevoked: true }),
+    ...(record.renewalLeadMs !== undefined && { renewalLeadMs: record.renewalLeadMs }),
+    ...(record.mintBeforeRedelivery === true && { mintBeforeRedelivery: true }),
     ...(record.deliveryPending === true && { deliveryPending: true }),
   };
 }

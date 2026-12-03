@@ -19,12 +19,14 @@ export function preparedState(
   version = 1,
   owner = preparedPrefix,
   lane = "gateway-routing",
+  containerEndpoint = "docker-default",
 ) {
   return {
     version,
     repositoryRoot: root,
     lane,
     prefix: preparedPrefix,
+    containerEndpoint,
     resources: [
       {
         kind: "compose-postgres",
@@ -51,6 +53,8 @@ interface LauncherOptions {
   platform?: "Darwin" | "Linux";
   clipboardCommand?: "pbcopy" | "wl-copy";
   apiKey?: string;
+  clipboardFails?: boolean;
+  demoContents?: string;
   staleDemo?: boolean;
   activeLock?: boolean;
   foreignState?: boolean;
@@ -67,6 +71,11 @@ interface LauncherOptions {
   namespaceListFailure?: boolean;
   afterReset?: boolean;
   realPreparationAdmission?: boolean;
+  stateContainerEndpoint?: string;
+  inheritedConnection?: string;
+  stateDirOverride?: string;
+  refuseBeforePrepare?: boolean;
+  corruptState?: boolean;
 }
 
 interface ClipboardResult {
@@ -77,6 +86,9 @@ interface ClipboardResult {
 interface LauncherInvocation {
   args: string[];
   dockerHost: string;
+  dockerSock: string;
+  containerHost: string;
+  containerConnection: string;
   containerBin: string;
   composeProvider: string;
   demoState: string;
@@ -132,6 +144,8 @@ export async function runLauncher(
     platform = "Darwin",
     clipboardCommand = "pbcopy",
     apiKey = "test-only-value",
+    clipboardFails = false,
+    demoContents,
     staleDemo = false,
     activeLock = false,
     foreignState = false,
@@ -148,6 +162,11 @@ export async function runLauncher(
     namespaceListFailure = false,
     afterReset = false,
     realPreparationAdmission = false,
+    stateContainerEndpoint,
+    inheritedConnection,
+    stateDirOverride,
+    refuseBeforePrepare = false,
+    corruptState = false,
   }: LauncherOptions = {},
 ): Promise<string | string[] | ClipboardResult | LauncherInvocation> {
   const root = await temporaryDirectory(context, `oce-k3d-${engine}-launcher-`);
@@ -156,7 +175,8 @@ export async function runLauncher(
   const harnessOption = args.indexOf("--harness");
   const selectedHarness = harnessOption === -1 ? "codex" : args[harnessOption + 1];
   const stateHarness = preparedHarness ?? selectedHarness;
-  const state = join(root, "state", "openclaw-enterprise", `k3d-${engine}-${stateHarness}`);
+  const state =
+    stateDirOverride ?? join(root, "state", "openclaw-enterprise", `k3d-${engine}-${stateHarness}`);
   const invocation = join(root, "node-invocation.json");
   const prepareCount = join(root, "prepare-count");
   const preparationInvocations = join(root, "preparation-invocations.jsonl");
@@ -166,9 +186,14 @@ export async function runLauncher(
   await mkdir(bin);
 
   await writeCommand(bin, "uname", `printf '${platform}\\n'\n`);
-  await writeCommand(bin, clipboardCommand, `/usr/bin/tee '${clipboard}' >/dev/null\n`);
+  await writeCommand(
+    bin,
+    clipboardCommand,
+    `/usr/bin/tee '${clipboard}' >/dev/null\nexit ${clipboardFails ? 1 : 0}\n`,
+  );
 
   let expectedDockerHost = "";
+  let expectedDockerSock = "";
   if (engine === "podman") {
     // After hooks run in registration order: close the server before its directory goes.
     const server = createServer();
@@ -181,11 +206,13 @@ export async function runLauncher(
       server.listen(socket, resolvePromise);
     });
     expectedDockerHost = `unix://${socket}`;
+    expectedDockerSock = socket;
     await writeCommand(
       bin,
       "podman",
       `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf '%s\\n' '${socket}'; exit 0; fi
 if [ "$1" = info ] && [ "$2" = --format ]; then printf '%s\\n' '${socket}'; exit 0; fi
+if [ "$*" = info ]; then [ -z "\${CONTAINER_CONNECTION:-}" ] || exit 97; exit 0; fi
 if [ "$1" = image ] && [ "$2" = inspect ]; then [ '${missingBaseImages}' = true ] && exit 1; exit 0; fi
 if [ "$1" = pull ]; then printf '%s\n' "$2" >> '${imagePulls}'; exit 0; fi
 if [ "$1" = ps ]; then
@@ -218,6 +245,10 @@ exit 90
 `,
     );
   }
+
+  // The endpoint identity the launcher must export and record in the journal:
+  // the pinned Podman socket URL, or Docker's default endpoint marker.
+  const expectedEndpoint = engine === "podman" ? expectedDockerHost : "docker-default";
 
   await writeCommand(bin, "k3d", "exit 91\n");
   await writeCommand(
@@ -267,12 +298,13 @@ if printf '%s' "$*" | grep -q 'scripts/ci/prepare.ts'; then
   [ -z "$OCC_TEST_KUBERNETES_CODEX_IMAGE" ] || exit 92
   [ -z "$OCC_TEST_PRODUCTION_CONTROLLER_IMAGE" ] || exit 92
   [ -n "$NODE_BASE_IMAGE" ] || exit 94
-  ${realPreparationAdmission ? `'${process.execPath}' '${admissionProbe}' "$@" || exit $?` : ""}
+  [ "$OCC_K3D_CONTAINER_ENDPOINT" = '${expectedEndpoint}' ] || exit 96
+${engine === "podman" && platform === "Linux" ? `  [ -z "\${CONTAINER_CONNECTION:-}" ] || exit 97\n` : ""}${realPreparationAdmission ? `'${process.execPath}' '${admissionProbe}' "$@" || exit $?` : ""}
   count="$(cat '${prepareCount}' 2>/dev/null || printf '0')"
   count="$((count + 1))"
   printf '%s\\n' "$count" > '${prepareCount}'
   mkdir -p '${state}'
-  printf '%s\\n' '${JSON.stringify(preparedState(repositoryRoot, 1, preparedPrefix, selectedHarness === "openclaw" ? "openshell" : "gateway-routing"))}' > '${join(state, "state.json")}'
+  printf '%s\\n' '${JSON.stringify(preparedState(repositoryRoot, 1, preparedPrefix, selectedHarness === "openclaw" ? "openshell" : "gateway-routing", expectedEndpoint))}' > '${join(state, "state.json")}'
   printf '%s\n' \
     'OCC_TEST_PRODUCTION_CONTROLLER_IMAGE=localhost/controller@sha256:${"e".repeat(64)}' \
     'OCC_TEST_KUBERNETES_KUBECONFIG=/private/demo/kubeconfig' \
@@ -283,7 +315,7 @@ fi
 if printf '%s' "$*" | grep -q 'scripts/ci/reset-k3d-model.ts'; then touch '${resetCalled}'; exit 0; fi
 if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; exit 0; fi
 /usr/bin/env -i PATH=/usr/bin:/bin INVOCATION='${invocation}' \
-  DOCKER_HOST="\${DOCKER_HOST:-}" OCC_DOCKER_BIN="$OCC_DOCKER_BIN" \
+  DOCKER_HOST="\${DOCKER_HOST:-}" DOCKER_SOCK="\${DOCKER_SOCK:-}" CONTAINER_HOST="\${CONTAINER_HOST:-}" CONTAINER_CONNECTION="\${CONTAINER_CONNECTION:-}" OCC_DOCKER_BIN="$OCC_DOCKER_BIN" \
   PODMAN_COMPOSE_PROVIDER="\${PODMAN_COMPOSE_PROVIDER:-}" OCC_K3D_DEMO_STATE="\${OCC_K3D_DEMO_STATE:-}" \
   OCC_K3D_HARNESS="\${OCC_K3D_HARNESS:-}" OPENSHELL_HARNESS="\${OCC_TEST_OPENSHELL_HARNESS:-}" \
   MODEL="$OCC_TEST_OPENAI_MODEL" BASE_URL="\${${selectedHarness === "openclaw" ? "OCC_TEST_OPENSHELL_MODEL_BASE_URL" : "OCC_TEST_CODEX_OPENAI_BASE_URL"}:-}" \
@@ -294,6 +326,9 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     writeFileSync(env.INVOCATION, JSON.stringify({
       args: process.argv.slice(1),
       dockerHost: env.DOCKER_HOST,
+      dockerSock: env.DOCKER_SOCK,
+      containerHost: env.CONTAINER_HOST,
+      containerConnection: env.CONTAINER_CONNECTION,
       containerBin: env.OCC_DOCKER_BIN,
       composeProvider: env.PODMAN_COMPOSE_PROVIDER,
       demoState: env.OCC_K3D_DEMO_STATE,
@@ -317,83 +352,98 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     foreignState ||
     checkoutBuiltState ||
     afterReset ||
-    activeLock
+    activeLock ||
+    stateContainerEndpoint !== undefined ||
+    stateDirOverride !== undefined ||
+    corruptState
   ) {
     await mkdir(state, { recursive: true });
-    const savedState = preparedState(
-      foreignState ? join(root, "another-checkout") : repositoryRoot,
-      stateVersion,
-      resourceOwner,
-      stateHarness === "openclaw" ? "openshell" : "gateway-routing",
-    );
-    const checkoutCommit = checkoutBuiltState ? "a".repeat(40) : undefined;
-    await writeFile(
-      join(state, "state.json"),
-      `${JSON.stringify({
-        ...savedState,
-        ...(checkoutCommit ? { env: { OCC_K3D_OPENCLAW_COMMIT: checkoutCommit } } : {}),
-      })}\n`,
-    );
-    // Reset preserves state.json but removes the exported environment and ready marker.
-    if (!afterReset) {
-      const environment = [
-        "OCC_TEST_KUBERNETES_KUBECONFIG=/private/demo/kubeconfig",
-        "OCC_TEST_KUBERNETES_CONTEXT=k3d-demo",
-      ];
-      if (checkoutCommit) {
-        environment.push(
-          `OCC_K3D_OPENCLAW_COMMIT=${checkoutCommit}`,
-          `OCC_TEST_PRODUCTION_CONTROLLER_IMAGE=localhost/controller@sha256:${"e".repeat(64)}`,
-        );
-      }
-      await writeFile(join(state, "env"), `${environment.join("\n")}\n`);
-    }
-    await writeFile(join(state, afterReset ? "reset" : "ready"), "");
-    if (action !== "reset" && action !== "down" && !afterReset) {
+    if (corruptState) {
+      // A truncated journal must fail with the recovery remediation, not a
+      // parser stack trace; seed the unusable state behind a pending reset.
+      await writeFile(join(state, "state.json"), '{"version": 1, "resources": [');
+      await writeFile(join(state, "reset"), "");
+      await writeFile(prepareCount, "0\n");
+    } else {
+      const savedState = preparedState(
+        foreignState ? join(root, "another-checkout") : repositoryRoot,
+        stateVersion,
+        resourceOwner,
+        stateHarness === "openclaw" ? "openshell" : "gateway-routing",
+        stateContainerEndpoint ?? expectedEndpoint,
+      );
+      const checkoutCommit = checkoutBuiltState ? "a".repeat(40) : undefined;
       await writeFile(
-        join(state, "demo.json"),
+        join(state, "state.json"),
         `${JSON.stringify({
-          consolePassword: "development-password",
-          consoleUrl: "http://127.0.0.1:18889/console/agents?namespace=demo",
-          controlUiUrl: "http://127.0.0.1:18888/",
-          gatewayPassword: "gateway-development-password",
-          agentId: "agt_demo",
-          namespace: "demo-namespace",
-          namespaceId: "ns_demo",
-          consoleUsername: "admin@openclaw.local",
-          processId: String(process.pid),
+          ...savedState,
+          ...(checkoutCommit ? { env: { OCC_K3D_OPENCLAW_COMMIT: checkoutCommit } } : {}),
         })}\n`,
       );
-      if (ambiguousDemo) {
-        const otherHarness = stateHarness === "openclaw" ? "codex" : "openclaw";
-        const otherState = join(
-          root,
-          "state",
-          "openclaw-enterprise",
-          `k3d-${engine}-${otherHarness}`,
-        );
-        await mkdir(otherState, { recursive: true });
-        await writeFile(
-          join(otherState, "demo.json"),
-          `${JSON.stringify({
-            consolePassword: "other-development-password",
-            gatewayPassword: "other-gateway-development-password",
-            processId: String(process.pid),
-          })}\n`,
-        );
+      // Reset preserves state.json but removes the exported environment and ready marker.
+      if (!afterReset) {
+        const environment = [
+          "OCC_TEST_KUBERNETES_KUBECONFIG=/private/demo/kubeconfig",
+          "OCC_TEST_KUBERNETES_CONTEXT=k3d-demo",
+        ];
+        if (checkoutCommit) {
+          environment.push(
+            `OCC_K3D_OPENCLAW_COMMIT=${checkoutCommit}`,
+            `OCC_TEST_PRODUCTION_CONTROLLER_IMAGE=localhost/controller@sha256:${"e".repeat(64)}`,
+          );
+        }
+        await writeFile(join(state, "env"), `${environment.join("\n")}\n`);
       }
-    } else if (staleDemo) {
-      await writeFile(join(state, "demo.json"), '{"processId":"999999999"}\n');
-    }
-    await writeFile(prepareCount, "0\n");
-    if (activeLock) {
-      await symlink(`${process.pid}:demo`, join(state, "lifecycle.lock"));
+      await writeFile(join(state, afterReset ? "reset" : "ready"), "");
+      if (action !== "reset" && action !== "down" && !afterReset) {
+        await writeFile(
+          join(state, "demo.json"),
+          demoContents ??
+            `${JSON.stringify({
+              consolePassword: "development-password",
+              consoleUrl: "http://127.0.0.1:18889/console/agents?namespace=demo",
+              controlUiUrl: "http://127.0.0.1:18888/",
+              gatewayPassword: "gateway-development-password",
+              agentId: "agt_demo",
+              namespace: "demo-namespace",
+              namespaceId: "ns_demo",
+              consoleUsername: "admin@openclaw.local",
+              processId: String(process.pid),
+            })}\n`,
+        );
+        if (ambiguousDemo) {
+          const otherHarness = stateHarness === "openclaw" ? "codex" : "openclaw";
+          const otherState = join(
+            root,
+            "state",
+            "openclaw-enterprise",
+            `k3d-${engine}-${otherHarness}`,
+          );
+          await mkdir(otherState, { recursive: true });
+          await writeFile(
+            join(otherState, "demo.json"),
+            `${JSON.stringify({
+              consolePassword: "other-development-password",
+              gatewayPassword: "other-gateway-development-password",
+              processId: String(process.pid),
+            })}\n`,
+          );
+        }
+      } else if (staleDemo) {
+        await writeFile(join(state, "demo.json"), '{"processId":"999999999"}\n');
+      }
+      await writeFile(prepareCount, "0\n");
+      if (activeLock) {
+        await symlink(`${process.pid}:demo`, join(state, "lifecycle.lock"));
+      }
     }
   }
 
   const { stdout } = await execute("scripts/k3d", args, {
     env: {
       ...process.env,
+      // A clipboard failure must reach the launcher even when Bash runs the final pipeline step itself.
+      BASHOPTS: clipboardFails ? "lastpipe" : process.env.BASHOPTS,
       DOCKER_HOST: "",
       OPENAI_API_KEY: apiKey,
       CODEX_ACCESS_TOKEN: "",
@@ -401,7 +451,8 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       OCC_TEST_OPENAI_MODEL: inheritedModel,
       OCC_TEST_CODEX_OPENAI_BASE_URL: inheritedBaseUrl,
       OCC_TEST_OPENSHELL_MODEL_BASE_URL: selectedHarness === "openclaw" ? inheritedBaseUrl : "",
-      OCC_K3D_STATE_DIR: "",
+      CONTAINER_CONNECTION: inheritedConnection ?? "",
+      OCC_K3D_STATE_DIR: stateDirOverride ?? "",
       OCC_TEST_KUBERNETES_GATEWAY_IMAGE: "localhost/stale-gateway@sha256:" + "a".repeat(64),
       OCC_TEST_KUBERNETES_AGENT_IMAGE: "localhost/stale-agent@sha256:" + "b".repeat(64),
       OCC_TEST_KUBERNETES_RUNTIME_IMAGE: "localhost/stale-runtime@sha256:" + "c".repeat(64),
@@ -411,6 +462,12 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       PATH: clipboardCommand === "pbcopy" ? `${bin}:/usr/bin:/bin` : `${bin}:/bin`,
     },
   }).catch(async (error: unknown) => {
+    if (clipboardFails) {
+      assert.equal(await readFile(clipboard, "utf8"), "development-password");
+    } else if (action === "copy") {
+      // A clipboard helper that reads an empty stream can clear the clipboard.
+      await assert.rejects(access(clipboard), { code: "ENOENT" });
+    }
     if (namespaceListFailure) {
       await assert.rejects(access(resetCalled), { code: "ENOENT" });
       await access(join(state, "env"));
@@ -418,6 +475,15 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       await assert.rejects(access(join(state, "reset")), { code: "ENOENT" });
       assert.ok(error instanceof Error && "stdout" in error && typeof error.stdout === "string");
       assert.doesNotMatch(error.stdout, /test state reset; cluster and images preserved/);
+    }
+    if (refuseBeforePrepare) {
+      // The refusal must precede every preparation side effect: no prepare
+      // call ran, no environment was recreated, and the saved reset marker
+      // and absent ready marker remain exactly as seeded.
+      assert.equal(await readFile(prepareCount, "utf8"), "0\n");
+      await access(join(state, "reset"));
+      await assert.rejects(access(join(state, "ready")), { code: "ENOENT" });
+      await assert.rejects(access(join(state, "env")), { code: "ENOENT" });
     }
     throw error;
   });
@@ -491,6 +557,23 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     assert.equal(recorded.harness, selectedHarness);
   }
   assert.equal(recorded.dockerHost, expectedDockerHost);
+  // The socket exports exist only for a Linux Podman engine selection; the
+  // Docker engine and macOS podman-machine must stay unchanged.
+  assert.equal(
+    recorded.dockerSock,
+    engine === "podman" && platform === "Linux" ? expectedDockerSock : "",
+  );
+  assert.equal(
+    recorded.containerHost,
+    engine === "podman" && platform === "Linux" ? expectedDockerHost : "",
+  );
+  // A named Podman connection overrides CONTAINER_HOST, so a Linux Podman
+  // selection clears an inherited selector to keep every command on the
+  // pinned socket; other selections must not disturb it.
+  assert.equal(
+    recorded.containerConnection,
+    engine === "podman" && platform === "Linux" ? "" : (inheritedConnection ?? ""),
+  );
   assert.equal(recorded.containerBin, join(bin, engine));
   assert.equal(recorded.composeProvider, engine === "podman" ? join(bin, "podman-compose") : "");
   assert.match(stdout, new RegExp(`\\[k3d:${engine}\\]`));
@@ -520,6 +603,9 @@ async function readInvocation(path: string): Promise<LauncherInvocation> {
   const args: unknown[] = captured.args;
   assert.ok(args.every((arg) => typeof arg === "string"));
   assert.ok("dockerHost" in captured && typeof captured.dockerHost === "string");
+  assert.ok("dockerSock" in captured && typeof captured.dockerSock === "string");
+  assert.ok("containerHost" in captured && typeof captured.containerHost === "string");
+  assert.ok("containerConnection" in captured && typeof captured.containerConnection === "string");
   assert.ok("containerBin" in captured && typeof captured.containerBin === "string");
   assert.ok("composeProvider" in captured && typeof captured.composeProvider === "string");
   assert.ok("demoState" in captured && typeof captured.demoState === "string");
@@ -532,6 +618,9 @@ async function readInvocation(path: string): Promise<LauncherInvocation> {
   return {
     args,
     dockerHost: captured.dockerHost,
+    dockerSock: captured.dockerSock,
+    containerHost: captured.containerHost,
+    containerConnection: captured.containerConnection,
     containerBin: captured.containerBin,
     composeProvider: captured.composeProvider,
     demoState: captured.demoState,

@@ -23,25 +23,52 @@ attempt only if none is queued or running; a queued attempt runs at once.
 For a Source bound to Gateway startup, withdrawal blocks another managed start of that revision, but cannot erase the running Gateway's environment or confirm revocation while its staged Secret may remain. The status stays `pending` with `CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT`. Stop or retire the revision to remove its staged copy. If the Source is also used through Credential Proxy, the Worker withdraws that use separately and still waits for Gateway retirement before confirming the whole withdrawal. Once Stop clears the selected version, the status endpoint returns `404`; the revision's revocation record and audit event remain.
 
 For [Strands Box](../drivers/strands-box.md#rotation-and-retirement-limits),
-withdrawal of an optional GitHub App Source does not block new OCE HTTP chats.
-The Worker cannot remove a single binding from the running Pod. Stop the Agent
-and confirm retirement to complete withdrawal.
+withdrawing an optional GitHub App or direct API Source leaves the model
+eligible for OCE HTTP chat. A pending direct API withdrawal blocks new starts
+and causes the next refresh check to refuse delivery for every Source on that
+revision, even while the Worker is offline. The Worker cannot remove a single
+binding from the running Pod. Stop the Agent and confirm retirement to
+complete withdrawal.
 
 For a staged TokenService Source with OpenShell, the Worker rechecks the requester's exact `agent:operate`
 authority. Compute asks the selected native Credential Proxy to remove the binding from the saved
 Sandbox target. Sandbox removes the binding's injection rule and exclusive network access while preserving independent, non-overlapping credential-free grants. An overlapping retained grant prevents confirmed native reduction. Proxy detaches the Provider and checks its native receipt. The Worker
 records `revoked` after that receipt reaches `REVOKED`, or after Proxy independently confirms that the Sandbox is absent. An unconfirmed policy, receipt, or absence leaves
-the withdrawal `pending` with `DEPENDENCY_UNAVAILABLE` for retry. Proxy retains an OpenShell Provider
-still attached to another Agent and retires its owned Provider and profile after the last binding is
-removed. TokenService keeps the Source and its credential; other Agents using that Source retain their
-access once detachment settles. While a withdrawn or narrowed Agent's Sandbox is still attached to a shared
-exact-set GitHub App Source (for example after a repository access downgrade or GitHub App Client
-change), the Proxy refuses delivery of renewed tokens for that shared Source, including during
-manual rotation. OCC logs `git-source.delivery-recipient-warning` with the blocked `agentId`,
-`revisionId` and `reason`. For a repository access downgrade, it queues withdrawal if needed.
-Authorized peers resume refresh automatically once detachment completes.
-Independent per-peer refresh while another peer's withdrawal is pending is tracked as a follow-up. With OpenShell custody, the authoritative Provider and profile remain
-until Source deletion.
+the withdrawal `pending` with `DEPENDENCY_UNAVAILABLE` for retry.
+
+Withdrawal keeps the Source and its credential. Other Agents can continue using
+the same Provider. After the last binding detaches, the Provider's lifetime
+depends on who stores the credential.
+
+- With OCC custody, Proxy removes its delivery copy, including the Provider and
+  profile.
+- With [OpenShell custody](openshell.md), the Provider holds the Source
+  credential. Removing the Source deletes the Provider and its profile.
+
+OCC automatically retires deployment-created GitHub Sources after the last
+reference clears. Manually enrolled Sources remain until you delete them.
+OpenShell renews independently while the Provider exists. Issued tokens can
+remain valid at GitHub until expiry.
+
+With OCC custody of a shared GitHub App Source, a withdrawn Agent or one whose access has
+narrowed can block delivery of renewed tokens to everyone while its Sandbox
+remains attached. This also applies to manual rotation. For example, changing
+the GitHub App Client can invalidate a saved binding.
+
+Check `git-source.delivery-recipient-warning` for the `agentId`, `revisionId`
+and `reason`. OCC queues withdrawal when needed after a repository access
+downgrade. For `repository_policy_changed`, check the Installation ceiling
+and repository registry. Stop or withdraw revisions whose saved requests no
+longer qualify. Once they detach, automatic renewal can resume if the Source
+and remaining Agents still qualify.
+
+Direct template-associated `credential_source` bindings on OpenShell
+also support live per-binding withdrawal (including alongside an active `repository` binding)
+without stopping the Agent. With OCC custody, a static rotation or OAuth renewal rechecks each recipient Agent's live
+`servicePrincipalId` `credential_source:operate` grant on the pushed Source, consent state, and withdrawal state before
+resolving the token and again just before updating the Provider. A grant lost on another Source does not block it. Withdrawal after that last check
+can race with delivery. With [OpenShell custody](openshell.md#direct-bindings), the Gateway renews the
+Source's own Provider without that recheck, so access continues until the binding is withdrawn.
 
 For other supported delivery paths, the Worker detaches the Source from the version's Sandbox. The
 Worker records `revoked` only after the selected delivery owner confirms revocation. While confirmation
@@ -127,17 +154,91 @@ requesting [Source deletion](../credential-sources.md#delete-a-source).
 
 Stock OpenShell addresses detach by Sandbox name. A replacement with the same name can race that operation; see [current OpenShell limits](../credential-sources.md#implementation-status). Withdrawal also cannot interrupt a send that already passed its final authorization check.
 
+## Remove Git write access from one Strands Box Agent
+
+For an Agent with a managed OpenAI Source, Stop and withdrawal both leave the
+saved repository selection intact. A new deployment can restore write access.
+Coordinate with other operators and pause automation so nobody else edits
+or deploys this Agent until you verify the replacement. Leave the shared
+GitHub App Source in place.
+
+Box enforces the new selection. A read-only revision can receive the same
+write-capable token from the shared Source.
+
+1. Run `occ --namespace NS agent get AGENT -o json`. Note the active revision,
+   Configuration ID, model Source and repository selection. If you get
+   `configurationReadError`, resolve it before you continue.
+2. Run `occ --namespace NS agent stop AGENT --if-active-revision OLD_REV`.
+   Stop interrupts chat. Wait until the Agent has no active revision and the
+   Worker has retired the old Pod and its credential copies. See
+   [Stop and resume](../agents/deployment.md#stop-and-resume).
+3. Save one of these updates as `patch.json`. Substitute the saved IDs.
+   `repositoryAccess` replaces the complete selection. To keep read access,
+   list every repository to keep and set its access to `read`.
+
+   ```json
+   {
+     "configurationId": "<cfg_id>",
+     "repositoryAccess": {
+       "defaultProfile": "github-repository",
+       "githubAppClientId": "<ccr_id>",
+       "repositories": [{ "repositoryRef": "<repository_ref>", "access": "read" }]
+     }
+   }
+   ```
+
+   To remove Git access entirely, omit the Client and use an empty selection.
+
+   ```json
+   {
+     "configurationId": "<cfg_id>",
+     "repositoryAccess": { "defaultProfile": "github-repository", "repositories": [] }
+   }
+   ```
+
+4. Run `occ --namespace NS agent update AGENT --file patch.json`. Read the
+   saved Agent again. Check the full repository selection and the model Source
+   before you deploy. If either is wrong, leave the Agent stopped.
+5. Check the [Harness destination](../../guides/topics/agent-revisions.md#choose-a-harness-destination).
+   Run `occ --namespace NS agent deploy AGENT` to use the Installation defaults.
+   To keep the previous overrides, add `--retain-harness-overrides OLD_REV`.
+   Use the returned revision ID as `NEW_REV`.
+6. Run `occ --namespace NS agent deployment-status AGENT NEW_REV -o json`.
+   Wait for `status` to be `succeeded` and `currentAgent.activeRevisionId` to
+   match `NEW_REV`. Verify that the Agent can chat.
+
+Use an authorized test repository the Agent could write to before. If you
+kept read access, choose a repository you downgraded and verify that the
+replacement can fetch it. If you removed Git entirely, verify that fetch fails.
+
+In that repository, choose a disposable branch where a successful push and
+any automation it triggers are safe. Record the branch tip using an account
+outside the Agent. From the replacement Agent, try to push a new commit
+directly on top of that tip. Check the tip again with the outside account
+and verify that it stayed unchanged.
+
+With read access, GitHub can answer the initial push discovery request
+before Box blocks the write. Without Git access, Box can prevent Git from
+starting. Ask your installation administrator whether a Box policy decision
+matches the attempt. If the push failed and the branch stayed unchanged,
+but you cannot tell where the push stopped, record Box enforcement as
+unverified.
+
 ## Chat after model Source withdrawal
 
-The Agent can still show `active` and **Selected for service**. If HTTP chat
-was available, OCC refuses new `POST /agents/:agentId/chat` requests with
-`503 DEPENDENCY_UNAVAILABLE` as soon as it records that version's model Source
-withdrawal.
+The Agent can still show `active` and **Selected for service**. For Strands Box,
+OCC returns `503 DEPENDENCY_UNAVAILABLE` for new `POST /agents/:agentId/chat`
+requests while withdrawal of the running Agent revision's Harness model Source
+is pending. For OpenShell, withdrawal does not by itself block HTTP chat
+admission. OCC can still [forward the request](../agent-http-chat.md#availability-and-failures)
+while withdrawal is pending or after revocation. The model call can then fail.
+
 The Console's **Open chat** and **Open Agent UI** use a separate Gateway
 connection. After native revocation, Codex can keep retrying the model
 connection without naming the withdrawal.
 
-Other failures also return `503`. Check the withdrawal before taking the Agent offline.
+A `503` can have other causes, and forwarding does not confirm model access.
+Check the withdrawal before taking the Agent offline.
 
 1. In the selected version's **Configuration snapshot**, find the Source ID
    under **Harness authentication**. This requires `agent_revision:read` on

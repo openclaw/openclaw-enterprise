@@ -1,8 +1,10 @@
 import type {
   AccessBinding,
   CredentialClient,
+  GitHubAppRegistration,
   CredentialSource,
   CredentialSourceReference,
+  Namespace,
   OAuthCredentialSource,
   OAuthConnectionGrant,
   OAuthBuiltinCodexSourceConsent,
@@ -18,6 +20,10 @@ export type TokenServiceClientScopes = Readonly<
 
 type CredentialClientSecretOwner = Pick<CredentialClient, "id" | "namespaceId"> & {
   readonly tokenServiceInstanceId: string;
+  /** Private store identity reserved before the single registration attempt. */
+  readonly registrationRef?: Readonly<Record<string, string>>;
+  /** Private object identity pinned at publication or before deleting an observed orphan. */
+  readonly backendRef?: Readonly<Record<string, string>>;
 };
 
 /** OAuth material belongs to the exact client registration and issuer. */
@@ -34,6 +40,11 @@ export type GitHubAppClientSecretInstance = CredentialClientSecretOwner & {
 
 export type CredentialClientSecretInstance =
   OAuthClientSecretInstance | GitHubAppClientSecretInstance;
+
+/** Endpoint approval belongs to registration and stays fixed when the secret rotates. */
+export type CredentialClientSecretRegistration = CredentialClientSecretInstance & {
+  readonly allowedTokenUrls: readonly string[];
+};
 
 /** A credential store instance retains its identity across ordinary restarts and redeployments. */
 export interface TokenServiceSourceInstance<
@@ -87,6 +98,8 @@ export type SourceRegistrationInput =
       readonly name: string;
       readonly clientId: string;
       readonly repositoryRefs: readonly string[];
+      /** Present only when deployment enrolls the Source. Constrain issuance and retire it after last use. */
+      readonly deploymentPermissions?: Readonly<Record<string, string>>;
     };
 
 export type SourceUpdate =
@@ -136,6 +149,7 @@ export interface TokenServiceDeviceAuthorizationContext {
   readonly harnessId: string;
 }
 
+/** A ready poll has finished external enrollment. Its Source may still await OCC publication. */
 export type TokenServiceDeviceAuthorizationResult =
   | { readonly status: "pending" }
   | { readonly status: "ready"; readonly source: OAuthCredentialSource };
@@ -145,11 +159,37 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
   readonly capability: "token_service";
   /** An absent purpose does not support client registration at any scope. */
   readonly clientScopes: TokenServiceClientScopes;
-  registerClientSecret(
-    client: CredentialClientSecretInstance,
+  /** The configured App and exact signing destination, when registration is available. */
+  readonly githubAppRegistration?: GitHubAppRegistration | undefined;
+  /** Identify the store without writing material. Supply recoverClientSecret for these reservations. */
+  prepareClientSecret?(
+    client: CredentialClientSecretRegistration,
     secret: string,
     signal: AbortSignal,
-  ): Promise<void>;
+    /** Locked placement for a Namespace-scoped Client. */
+    namespace?: Readonly<Namespace>,
+  ): Promise<Readonly<Record<string, string>>>;
+  /** Write to the reserved store. Return the receipt unless the Client itself determines its address. */
+  registerClientSecret(
+    client: CredentialClientSecretRegistration,
+    secret: string,
+    signal: AbortSignal,
+  ): Promise<Readonly<Record<string, string>> | void>;
+  /**
+   * Clean up a never-published registration without revealing or adopting its value.
+   * Before deleting an observed orphan, return its immutable identity. OCC commits
+   * it as backendRef on the hidden row and re-enters recovery under a fresh lock.
+   * Only delete the matching object. A later absence can then confirm deletion.
+   * In cleanup mode, report removed only when no late write can recreate the secret.
+   * During Namespace teardown, remove owned orphans before participant cleanup. Pending
+   * permits teardown to fence outstanding writes. Throw on conflicting ownership.
+   * In confirm mode, verify the original store is gone before Compute can finish.
+   */
+  recoverClientSecret?(
+    client: CredentialClientSecretInstance,
+    mode: "cleanup" | "teardown" | "confirm",
+    signal: AbortSignal,
+  ): Promise<"removed" | "pending" | { readonly observedRef: Readonly<Record<string, string>> }>;
   updateClientSecret(
     client: CredentialClientSecretInstance,
     secret: string,
@@ -167,6 +207,11 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
     beforeCreate: () => Promise<void>,
     signal: AbortSignal,
   ): Promise<TokenServiceDeviceAuthorizationResult>;
+  /**
+   * After external OAuth enrollment succeeds, a Driver may return a persisted
+   * registering Source. OCC publishes it with the audit event and any owner
+   * binding. Keep delivery disabled until the stored Source is ready.
+   */
   createSource(input: SourceRegistrationInput, signal: AbortSignal): Promise<CredentialSource>;
   updateSource(
     source: TokenServiceSourceInstance,

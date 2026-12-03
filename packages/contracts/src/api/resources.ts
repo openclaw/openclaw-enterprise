@@ -1,8 +1,8 @@
-import { CredentialClientId } from "./connection-templates.ts";
 import { SandboxPolicyDecisionSchema } from "../sandbox-policy.ts";
 import { Type } from "typebox";
 import { ComputePreparationFailureEvidenceSchema } from "../compute-preparation.ts";
-import { ConnectionDestinationsSchema, OAuthScope } from "./connection-templates.ts";
+import { ConnectionDestinationsSchema } from "./connection-templates.ts";
+import { OAuthScope } from "./oauth.ts";
 
 import {
   AgentId,
@@ -15,6 +15,7 @@ import {
   ConfigurationKindSchema,
   ConfigurationValues,
   ConnectionTemplateId,
+  CredentialClientId,
   CredentialSourceConfig,
   CredentialSourceId,
   CredentialSourceReference,
@@ -774,11 +775,17 @@ export const CredentialSourceStatusSchema = Type.Object(
   },
 );
 
+const CredentialSourceState = Type.Union([
+  Type.Literal("registering"),
+  Type.Literal("ready"),
+  Type.Literal("deleting"),
+]);
+
 const CredentialSourceCommon = {
   id: CredentialSourceId,
   namespaceId: NamespaceId,
   name: Name,
-  state: Type.Union([Type.Literal("ready"), Type.Literal("deleting")]),
+  state: CredentialSourceState,
   createdAt: Type.String({ format: "date-time" }),
   ref: CredentialSourceReference,
   status: Type.Optional(CredentialSourceStatusSchema),
@@ -844,11 +851,20 @@ export const OAuthSourceConsentSchema = Type.Union([
   OAuthBuiltinCodexSourceConsentSchema,
 ]);
 
+const DirectCapable = Type.Optional(
+  Type.Boolean({
+    description:
+      "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+  }),
+);
+
 export const StaticCredentialSourceSchema = Type.Object(
   {
     ...CredentialSourceCommon,
+    state: Type.Union([Type.Literal("ready"), Type.Literal("deleting")]),
     type: Type.Literal("static"),
     connectionTemplateId: Type.Optional(ConnectionTemplateId),
+    directCapable: DirectCapable,
     config: CredentialSourceConfig,
   },
   { additionalProperties: false },
@@ -860,6 +876,7 @@ export const OAuthCredentialSourceSchema = Type.Union([
       ...CredentialSourceCommon,
       type: Type.Literal("oauth2-refresh-token"),
       connectionTemplateId: ConnectionTemplateId,
+      directCapable: DirectCapable,
       consent: OAuthTemplateSourceConsentSchema,
     },
     { additionalProperties: false },
@@ -905,7 +922,7 @@ export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   {
     $id: "GitHubAppInstallationCredentialSource",
     additionalProperties: false,
-    description: "GitHub App installation Source metadata with the verified finite token scope.",
+    description: "GitHub App installation Source metadata and requested repository permissions.",
   },
 );
 
@@ -946,11 +963,7 @@ const LegacyCredentialSourceSchema = Type.Object(
       ),
     ),
     secrets: CredentialSourceSecrets,
-    state: Type.Union([
-      Type.Literal("registering"),
-      Type.Literal("ready"),
-      Type.Literal("deleting"),
-    ]),
+    state: CredentialSourceState,
     ref: CredentialSourceReference,
     status: Type.Optional(CredentialSourceStatusSchema),
   },

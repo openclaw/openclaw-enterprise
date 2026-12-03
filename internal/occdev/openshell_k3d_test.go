@@ -138,13 +138,60 @@ func (transport *k3dOrderingTransport) RoundTrip(request *http.Request) (*http.R
 	return nil, errors.New("fixture routing download refused")
 }
 
+const k3dFixtureKubeconfig = "apiVersion: v1\nkind: Config\npreferences: {}\n"
+
+// Model k3d's default config rewrite and its per-cluster file removal at the
+// subprocess boundary. All of the test's inherited config paths are synthetic.
+const k3dDeleteKubeconfigEffects = `
+config=${KUBECONFIG:-$HOME/.kube/config}
+xdg=${XDG_CONFIG_HOME:-$HOME/.config}
+# Only exercise file effects inside this test's own temporary directory.
+case "$config" in "$TEST_DELETE_ROOT"/*) ;; *) exit 98 ;; esac
+case "$xdg" in "$TEST_DELETE_ROOT"/*) ;; *) exit 98 ;; esac
+[ -s "$config" ] || exit 98
+printf '%s\n' 'apiVersion: v1' 'kind: Config' 'clusters: []' > "$config" || exit 98
+/bin/rm -f -- "$xdg/kubeconfig-$3.yaml" || exit 98
+`
+
+func k3dDeleteKubeconfigFixture(t *testing.T, root, cluster string) func() {
+	t.Helper()
+	home := filepath.Join(root, "operator-home")
+	xdg := filepath.Join(home, "xdg")
+	defaultConfig := filepath.Join(home, ".kube", "config")
+	selectedConfig := filepath.Join(home, "selected-kubeconfig")
+	paths := []string{defaultConfig, selectedConfig, filepath.Join(xdg, "kubeconfig-"+cluster+".yaml")}
+	for _, path := range paths {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(k3dFixtureKubeconfig), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("KUBECONFIG", selectedConfig)
+	t.Setenv("TEST_DELETE_ROOT", root)
+	t.Setenv("TMPDIR", root)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	return func() {
+		t.Helper()
+		for _, path := range paths {
+			if got, err := os.ReadFile(path); err != nil || string(got) != k3dFixtureKubeconfig {
+				t.Errorf("unrelated kubeconfig %s changed or became unreadable (read error %v)", path, err)
+			}
+		}
+	}
+}
+
 func TestK3dCodexPreflightOrdering(t *testing.T) {
 	for _, scenario := range []string{
 		"refused",
 		"invalid result",
 		"cleanup failure",
+		"unsafe rollback TMPDIR",
 		"cancelled",
 		"accepted",
+		"kubeconfig failure",
 		"API failure",
 		"OpenShell routing",
 		"routing and rollback failure",
@@ -161,6 +208,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			state := filepath.Join(root, "state")
+			checkKubeconfigs := k3dDeleteKubeconfigFixture(t, root, "occ-dev-order")
 			runtimeImage := "example.invalid/runtime@" + profileTestDigest
 			controllerImage := "example.invalid/controller@" + profileTestDigest
 			digest := sha256.Sum256([]byte(runtimeImage))
@@ -285,9 +333,15 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				runtimeImportCommand = "echo $$ > " + shellQuote(runtimeImportPID) + "; : > " + shellQuote(runtimeImportReady) + "; while :; do :; done"
 				transport.waitFor = runtimeImportReady
 			}
-			deleteResult := ":"
+			deleteResult := k3dDeleteKubeconfigEffects
 			if scenario == "cleanup failure" || scenario == "routing and rollback failure" {
 				deleteResult = "exit 43"
+			}
+			kubeconfigResult := `printf '%s\n' 'contexts:' '- name: k3d-occ-dev-order' '  context:' '    cluster: owned' 'clusters:' '- name: owned' '  cluster:' '    server: https://127.0.0.1:6443'`
+			if scenario == "kubeconfig failure" {
+				// Fail before either development kubeconfig exists, when rollback
+				// would otherwise inherit the operator's KUBECONFIG.
+				kubeconfigResult = "exit 47"
 			}
 			apiResult := ":"
 			if scenario == "API failure" {
@@ -300,6 +354,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				"git": `"rev-parse --verify HEAD") echo 0123456789abcdef0123456789abcdef01234567 ;;`,
 				"docker": `"version --format {{json .Server}}") echo '{"Platform":{"Name":"Docker"}}' ;;
 "info") ;;
+"volume ls --filter label=k3d.cluster=occ-dev-order --format {{.Name}}") ;;
 "image inspect --format {{ index .Config.Labels "*) echo 0123456789abcdef0123456789abcdef01234567 ;;
 "exec k3d-occ-dev-order-server-0 nslookup registry-1.docker.io") ;;
 "image inspect ` + runtimeImage + `") ;;
@@ -309,7 +364,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 "exec k3d-occ-dev-order-server-0 ctr -n k8s.io images list") printf '` + imageList + `' ;;`,
 				"k3d": `"cluster list -o json") if [ -f ` + shellQuote(filepath.Join(root, "created")) + ` ]; then echo '[{"name":"occ-dev-order"}]'; else echo '[]'; fi ;;
 "cluster create occ-dev-order "*) : > ` + shellQuote(filepath.Join(root, "created")) + ` ;;
-"kubeconfig get occ-dev-order") printf '%s\n' 'contexts:' '- name: k3d-occ-dev-order' '  context:' '    cluster: owned' 'clusters:' '- name: owned' '  cluster:' '    server: https://127.0.0.1:6443' ;;
+"kubeconfig get occ-dev-order") ` + kubeconfigResult + ` ;;
 "image import --mode direct ` + filepath.Join(state, developmentImportArchive(staging)) + ` "*) ` + runtimeImportCommand + ` ;;
 "image import --mode direct "*) [ "$KUBECONFIG" = ` + shellQuote(filepath.Join(state, "kubeconfig")) + ` ] && [ -f "$KUBECONFIG" ] && [ -f ` + shellQuote(filepath.Join(state, "container-kubeconfig")) + ` ] ;;
 "cluster delete occ-dev-order") ` + deleteResult + ` ;;`,
@@ -317,7 +372,9 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 "create -f ` + filepath.Join(state, "network-probe-") + `"*"-occ-netcheck-other-"*".json -o json") ` + networkProbe + ` ;;
 "create -f ` + filepath.Join(state, "network-probe-") + `"*"-occ-netcheck-target-"*".json -o json") : > ` + shellQuote(transport.waitFor) + `; while :; do :; done ;;
 "delete --raw /api/v1/namespaces/occ-netcheck-other-"*) echo 'probe cleanup refused' >&2; exit 46 ;;`,
-				"helm": `"show chart "*) ` + chartResult + ` ;;`,
+				"helm":    `"show chart "*) ` + chartResult + ` ;;`,
+				"python3": "",
+				"yq":      `"-o=json .") echo '{}' ;;`,
 				"node": `"scripts/prepare-development-codex-seccomp.ts ` + state + ` ` + imported + ` 41") [ -f ` + shellQuote(filepath.Join(state, "state.json")) + ` ] && [ ! -e ` + shellQuote(filepath.Join(state, "installation.yaml")) + ` ] || exit 96
 ` + probe + ` ;;`,
 			})
@@ -346,9 +403,17 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 					}
 				}()
 			}
+			if scenario == "unsafe rollback TMPDIR" {
+				unsafeDir := filepath.Join(root, "temp"+string(os.PathListSeparator)+"list")
+				if err := os.Mkdir(unsafeDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("TMPDIR", unsafeDir)
+			}
 			var output, diagnostic bytes.Buffer
 			err := upK3d(ctx, Options{Repository: root, Out: &output, Err: &diagnostic}, driver, nil, nil)
 			calls := commands()
+			checkKubeconfigs()
 			primary, cleanupFailed := "unknown", false
 			switch scenario {
 			case "accepted", "OpenShell routing", "danger-full-access overlaps runtime and routing":
@@ -363,9 +428,9 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				primary = "network-verification"
 			case "network check fails during runtime import with staging cleanup failure":
 				primary, cleanupFailed = "network-verification", true
-			case "refused", "invalid result", "keep on failure", "cleanup failure":
+			case "refused", "invalid result", "keep on failure", "cleanup failure", "unsafe rollback TMPDIR":
 				primary = "codex-sandbox-preparation"
-				cleanupFailed = scenario == "cleanup failure"
+				cleanupFailed = scenario == "cleanup failure" || scenario == "unsafe rollback TMPDIR"
 			}
 			wantMeasurement := fmt.Sprintf("[occ-dev-startup] primary_stage=%s cleanup_failed=%t parent_context_done=%t", primary, cleanupFailed, scenario == "cancelled")
 			if primary == "routing" {
@@ -384,6 +449,8 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				wantError = "fixture routing download refused"
 			case "invalid result":
 				wantError = "invalid dedicated Codex sandbox preparation result"
+			case "kubeconfig failure":
+				wantError = "k3d kubeconfig get occ-dev-order failed: exit status 47"
 			case "API failure":
 				wantError = "exit status 44"
 			case "OpenShell routing", "routing and rollback failure", "routing and probe cleanup failure":
@@ -449,7 +516,10 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				return result
 			}
 			previous := -1
-			stages := []string{"k3d cluster create ", "docker exec k3d-occ-dev-order-server-0 nslookup ", "k3d kubeconfig get ", "kubectl --kubeconfig "}
+			stages := []string{"k3d cluster create ", "docker exec k3d-occ-dev-order-server-0 nslookup ", "k3d kubeconfig get "}
+			if scenario != "kubeconfig failure" {
+				stages = append(stages, "kubectl --kubeconfig ")
+			}
 			runtimeImport := "k3d image import --mode direct " + filepath.Join(state, developmentImportArchive(staging)) + " "
 			if scenario == "controller fails during runtime import" || stagingCleanupFailure || scenario == "runtime import failure" || scenario == "danger-full-access overlaps runtime and routing" {
 				stages = append(stages, "docker tag "+runtimeImage, runtimeImport)
@@ -459,7 +529,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				if index("node ") >= 0 {
 					t.Fatal("Codex check ran despite aborted runtime import or danger-full-access mode")
 				}
-			} else if driver == "none" && scenario != "API failure" {
+			} else if driver == "none" && scenario != "API failure" && scenario != "kubeconfig failure" {
 				stages = append(stages, "docker tag "+runtimeImage, runtimeImport, "docker exec k3d-occ-dev-order-server-0 ctr -n k8s.io images tag "+staging+" ", "node scripts/prepare-development-codex-seccomp.ts ")
 			} else if scenario == "routing and rollback failure" {
 				if index(runtimeImport) < 0 || index("helm show chart ") < 0 || index("node ") >= 0 {
@@ -476,7 +546,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 					t.Fatal("runtime work preceded its prerequisite")
 				}
 			}
-			if scenario != "keep on failure" {
+			if scenario != "keep on failure" && scenario != "unsafe rollback TMPDIR" {
 				stages = append(stages, "k3d cluster delete occ-dev-order")
 			}
 			for _, stage := range stages {
@@ -497,7 +567,10 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				t.Fatalf("routing downloads before acceptance: got %d, want 0", requests)
 			}
 			forbidden := []string{"kubectl apply ", "kubectl create secret ", "helm upgrade "}
-			if scenario == "API failure" {
+			if scenario == "kubeconfig failure" {
+				forbidden = append(forbidden, "kubectl --kubeconfig ")
+			}
+			if scenario == "API failure" || scenario == "kubeconfig failure" {
 				// The platform images import only once the cluster API answers.
 				forbidden = append(forbidden, "docker tag "+controllerImage, "docker tag "+developmentPostgres)
 			}
@@ -516,8 +589,36 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				if !strings.Contains(output.String(), "OCC_DEVELOPMENT_KEEP_ON_FAILURE is set") {
 					t.Fatalf("keep-on-failure hid the cleanup hint: %s", &output)
 				}
+			} else if scenario == "unsafe rollback TMPDIR" {
+				wantCommand := kubernetesDownCommand(state, driver, root)
+				if strings.Count(err.Error(), "Set TMPDIR") != 1 || !strings.Contains(err.Error(), wantCommand) ||
+					!strings.Contains(err.Error(), "OCC_DEVELOPMENT_STATE_DIRECTORY="+shellQuote(state)) {
+					t.Fatalf("missing TMPDIR prerequisite or original cleanup command: %v", err)
+				}
+				if index("k3d cluster delete ") >= 0 || index("docker volume ls ") >= 0 {
+					t.Fatalf("cleanup ran with unsafe TMPDIR: %v", calls)
+				}
+				if _, err := readState(state); err != nil {
+					t.Fatalf("lost recovery state: %v", err)
+				}
+				t.Setenv("TMPDIR", root)
+				t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
+				t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "none")
+				t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", state)
+				if err := Down(context.Background(), Options{Repository: root, Out: &output, Err: &diagnostic}); err != nil {
+					t.Fatalf("retry with safe TMPDIR failed: %v", err)
+				}
+				retryCalls := commands()[len(calls):]
+				if countCalls(retryCalls, "k3d cluster delete occ-dev-order") != 1 ||
+					countCalls(retryCalls, "docker volume ls --filter label=k3d.cluster=occ-dev-order ") != 1 {
+					t.Fatalf("unexpected recovery commands: %v", retryCalls)
+				}
+				if _, err := os.Stat(state); !os.IsNotExist(err) {
+					t.Fatalf("state remains after retry: %v", err)
+				}
+				checkKubeconfigs()
 			} else if scenario == "cleanup failure" || scenario == "routing and rollback failure" {
-				if !strings.Contains(err.Error(), "rollback incomplete") || !strings.Contains(err.Error(), "exit status 43") {
+				if strings.Contains(err.Error(), "Set TMPDIR") || !strings.Contains(err.Error(), "rollback incomplete") || !strings.Contains(err.Error(), "exit status 43") {
 					t.Fatalf("lost cleanup failure: %v", err)
 				}
 				if err := privateOwned(state, true); err != nil {
@@ -640,6 +741,7 @@ func TestK3dSourceRuntimeBuildStaysSerialWithControllerBuild(t *testing.T) {
 				"git": `"rev-parse --verify HEAD") echo 0123456789abcdef0123456789abcdef01234567 ;;`,
 				"docker": `"version --format {{json .Server}}") echo '{"Platform":{"Name":"Docker"}}' ;;
 "info") ;;
+"volume ls --filter label=k3d.cluster=occ-dev-serial --format {{.Name}}") ;;
 "exec k3d-occ-dev-serial-server-0 nslookup registry-1.docker.io") ;;
 "image inspect --format {{.Id}} ` + runtimeTag + `") echo sha256:fixture ;;
 "build -f deploy/runtime/Dockerfile "*) ` + runtimeBuildScript + ` ;;
@@ -668,8 +770,10 @@ func TestK3dSourceRuntimeBuildStaysSerialWithControllerBuild(t *testing.T) {
 "cluster delete occ-dev-serial") ;;`,
 				"kubectl": `"--kubeconfig "*" --context k3d-occ-dev-serial get --raw=/version") ;;
 "create -f ` + filepath.Join(state, "network-probe-") + `"*"-occ-netcheck-other-"*".json -o json") echo $$ > ` + shellQuote(probePID) + `; : > ` + shellQuote(probeReady) + `; while :; do :; done ;;`,
-				"helm": `"show chart "*) exit 45 ;;`,
-				"node": `"scripts/prepare-development-codex-seccomp.ts ` + state + ` ` + runtimeImported + ` 41") echo $$ > ` + shellQuote(probePID) + `; : > ` + shellQuote(probeReady) + `; while :; do :; done ;;`,
+				"helm":    `"show chart "*) exit 45 ;;`,
+				"python3": "",
+				"yq":      `"-o=json .") echo '{}' ;;`,
+				"node":    `"scripts/prepare-development-codex-seccomp.ts ` + state + ` ` + runtimeImported + ` 41") echo $$ > ` + shellQuote(probePID) + `; : > ` + shellQuote(probeReady) + `; while :; do :; done ;;`,
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -915,4 +1019,242 @@ esac
 	if strings.Contains(diagnostic.String(), "waiting-message-sentinel") {
 		t.Fatal("installer diagnostics included the Pod waiting message")
 	}
+}
+
+func TestK3dPreflightRequiresPython3YQV4AndGit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		omit string
+		yq   string
+		want string
+	}{
+		{name: "missing python3", omit: "python3", yq: `"-o=json .") echo '{}' ;;`, want: "python3 is required on PATH"},
+		{name: "missing yq", omit: "yq", want: "yq is required on PATH"},
+		{name: "missing git", omit: "git", yq: `"-o=json .") echo '{}' ;;`, want: "git is required on PATH"},
+		{name: "incompatible yq exit", yq: `"-o=json .") echo 'unknown option -o' >&2; exit 2 ;;`, want: "yq v4 (supporting -o=json) is required on PATH"},
+		{name: "incompatible yq output", yq: `"-o=json .") echo 'not-json' ;;`, want: "yq v4 (supporting -o=json) is required on PATH"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			state := filepath.Join(root, "state")
+			for _, key := range []string{"DOCKER_CONTEXT", "OCC_DEVELOPMENT_SIGN_IN", "OCC_DEVELOPMENT_CONTROLLER_IMAGE", "OCC_KUBERNETES_RUNTIME_IMAGE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting} {
+				t.Setenv(key, "")
+			}
+			for key, value := range map[string]string{
+				"OCC_DEVELOPMENT_STATE_DIRECTORY":     state,
+				"OCC_DEVELOPMENT_KUBERNETES_CLUSTER":  "occ-dev-tools",
+				"OCC_DEVELOPMENT_CONTAINER_ENGINE":    "docker",
+				"DOCKER_HOST":                         "unix:///fixture/docker.sock",
+				"OPENCLAW_DEV_PORT":                   "3000",
+				"OCC_DEVELOPMENT_KUBERNETES_API_PORT": "6443",
+				"OCC_DEVELOPMENT_BROWSER_PORT":        "8443",
+			} {
+				t.Setenv(key, value)
+			}
+			t.Setenv("PATH", t.TempDir())
+			tools := map[string]string{
+				"k3d":     "",
+				"kubectl": "",
+				"helm":    "",
+				"python3": "",
+				"yq":      tc.yq,
+				"git":     "",
+				"node":    "",
+				"docker":  "",
+			}
+			if tc.omit != "" {
+				delete(tools, tc.omit)
+			}
+			commands := fakeProfileCommands(t, tools)
+			err := upK3d(context.Background(), Options{Repository: root}, "none", nil, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+			for _, call := range commands() {
+				if !strings.HasPrefix(call, "yq ") {
+					t.Fatalf("ran unexpected tool before preflight finished: %s", call)
+				}
+			}
+			if _, err := os.Stat(state); !os.IsNotExist(err) {
+				t.Fatalf("preflight created state directory: %v", err)
+			}
+		})
+	}
+}
+
+func TestK3dRollbackPreservesStateWhenImageVolumeRemains(t *testing.T) {
+	const cluster = "occ-dev-vol"
+	const imageVolume = "k3d-" + cluster + "-images"
+	for _, tc := range []struct {
+		name           string
+		volumeReply    string
+		wantPreserved  bool
+		wantSubstrings []string
+	}{
+		{
+			name:           "matching image volume remains",
+			volumeReply:    "echo " + imageVolume,
+			wantPreserved:  true,
+			wantSubstrings: []string{"rollback incomplete", "k3d image volume " + imageVolume + " remains", "label k3d.cluster=" + cluster},
+		},
+		{
+			name:           "volume check fails",
+			volumeReply:    "exit 51",
+			wantPreserved:  true,
+			wantSubstrings: []string{"rollback incomplete", "cannot confirm k3d image volume absence for " + imageVolume},
+		},
+		{
+			name:          "unrelated volume name ignored",
+			volumeReply:   "echo " + imageVolume + "-other",
+			wantPreserved: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			state := filepath.Join(root, "state")
+			for _, key := range []string{"DOCKER_CONTEXT", "OCC_DEVELOPMENT_SIGN_IN", "OCC_DEVELOPMENT_KEEP_ON_FAILURE", "OCC_DEVELOPMENT_CONTROLLER_IMAGE", "OCC_KUBERNETES_RUNTIME_IMAGE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting} {
+				t.Setenv(key, "")
+			}
+			for key, value := range map[string]string{
+				"OCC_DEVELOPMENT_STATE_DIRECTORY":     state,
+				"OCC_DEVELOPMENT_KUBERNETES_CLUSTER":  cluster,
+				"OCC_DEVELOPMENT_CONTAINER_ENGINE":    "docker",
+				"OCC_DEVELOPMENT_K3D_DNS_RESOLVER":    "k3d",
+				"DOCKER_HOST":                         "unix:///fixture/docker.sock",
+				"OPENCLAW_DEV_PORT":                   "3000",
+				"OCC_DEVELOPMENT_KUBERNETES_API_PORT": "6443",
+				"OCC_DEVELOPMENT_BROWSER_PORT":        "8443",
+			} {
+				t.Setenv(key, value)
+			}
+			t.Setenv("PATH", t.TempDir())
+			created := filepath.Join(root, "created")
+			fakeProfileCommands(t, map[string]string{
+				"k3d": `"cluster list -o json") if [ -f ` + shellQuote(created) + ` ]; then echo '[{"name":"` + cluster + `"}]'; else echo '[]'; fi ;;
+"cluster create ` + cluster + ` "*) : > ` + shellQuote(created) + ` ;;
+"kubeconfig get ` + cluster + `") exit 44 ;;
+"cluster delete ` + cluster + `") ;;`,
+				"kubectl": "",
+				"helm":    "",
+				"python3": "",
+				"yq":      `"-o=json .") echo '{}' ;;`,
+				"git":     "",
+				"node":    "",
+				"docker": `"version --format {{json .Server}}") echo '{"Platform":{"Name":"Docker"}}' ;;
+"info") ;;
+"exec k3d-` + cluster + `-server-0 nslookup registry-1.docker.io") ;;
+"volume ls --filter label=k3d.cluster=` + cluster + ` --format {{.Name}}") ` + tc.volumeReply + ` ;;`,
+			})
+			var out bytes.Buffer
+			err := upK3d(context.Background(), Options{Repository: root, Out: &out}, "none", nil, nil)
+			if err == nil {
+				t.Fatal("expected startup failure")
+			}
+			for _, want := range tc.wantSubstrings {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q does not contain %q", err, want)
+				}
+			}
+			wantFlag := fmt.Sprintf("cleanup_failed=%t", tc.wantPreserved)
+			if !strings.Contains(out.String(), wantFlag) {
+				t.Fatalf("output %q missing %q", out.String(), wantFlag)
+			}
+			_, statErr := os.Stat(filepath.Join(state, "state.json"))
+			if tc.wantPreserved && statErr != nil {
+				t.Fatalf("rollback deleted state.json while volume check was incomplete: %v", statErr)
+			}
+			if !tc.wantPreserved {
+				if strings.Contains(err.Error(), "rollback incomplete") {
+					t.Fatalf("unexpected rollback error: %v", err)
+				}
+				if !os.IsNotExist(statErr) {
+					t.Fatalf("rollback retained state.json despite absent image volume: %v", statErr)
+				}
+			}
+		})
+	}
+}
+
+func TestInstallKubernetesControlPlaneRejectsEmptyIPsWithoutNilWrap(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		postgresIP string
+		clusterIP  string
+		want       string
+	}{
+		{name: "empty postgres pod IP", postgresIP: "", clusterIP: "172.18.0.2", want: "resolve PostgreSQL Pod IP: empty address"},
+		{name: "empty kubernetes endpoint IP", postgresIP: "10.42.0.9", clusterIP: "", want: "resolve Kubernetes API endpoint IP: empty address"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := kubernetesOnlyOpenShellState(t)
+			t.Setenv("PATH", t.TempDir())
+			fakeProfileCommands(t, map[string]string{
+				"kubectl": `"apply -f "*) ;;
+"-n oce-system rollout status statefulset/postgres --timeout 1m0s") ;;
+"-n oce-system get pod postgres-0 -o jsonpath={.status.podIP}") printf '%s' ` + shellQuote(tc.postgresIP) + ` ;;
+"-n default get endpoints kubernetes -o jsonpath={.subsets[0].addresses[0].ip}") printf '%s' ` + shellQuote(tc.clusterIP) + ` ;;`,
+			})
+			r := newRunner(Options{Repository: state.Repository})
+			err := r.installKubernetesControlPlane(context.Background(), state, "controller@"+profileTestDigest, "postgres@"+profileTestDigest, false, time.Minute)
+			if err == nil || err.Error() != tc.want || strings.Contains(err.Error(), "%!w") {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestImportDevelopmentPostgresUsesRegistryWithoutEnginePull(t *testing.T) {
+	server := newRegistryTestServer(t)
+	postgres := server.serveImage("oce-smoke/postgres", "application/vnd.oci.image.manifest.v1+json", registryTestConfig("linux/amd64", registryTestRevision))
+	_, digest, _ := strings.Cut(postgres, "@")
+
+	t.Run("present in registry only", func(t *testing.T) {
+		state := kubernetesOnlyOpenShellState(t)
+		server0 := "k3d-" + state.Cluster + "-server-0"
+		commands := fakeProfileCommands(t, map[string]string{
+			"podman": `"image inspect ` + postgres + `") exit 1 ;;
+"image inspect --format {{.Os}}/{{.Architecture}} ` + postgres + `") exit 1 ;;
+"exec ` + server0 + ` ctr -n k8s.io images pull --plain-http --platform linux/amd64 ` + registryTestAddress + `:5000/oce-smoke/postgres@` + digest + `") ;;
+"exec ` + server0 + ` ctr -n k8s.io images tag "*) ;;
+"exec ` + server0 + ` ctr -n k8s.io images list") echo "` + postgres + ` application/vnd.oci.image.manifest.v1+json ` + digest + `" ;;
+"container inspect --format ` + strings.ReplaceAll(registryNetworkAttachedFormat("k3d-"+state.Cluster), `"`, `\"`) + ` ` + registryTestContainer + `") echo present ;;
+"network disconnect k3d-` + state.Cluster + ` ` + registryTestContainer + `") ;;`,
+		})
+		r := newRunner(Options{Repository: state.Repository})
+		r.engine = "podman"
+		r.env["OCC_DEVELOPMENT_POSTGRES_IMAGE"] = postgres
+		r.imageRegistry = server.registry()
+		r.imageRegistry.network, r.imageRegistry.address = "k3d-"+state.Cluster, registryTestAddress
+		got, err := r.importDevelopmentPostgres(context.Background(), state)
+		if err != nil || got != postgres {
+			t.Fatalf("got %q, %v; calls=%v", got, err, commands())
+		}
+		for _, call := range commands() {
+			if strings.HasPrefix(call, "podman pull ") {
+				t.Fatalf("registry-pinned PostgreSQL image triggered engine pull: %s", call)
+			}
+		}
+	})
+
+	t.Run("missing from registry fails without engine pull", func(t *testing.T) {
+		state := kubernetesOnlyOpenShellState(t)
+		missing := server.host + "/oce-smoke/postgres@" + profileTestDigest
+		commands := fakeProfileCommands(t, map[string]string{
+			"podman": `"image inspect ` + missing + `") exit 1 ;;`,
+		})
+		r := newRunner(Options{Repository: state.Repository})
+		r.engine = "podman"
+		r.env["OCC_DEVELOPMENT_POSTGRES_IMAGE"] = missing
+		r.imageRegistry = server.registry()
+		r.imageRegistry.network, r.imageRegistry.address = "k3d-"+state.Cluster, registryTestAddress
+		_, err := r.importDevelopmentPostgres(context.Background(), state)
+		if err == nil || !strings.Contains(err.Error(), "explicitly selected PostgreSQL image must already exist locally or in the development image registry") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		for _, call := range commands() {
+			if strings.HasPrefix(call, "podman pull ") {
+				t.Fatalf("missing registry PostgreSQL image triggered engine pull: %s", call)
+			}
+		}
+	})
 }

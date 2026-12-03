@@ -260,14 +260,15 @@ export function registerConnectedEgressInputPreflightCases(): void {
     const directory = await temporaryDirectory(t, "connected-source-");
     const git = (...args: string[]) =>
       execFileSync("git", args, { cwd: directory, encoding: "utf8", stdio: "pipe" }).trim();
-    const driverPath = "apps/controller/src/drivers/sandbox/openshell.ts";
+    const sandbox = "apps/controller/src/drivers/sandbox";
+    const driverPath = `${sandbox}/openshell.ts`;
     const commit = (name: string) => {
-      git("add", "source.txt", driverPath);
+      git("add", "source.txt", sandbox);
       git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", name);
       return git("rev-parse", "HEAD");
     };
     git("init", "--quiet");
-    await mkdir(`${directory}/apps/controller/src/drivers/sandbox`, { recursive: true });
+    await mkdir(`${directory}/${sandbox}`, { recursive: true });
     // These Git blobs model the removed and current configuration contracts.
     // No historical controller is executed by this checkout-preflight test.
     await writeFile(`${directory}/${driverPath}`, "interface Options { runtimeClassName: string }");
@@ -276,6 +277,9 @@ export function registerConnectedEgressInputPreflightCases(): void {
     await writeFile(`${directory}/${driverPath}`, "interface Options {}");
     await writeFile(`${directory}/source.txt`, "initial");
     const initial = commit("initial");
+    // The two compatible controllers can keep the Driver in different locations.
+    await mkdir(`${directory}/${sandbox}/openshell`);
+    git("mv", driverPath, `${sandbox}/openshell/driver.ts`);
     await writeFile(`${directory}/source.txt`, "product");
     const product = commit("product");
     await writeFile(`${directory}/source.txt`, "harness");

@@ -18,7 +18,7 @@ For your own skills or hosted servers, [import a Namespace release](plugins-conf
 - Have Agent `read`, `update`, and `deploy` permission. To select an account, you also need `credential_source:operate` on its Source. Source `read` controls which accounts appear in the picker.
 - To connect a new OAuth account, have Namespace `credential_source:create`. To create an Agent, have Namespace `agent:create`.
 - Configure the selected Credential Proxy and Sandbox for native HTTP or MCP delivery. The OCE API must also reach the MCP server for tool discovery.
-- Prepare a compatible approved Connection Template and OAuth client, or a ready static Source associated with that Template. See [credential sources](../../reference/credential-sources.md) and [register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
+- Prepare a configured OAuth Connection Template and compatible Client, or a ready static Source associated with a Static Template. See [credential sources](../../reference/credential-sources.md) and [register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
 
 <a id="2-add-a-hosted-mcp-plugin-slack"></a>
 <a id="installation-prerequisites"></a>
@@ -26,12 +26,12 @@ For your own skills or hosted servers, [import a Namespace release](plugins-conf
 ## Set up a static Slack credential source
 
 For static Slack MCP access, ask an Installation administrator to create a
-**Static Bearer** Connection Template available in the Agent's Namespace. Allow
+**Static Template** available in the Agent's Namespace. Allow
 only `POST mcp.slack.com:443/mcp`. Obtain a valid Slack MCP OAuth user token
 for an eligible registered Slack app with the
 [scopes required by the selected tools](https://docs.slack.dev/ai/slack-mcp-server/#oauth-scopes-needed-on-user-token-for-different-tools).
 With Namespace `credential_source:create`, open **Credentials** → **Create Source**.
-Enter a Source name, select the approved Slack Static Bearer Template under
+Enter a Source name, select the approved Slack Static Template under
 **Credential purpose**, enter the token as **Credential value**, and select
 **Create Source**. For API or CLI enrollment, see [register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
 
@@ -48,8 +48,10 @@ the Agent access transactionally when saving an eligible selection.
 
 1. Open the Agent in Console and choose **Open draft** → **Plugins** → **Configure plugins**. The same picker is available when creating an Agent.
 2. Add **Google Workspace** for the worker's pinned `gog` CLI, or **Slack** for a hosted MCP server.
-3. Select a compatible account in the Plugin's credential slot. For OAuth, choose **Connect account**, select the Connection Template and OAuth client, and complete provider consent. Console returns the created Source to the Plugin editor. For a static bearer, select an existing compatible Source.
-4. Save the Plugin selection. Selecting the Source in the slot contributes it to deployment admission; do not create a separate Agent credential attachment for the Plugin.
+3. Select a compatible Source in the Plugin's credential slot. For OAuth, choose **Connect account**, select the Connection Template and OAuth client, and complete sign-in. For a static bearer, select an existing Source.
+4. For an unchanged, saved Plugin, **Connect and attach** can grant the Agent access immediately. For a new or edited Plugin, save the selection or create the Agent to grant access. The selected Source is included in deployment admission. You do not need a separate Agent credential attachment.
+
+On a saved Agent, **Try again**, changing the account, or saving the selection stops an earlier attachment if Console hasn't sent the update yet. The account itself may already be in the list. If Console couldn't confirm an update it sent, check the Agent's saved selection before trying again.
 
 Google Workspace executes `gog` on the dedicated worker. Slack connects to its reviewed MCP endpoint. Neither Plugin needs its account's real token in Gateway configuration.
 

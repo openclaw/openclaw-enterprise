@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,9 @@ func Down(ctx context.Context, opts Options) error {
 		return recordedStateDirectory(stateSetting)
 	})
 	if err != nil {
+		return err
+	}
+	if err := choice.Profile.CheckControlPlane(); err != nil {
 		return err
 	}
 	switch choice.Profile.ComputeDriver {
@@ -138,26 +142,19 @@ func Down(ctx context.Context, opts Options) error {
 			r.env["PODMAN_COMPOSE_PROVIDER"] = provider
 		}
 		if err := r.cleanup(ctx, state, true); err != nil {
+			var setupErr k3dDeleteSetupError
+			if errors.As(err, &setupErr) {
+				repository, pathErr := filepath.Abs(opts.Repository)
+				if pathErr != nil {
+					err = errors.Join(err, fmt.Errorf("resolve checkout for cleanup retry: %w", pathErr))
+				} else {
+					err = fmt.Errorf("%w\n  %s", err, kubernetesDownCommand(directory, state.SandboxDriver, repository))
+				}
+			}
 			return fmt.Errorf("cleanup incomplete; preserving %s for recovery: %w", directory, err)
 		}
-		// k3d can report successful cluster deletion after only warning that
-		// its image volume could not be removed. Check the recorded endpoint
-		// even when the cluster was already absent on this attempt.
-		imageVolume := "k3d-" + state.Cluster + "-images"
-		volumes, err := r.output(ctx, r.engine, "volume", "ls", "--filter", "label=k3d.cluster="+state.Cluster, "--format", "{{.Name}}")
-		if err != nil {
-			return fmt.Errorf("cleanup incomplete; preserving %s for recovery: cannot confirm k3d image volume absence for %s: %w; "+
-				"check access to the recorded %s endpoint %s; retry occ dev down with the same Kubernetes settings and state directory",
-				directory, imageVolume, err, r.engine, state.DockerHost)
-		}
-		for _, volume := range strings.Fields(string(volumes)) {
-			if volume == imageVolume {
-				// Down does not remove the volume itself; tell the operator how to finish.
-				return fmt.Errorf("cleanup incomplete; preserving %s for recovery: k3d image volume %s remains; "+
-					"select the recorded %s endpoint %s, verify label k3d.cluster=%s and that the volume is unused before removing it there; "+
-					"retry occ dev down with the same Kubernetes settings and state directory",
-					directory, imageVolume, r.engine, state.DockerHost, state.Cluster)
-			}
+		if err := r.verifyK3dImageVolumeAbsent(ctx, state); err != nil {
+			return fmt.Errorf("cleanup incomplete; preserving %s for recovery: %w", directory, err)
 		}
 		if err := os.RemoveAll(directory); err != nil {
 			return err
@@ -167,6 +164,30 @@ func Down(ctx context.Context, opts Options) error {
 	default:
 		return choice.Profile.CheckComputeDriver()
 	}
+}
+
+// verifyK3dImageVolumeAbsent checks the recorded endpoint to confirm the
+// cluster's image volume is gone. k3d can report successful cluster deletion
+// after only warning that its image volume could not be removed, so both
+// teardown and startup rollback check even when the cluster is already absent.
+func (r *runner) verifyK3dImageVolumeAbsent(ctx context.Context, state *developmentState) error {
+	imageVolume := "k3d-" + state.Cluster + "-images"
+	volumes, err := r.output(ctx, r.engine, "volume", "ls", "--filter", "label=k3d.cluster="+state.Cluster, "--format", "{{.Name}}")
+	if err != nil {
+		return fmt.Errorf("cannot confirm k3d image volume absence for %s: %w; "+
+			"check access to the recorded %s endpoint %s; retry occ dev down with the same Kubernetes settings and state directory",
+			imageVolume, err, r.engine, state.DockerHost)
+	}
+	for _, volume := range strings.Fields(string(volumes)) {
+		if volume == imageVolume {
+			// Teardown does not remove the volume itself; tell the operator how to finish.
+			return fmt.Errorf("k3d image volume %s remains; "+
+				"select the recorded %s endpoint %s, verify label k3d.cluster=%s and that the volume is unused before removing it there; "+
+				"retry occ dev down with the same Kubernetes settings and state directory",
+				imageVolume, r.engine, state.DockerHost, state.Cluster)
+		}
+	}
+	return nil
 }
 
 // sameCheckout reports whether two checkout paths name the same directory,
@@ -203,7 +224,7 @@ func (r *runner) cleanup(ctx context.Context, s *developmentState, clusterAttemp
 				if s.SignIn == developmentSignInKeycloak {
 					r.removeDevelopmentKeycloak(ctx, s)
 				}
-				if err := r.run(ctx, "k3d", "cluster", "delete", s.Cluster); err != nil {
+				if err := r.deleteDevelopmentCluster(ctx, s.Cluster); err != nil {
 					failures = append(failures, err)
 				}
 			}
@@ -219,7 +240,7 @@ func (r *runner) cleanup(ctx context.Context, s *developmentState, clusterAttemp
 		if err != nil {
 			failures = append(failures, err)
 		} else if exists {
-			if err := r.run(ctx, "k3d", "cluster", "delete", s.Cluster); err != nil {
+			if err := r.deleteDevelopmentCluster(ctx, s.Cluster); err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -281,4 +302,45 @@ func podmanComposeArgs(args []string, files, separator string) ([]string, error)
 		result = append(result, "-f", "compose.podman.yaml")
 	}
 	return result, nil
+}
+
+// k3dDeleteSetupError marks failures before k3d starts that can require a
+// different TMPDIR. It keeps the underlying error available to callers.
+type k3dDeleteSetupError struct{ error }
+
+func (e k3dDeleteSetupError) Error() string {
+	return fmt.Sprintf("%v\nSet TMPDIR to the absolute path of a writable directory with no %q in the path. Then retry cleanup.", e.error, os.PathListSeparator)
+}
+
+func (e k3dDeleteSetupError) Unwrap() error { return e.error }
+
+// k3d delete rewrites the default kubeconfig and removes its per-cluster
+// kubeconfig. Give both writes private targets, even before startup has
+// created the development kubeconfig.
+func (r *runner) deleteDevelopmentCluster(ctx context.Context, cluster string) (result error) {
+	parent, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return k3dDeleteSetupError{fmt.Errorf("resolve temporary directory for k3d cluster deletion: %w", err)}
+	}
+	if strings.ContainsRune(parent, os.PathListSeparator) {
+		return k3dDeleteSetupError{fmt.Errorf("temporary directory for k3d cluster deletion contains the kubeconfig path list separator %q", os.PathListSeparator)}
+	}
+	dir, err := os.MkdirTemp(parent, "occ-dev-k3d-delete-")
+	if err != nil {
+		return k3dDeleteSetupError{fmt.Errorf("create private directory for k3d cluster deletion: %w", err)}
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			result = errors.Join(result, fmt.Errorf("remove private k3d deletion directory: %w", err))
+		}
+	}()
+	config := filepath.Join(dir, "kubeconfig")
+	if err := exclusiveWrite(config, []byte("apiVersion: v1\nkind: Config\n"), 0600); err != nil {
+		return k3dDeleteSetupError{fmt.Errorf("prepare private kubeconfig for k3d cluster deletion: %w", err)}
+	}
+
+	deleteRunner := runner{opts: r.opts, env: maps.Clone(r.env)}
+	deleteRunner.env["KUBECONFIG"] = config
+	deleteRunner.env["XDG_CONFIG_HOME"] = dir
+	return deleteRunner.run(ctx, "k3d", "cluster", "delete", cluster)
 }

@@ -40,7 +40,24 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
 
-Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires executable grants. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts Agent grants for OpenAI Responses and, when opted in, GitHub repository access.
+Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires a `binary` and renders direct routes with `binary: "/**"`, which every process in the Sandbox matches. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts Agent grants for OpenAI Responses and, when opted in, GitHub repository access.
+
+For each binding, `injectionPolicies[].allowedRequests` pairs a request with
+`presentation.header`. The model preset, Plugin Driver or Repository integration
+chooses that header. OCC saves its lowercase name. The caller, destination,
+operation and header must match the same rule. Compare header names without
+regard to case. Network grants carry no permission to substitute a credential.
+
+Refuse overlapping rules for the same binding if they name different headers.
+Keep each placeholder within its own rules across bindings. Refuse deployment
+if the runtime cannot enforce this. The bundled OpenShell and Strands Box
+profiles accept only `authorization`. OpenShell checks the Provider profile
+and refuses to bind one native Source twice in a Sandbox.
+
+The client formats the value. For example, Git uses Basic and the GitHub CLI
+uses a token prefix in the same header. A destination must protect the entire
+value, including a decoded Basic username. A header rule alone cannot guarantee
+an exact scheme or username.
 
 ### Methods
 
@@ -162,6 +179,11 @@ custody, it attaches the authoritative Provider. TokenService commits a
 replacement before notification; a failed delivery retries the committed value
 without minting another token. Removal or withdrawal detaches the exact binding;
 TokenService retains Source custody until Source deletion.
+
+OpenShell pushes Source updates to revisions deployed before a Sandbox Driver
+configuration change when the Driver identity and implementation match. If a new
+Sandbox attaches to an existing OpenShell copy with an older Source version,
+activation stays pending until the next rotation or repair rewrites that copy.
 
 ## Configuration
 

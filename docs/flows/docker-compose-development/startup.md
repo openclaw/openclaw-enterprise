@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-11-24 23:47"
-last_updated_session: "authoring-run/f9dc0945-c022-47d3-8c97-555d11f20d19"
+updated: "2026-12-03 03:40"
+last_updated_session: "authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e"
 ---
 
 # Compose development startup
@@ -169,21 +169,21 @@ PostgreSQL remains the OCC metadata system of record.
 
 ### 5. The worker selects Docker Compute and claims queued operations
 
-`apps/controller/src/worker.mjs:configuration`,
+`apps/controller/src/worker-startup.ts:configuration`,
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.preflight`,
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.request`
 
-After the controller is healthy, the worker starts with the same
-application-role `OCC_DATABASE_URL`. Without `OCC_CONFIG_PATH`, development
-selects `compute-docker-development` with implementation `docker-local`;
-otherwise it uses the trusted Driver set in that file.
+Once the controller is healthy, the worker shares its application-role
+`OCC_DATABASE_URL`. `OCC_CONFIG_PATH` selects the trusted Drivers. Without it,
+development uses `compute-docker-development` (`docker-local`).
 
-Before its database pool, preflight runs engine ping, version, and image checks. Response-stream errors reject interrupted requests under the existing 10-second deadline and claim-owned cancellation, with no automatic retry; complete responses keep status and JSON validation.
+Docker preflight checks engine ping, version and image. Interrupted requests
+fail without retry. The 10-second deadline and claim cancellation still apply.
+Complete responses undergo status and JSON validation.
 
-The worker loads the singleton Installation, validates IAM policy, and polls
-PostgreSQL work. Readiness proves durable claims, not Agent or TUI existence.
-Each operation reauthorizes its original actor before Compute. Only the worker
-receives Docker-compatible engine access.
+The worker loads the Installation, validates IAM and polls PostgreSQL. Readiness
+confirms durable claims. Before Compute it reauthorizes the original actor.
+Only the worker has engine access.
 
 <span id="default-kubernetes-only-startup"></span>
 
@@ -348,29 +348,29 @@ identity resolution.
 
 `internal/occdev/up.go:waitReady`,
 `internal/occdev/bootstrap.go:verifyBootstrapKey`,
-`internal/occdev/down.go:Down`, `internal/occdev/down.go:cleanup`,
+`internal/occdev/down.go` (`Down`, `cleanup`),
 `internal/occdev/state.go:readState`.
 
-After API/worker readiness, `verifyBootstrapKey` authenticates with local
-`bootstrap-client-key.json` before exclusive CLI export. The response supplies
-the Installation ID; cancellation triggers cleanup. OpenShell also waits for
-Namespace and Workspace readiness. Readiness and repository discovery use
-`occclient.Client.WithContext` deadlines.
-Both Compose Kubernetes profiles verify the HTTPS session route using the
-generated CA and console name.
+Once API/worker are ready, `verifyBootstrapKey` authenticates with
+`bootstrap-client-key.json` for the Installation ID before exclusive CLI export.
+Cancellation triggers cleanup. OpenShell waits for Namespace and Workspace
+readiness. Readiness and repository discovery use `occclient.Client.WithContext`
+deadlines. Both Compose Kubernetes profiles verify the HTTPS session route using
+the generated CA and console name.
 
-Both Kubernetes profiles pass `OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS` to `k3d cluster create --timeout`; node readiness timeout fails startup.
+Kubernetes profiles set `k3d cluster create --timeout` from
+`OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS`. Node readiness timeout aborts startup.
 
-`internal/occdev/state.go:exclusiveWrite` removes new outputs, including partial
-external keys, when chmod, writing or closing fails. Existing targets stay untouched;
-errors include failed removal.
+If chmod, writing or closing fails, `internal/occdev/state.go:exclusiveWrite` removes
+only new files (including partial external keys), reporting removal failures.
 
-Failure triggers cleanup. Shutdown validates the marker, state and Compose
-snapshot, then stops API/worker and deletes owned k3d and Compose resources through
-the recorded engine. Cleanup continues after errors, retaining state on failure;
-success removes state and the helper-owned key. External `--key-output` files
-remain operator-owned, except startup removes a newly written key if later
-OpenShell readiness fails.
+Shutdown validates the marker, state and Compose snapshot, stops API/worker
+and deletes owned resources through the recorded engine. k3d uses temporary kubeconfigs,
+preserving separately saved contexts. Cleanup continues after errors, retaining
+state on failure. If `TMPDIR` changes, the printed retry command targets the
+original state directory. Success removes state and the helper-owned key.
+Shutdown preserves external `--key-output` files. Startup rollback attempts to
+remove newly exported keys.
 
 ### 15. Start and remove the optional Keycloak profile
 
@@ -420,6 +420,10 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 03:40: Point the worker configuration step at its TypeScript implementation. (authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e - 56d550f5bb6c5fbf39eb87b8134467b390cb0d33)
+
+- 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
 
 - 2026-11-24 23:47: Document private Namespace creation during Compose and OpenShell startup. (authoring-run/f9dc0945-c022-47d3-8c97-555d11f20d19 - 454af32efa)
 

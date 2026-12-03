@@ -383,3 +383,76 @@ func TestContainerEngineSelectionRetainsCapabilityGates(t *testing.T) {
 		}
 	}
 }
+
+func TestPinEndpointDockerPrecedence(t *testing.T) {
+	t.Run("DOCKER_HOST wins over DOCKER_CONTEXT", func(t *testing.T) {
+		commands := fakeProfileCommands(t, map[string]string{
+			"docker": `*) echo "unexpected docker $*" >&2; exit 99 ;;`,
+		})
+		r := &runner{
+			engine: "docker",
+			env: map[string]string{
+				"PATH":           os.Getenv("PATH"),
+				"DOCKER_HOST":    "unix:///run/explicit-docker.sock",
+				"DOCKER_CONTEXT": "other-context",
+			},
+		}
+		if err := r.pinEndpoint(context.Background()); err != nil {
+			t.Fatalf("pinEndpoint: %v", err)
+		}
+		if r.env["DOCKER_HOST"] != "unix:///run/explicit-docker.sock" {
+			t.Fatalf("DOCKER_HOST = %q, want unix:///run/explicit-docker.sock", r.env["DOCKER_HOST"])
+		}
+		if _, present := r.env["DOCKER_CONTEXT"]; present {
+			t.Fatalf("DOCKER_CONTEXT was not cleared after pinning: %q", r.env["DOCKER_CONTEXT"])
+		}
+		if got := commands(); len(got) != 0 {
+			t.Fatalf("pinEndpoint invoked docker despite explicit DOCKER_HOST: %v", got)
+		}
+	})
+
+	t.Run("DOCKER_CONTEXT resolves when DOCKER_HOST is empty", func(t *testing.T) {
+		commands := fakeProfileCommands(t, map[string]string{
+			"docker": `"context inspect named-context") echo '[{"Endpoints":{"docker":{"Host":"unix:///run/named-context.sock"}}}]' ;;`,
+		})
+		r := &runner{
+			engine: "docker",
+			env: map[string]string{
+				"PATH":           os.Getenv("PATH"),
+				"DOCKER_HOST":    "",
+				"DOCKER_CONTEXT": "named-context",
+			},
+		}
+		if err := r.pinEndpoint(context.Background()); err != nil {
+			t.Fatalf("pinEndpoint: %v", err)
+		}
+		if r.env["DOCKER_HOST"] != "unix:///run/named-context.sock" {
+			t.Fatalf("DOCKER_HOST = %q, want unix:///run/named-context.sock", r.env["DOCKER_HOST"])
+		}
+		if got := commands(); len(got) != 1 || got[0] != "docker context inspect named-context" {
+			t.Fatalf("unexpected docker calls: %v", got)
+		}
+	})
+
+	t.Run("current docker context resolves when both are empty", func(t *testing.T) {
+		commands := fakeProfileCommands(t, map[string]string{
+			"docker": `
+"context show") echo default-ctx ;;
+"context inspect default-ctx") echo '[{"Endpoints":{"docker":{"Host":"unix:///run/default-ctx.sock"}}}]' ;;
+`,
+		})
+		r := &runner{
+			engine: "docker",
+			env:    map[string]string{"PATH": os.Getenv("PATH")},
+		}
+		if err := r.pinEndpoint(context.Background()); err != nil {
+			t.Fatalf("pinEndpoint: %v", err)
+		}
+		if r.env["DOCKER_HOST"] != "unix:///run/default-ctx.sock" {
+			t.Fatalf("DOCKER_HOST = %q, want unix:///run/default-ctx.sock", r.env["DOCKER_HOST"])
+		}
+		if got := commands(); len(got) != 2 {
+			t.Fatalf("unexpected docker calls: %v", got)
+		}
+	})
+}

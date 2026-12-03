@@ -281,7 +281,9 @@ SIGINT, SIGTERM and SIGHUP request deferred cancellation. The command reports th
 request immediately, waits for the current phase, then cleans up without starting
 the next test phase. Cancellation still fails the attempt. Preparation and tests
 share a 30-minute deadline unless `CI_RUNNER_DEADLINE_MS` supplies an absolute Unix
-millisecond deadline. Cleanup has its own `CI_RUNNER_CLEANUP_TIMEOUT_MS` allowance
+millisecond deadline. With either deadline, a file needs at least one second remaining
+when its preparation starts, including after waiting in the queue.
+Cleanup has its own `CI_RUNNER_CLEANUP_TIMEOUT_MS` allowance
 (default 120 seconds). This mode does not promise immediate interruption.
 
 After preparation succeeds, complete mode keeps `state.json` until final cleanup,

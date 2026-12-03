@@ -45,10 +45,9 @@ graph TD
   V --> C["Store Namespace-owned Preset"]
   C --> D["Console reads selected Preset once"]
   D --> E["User supplies variables and selects Use Preset"]
-  D -->|Default quick-start without variables| F
   E --> F["Renderer copies launch settings"]
-  F --> G["Chooser closes; user edits and saves ordinary draft"]
-  U["User selects Start without Preset"] --> G
+  F --> G["Form fills; user edits and saves ordinary draft"]
+  U["New form opens with No Preset"] --> G
   G --> S["Resolve credential binding or storage"]
   S --> H["Configuration API admits and saves"]
   S -->|Unknown write| X["Lock creation; check affected resource"]
@@ -170,14 +169,13 @@ in its own transaction.
 
 `apps/controller/src/console/agents/presets.mts:createPresetFields`
 
-[`createPresetFields`](../../apps/controller/src/console/agents/presets.mts)
-lists readable Preset summaries, requiring Namespace read, then reads the selection
-once. **Start with default Preset** reads the listed `default-codex` resource.
-Variable-free templates apply immediately; customized variables keep the chooser
-and its shortcut origin. Missing defaults or failed reads do not open a hardcoded
-starter; other readable Presets remain selectable. **Start without Preset** opens
-the form without a Preset read, not as a fallback for a denied selection. Normal
-creation authorization applies.
+[`createPresetFields`](../../apps/controller/src/console/agents/presets.mts),
+the chooser, lists readable Preset summaries, requiring Namespace read, and reads
+a selection once. `agents/create.mts:renderCreateAgent` opens a new form with
+**No Preset**; the chooser's status names a listed `default-codex`, which
+**Start with default Preset** applies, after any variables. A failed list read disables **Preset** and
+states why. `renderAgentForm` puts the chooser first on the **Basics** tab;
+**No Preset** empties a filled form. Normal creation authorization applies.
 
 `console-assets.ts:readConsoleAsset` serves the public
 [`default-codex`](../../deploy/presets/default-codex.json) as
@@ -198,38 +196,40 @@ preserves runtime placeholders and unresolved SecretRefs.
 
 For an older Preset with a non-null, non-text primary model that current Controller
 admission refuses, `agents/create.mts:renderAgentForm` rejects the selected primary
-before opening the form. The chooser requires text and retains entered variables; select
-another Preset or ask a Preset editor to fix the template. Null primaries remain unset
-so users can choose a model; partial Presets and valid roster-only selections still
-open.
+and leaves the form unchanged. The chooser requires text and retains entered variables;
+select another Preset or ask a Preset editor to fix the template. Null primaries remain
+unset so users can choose a model; partial Presets and valid roster-only selections
+still open.
 
-Rendering makes no requests. Success opens the Agent form with rendered settings
-and optional ephemeral Secret metadata for grants. The alphabetic chooser moves
-password values into the masked credential input and clears detached controls;
-later Preset changes cannot alter the form. Before saving, **Start over** confirms
-discard and opens a fresh chooser. A successful or uncertain save disables restart
-and uses ordinary creation recovery.
+Rendering makes no requests. **Use Preset** confirms discarding changes, then
+fills a new form with rendered settings and optional ephemeral Secret metadata
+for grants. The chooser moves password values into the masked credential input
+and clears detached controls; later Preset changes cannot alter the form. Before
+saving, **Start over** confirms discard and opens a new form. A successful or
+uncertain save disables **Preset** and restart and uses ordinary creation recovery.
+On submit, `refuseUnused` stops Create while a chosen Preset is unused and focuses **Preset**.
 
 The form retains chooser state and each variable's `configuration.values` path. If a
 Create refusal starts `Configuration setting <path>`, names a setting filled by a Preset
 variable, and the submitted value still matches the rendered value, the form names those
-variables and offers **Change** with their labels. While restart is enabled, **Change** restores the chooser, marks
-those fields with the server's sentence and focuses the first. Feedback names variables,
-never values. A quoted segment such as `models["openai/gpt 5"]` is one key. A failed
-Preset load focuses the chooser heading.
+variables and offers **Change** with their labels. While restart is enabled, **Change**
+opens an unfilled form whose chooser restores the kept state, marks those fields with
+the server's sentence and focuses the first. Feedback names variables, never values. A
+quoted segment such as `models["openai/gpt 5"]` is one key. A failed Preset load focuses
+the **Preset** select.
 
 `apps/controller/src/console/console.mjs:loadPage`
 
-`loadPage` captures JSON, model controls, workspace files, repositories and staged
-Secret references per user/Namespace before resetting views. Preset, default-shortcut
-and bare forms restore that copy with fresh capability and repository discovery.
-Confirmed **Cancel** removes creation/channel snapshots and the retained view; re-entry
-opens the chooser and preserves saved resources. `beforeunload` asks while any capture
-has changes. Invalid JSON remains text; passwords and discovery results are excluded.
-Start over, session loss, logout, user change and page exit clear captures; a failed
-`/namespaces` read does not. Known Create refusals retain captures and saved resources
-unless repository policy refused creation or an Agent, provisioning job or credential
-registration exists.
+`loadPage` captures JSON, model controls, workspace files, repositories, staged Secret
+references and the chooser's state per user/Namespace before resetting views.
+Preset-filled and unfilled forms restore that copy with fresh capability and repository
+discovery. Confirmed **Cancel** removes creation/channel snapshots and the retained
+view; re-entry opens a new form and preserves saved resources. `beforeunload` asks while
+any capture has changes. Invalid JSON remains text; passwords and discovery results are
+excluded. Start over, session loss, logout, user change and page exit clear captures; a
+failed `/namespaces` read does not. Known Create refusals retain captures and saved
+resources unless repository policy refused creation or an Agent, provisioning job or
+credential registration exists.
 
 `agents/create.mts:updateModelConfiguration` synchronizes qualified shared primaries
 and existing local policies. Empty maps and inherited selections remain. Invalid
@@ -245,11 +245,7 @@ rendered settings into editable fields and checks their form representation.
 A method-only Preset default selects API key or Service Accounts without binding a
 credential. A Secret must be in the same Namespace. **Create new Secret...** saves
 and stages its reference without reading existing bytes. Admission requires a complete binding.
-Rendered `agent.pluginApprovers` remains ordinary Agent draft data. Omission
-inherits the form default, an empty array keeps the explicit no-approver default,
-and selected channel identities are submitted through the normal Agent create
-body. The Agent API and selected Plugin Driver validate the concrete approvers
-after variable rendering.
+Rendered `agent.pluginApprovers` and `agent.credentialSources` stay ordinary Agent draft data. Direct `{ sourceId, environment }` entries populate the direct API credentials editor and bypass guided provisioning, saving via `POST /agents` for separate deployment. The Agent API and Plugin Driver validate rendered approvers and credential bindings at create.
 The approver finder uses the selected Slack bot Credential Source. OCC authorizes
 Agent creation and exact Source `operate` per lookup. Results add workspace-qualified IDs.
 Preset `agent.initialWorkspaceFiles` override matching workspace defaults,
@@ -335,6 +331,11 @@ Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 - 2026-11-25 06:43: Trace authorization and locking for direct Preset deletion. (authoring-run/45279767-5ec8-49ae-a32f-464aab2a86dc - 738d973508be39f8c8f426d7e4688d209d094404)
 - 2026-11-22 12:08: Explain how Preset PATCH rechecks the update grant under the Namespace lock. (authoring-run/fa04a724-f976-4d2d-8880-441c38f9f34d - ec37f064957a64fb8b8f4185ae17de6ca86f0b7a)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
+
+- 2026-11-20 19:01: Open a new form with No Preset; keep Start with default Preset on Basics. (authoring-run/92964f65-2664-42de-8b3b-583bfc1329da - 0d17af4253f1f80e0044f2097e4c2f1f0eaffb19)
+
+- 2026-11-20 14:31: Trace the Preset chooser on the Create Agent Basics tab and the default-filled new form, with uncommitted Console changes. (authoring-run/60c984e8-fa98-4112-8f46-3faf0cf1bdac - 5bf2ae7fd703197701f311098d734a10ed4ab593)
+
 - 2026-11-10 23:35: Explain real-token Preset launch validation and deferred Gateway password references. (authoring-run/1321c9af-ae4c-4a8f-bf46-69a02bbb2a8d - 60cf8f904c39918ddd5b23a42fa2d7591c2eb193)
 
 - 2026-11-05 21:30: Explain the non-text primary refusal and retained chooser recovery. (authoring-run/1a621287-125a-41d1-baae-06e4b9f829f7 - 516f7563fffa2e2d3f626cbe21a81367281ba1a1)
@@ -352,9 +353,5 @@ Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 - 2026-10-10 07:02: Integrate main without changing the model-selection repair; retain both flow histories. (authoring-run/93ddce15-e08f-4d84-9e30-6c2cb0f1e838 - 500ca364793d117e7996ef568ac144df877e5b8b)
 
 - 2026-10-10 06:42: Preserve referenced fallback model metadata and retire obsolete primary catalog entries during Console selection. (authoring-run/d6d98411-224c-4a17-8bb9-5bd060b1dd59 - f27f55ce2bfb3d54b8e95c8c3f0f670425717a52)
-
-- 2026-10-10 04:52: Preserve multiline strings and exact restored defaults in the Preset chooser. (authoring-run/0f2600bb-f524-4114-9ba6-7ff3cbee3d29 - 64dff25990334c8cf1e9372d5452c38cdcadfa61)
-
-- 2026-10-10 02:23: Admit contract-sized Preset writes at the HTTP boundary; template limits and mutation checks remain unchanged. (authoring-run/6f54c753-eb8a-4e11-b078-b178ba613240 - 5bf37b274fcdfefb49dfa99984a15d99b757dc8e)
 
 [Agent Presets documentation history](agent-presets/history.md) preserves the older dated entries.

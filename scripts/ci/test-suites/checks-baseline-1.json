@@ -81,6 +81,7 @@
     "tests/integration/production-image-upgrade.test.ts",
     "tests/integration/production-upgrade-chart-inputs.test.ts",
     "tests/conformance/record-walkthrough.test.ts",
+    "tests/conformance/child-process-helpers.test.ts",
     "tests/conformance/test-files.test.ts",
     "tests/conformance/local-first-agent-profile.test.ts",
     "tests/conformance/update-contributors.test.ts",
@@ -425,13 +426,15 @@
         "standalone stock Git renders only admitted repositories and refuses executable grants",
         "stock configuration rejects overlapping destinations and foreign profiles",
         "stock rendering refuses credential aliases, extra authorities and another tenant",
-        "a held stock revision projects material only on its launcher and refuses mismatched policies"
+        "a held stock revision projects material only on its launcher and refuses mismatched policies",
+        "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps"
       ]
     },
     {
       "path": "tests/conformance/strands-box-staged-lifecycle.test.ts",
       "expectedTests": [
-        "Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears"
+        "Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears",
+        "staged Box direct static + rotating OAuth sources verify multi-static materialProof, hot-reload -refresh with CAS, and require Stop for withdrawal"
       ]
     },
     {
@@ -467,6 +470,9 @@
     },
     {
       "path": "tests/conformance/record-walkthrough.test.ts"
+    },
+    {
+      "path": "tests/conformance/child-process-helpers.test.ts"
     },
     {
       "path": "tests/conformance/test-files.test.ts"
