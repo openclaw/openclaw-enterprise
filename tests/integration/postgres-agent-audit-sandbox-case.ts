@@ -419,23 +419,18 @@ export async function checkSandboxAudit(
         )
       ).rows[0]?.total,
     );
-  assert.equal(
-    await send(
-      otlpEnvelope(
-        batchSandbox,
-        batchUids.map((id, i) => decisionRecord(batchSandbox, id, i % 2 === 0 ? 1 : 2)),
-      ),
-    ),
-    200,
+  const batchRecords = batchUids.map((id, i) =>
+    decisionRecord(batchSandbox, id, i % 2 === 0 ? 1 : 2),
   );
+  assert.equal(await send(otlpEnvelope(batchSandbox, batchRecords)), 200);
   assert.equal(await batchCount(), 100);
   // Partial duplicate replay + 1 fresh record adds exactly 1 row.
   const extraUid = randomUUID();
   assert.equal(
     await send(
       otlpEnvelope(batchSandbox, [
-        decisionRecord(batchSandbox, batchUids[0]!, 1),
-        decisionRecord(batchSandbox, batchUids[1]!, 2),
+        batchRecords[0]!,
+        batchRecords[1]!,
         decisionRecord(batchSandbox, extraUid, 2),
       ]),
     ),
