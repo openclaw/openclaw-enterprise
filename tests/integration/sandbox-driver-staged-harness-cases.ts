@@ -1088,15 +1088,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
   // Exercise native Repository composition on a fresh target; the staged recipient must not
   // enter the old prepared Git broker or attach its Provider before Proxy configuration.
   gateway.sandboxes.clear();
-  if (nativeSourceOwner) {
-    // This Driver can attach a model Provider but cannot yet supply a repository token.
-    await assert.rejects(
-      driver.provisionStagedHarness(repositoryContext),
-      /The staged native credential policy is unsupported/,
-    );
-    assert.equal(gateway.sandboxes.size, 0);
-    return;
-  }
   const repositoryTarget = await driver.provisionStagedHarness(repositoryContext);
   const repositorySandboxName = driver.harnessResource(repositoryContext).resourceName;
   const repositorySandbox = gateway.sandboxes.get(repositorySandboxName)!;
@@ -1108,7 +1099,9 @@ ${NATIVE_WORKER_ENTRYPOINT}
     assert.deepEqual(await driver.provisionStagedHarness(repositoryContext), repositoryTarget);
     assert.strictEqual(gateway.sandboxes.get(repositorySandboxName), repositorySandbox);
   }
-  const repositoryProvider = openShellCredentialProviderName(repositoryBinding);
+  const repositoryProvider = nativeSourceOwner
+    ? openShellProviderName(repositoryBinding.sourceRef.id)
+    : openShellCredentialProviderName(repositoryBinding);
   const idleProviders = repositorySandbox.spec!.providers;
   assert.ok(Array.isArray(idleProviders));
   assert.equal(idleProviders.includes(repositoryProvider), false);
@@ -1157,12 +1150,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
   }
   const repositoryIdle = repositorySandbox.spec!.policy as Record<string, unknown>;
   if (mode === "service") {
-    await verifyWorkerGitActivation(
-      t,
-      repositorySandbox.spec!.command,
-      repositoryGrants[0].repository,
-      marker,
-    );
     // Both image-owned worker Git files live here. Landlock must allow reading
     // the configuration and executing the helper without granting write access.
     const filesystem = repositoryIdle.filesystem as { read_only: string[]; read_write: string[] };
@@ -1181,12 +1168,14 @@ ${NATIVE_WORKER_ENTRYPOINT}
     compileOpenShellCredentialPolicy(
       repositoryRevision.credentialDeployment!,
       repositoryRevision.sandboxPolicy!.defaults,
+      nativeSourceOwner,
     ).credentialRoutes,
   );
   const combined = openShellRepositoryDeploymentPolicy(
     repositoryRevision,
     repositoryIdle,
     repositoryRoutes,
+    nativeSourceOwner,
   ).combined as Record<string, unknown> & {
     network_policies: Record<string, Record<string, unknown>>;
   };
@@ -1217,6 +1206,34 @@ ${NATIVE_WORKER_ENTRYPOINT}
       .matches,
     true,
   );
+  if (mode === "service") {
+    // Feed the Driver's actual preparation into the local supervisor. Managed renewal
+    // uses GITHUB_TOKEN directly, while the model may use a Source-specific alias.
+    await verifyWorkerGitActivation(
+      t,
+      repositorySandbox.spec!.command,
+      repositoryGrants[0].repository,
+      marker,
+      nativeSourceOwner
+        ? openShellSourceCredentialEnvironment(binding.sourceRef.id)
+        : "OPENAI_API_KEY",
+      async (run) => {
+        gateway.execSandbox = async ({ command, stdin }) => run(command, stdin);
+        await driver.prepareStagedHarness(repositoryContext, [
+          {
+            bindingRef: binding.bindingRef,
+            environment: binding.projection.environment,
+            placeholder: { kind: "runtime" },
+          },
+          {
+            bindingRef: repositoryBinding.bindingRef,
+            environment: repositoryBinding.projection.environment,
+            placeholder: { kind: "runtime" },
+          },
+        ]);
+      },
+    );
+  }
 
   const stagedEntry = Object.entries(combined.network_policies).find(([name]) =>
     name.startsWith("oce-staged-http-"),
@@ -1483,6 +1500,8 @@ async function verifyWorkerGitActivation(
   command: unknown,
   repository: string,
   gitPlaceholder: string,
+  modelEnvironment: string,
+  prepare: (exec: (command: readonly string[], stdin: string) => number) => Promise<void>,
 ): Promise<void> {
   assert.ok(Array.isArray(command));
   const home = await temporaryDirectory(t, "staged-worker-git-");
@@ -1518,20 +1537,25 @@ async function verifyWorkerGitActivation(
     planPath,
     JSON.stringify({ ...plan, command: [process.execPath, ...localNodeArgs(plan.command)] }),
   );
-  const prepare = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
-    env: environment,
-    input: JSON.stringify([
-      { bindingRef: "repository", environment: "GITHUB_TOKEN", placeholder: { kind: "runtime" } },
-    ]),
+  await prepare((command, stdin) => {
+    const { status } = spawnSync(process.execPath, command.slice(1), {
+      env: environment,
+      input: stdin,
+    });
+    assert.ok(status !== null);
+    return status;
   });
-  assert.equal(prepare.status, 0);
+  const activateEnvironment = {
+    ...environment,
+    [modelEnvironment]: `openshell:resolve:env:s${"b".repeat(64)}_${modelEnvironment}`,
+  };
   const wrong = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
-    env: { ...environment, GITHUB_TOKEN: "openshell:resolve:env:v2_GITHUB_TOKEN" },
+    env: { ...activateEnvironment, GITHUB_TOKEN: "openshell:resolve:env:v2_GITHUB_TOKEN" },
   });
   assert.notEqual(wrong.status, 0);
   assert.equal(existsSync(receipt), false);
   const activate = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
-    env: { ...environment, GITHUB_TOKEN: gitPlaceholder },
+    env: { ...activateEnvironment, GITHUB_TOKEN: gitPlaceholder },
   });
   assert.equal(activate.status, 0);
   await waitFor("staged worker launch", () => existsSync(receipt), 5000);
