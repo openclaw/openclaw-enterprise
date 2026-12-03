@@ -3211,6 +3211,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     function scimAdmission(operation: RequestOperation) {
       const admission = accountAdmission(operation);
       return {
+        ...requestAuditHooks(operation),
         ...admission,
         onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
           reply.header("cache-control", "no-store");
