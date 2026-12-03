@@ -3606,10 +3606,35 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const tls = await createTlsMaterial(t);
     let tokenLifetimeMs = 3_600_000;
     let repeatedToken: string | undefined;
+    let wrongRepository = false;
+    let onRevoked: (() => Promise<void>) | undefined;
+    let abortAfterResponse: AbortController | undefined;
+    let responseReady = false;
+    // Only the issuer observes this clock. Its first read after the provider
+    // produces a mint packet is after consuming and parsing the entire body.
+    const issuerClock = {
+      wallNow() {
+        if (responseReady && abortAfterResponse) {
+          responseReady = false;
+          abortAfterResponse.abort(new DOMException("Maintenance deadline", "TimeoutError"));
+        }
+        return clock.wallNow();
+      },
+    };
     const github = createGitHubProtocol({
       clock,
       tokenLifetimeMs: () => tokenLifetimeMs,
-      tokenResponse: (packet) => (repeatedToken ? { ...packet, token: repeatedToken } : packet),
+      tokenResponse: (packet) => {
+        responseReady = abortAfterResponse !== undefined;
+        return {
+          ...packet,
+          token: repeatedToken ?? packet.token,
+          repositories: wrongRepository
+            ? packet.repositories.map((repo) => ({ ...repo, full_name: "fixture/renamed" }))
+            : packet.repositories,
+        };
+      },
+      revokeResponseGate: () => onRevoked?.(),
       expectedRepositoryIds: [fixtureRepositoryId],
       additionalPermissions: [{ metadata: "read", contents: "write", pull_requests: "write" }],
     });
@@ -3739,7 +3764,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         boxed,
         { ...runtime, secretDriver: driver },
         state,
-        { githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock } },
+        { githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock: issuerClock } },
       );
       assert.ok(owner);
       const app = createApp(boxed);
@@ -3919,12 +3944,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       });
     };
     const sourceId = repoBinding.sourceRef.id;
-    const storage = {
+    const storageFor = (id: string) => ({
       installationId: controller.installation.id,
-      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, sourceId]),
-    };
-    const readReceipt = () =>
-      store.withValue(storage, async (value) => decodeGitHubAppSourceCredential(value));
+      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, id]),
+    });
+    const storage = storageFor(sourceId);
+    const readReceipt = (id = sourceId) =>
+      store.withValue(storageFor(id), async (value) => decodeGitHubAppSourceCredential(value));
     if (scenario.kind !== "renewal") {
       const harness = await attachHarness();
       const receipt = await readReceipt();
@@ -4483,17 +4509,22 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(readRefreshSecretToken()?.version, next.version);
         assert.equal(Date.parse(next.expiresAt) - Date.now(), nextLifetime - 60_000);
       };
-      // Project the exact API Secret through a delayed Kubernetes-style ..data swap.
+      // Project the API Secret through a Kubernetes-style ..data swap. When a
+      // prior payload is available, observe immediate correction and stale replay.
       // Use a separate daemon clock so the Source and provider clocks never move backwards.
       const checkProjection = async (
         seed: Awaited<ReturnType<typeof readReceipt>>,
         lead: number,
         replacement: Awaited<ReturnType<typeof readReceipt>>,
+        priorPayload?: string,
       ) => {
         const dir = await temporaryDirectory(t, "occ-box-projection-");
         const expiry = Date.parse(seed.expiresAt);
-        let observedAt = expiry - 60_000;
-        const visibleAt = expiry - lead + 60_000;
+        const visibleAt = expiry - lead + (priorPayload ? 0 : 60_000);
+        const observations = priorPayload
+          ? [visibleAt - 1, visibleAt, visibleAt + 1]
+          : [expiry - 60_001, expiry - 60_000, expiry - 30_000, expiry, expiry + 15_000];
+        let observedAt = observations[0]!;
         const initial = {
           value: seed.credential,
           version: seed.version,
@@ -4512,6 +4543,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         try {
           await mkdir(join(dir, "old"));
           await mkdir(join(dir, "new"));
+          if (priorPayload) {
+            await writeFile(join(dir, "old/tokens.json"), Buffer.from(priorPayload, "base64"));
+          }
           await symlink("old", join(dir, "..data"));
           await symlink("..data/tokens.json", join(dir, "tokens.json"));
           await writeFile(
@@ -4519,8 +4553,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             Buffer.from(readRefresh().payload, "base64"),
           );
           await symlink("new", join(dir, "..next"));
-          for (const offset of [-60_000, -30_000, 0, 15_000]) {
-            observedAt = expiry + offset;
+          for (observedAt of observations) {
             if (observedAt === visibleAt) {
               await rename(join(dir, "..next"), join(dir, "..data"));
             }
@@ -4537,7 +4570,18 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 );
               } else {
                 assert.equal(asRecord(asRecord(reply.error)?.data)?.code, "REAUTH_REQUIRED");
+                assert.ok(reply.result === undefined, "Refusal must not include material");
               }
+            }
+          }
+          if (priorPayload) {
+            // A stale projection cannot revive the earlier version after correction.
+            await symlink("old", join(dir, "..next"));
+            await rename(join(dir, "..next"), join(dir, "..data"));
+            for (const credential of ["github_git", "github_api"]) {
+              const reply = await rpc({ method: "credential/get", params: { credential } });
+              assert.equal(asRecord(asRecord(reply.error)?.data)?.code, "REAUTH_REQUIRED");
+              assert.ok(reply.result === undefined, "Refusal must not include material");
             }
           }
         } finally {
@@ -4567,20 +4611,28 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         github.trace.filter(
           ({ method, target }) => method === "DELETE" && target === "/installation/token",
         );
+      const rotateWithLifetime = async (lifetimeMs: number) => {
+        tokenLifetimeMs = lifetimeMs;
+        const rotation = await active.request("POST", rotatePath);
+        assert.equal(rotation.statusCode, 200, rotation.body);
+        return readLatestMint();
+      };
+      const maintainWithReissuedToken = async (token: string) => {
+        repeatedToken = token;
+        try {
+          return await active.owner.maintainGitSources(100);
+        } finally {
+          repeatedToken = undefined;
+        }
+      };
       const reissueEarlier = async (lateByMs: number, earlierLifetimeMs = 240_000) => {
         // The Pod has read A. A forced rotation delivers B to the API, but the Pod
         // can still hold A until its projected Secret catches up.
-        tokenLifetimeMs = earlierLifetimeMs;
-        const firstRotation = await active.request("POST", rotatePath);
-        assert.equal(firstRotation.statusCode, 200, firstRotation.body);
-        const earlier = await readLatestMint();
+        const earlier = await rotateWithLifetime(earlierLifetimeMs);
         const stillProjected = readRefreshSecretToken();
         assert.ok(stillProjected?.value === earlier.credential);
         assert.equal(stillProjected.version, earlier.version);
-        tokenLifetimeMs = 300_000;
-        const forced = await active.request("POST", rotatePath);
-        assert.equal(forced.statusCode, 200, forced.body);
-        const seed = await readLatestMint();
+        const seed = await rotateWithLifetime(300_000);
         assert.ok(Date.parse(seed.expiresAt) < Date.parse(retried.expiresAt));
         assert.equal(seed.renewalLeadMs, 120_000);
         assert.notEqual(seed.version, earlier.version);
@@ -4598,13 +4650,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         tokenLifetimeMs = Date.parse(earlier.providerExpiresAt) - Date.now();
         assert.equal(tokenLifetimeMs, earlierLifetimeMs - 120_000 - lateByMs);
         assert.ok(github.authorize(`Bearer ${stillProjected.value}`));
-        repeatedToken = earlier.credential;
-        try {
-          // Other Sources can fail independently. Check this Source and its provider below.
-          await active.owner.maintainGitSources(100);
-        } finally {
-          repeatedToken = undefined;
-        }
+        await maintainWithReissuedToken(earlier.credential);
         assert.equal(github.issuesOfTokens.length, beforeEarly + 1);
         const deferred = await readReceipt();
         assert.equal(deferred.version, seed.version);
@@ -4620,12 +4666,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           await advance(Date.parse(seed.expiresAt) - Date.now() - 45_000);
           tokenLifetimeMs = Date.parse(earlier.providerExpiresAt) - Date.now();
           assert.equal(tokenLifetimeMs, 110_000);
-          repeatedToken = earlier.credential;
-          try {
-            await active.owner.maintainGitSources(100);
-          } finally {
-            repeatedToken = undefined;
-          }
+          await maintainWithReissuedToken(earlier.credential);
           assert.equal(github.issuesOfTokens.length, beforeEarly + 2);
           const fallback = await readReceipt();
           assert.equal(fallback.version, deferred.version);
@@ -4660,32 +4701,20 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       // An older writer can drop the private field. Keep the old deadline for that version.
       await store.update(
         storage,
-        JSON.stringify({
-          ...(await readReceipt()),
-          renewalLeadMs: undefined,
-          expiresAt: new Date(Date.now() + 45_001).toISOString(),
-        }),
+        JSON.stringify({ ...(await readReceipt()), renewalLeadMs: undefined }),
       );
       await renewAtBoundary(45_000, 3_600_000);
 
       // One millisecond past the midpoint, unchanged B has just missed the mint floor.
       // Keep the exact version and its projection. Resume at the ordinary deadline.
-      tokenLifetimeMs = 180_000;
-      const rotation = await active.request("POST", rotatePath);
-      assert.equal(rotation.statusCode, 200, rotation.body);
-      const unchanged = await readLatestMint();
+      const unchanged = await rotateWithLifetime(180_000);
       assert.equal(unchanged.renewalLeadMs, 60_000);
       const unchangedRefresh = readRefresh();
       const previousRevocations = revocations().length;
       const previousMints = github.issuesOfTokens.length;
       await advance(60_001);
       tokenLifetimeMs = 119_999;
-      repeatedToken = unchanged.credential;
-      try {
-        await active.owner.maintainGitSources(100);
-      } finally {
-        repeatedToken = undefined;
-      }
+      await maintainWithReissuedToken(unchanged.credential);
       assert.equal(github.issuesOfTokens.length, previousMints + 1);
       assert.equal(revocations().length, previousRevocations);
       const retained = await readReceipt();
@@ -4705,13 +4734,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       const priorRevocations = revocations().length;
       const priorRefresh = readRefresh();
       tokenLifetimeMs = 119_999;
-      repeatedToken = current.credential;
       recipientLabels["openclaw.dev/revision"] = otherId(revisionId);
       try {
-        assert.equal((await active.owner.maintainGitSources(100)).deliveryFailed, true);
+        assert.equal((await maintainWithReissuedToken(current.credential)).deliveryFailed, true);
       } finally {
         recipientLabels["openclaw.dev/revision"] = revisionId;
-        repeatedToken = undefined;
         tokenLifetimeMs = 3_600_000;
       }
       const shortened = await readReceipt();
@@ -4743,6 +4770,407 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         active.owner.resolveCredential(source, t.signal),
         /GitHub App Source credential has expired/,
       );
+
+      // Reissue the current bearer with +1, 0 or -1,000 ms left after skew.
+      // Local refusal and projected invalidation must hold even if GitHub
+      // cannot revoke the original grant or mint a replacement.
+      for (const usableMs of [1, 0, -1_000]) {
+        const seed = await rotateWithLifetime(300_000);
+        const seedIndex = github.authenticationAttempts.at(-1)?.tokenIndex;
+        assert.ok(seedIndex);
+        const original = readRefresh();
+        assert.equal(readRefreshSecretToken()?.version, seed.version);
+        const legacy = usableMs < 0;
+        if (legacy) {
+          // The old writer persisted no lead. Exercise that receipt through the same scan.
+          await store.update(storage, JSON.stringify({ ...seed, renewalLeadMs: undefined }));
+          assert.equal((await readReceipt()).renewalLeadMs, undefined);
+        }
+        const lead = legacy ? 45_000 : 120_000;
+        await advance(Date.parse(seed.expiresAt) - Date.now() - lead);
+        const observedAt = Date.now();
+        if (usableMs === 0) {
+          // The same expiry on a different bearer is a rejected mint. It must
+          // revoke only that candidate and leave the still-usable seed intact.
+          tokenLifetimeMs = 60_000;
+          const before = github.issuesOfTokens.length;
+          const priorDeletes = revocations().length;
+          await active.owner.maintainGitSources(100);
+          assert.equal(github.issuesOfTokens.length, before + 1);
+          const candidate = github.issuesOfTokens.at(-1);
+          assert.ok(candidate && candidate.index !== seedIndex);
+          assert.deepEqual(
+            revocations()
+              .slice(priorDeletes)
+              .map(({ tokenIndex }) => tokenIndex),
+            [candidate.index],
+          );
+          assert.equal((await readReceipt()).version, seed.version);
+          assert.equal(readRefresh().resourceVersion, original.resourceVersion);
+          assert.ok(github.authorize(`Bearer ${seed.credential}`));
+        }
+        const mints = github.issuesOfTokens.length;
+        const deletes = revocations().length;
+        assert.equal(
+          (await active.owner.resolveCredential(source, t.signal)).version,
+          seed.version,
+        );
+        tokenLifetimeMs = 60_000 + usableMs;
+        if (legacy) {
+          recipientLabels["openclaw.dev/revision"] = otherId(revisionId);
+          github.setRevokeStatus(503);
+        }
+        try {
+          await maintainWithReissuedToken(seed.credential);
+        } finally {
+          recipientLabels["openclaw.dev/revision"] = revisionId;
+          github.setRevokeStatus(204);
+          tokenLifetimeMs = 3_600_000;
+        }
+        const corrected = await readReceipt();
+        assert.equal(github.issuesOfTokens.length, mints + 1);
+        assert.equal(corrected.expiresAt, new Date(observedAt + usableMs).toISOString());
+        assert.equal(
+          corrected.providerExpiresAt,
+          new Date(observedAt + 60_000 + usableMs).toISOString(),
+        );
+        assert.notEqual(corrected.version, seed.version);
+        assert.deepEqual(
+          revocations()
+            .slice(deletes)
+            .map(({ tokenIndex }) => tokenIndex),
+          usableMs > 0 ? [] : [seedIndex],
+        );
+        // Zero received DELETE 204, while the negative case received DELETE 503.
+        assert.equal(github.authorize(`Bearer ${seed.credential}`), usableMs !== 0);
+        const oldProjection = await active.owner.verifySourceProjection(
+          source,
+          { version: seed.version, credential: seed.credential },
+          t.signal,
+        );
+        assert.ok("version" in oldProjection && oldProjection.version === "changed");
+        if (usableMs > 0) {
+          const usable = await active.owner.resolveCredential(source, t.signal);
+          assert.equal(usable.version, corrected.version);
+          assert.equal(usable.expiresAt, corrected.expiresAt);
+          assert.ok(usable.credential === seed.credential);
+          await advance(1);
+        }
+        await assert.rejects(
+          active.owner.resolveCredential(source, t.signal),
+          /GitHub App Source credential has expired/,
+        );
+        if (legacy) {
+          assert.equal(corrected.deliveryPending, true);
+          assert.equal(readRefresh().resourceVersion, original.resourceVersion);
+          // Restoring the recipient must invalidate the stale deadline even if
+          // GitHub cannot supply another grant on this pass.
+          const requests = github.trace.length;
+          github.setIssueStatus(503);
+          try {
+            await active.owner.maintainGitSources(100);
+          } finally {
+            github.setIssueStatus(201);
+          }
+          assert.equal(github.trace.length, requests);
+          await assert.rejects(
+            active.owner.resolveCredential(source, t.signal),
+            /GitHub App Source credential has expired/,
+          );
+        }
+        const acknowledged = await readReceipt();
+        assert.equal(acknowledged.version, corrected.version);
+        assert.equal(acknowledged.deliveryPending, undefined);
+        const projected = readRefreshSecretToken();
+        assert.equal(projected?.version, corrected.version);
+        assert.equal(projected?.expiresAt, corrected.expiresAt);
+        assert.ok(typeof projected?.value === "string" && projected.value.length > 0);
+        const checked = await active.owner.verifySourceProjection(
+          source,
+          { version: corrected.version, credential: projected.value },
+          t.signal,
+        );
+        assert.deepEqual(checked, { version: "current", expiresAt: corrected.expiresAt });
+        if (usableMs > 0) {
+          assert.ok(projected.value === seed.credential);
+        } else {
+          assert.ok(projected.value !== seed.credential);
+        }
+        await checkProjection(seed, lead, corrected, original.payload);
+        // A new mint restores both custody and the API projection.
+        await active.owner.maintainGitSources(100);
+        const recovered = await readLatestMint();
+        assert.equal(github.issuesOfTokens.length, mints + 2);
+        assert.ok(recovered.credential !== seed.credential);
+        assert.equal(readRefreshSecretToken()?.version, recovered.version);
+        assert.equal(
+          (await active.owner.resolveCredential(source, t.signal)).version,
+          recovered.version,
+        );
+      }
+
+      const expiredLocally = () =>
+        assert.rejects(
+          active.owner.resolveCredential(source, t.signal),
+          /GitHub App Source credential has expired/,
+        );
+      const assertRetiredProjection = (
+        receipt: Awaited<ReturnType<typeof readReceipt>>,
+        oldBearer: string,
+      ) => {
+        const projected = readRefreshSecretToken();
+        assert.equal(projected?.version, receipt.version);
+        assert.equal(projected?.expiresAt, receipt.expiresAt);
+        assert.ok(
+          typeof projected?.value === "string" &&
+            projected.value.length > 0 &&
+            projected.value !== oldBearer,
+        );
+      };
+      const seedDue = async () => {
+        const seed = await rotateWithLifetime(300_000);
+        const index = github.authenticationAttempts.at(-1)?.tokenIndex;
+        assert.ok(index);
+        await advance(Date.parse(seed.expiresAt) - Date.now() - 120_000);
+        return { seed, index, oldProjection: readRefresh().resourceVersion };
+      };
+
+      // A completed provider answer can shrink custody even if maintenance
+      // runs out of time before the private write. Cover both sides of the
+      // mint floor and the zero-usable-time retirement path.
+      for (const usableMs of [0, 1, 40_000, 75_000]) {
+        const { seed, index, oldProjection } = await seedDue();
+        const deadline = new AbortController();
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        const budget = t.mock.method(AbortSignal, "timeout", (ms: number) =>
+          ms === 30_000 && !deadline.signal.aborted ? deadline.signal : timeout(ms),
+        );
+        const deletes = revocations().length;
+        const observedAt = Date.now();
+        tokenLifetimeMs = 60_000 + usableMs;
+        abortAfterResponse = deadline;
+        try {
+          await maintainWithReissuedToken(seed.credential);
+        } finally {
+          budget.mock.restore();
+          abortAfterResponse = undefined;
+          tokenLifetimeMs = 3_600_000;
+        }
+        assert.ok(deadline.signal.aborted);
+        const corrected = await readReceipt();
+        assert.notEqual(corrected.version, seed.version);
+        assert.equal(corrected.expiresAt, new Date(observedAt + usableMs).toISOString());
+        assert.equal(
+          corrected.providerExpiresAt,
+          new Date(observedAt + 60_000 + usableMs).toISOString(),
+        );
+        assert.equal(corrected.deliveryPending, true);
+        assert.equal(readRefresh().resourceVersion, oldProjection);
+        assert.deepEqual(
+          revocations()
+            .slice(deletes)
+            .map(({ tokenIndex }) => tokenIndex),
+          usableMs === 0 ? [index] : [],
+        );
+        // Retry a still-live correction inside the 45-second window even if minting is down.
+        if (usableMs === 40_000) {
+          await advance(5_000);
+          github.setIssueStatus(503);
+          try {
+            const attempts = github.trace.length;
+            await active.owner.maintainGitSources(100);
+            assert.equal(github.trace.length, attempts);
+            assert.equal((await readReceipt()).deliveryPending, undefined);
+            assert.equal(readRefreshSecretToken()?.version, corrected.version);
+            assert.equal(readRefreshSecretToken()?.expiresAt, corrected.expiresAt);
+            assert.ok(readRefreshSecretToken()?.value === seed.credential);
+          } finally {
+            github.setIssueStatus(201);
+          }
+          await advance(35_000);
+          await expiredLocally();
+          continue;
+        }
+        if (usableMs > 0) {
+          await advance(usableMs - 1);
+          assert.equal(
+            (await active.owner.resolveCredential(source, t.signal)).version,
+            corrected.version,
+          );
+          await advance(1);
+        }
+        await expiredLocally();
+        // An outage must not resurrect the old deadline or prevent delivery
+        // of the already committed retirement after cancellation.
+        github.setIssueStatus(503);
+        try {
+          await active.owner.maintainGitSources(100);
+        } finally {
+          github.setIssueStatus(201);
+        }
+        const delivered = await readReceipt();
+        assert.equal(delivered.version, corrected.version);
+        assert.equal(delivered.deliveryPending, undefined);
+        assertRetiredProjection(corrected, seed.credential);
+        await expiredLocally();
+      }
+
+      // Returning an existing bearer for a different repository invalidates
+      // the original grant locally, even if GitHub refuses the DELETE.
+      for (const status of [204, 503]) {
+        const { seed, index, oldProjection } = await seedDue();
+        const deletes = revocations().length;
+        tokenLifetimeMs = 120_000;
+        wrongRepository = true;
+        let versionAtRevocation: string | undefined;
+        github.setRevokeStatus(status);
+        try {
+          if (status === 204) {
+            // The same malformed scope on a different bearer affects only that candidate.
+            await active.owner.maintainGitSources(100);
+            const candidate = github.issuesOfTokens.at(-1);
+            assert.ok(candidate && candidate.index !== index);
+            assert.equal(revocations().at(-1)?.tokenIndex, candidate.index);
+            assert.equal((await readReceipt()).version, seed.version);
+            assert.equal(readRefresh().resourceVersion, oldProjection);
+            assert.equal(
+              (await active.owner.resolveCredential(source, t.signal)).version,
+              seed.version,
+            );
+            // Observe custody while the provider is still holding its DELETE reply.
+            onRevoked = async () => {
+              const current = await readReceipt();
+              if (Date.parse(current.expiresAt) <= Date.now()) {
+                versionAtRevocation = current.version;
+              }
+            };
+          }
+          const result = await maintainWithReissuedToken(seed.credential);
+          assert.equal(result.failed, true);
+        } finally {
+          github.setRevokeStatus(204);
+          onRevoked = undefined;
+          wrongRepository = false;
+          tokenLifetimeMs = 3_600_000;
+        }
+        const retired = await readReceipt();
+        assert.notEqual(retired.version, seed.version);
+        assert.ok(Date.parse(retired.expiresAt) <= Date.now());
+        // The invalid scope cannot shorten the original provider retirement obligation.
+        assert.ok(Date.parse(retired.providerExpiresAt) >= Date.parse(seed.providerExpiresAt));
+        assert.equal(revocations().length, deletes + (status === 204 ? 2 : 1));
+        assert.equal(revocations().at(-1)?.tokenIndex, index);
+        assert.equal(github.authorize(`Bearer ${seed.credential}`), status === 503);
+        if (status === 204) {
+          assert.equal(versionAtRevocation, retired.version);
+        }
+        await expiredLocally();
+        assertRetiredProjection(retired, seed.credential);
+      }
+
+      // One broken recipient must not indefinitely block the next provider
+      // mint. Repair must deliver the latest version, never the stale one.
+      const { seed, oldProjection } = await seedDue();
+      recipientLabels["openclaw.dev/revision"] = otherId(revisionId);
+      try {
+        tokenLifetimeMs = 60_000;
+        await maintainWithReissuedToken(seed.credential);
+        const expired = await readReceipt();
+        assert.equal(expired.deliveryPending, true);
+        assert.notEqual(expired.version, seed.version);
+        assert.equal(readRefresh().resourceVersion, oldProjection);
+        await expiredLocally();
+        const issued = github.issuesOfTokens.length;
+        tokenLifetimeMs = 3_600_000;
+        for (let scan = 0; scan < 2 && github.issuesOfTokens.length === issued; scan++) {
+          await advance(5_000);
+          await active.owner.maintainGitSources(100);
+        }
+        assert.equal(github.issuesOfTokens.length, issued + 1);
+        const fresh = await readLatestMint();
+        assert.notEqual(fresh.version, expired.version);
+        assert.ok(fresh.credential !== seed.credential);
+        assert.equal(fresh.deliveryPending, true);
+        assert.equal(readRefresh().resourceVersion, oldProjection);
+      } finally {
+        recipientLabels["openclaw.dev/revision"] = revisionId;
+        tokenLifetimeMs = 3_600_000;
+      }
+      const waiting = await readReceipt();
+      const issued = github.issuesOfTokens.length;
+      await active.owner.maintainGitSources(100);
+      assert.equal(github.issuesOfTokens.length, issued);
+      assert.equal((await readReceipt()).deliveryPending, undefined);
+      const repaired = readRefreshSecretToken();
+      assert.equal(repaired?.version, waiting.version);
+      assert.ok(repaired?.value === waiting.credential);
+
+      // Use unreferenced Sources so deletion exercises the owner without disturbing
+      // the running Agent. A confirmed revoke must survive the delivery ACK, while
+      // an initial failure cannot make a subsequent 401 count as confirmation.
+      for (const status of [204, 503]) {
+        tokenLifetimeMs = 300_000;
+        const enrolled = await active.request("POST", `${base}/credential-sources`, {
+          name: `Retirement after revoke ${status}`,
+          type: "github-app-installation",
+          clientId,
+          repositoryRefs: ["app"],
+        });
+        assert.equal(enrolled.statusCode, 201, enrolled.body);
+        const id: string = enrolled.json().data.id;
+        assert.notEqual(id, sourceId);
+        const seed = await readReceipt(id);
+        const index = github.issuesOfTokens.at(-1)?.index;
+        assert.ok(index);
+        await advance(Date.parse(seed.expiresAt) - Date.now() - 120_000);
+        const before = revocations().length;
+        wrongRepository = true;
+        github.setRevokeStatus(status);
+        try {
+          const result = await maintainWithReissuedToken(seed.credential);
+          assert.equal(result.failed, true);
+          const retired = await readReceipt(id);
+          assert.notEqual(retired.version, seed.version);
+          assert.ok(Date.parse(retired.expiresAt) <= Date.now());
+          assert.ok(Date.parse(retired.providerExpiresAt) > Date.now());
+          assert.equal(retired.deliveryPending, undefined);
+          assert.equal(revocations().length, before + 1);
+          assert.equal(revocations().at(-1)?.tokenIndex, index);
+          assert.equal(github.authorize(`Bearer ${seed.credential}`), status === 503);
+
+          // An already revoked bearer may no longer authenticate a second DELETE.
+          wrongRepository = false;
+          github.setIssueStatus(503);
+          github.setRevokeStatus(401);
+          const path = `${base}/credential-sources/${id}`;
+          const lookup = () =>
+            state.read((view) => view.credentialSources.findCredentialSource(namespaceId, id));
+          let deletion = await active.request("DELETE", path);
+          if (status === 503) {
+            assert.equal(deletion.statusCode, 409, deletion.body);
+            assert.equal(deletion.json().error.code, "RESOURCE_CONFLICT");
+            assert.equal((await lookup())?.state, "deleting");
+            assert.equal((await readReceipt(id)).version, retired.version);
+            assert.equal(revocations().length, before + 2);
+            assert.equal(revocations().at(-1)?.tokenIndex, index);
+            github.setRevokeStatus(204);
+            deletion = await active.request("DELETE", path);
+          }
+          assert.equal(deletion.statusCode, 204, deletion.body);
+          assert.equal(await lookup(), undefined);
+          assert.deepEqual(
+            revocations()
+              .slice(before)
+              .map(({ tokenIndex }) => tokenIndex),
+            status === 204 ? [index] : [index, index, index],
+          );
+        } finally {
+          github.setIssueStatus(201);
+          github.setRevokeStatus(204);
+          wrongRepository = false;
+          tokenLifetimeMs = 3_600_000;
+        }
+      }
     } finally {
       t.mock.timers.reset();
       await clock.advance(0, Date.now() - clock.wallNow());

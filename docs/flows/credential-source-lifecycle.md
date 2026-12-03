@@ -197,15 +197,35 @@ Delivery failure leaves committed material in custody. PATCH audits the update a
 
 `apps/controller/src/drivers/token-service/occ/driver.ts:createGitHubAppSource`, `apps/controller/src/drivers/token-service/github-app-issuer.ts:mintInstallationToken`, `apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance`
 
-TokenService checks the GitHub App Client, Namespace readiness, registry grants and `repositoryNetworkPolicyCeiling`. It pins any required owner on short names and releases the database connection. The issuer uses verified HTTPS. It mints by registry ID when available. Otherwise it verifies the installation owner with a signed request before minting by name.
+TokenService checks Client, Namespace readiness, registry grants and ceiling,
+pins short-name owners and releases the database connection. Over verified
+HTTPS it mints by ID or verifies the installation owner with a signed request
+before minting by name. It checks repository IDs and names, permissions, expiry
+and ceiling, then locks and rechecks Namespace and Client before saving.
+Ceiling violations and known save failures trigger best-effort revocation.
+Uncertain commits skip revocation. Deployment skips out-of-ceiling Sources
+and retires new ones that differ from admitted grants.
 
-TokenService validates the returned repositories, IDs, permissions, expiry and full names against the request and ceiling. It locks the Namespace and Client to recheck their state and save the Source and token. A ceiling violation or known save failure leaves no Source and triggers best-effort revocation. An uncertain commit skips revocation. Deployment skips reusable Sources beyond the ceiling and retires new Sources that disagree with the admitted grants.
+The API scans every five seconds. Box allows half the usable lifetime for
+delivery, bounded to 45–120 seconds. Slow projection can still miss expiry.
+Older receipts and other paths use 45 seconds.
 
-The API waits five seconds between scans. Box renews halfway through the remaining usable lifetime, with 45–120 seconds of lead for Secret projection. The Pod can still miss expiry. Older receipts and other delivery paths use 45 seconds.
+Automatic Box renewal locks the Source, rechecks registry and ceiling and mints
+by verified ID. A new token needs 60 usable seconds. If a different token
+expires sooner or misses that minimum, renewal defers to the 45-second window.
+It preserves usable, correctly scoped tokens a Pod may still hold.
 
-TokenService locks the Source, rechecks the registry and ceiling, mints by verified ID and saves replacements. It notifies Proxy after commit. During automatic Box renewal, a Pod may still use a correctly scoped reissue, so TokenService does not revoke it while it remains usable. It requires 60 seconds of usable life to accept a new grant. It keeps the current version if a different token expires sooner or a reissue misses the minimum. A shorter deadline on the current token always gets a new version, even below the minimum. After deferral, scans retry once 45 seconds or less remain. Manual rotation is unchanged.
+A shorter deadline for the same token gets a separate, time-limited write even
+on cancellation. If already expired or rejected, renewal closes local access
+before attempting revocation. Proxy delivers an inert replacement. The Pod
+daemon retires the old version on receipt and refuses Git and API lookups at
+local expiry. Box may still use a cached token until refresh or provider refusal.
 
-Pending delivery retries the saved version until the 45-second window. Acknowledgment restores the saved schedule. Shutdown drains this scan and the independent [OAuth scan](connection-templates.md#5-renew-the-grant) before closing PostgreSQL.
+Scans retry pending delivery. In the 45-second window and after expiry, they
+alternate delivery and mint. Older readers accept new receipts but can drop
+retry state or reject an expired projection. Upgrade verifiers before writers.
+Manual rotation is unchanged. Shutdown drains this scan and the
+[OAuth scan](connection-templates.md#5-renew-the-grant) before closing PostgreSQL.
 
 #### Retry delivery
 
@@ -248,7 +268,5 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 ## Changelog
 
 - 2026-12-03 17:03: Explain why automatic renewal leaves a shorter-lived token valid. (authoring-run/a33e4ca2-2629-4e05-a7f4-7a6130351b85 - b71fb22c92101baaae89033915e929e846ca1239)
-
-- 2026-12-03 16:16: Describe the GitHub App renewal lead for Box delivery. (authoring-run/53c91626-6edd-4989-9818-9089a3faeec2 - da849b9147d313e5fa49f0ee6faecdaffc4c4d19)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).
