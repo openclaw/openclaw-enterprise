@@ -2015,9 +2015,15 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
     }
     return copy;
   };
+  let onRefreshRead: (() => Promise<void>) | undefined;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     async read(ref: KubernetesObject) {
       const found = resources.get(keyOf(ref));
+      if (keyOf(ref) === `Secret/${name}-refresh` && onRefreshRead) {
+        const action = onRefreshRead;
+        onRefreshRead = undefined;
+        await action();
+      }
       if (!found) {
         throw Object.assign(new Error("not found"), { statusCode: 404, code: 404 });
       }
@@ -2208,6 +2214,9 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
     pods,
     objects,
     expected,
+    afterNextRefreshSnapshot(action: () => Promise<void>) {
+      onRefreshRead = action;
+    },
     setReceipt(value: Record<string, unknown>) {
       receipt = value;
     },
@@ -2586,6 +2595,17 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
   await live.box.proxy.notifyCredentialUpdated({ sourceRef: live.oauthRef }, live.token, t.signal);
   assert.equal((await live.status()).state, "ready");
 
+  // An existing refresh Secret without tokens.json is malformed, unlike an absent
+  // first refresh. The daemon cannot fall back to the seed after seeing a rotation.
+  const refreshKey = `Secret/${live.box.name}-refresh`;
+  const savedRefresh = live.box.resources.get(refreshKey)!;
+  live.box.resources.set(refreshKey, { ...savedRefresh, data: {} } as V1Secret);
+  assert.deepEqual(await live.status(), {
+    state: "failed",
+    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  });
+  live.box.resources.set(refreshKey, savedRefresh);
+
   // A renewal that never reaches the Pod fails the revision once the Pod's token expires.
   await live.renew(new Date(Date.now() + 3_600_000).toISOString());
   assert.equal((await live.status()).state, "pending");
@@ -2594,7 +2614,53 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     state: "failed",
     code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
   });
+  // A different Source can update the same Secret. Its fresh entry cannot
+  // extend the lifetime of this Source's expired credential.
+  live.box.afterNextRefreshSnapshot(() => {
+    const data = (savedRefresh as V1Secret).data!["tokens.json"]!;
+    const { tokens } = JSON.parse(Buffer.from(data, "base64").toString("utf8"));
+    tokens[randomUUID()] = {
+      version: randomUUID(),
+      value: "unrelated-refresh",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    };
+    live.box.resources.set(refreshKey, {
+      ...savedRefresh,
+      data: { "tokens.json": Buffer.from(JSON.stringify({ tokens })).toString("base64") },
+    } as V1Secret);
+    return Promise.resolve();
+  });
+  assert.deepEqual(await live.status(), {
+    state: "failed",
+    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  });
   t.mock.timers.reset();
+
+  // Hold the GET's old snapshot (including the first 404) across a timely push.
+  // The next observation must verify the replacement before reporting ready.
+  for (const firstPush of [true, false]) {
+    const race = await deliver();
+    await race.box.driver.activateStagedHarness(race.driverContext);
+    race.box.setReceipt({ ...race.report, released: true });
+    const now = Date.now();
+    const push = () =>
+      race.box.proxy.notifyCredentialUpdated({ sourceRef: race.oauthRef }, race.token, t.signal);
+    if (!firstPush) {
+      await race.renew(new Date(now + 1_800_000).toISOString());
+      await push();
+    }
+    await race.renew(new Date(now + 7_200_000).toISOString());
+    race.box.afterNextRefreshSnapshot(async () => {
+      await push();
+      t.mock.timers.enable({ apis: ["Date"], now: now + 3_601_000 });
+    });
+    try {
+      assert.deepEqual(await race.status(), { state: "pending" });
+      assert.deepEqual(await race.status(), { state: "ready" });
+    } finally {
+      t.mock.timers.reset();
+    }
+  }
 });
 
 test("staged Box refuses oversized escaped material before creating the immutable Secret", async (t) => {
