@@ -232,7 +232,7 @@ agentGrants:
   - agentId: <saved Agent ID>
     sourceId: <OpenAI Source ID>
     profile: openai-responses
-    allowRepositoryAccess: true # optional: GitHub App Git + PR publication
+    allowRepositoryAccess: true # optional: GitHub App repository access
 ```
 
 Only the named Agent uses this Source under `v8` `standalone` admission. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins and executable-specific rules remain unavailable.
@@ -240,7 +240,7 @@ Only the named Agent uses this Source under `v8` `standalone` admission. Leave `
 #### Repository access and direct API Sources
 
 - **Git.** Set `allowRepositoryAccess: true`, add `github.com:443` to `policy.network.endpoints`, configure the GitHub Backend (`repository.id`), registry and `repositoryNetworkPolicyCeiling`, then configure the stopped Agent's `repositoryAccess` (never attach installation Sources directly). See [Remove Git write access](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
-- **GitHub API.** Adding `api.github.com:443` allows credentialless metadata reads (`GET /repos/{owner}/{repo}`) and `write` PR creation (`POST /repos/{owner}/{repo}/pulls`) when authorized across Source and Namespace.
+- **GitHub API.** Omit `api.github.com:443` for Git alone; adding it allows credentialless metadata reads (`GET /repos/{owner}/{repo}`) and `write` PR creation (`POST /repos/{owner}/{repo}/pulls`) when authorized across Source and Namespace.
 - **No repository access.** Omit `allowRepositoryAccess` and leave `repositoryNetworkPolicyCeiling` empty.
 - **Direct API Sources.** Attach `static` or configured `manual` OAuth Sources in `agent.credentialSources` with safe placeholder names, list each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards), and make sure no path covers another binding's path or a public route on the same host, including `github.com`/`api.github.com` (prefer Repository Access for repository workflows); sibling paths such as `/v1/reports/**` and `/v1/reports-archive/**` do not overlap. Box admits `/usr/bin/curl` only with direct API or repository bindings and serves each over `credsd://api_<N>` (`secret-sources = true`), never the launcher environment. Static keys omit `expires_at` and `-refresh` (verified via `materialProof`); OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh on running revisions until redeploy.
 - **Node seccomp profile.** Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md) with `seccomp.py`; stock requires the private PID namespace and `0x1026` remount for `git`, `gh` and `curl`.

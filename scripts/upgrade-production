@@ -599,7 +599,6 @@ def changed_categories(before, after, categories, prefix=()):
 
 VALUES_CHANGES = {
     ("database", "upgradeMigration"): "migration mode",
-    ("api", "channelDirectoryProxyUrl"): "Slack directory proxy",
     ("installation", "secretName"): "Installation Secret reference",
 }
 RETIRED_COOKIE = "sharedCookieDomain"
@@ -608,6 +607,8 @@ PLUGIN = ("drivers", "plugin")
 
 def protected_values(values):
     projected = deepcopy(values)
+    if projected.get("api") == {}:
+        del projected["api"]
     for section, key in VALUES_CHANGES:
         fields = projected.get(section)
         if isinstance(fields, dict):
@@ -660,8 +661,26 @@ def installation_candidate_allowed(before, candidate):
     return settings_equal(normalized, expected)
 
 
+def retired_channel_setting(values):
+    if "slackProxy" in values:
+        return "slackProxy"
+    api = values.get("api")
+    if isinstance(api, dict) and "channelDirectoryProxyUrl" in api:
+        return "api.channelDirectoryProxyUrl"
+    return None
+
+
 def validate_candidate_inputs(parser, before_values, values, before_installation, installation):
     # The native script still owns validation against the live release.
+    retired = retired_channel_setting(before_values)
+    if retired:
+        parser.error(
+            f"baseline Helm values contain retired {retired}. "
+            "Check docs/guides/deploy/one-off-upgrades.md for supported channel transitions."
+        )
+    retired = retired_channel_setting(values)
+    if retired:
+        parser.error(f"candidate Helm values contain retired {retired}. Remove it from the candidate.")
     baseline = protected_values(before_values)
     candidate = protected_values(values)
     native_admin = candidate.get("agentNativeAdmin")
@@ -758,6 +777,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
         )
     values_changes = changed_categories(before_values, values, {
         **VALUES_CHANGES,
+        ("api", "channelDirectoryProxyUrl"): "Slack directory proxy",
         ("agentNativeAdmin", RETIRED_COOKIE): "retired native admin cookie domain",
     })
     effects.extend(f"Helm values change: {name}" for name in sorted(values_changes))

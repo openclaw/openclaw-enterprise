@@ -140,8 +140,8 @@ chmod 600 /secure/occ/candidate-values.yaml /secure/occ/candidate-installation.y
 ```
 
 Candidate values support [separate migrations](separate-database-upgrade.md) and [immutable Installation Secrets](immutable-installation-upgrade.md).
-These copies can change the [Slack directory proxy](../integrations/slack.md#configure-both-slack-proxies)
-and select the [curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
+Candidates support the [curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
+See [one-off upgrades](one-off-upgrades.md#envoy-channel-egress) for legacy Slack proxies.
 A candidate can wrap one existing `drivers.plugin` registration in an array
 with the same `id` and `configuration`. Remove `agentNativeAdmin.sharedCookieDomain`
 and preserve `auth.baseUrl` and `agentNativeAdmin.domain` for cookie scope.

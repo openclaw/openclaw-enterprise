@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-02"
-last_updated_session: "authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8"
+updated: "2026-12-03"
+last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
 ---
 
 # Run the Strands Box companion
@@ -207,35 +207,35 @@ On existing Deployments, it checks metadata, refreshes network policy and verifi
 
 ## Inspect standalone Git routes
 
-Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`
-(dedicated-key mode continues to refuse Git grants). To inspect the Box files
-for a standalone workload without deploying an Agent, run
+Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`. Dedicated-key mode
+refuses Git grants. Admission adds eligible pull request creation only when the
+Agent endpoint `api.github.com:443` is configured. See [GitHub repository
+access](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
+To inspect standalone Box files, run
 [`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
 
 ```sh
 node scripts/render-strands-box-git.ts policy.json delegation.json layout.json
 ```
 
-Use three nonsecret inputs:
+Supply three nonsecret inputs.
 
-- `policy.json` is the saved Strands `SandboxPolicySnapshot` with empty defaults
-  and additions and a canonical `repositoryNetworkPolicy`. API grants are unsupported.
+- `policy.json` supplies the saved Strands `SandboxPolicySnapshot` with empty defaults
+  and additions and canonical `repositoryNetworkPolicy`. API grants are unsupported.
 - `delegation.json` sets `subject` to `"agent"` and supplies the Installation's
-  `repositoryNetworkPolicyCeiling`. The operator must authorize the whole Agent,
-  including its children. The command checks the supplied ceiling locally.
-- `layout.json` sets `name`, `workspace`, `command` (one absolute executable in
-  an array), and the `read`, `write` and `exec` path arrays.
+  `repositoryNetworkPolicyCeiling`, which the command checks locally. Operator
+  authorization covers the Agent and its children.
+- `layout.json` supplies `name`, `workspace`, a `command` array with one absolute
+  executable, and `read`, `write` and `exec` path arrays.
 
-The command prints `box.toml` and `policy.dw` as JSON. It configures only Git
-over HTTPS to `github.com:443`, with a `credsd://github` token for Basic auth.
-It starts no workload, issues no credential and leaves saved revisions unchanged.
-Before launch, verify that workload mounts and links cannot reach the policy
-under `/etc/strands-box`, state under `/run/strands-box`, or the issuer socket.
+The command prints JSON `box.toml` and `policy.dw` for HTTPS Git at
+`github.com:443` using `credsd://github` Basic auth. It starts no workload, issues
+no credential and changes no revision. Verify mounts and links cannot reach
+`/etc/strands-box`, `/run/strands-box` or the issuer socket before launch.
 
-Read and write both use `GET /{owner}/{repo}.git/info/refs`. The query selects
-the Git service, but the Box rule matches the path. Read permits the
-`git-upload-pack` POST. Write adds the `git-receive-pack` POST. Every push to
-that repository uses the same endpoint regardless of which refs it updates.
+Read and write permit `GET /{owner}/{repo}.git/info/refs`. The query selects the
+service. Box matches the path. Read permits POST `git-upload-pack` and write adds
+POST `git-receive-pack` for all refs.
 Configure branch and repository rules at the Git host.
 
 ## Debugging and Verification
@@ -253,6 +253,7 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
 - 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
 - 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)
 - 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)
