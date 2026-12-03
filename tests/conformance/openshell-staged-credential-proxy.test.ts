@@ -55,8 +55,10 @@ import { OpenShellGatewayFailure } from "../../apps/controller/src/backends/open
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
+import { ANY_EXECUTABLE } from "../../packages/contracts/src/deployment-request-match.ts";
 import type {
   Backend,
+  DeploymentCredentialBinding,
   DeploymentRequestMatch,
   CredentialDeploymentContext,
   CredentialSourceReference,
@@ -4859,6 +4861,150 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
       ),
     /cannot be bound twice/i,
   );
+});
+
+test("OpenShell credentialed routes accept the any-executable path and refuse it on L4, Plugin routes and other globs", () => {
+  const directBinding = {
+    bindingRef: "credential_source:cs_direct_any",
+    sourceRef: {
+      kind: "credential_source" as const,
+      id: "cs_direct_any",
+      namespaceId: namespace.id,
+    },
+    consumer: { kind: "credential_source" as const, sourceId: "cs_direct_any" },
+    projection: { environment: "REPORTS_TOKEN" },
+  };
+  const route = (binary: string, path = "/v1/daily"): DeploymentRequestMatch => ({
+    binary,
+    host: "reports.example.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path },
+  });
+  const policyWith = (
+    requests: readonly DeploymentRequestMatch[],
+    network: readonly DeploymentRequestMatch[] = requests,
+    binding: DeploymentCredentialBinding = directBinding,
+  ) => ({
+    networkAccessPolicy: { allowed: [...network] },
+    bindings: [binding],
+    injectionPolicies: [
+      {
+        bindingRef: binding.bindingRef,
+        allowedRequests: requests.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" as const },
+        })),
+      },
+    ],
+  });
+  const anyRoute = route(ANY_EXECUTABLE);
+  const compiled = compileOpenShellCredentialPolicy(policyWith([anyRoute]));
+  assert.deepEqual(
+    compiled.credentialRoutes.map(({ binary }) => binary),
+    [ANY_EXECUTABLE],
+  );
+  const revision = {
+    ...completeSandboxRevision({
+      id: "rev_direct_any",
+      namespaceId: namespace.id,
+      agentId: "agent_direct_any",
+      sandboxDriverId: "sandbox",
+      harness: { id: "codex", mode: "dedicated", version: "1", configuration: {} },
+    }),
+    executionAdmission: { version: 8 as const, mode: "standalone" as const },
+    sandboxPolicy: {
+      driverId: "sandbox",
+      implementation: "openshell",
+      version: 1,
+      defaults: {},
+      additions: [],
+    },
+    credentialDeployment: {
+      ...policyWith([anyRoute]),
+      driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+      proxyDriverId: "sandbox",
+    },
+  };
+  const { admitted } = stagedCredentialPolicies(
+    { version: 1, network_policies: {} },
+    revision,
+    revision.sandboxPolicy,
+  );
+  const rules = Object.values(record(admitted.network_policies)).map(record);
+  assert.equal(rules.length, 1);
+  assert.deepEqual(rules[0]!.binaries, [{ path: "/**" }]);
+  assert.deepEqual(rules[0]!.endpoints, [
+    {
+      host: "reports.example.com",
+      ports: [443],
+      path: "/v1/daily",
+      protocol: "rest",
+      enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+      rules: [{ allow: { method: "GET", path: "/v1/daily" } }],
+      deny_rules: [{ method: "HEAD", path: "/v1/daily" }],
+      credential_binding: { provider: compiled.credentialRoutes[0]!.provider },
+    },
+  ]);
+  const effective = structuredClone(admitted);
+  for (const rule of Object.values(record(effective.network_policies))) {
+    for (const endpoint of record(rule).endpoints as Wire[]) {
+      endpoint.provider_credentialed = true;
+    }
+  }
+  assert.equal(openShellPushedPolicyMatches(admitted, effective, compiled.credentialRoutes), true);
+
+  const refused = (policy: Parameters<typeof compileOpenShellCredentialPolicy>[0], label: string) =>
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(policy),
+      /staged native credential policy is unsupported/i,
+      label,
+    );
+  // Only the exact any-executable path is accepted; other globs stay refused.
+  for (const binary of ["/usr/bin/*", "/usr/**", "/usr/bin/cur?", "/usr/bin/[c]url", "/**/curl"]) {
+    refused(policyWith([route(binary)]), binary);
+  }
+  // A plain L4 rule for every executable on the credentialed host cannot stand beside the route.
+  refused(
+    policyWith(
+      [anyRoute],
+      [
+        anyRoute,
+        { binary: ANY_EXECUTABLE, host: "reports.example.com", ports: [{ from: 443, to: 443 }] },
+      ],
+    ),
+    "L4",
+  );
+  // Plugin routes, REST or managed MCP, keep their install's executable.
+  const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
+  assert.ok(slack);
+  const pluginBinding = {
+    bindingRef: "plugin-any",
+    sourceRef: {
+      kind: "credential_source" as const,
+      id: "cs_plugin_any",
+      namespaceId: namespace.id,
+    },
+    consumer: {
+      kind: "plugin" as const,
+      pluginId: slack.id,
+      requirement: slack.slotId,
+      connection: "default",
+    },
+    projection: { environment: slack.credentialEnvironment },
+  };
+  const mcpRoute = (binary: string): DeploymentRequestMatch => ({
+    binary,
+    host: slack.endpoint.host,
+    ports: [{ from: slack.endpoint.port, to: slack.endpoint.port }],
+    requestPolicy: { type: "mcp", method: "initialize", path: slack.endpoint.path },
+  });
+  assert.doesNotThrow(() =>
+    compileOpenShellCredentialPolicy(
+      policyWith([mcpRoute(slack.binaryPath)], undefined, pluginBinding),
+    ),
+  );
+  refused(policyWith([mcpRoute(ANY_EXECUTABLE)], undefined, pluginBinding), "plugin MCP");
+  refused(policyWith([anyRoute], undefined, pluginBinding), "plugin REST");
 });
 
 function observeConfiguredPolicy(f: Awaited<ReturnType<typeof fixture>>, baseline: Wire) {

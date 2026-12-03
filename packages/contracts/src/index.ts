@@ -2073,6 +2073,7 @@ export type {
 } from "./drivers/token-service/index.ts";
 
 export {
+  ANY_EXECUTABLE,
   credentialHeader,
   injectionRequestMatch,
   intersectCredentialRequests,
