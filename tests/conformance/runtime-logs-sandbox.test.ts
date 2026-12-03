@@ -1,6 +1,6 @@
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { openShellLogDecision } from "../../apps/controller/src/drivers/sandbox/openshell-log-decisions.ts";
+import { openShellLogDecision } from "../../apps/controller/src/drivers/sandbox/openshell/log-decisions.ts";
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -23,7 +23,7 @@ import type { AgentRuntimeLogPageWire } from "../../packages/contracts/src/api/r
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   GrpcOpenShellGatewayClient,
   openShellSandboxLogReader,
@@ -35,11 +35,11 @@ import {
   type OpenShellSandboxLogsRequest,
   type OpenShellSandboxObserver,
   type OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   harnessObservation,
   OpenShellSandboxDriver,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   RuntimeLogsForbiddenByClusterError,
   type ControllerOptions,

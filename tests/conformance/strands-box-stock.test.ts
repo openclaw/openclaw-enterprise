@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -21,7 +20,7 @@ import {
   httpDestinations,
   responsesRoute,
   workspacePolicy,
-} from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/config.ts";
 import {
   strandsBoxPullRequestCreationRequest,
   strandsBoxRepositoryCredentialRequests,
@@ -30,20 +29,22 @@ import {
 import {
   supportsStockPolicy,
   validStockConfiguration,
-} from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
   strandsBoxResources,
   strandsBoxResourceInputs,
-} from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import {
   StrandsBoxSandboxDriver,
   validateConfiguration,
-} from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+} from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {
+  credsdClient,
+  credsdSocketPath,
   preparedHarness,
   preparedHarnessFixture,
   selection,
@@ -1089,28 +1090,9 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   );
 });
 
-function credsdClient(socketPath: string) {
-  return (payload: Record<string, unknown>) =>
-    new Promise<Record<string, unknown>>((resolve, reject) => {
-      const client = createConnection(socketPath);
-      let buf = "";
-      client.setEncoding("utf8");
-      client.on("error", reject);
-      client.on("data", (chunk) => {
-        buf += chunk;
-        const idx = buf.indexOf("\n");
-        if (idx !== -1) {
-          client.end();
-          resolve(JSON.parse(buf.slice(0, idx)));
-        }
-      });
-      client.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, ...payload })}\n`);
-    });
-}
-
 test("stock-credsd never restores a superseded token across Git and draft lookups", async (t) => {
   const dir = await temporaryDirectory(t, "strands-expiry-");
-  const socketPath = join(dir, "credsd.sock");
+  const socketPath = await credsdSocketPath(t);
   const refreshPath = join(dir, "tokens.json");
   let now = Date.parse("2026-12-01T00:00:00Z");
   const initial = { version: "seed", value: "seed-token", expiresAt: "2026-12-01T02:00:00Z" };
@@ -1185,7 +1167,7 @@ test("stock-credsd never restores a superseded token across Git and draft lookup
 
 test("stock-credsd checks the projected version on the first lookup, even when already expired", async (t) => {
   const dir = await temporaryDirectory(t, "strands-first-");
-  const socketPath = join(dir, "credsd.sock");
+  const socketPath = await credsdSocketPath(t);
   const refreshPath = join(dir, "tokens.json");
   const initial = { version: "seed", value: "seed-token", expiresAt: "2026-12-01T02:00:00Z" };
   const fresh = { version: "different", value: "fresh-token", expiresAt: "2026-12-01T01:30:00Z" };
@@ -1224,7 +1206,7 @@ test("stock-credsd checks the projected version on the first lookup, even when a
 
 test("stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json", async (t) => {
   const dir = await temporaryDirectory(t, "strands-credsd-");
-  const socketPath = join(dir, "credsd.sock");
+  const socketPath = await credsdSocketPath(t);
   const refreshPath = join(dir, "tokens.json");
   let nowMs = Date.parse("2026-12-01T00:00:00.000Z");
   const initial = {

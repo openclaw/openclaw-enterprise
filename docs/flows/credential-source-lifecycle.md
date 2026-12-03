@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/938629ca-2175-425e-a4a7-3acc3850eabe
+last_updated_session: authoring-run/1dff846f-465e-4243-83bb-f357bfc755a9
 ---
 
 # Credential source lifecycle flow
@@ -61,13 +61,27 @@ graph TD
 
 OCC checks `credential_source:create` and validates the Static Template, if any. TokenService [stores the credential](token-service-static-custody.md). OCC grants access, audits creation and returns nonsecret Source metadata.
 
-OpenShell TokenService enforces the [size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing profiles or changing Providers.
+OpenShell TokenService enforces the [size limit](../reference/credential-sources/openshell.md#static-sources) before importing profiles or changing Providers.
 
 Ordinary metadata reads need only a Sandbox network rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is deprecated.
 
-For a confidential OpenShell Client, [`OpenShellClientSecrets.prepare`](../../apps/controller/src/drivers/token-service/openshell-workspace-secret.ts) identifies the Workspace. OCC holds the Client lock through publication and records the Secret ID. The Driver checks the Workspace and Secret IDs before use. The Worker removes matching orphans without reading their values. A possible late write keeps the reservation until cleanup or confirmed Workspace removal during Namespace teardown.
+For a confidential OpenShell Client, [`OpenShellClientSecrets.prepare`](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts) identifies the Workspace. OCC holds the Client lock through publication and records the Secret ID. The Driver checks the Workspace and Secret IDs before use. The Worker removes matching orphans without reading their values. A possible late write keeps the reservation until cleanup or confirmed Workspace removal during Namespace teardown.
 
-When the owner supports renewal, [consent](connection-templates.md#3-authorize-the-account-in-the-browser) creates a Source. TokenService stores the grant. [Source metadata](../reference/credential-sources.md#read-and-list-sources) retains the original Template version and Client. [Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if that version lacks configuration.
+For Template consent, OCC checks the selected owner’s renewal support before
+offering a Client. The OpenShell preview uses
+`apps/controller/src/drivers/token-service/openshell/refresh.ts:supportsOpenShellRenewal`.
+[Source metadata](../reference/credential-sources.md#read-and-list-sources)
+retains the original Template version and Client.
+[Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if that version lacks configuration.
+
+Both Drivers use [`buildOAuthSource`](../../apps/controller/src/drivers/token-service/source-metadata.ts)
+to record the account, consent and scopes.
+In [`OpenShellTokenServiceDriver.enrollOAuth`](../../apps/controller/src/drivers/token-service/openshell/driver.ts),
+the Driver commits the Provider identity on a registering Source. In a second
+transaction, the Driver and [Provider store](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
+check the same Workspace, Provider and Client before enabling renewal. The
+Gateway can then refresh independently. The [Driver guide](../../apps/controller/src/drivers/token-service/openshell/README.md)
+explains how the files divide this work.
 
 A TokenService Driver can return an OAuth Source in `registering` while it waits
 for OCC to finish enrollment. In `packages/occ/src/oauth-consent.ts:publishOAuthSource`,
@@ -114,13 +128,13 @@ OCC rechecks model, Plugin and direct Template versions together. A mismatch ret
 
 ### 3. Prepare credential delivery
 
-`apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevisionWorkloads`, `apps/controller/src/worker.ts:configureCredentialDeployment`, `apps/controller/src/drivers/credential-proxy/openshell.ts:configureDeployment`
+`apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevisionWorkloads`, `apps/controller/src/worker.ts:configureCredentialDeployment`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:configureDeployment`
 
 Compute opens authenticated operator enrollment on an idle Sandbox without model routes. Worker rechecks caller and Agent access, matches Source identity, type and TokenService to the revision, and refuses withdrawn or unavailable Sources. Proxy resolves only admitted Sources.
 
 With OCC custody, Worker resolves each Source at most once per preparation. OpenShell Proxy checks the current Source version independently before attaching each Provider. On mismatch, activation waits for fresh delivery. A static Source update can refresh the copy. Each binding gets a fresh placeholder.
 
-For [OpenShell custody](../reference/credential-sources/managed-static.md#preview-openshell-custody), `apps/controller/src/drivers/token-service/openshell.ts:resolveNativeProvider` verifies Source, Workspace and Provider identity before Proxy attaches the Provider. `apps/controller/src/drivers/sandbox/openshell.ts:prepareStagedHarness` maps the supervisor placeholder to the binding’s environment variable and removes the internal variable. Dedicated OpenClaw records verified placeholders in worker tool data (`directCredentialPlaceholders`); no OCE code reads them yet.
+For [OpenShell custody](../reference/credential-sources/openshell.md), `apps/controller/src/drivers/token-service/openshell/driver.ts:resolveNativeProvider` verifies Source, Workspace, and Provider identity. Proxy attaches that Provider. `apps/controller/src/drivers/sandbox/openshell/driver.ts:prepareStagedHarness` maps its Source-specific supervisor placeholder to the binding's environment and removes the internal variable before starting the Harness. Dedicated OpenClaw records verified placeholders in worker tool data (`directCredentialPlaceholders`); no OCE code reads them yet.
 
 Worker authenticates the Box launcher and verifies access and projections before release. Box reads direct tokens from `credsd://api_<N>`, keeping them out of the launcher environment. Static tokens stay fixed in `-material` without `expires_at`. Box reloads OAuth from `-refresh`. Each complete mounted file (`material.json` or `tokens.json`) must fit within 64 KiB.
 
@@ -138,7 +152,7 @@ On Stop, Compute deletes the Sandbox and retains the saved target until Proxy co
 
 ### 5. Withdraw an Agent binding
 
-`packages/occ/src/agent-credential-withdrawal.ts:withdrawAgentCredentialSource`, `apps/controller/src/worker.ts:processCredentialWithdrawal`, `apps/controller/src/drivers/compute/kubernetes/index.ts:withdrawCredentialSource`, `apps/controller/src/drivers/credential-proxy/openshell.ts:removeDeployment`
+`packages/occ/src/agent-credential-withdrawal.ts:withdrawAgentCredentialSource`, `apps/controller/src/worker.ts:processCredentialWithdrawal`, `apps/controller/src/drivers/compute/kubernetes/index.ts:withdrawCredentialSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:removeDeployment`
 
 OCC checks exact `agent:operate`, records pending withdrawals, and queues reconciliation. Worker rechecks the requester.
 
@@ -163,11 +177,11 @@ OCC checks permission on the exact Source and dispatches static credential repla
 
 #### Deliver Source updates
 
-`apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell.ts:notifyCredentialUpdated`
+`apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:notifyCredentialUpdated`
 
 With OCC custody, OpenShell Proxy uses trusted Namespace placement. For each Provider, it checks recipients and reads the Provider resource version before resolving the Source. It rechecks recipients before writing against that resource version. Withdrawal can still race with the conditional write after this check. Versioned retries verify receipts for matching copies. Versionless repairs rewrite copies until the Source version changes. Earlier writes stand.
 
-For rotating OAuth and GitHub tokens, the [Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box.ts) reads the refresh Secret before resolving the token. On conflict it rechecks authority and reads both again.
+For rotating OAuth and GitHub tokens, the [Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts) reads the refresh Secret before resolving the token. On conflict it rechecks authority and reads both again.
 
 With OpenShell custody, TokenService updates the authoritative Workspace Provider. Proxy checks its new resource version. OpenShell updates attached Sandboxes.
 
@@ -177,7 +191,7 @@ Delivery failure leaves committed material in custody. PATCH audits the update a
 
 #### Issue and renew a GitHub installation token
 
-`apps/controller/src/drivers/token-service/occ.ts:createGitHubAppSource`, `apps/controller/src/drivers/token-service/github-app-issuer.ts:mintInstallationToken`, `apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance`
+`apps/controller/src/drivers/token-service/occ/driver.ts:createGitHubAppSource`, `apps/controller/src/drivers/token-service/github-app-issuer.ts:mintInstallationToken`, `apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance`
 
 OCC TokenService reads the registered GitHub App Client and checks Namespace readiness, registry grants, and the Installation `repositoryNetworkPolicyCeiling`, pinning any ceiling-qualified owner onto short-name selections. It releases the database connection before GitHub enrollment. If registry IDs are missing, the issuer checks the installation account with a signed App request, refuses an owner mismatch before requesting a token, and otherwise mints by repository name; with IDs it mints by ID. Both requests use verified HTTPS. TokenService verifies exact repository scope, IDs, permissions, expiry, and the Installation ceiling against GitHub's returned `owner/name` identities before saving the Source and private token under the Namespace and Client locks. If an unexpected response falls outside the ceiling or a known save failure occurs, TokenService attempts best-effort token revocation and persists no Source; an unknown commit outcome skips revocation. Deployment preparation skips reusable Sources whose full scope exceeds the ceiling and retires any newly enrolled Source whose verified scope does not match the Agent's admitted grants.
 
@@ -185,7 +199,7 @@ The API scans ready GitHub App Sources every five seconds. When a token is withi
 
 #### Retry delivery
 
-`apps/controller/src/http/credential-sources.ts:pushAgentCredentials`, `packages/occ/src/agent-credential-retry.ts:pushAgentCredentials`, `apps/controller/src/drivers/credential-proxy/openshell.ts:notifyCredentialUpdated`
+`apps/controller/src/http/credential-sources.ts:pushAgentCredentials`, `packages/occ/src/agent-credential-retry.ts:pushAgentCredentials`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:notifyCredentialUpdated`
 
 For an Agent credential push, OCC selects unwithdrawn bindings from the active revision. It checks caller `agent:operate` and exact `credential_source:update`, plus Agent service-principal `credential_source:operate`, for the entire request before notifying Proxy.
 
@@ -223,6 +237,8 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 
 ## Changelog
 
+- 2026-12-02 10:15: Trace the saved Provider identity, Gateway renewal and attachment of published accounts. (authoring-run/1dff846f-465e-4243-83bb-f357bfc755a9 - 6f2058db777a13c9d0a7f1c195ff73f5be354662)
+
 - 2026-12-02 10:14: Explain when browser consent and device login can publish a pending OAuth Source. (authoring-run/938629ca-2175-425e-a4a7-3acc3850eabe - ab10c3b0dd281525c2c198d978246d9fc94eed81)
 
 - 2026-12-02 10:01: Trace Workspace Secret registration and recovery separately from OAuth enrollment. (authoring-run/1779993d-46f4-4d7f-bd0c-b44114a21016 - 2061d9d86fcebc07a56e31a4e4073f6de1c69764)
@@ -232,15 +248,5 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 - 2026-12-02 20:11: Link recovery for incompatible grants. (authoring-run/ecafa18f-a2df-4c9d-aa4b-9563056aed3f - dfa0303238612a9caf9003967edafe0e67b8758c)
 
 - 2026-12-02 09:27: Rename Static Templates. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
-
-- 2026-12-02 06:10: Explain how OpenShell qualifies new HEAD grants and retains saved policies for withdrawal. (authoring-run/bc6302b3-6f51-4ff0-9182-c43c3f77f50d - 14b6616ff80d8b6b00fa84be14b4894014c6eb6d)
-
-- 2026-12-02 05:32: Recheck selected Drivers after the final Template read. (authoring-run/14ce22b9-3e18-450c-916c-c4604ab75839 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
-
-- 2026-12-02 01:16: Trace model and direct admission, delivery and withdrawal on OpenShell and Box. (authoring-run/2c5d93ea-2764-4922-9c0b-5624bbb5138b - d84900f70471d1384d78c30970155c90cee92ad8)
-
-- 2026-12-02 01:05: Distinguish model, Plugin and direct Template checks. (authoring-run/7e490e9f-2294-4629-9a47-fb8e0f637349 - dc50b4378d0c7d4326fb0064a7e7dc4aef66afb6)
-
-- 2026-12-02 01:03: Distinguish model Template approval from the OpenShell HEAD check for Plugin reads. (authoring-run/7a73c64c-33e4-4a1c-9a7f-66e264012154 - 838ec3f027c91a84615b33f7f358c2add3d2fec9)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

@@ -37,7 +37,7 @@ and `recoverClientSecret` together. The former identifies the store before OCC
 reserves the Client. Registration writes to that store and returns a private
 receipt. A Driver with a stable address derived from the Client can omit both
 methods and the receipt. The bundled OCC Driver uses the stable address. The
-[OpenShell preview](../credential-sources/managed-static.md#preview-openshell-custody)
+[OpenShell preview](../credential-sources/openshell.md)
 pins the original Workspace and Secret IDs for confidential Namespace OAuth Clients.
 
 Throw `ClientRegistrationRefusedError` from `registerClientSecret` only when

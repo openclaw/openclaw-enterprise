@@ -197,8 +197,12 @@ the only image the dedicated Gateway accepts. It needs no OpenClaw checkout.
 ./scripts/k3d demo --harness openclaw
 ```
 
-For a custom OpenAI-compatible Responses endpoint, bind the model catalog and
-CredentialSource to the same URL:
+The native lifecycle test uses TokenService and verifies the selected model Source
+binding. Both commands first run the Gateway tool-policy test, which currently
+requires the built-in OpenAI endpoint.
+
+The launcher accepts the following flags for a custom OpenAI-compatible Responses
+endpoint, but that preceding test still rejects the custom destination.
 
 ```sh
 OCC_K3D_CONTAINER_ENGINE=podman ./scripts/k3d test --harness openclaw \
