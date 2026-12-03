@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { runLauncher } from "./k3d-launcher-fixture.ts";
 
 export function registerLauncherStateCases() {
@@ -28,6 +29,46 @@ export function registerLauncherStateCases() {
     assert.equal(gatewayPassword.stdout, "Copied openclaw-password to the clipboard.\n");
     assert.equal(gatewayPassword.clipboard, "gateway-development-password");
     assert.doesNotMatch(gatewayPassword.stdout, /gateway-development-password/);
+  });
+
+  for (const [reason, demoContents] of [
+    ["stale", JSON.stringify({ processId: "999999999", consolePassword: "stale" })],
+    ["starting", JSON.stringify({ processId: String(process.pid) })],
+    ["malformed", '{"gatewayPassword":"synthetic-marker"'],
+  ] as const) {
+    test(`k3d copy leaves the clipboard untouched for a ${reason} demo`, async (context) => {
+      await assert.rejects(
+        runLauncher(context, "docker", ["copy", "occ-password"], { demoContents }),
+        { stderr: "k3d: demo field 'occ-password' could not be copied\n" },
+      );
+    });
+  }
+
+  test("k3d copy propagates a clipboard failure after reading the password", async (context) => {
+    await assert.rejects(
+      runLauncher(context, "docker", ["copy", "occ-password"], { clipboardFails: true }),
+      /demo field 'occ-password' could not be copied/,
+    );
+  });
+
+  test("k3d copy reads an explicitly selected password exactly", async (context) => {
+    const value = "development-☃\0password\n\n";
+    const demoContents = JSON.stringify({ processId: "999999999", consolePassword: value });
+    const byHarness = await runLauncher(
+      context,
+      "docker",
+      ["copy", "occ-password", "--harness", "codex"],
+      {
+        demoContents,
+        ambiguousDemo: true,
+      },
+    );
+    assert.equal(byHarness.clipboard, value);
+    const byDirectory = await runLauncher(context, "docker", ["copy", "occ-password"], {
+      demoContents,
+      stateDirOverride: await temporaryDirectory(context, "oce-k3d-copy-"),
+    });
+    assert.equal(byDirectory.clipboard, value);
   });
 
   test("k3d password copy discovers an active native OpenClaw demo without a Harness flag", async (context) => {
