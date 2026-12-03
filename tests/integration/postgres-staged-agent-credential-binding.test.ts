@@ -6437,7 +6437,13 @@ test(
         openShellController.selectDriver("compute", directRuntime.computeDriver.id);
         installSelectedSandboxDrivers(openShellController, directRuntime);
         openShellController.installPluginDrivers([new OCCPluginDriver()]);
-        await installTokenServiceDriver(openShellController, withCustody(directRuntime), state);
+        const deliveryLogs: unknown[] = [];
+        await installTokenServiceDriver(openShellController, withCustody(directRuntime), state, {
+          logger: createOccLogger({
+            component: "direct-source-delivery-test",
+            destination: jsonLineDestination(deliveryLogs),
+          }),
+        });
         const openShellProxy = openShellController.selectedDriver("credential_proxy_delivery");
         const sourceRevisionResolver = Reflect.get(
           openShellProxy as object,
@@ -6513,6 +6519,91 @@ test(
         assert.deepEqual(
           Object.getOwnPropertyDescriptor(openShellIam, "authorize"),
           originalDescriptor,
+        );
+
+        // Two Agents share both direct Sources. A push authorizes only the pushed Source, so the
+        // OpenClaw Agent losing operate on the static Source leaves OAuth delivery to both Agents
+        // intact; a push of the static Source itself is refused and the log names that Agent.
+        const codexBefore = await pool.query<{
+          active_revision_id: string | null;
+          desired_runtime_state: string;
+        }>(
+          "SELECT active_revision_id, desired_runtime_state FROM occ.agents WHERE namespace_id = $1 AND id = $2",
+          [directNamespaceId, codexAgent.id],
+        );
+        await pool.query(
+          `UPDATE occ.agents
+             SET active_revision_id = $1, desired_runtime_state = 'running'
+           WHERE namespace_id = $2 AND id = $3`,
+          [admittedCodex.id, directNamespaceId, codexAgent.id],
+        );
+        await withRevokedSourceAccess(
+          openShellIam,
+          storedOpenClaw.servicePrincipalId,
+          crmSourceRef,
+          async () => {
+            for (const [agentId, revisionId] of [
+              [openclawAgent.id, admittedOpenClaw.id],
+              [codexAgent.id, admittedCodex.id],
+            ] as const) {
+              const peer = await sourceRevisionResolver!(
+                billingSourceRef,
+                agentId,
+                revisionId,
+                sub.signal,
+              );
+              assert.equal(
+                peer.activeBindingRefs.has(`credential_source:${billingSource.id}`),
+                true,
+              );
+            }
+            const codexStatic = await sourceRevisionResolver!(
+              crmSourceRef,
+              codexAgent.id,
+              admittedCodex.id,
+              sub.signal,
+            );
+            assert.equal(codexStatic.revision.id, admittedCodex.id);
+            const logsBefore = deliveryLogs.length;
+            await assert.rejects(
+              sourceRevisionResolver!(
+                crmSourceRef,
+                openclawAgent.id,
+                admittedOpenClaw.id,
+                sub.signal,
+              ),
+              DependencyUnavailableError,
+            );
+            assert.deepEqual(
+              (deliveryLogs.slice(logsBefore) as Record<string, unknown>[]).map(
+                ({ event, agentId, revisionId, reason }) => ({
+                  event,
+                  agentId,
+                  revisionId,
+                  reason,
+                }),
+              ),
+              [
+                {
+                  event: "credential-source.delivery-recipient-warning",
+                  agentId: openclawAgent.id,
+                  revisionId: admittedOpenClaw.id,
+                  reason: "iam_authorization_denied",
+                },
+              ],
+            );
+          },
+        );
+        await pool.query(
+          `UPDATE occ.agents
+             SET active_revision_id = $1, desired_runtime_state = $2
+           WHERE namespace_id = $3 AND id = $4`,
+          [
+            codexBefore.rows[0]!.active_revision_id,
+            codexBefore.rows[0]!.desired_runtime_state,
+            directNamespaceId,
+            codexAgent.id,
+          ],
         );
 
         // Recording a pending withdrawal on the direct OAuth Source refuses OAuth renewal

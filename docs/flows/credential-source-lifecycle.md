@@ -179,6 +179,8 @@ OCC checks permission on the exact Source and dispatches static credential repla
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:notifyCredentialUpdated`
 
+Before each push, TokenService authorizes the recipient Agent's `operate`. Static and OAuth pushes check the pushed Source only, since a lost grant elsewhere is that Source's withdrawal; GitHub App pushes check every active binding. A denial refuses delivery (`iam_authorization_denied`).
+
 With OCC custody, OpenShell Proxy uses trusted Namespace placement. It checks each Provider’s recipients and reads its resource version before resolving the Source. It rechecks recipients before writing against that version. Withdrawal can still race with the write.
 
 For a matching Source version, Proxy lists recipients again after resolution and checks active recipients’ authorization and serving receipts without rewriting the Provider. Versionless repairs rewrite copies until the Source version changes. Earlier writes stand.
@@ -246,9 +248,5 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 - 2026-12-03 17:00: Let every OpenShell process use direct routes.
 
 - 2026-12-03 11:04: Recheck active recipients on matching-version retries. (authoring-run/e311de7b-430e-4a8f-9e10-0c0a271d380f - 0df7f022171eb01df60c77b5e5d4492b519cb353)
-
-- 2026-12-02 10:15: Trace the saved Provider identity, Gateway renewal and attachment of published accounts. (authoring-run/1dff846f-465e-4243-83bb-f357bfc755a9 - 6f2058db777a13c9d0a7f1c195ff73f5be354662)
-
-- 2026-12-02 10:14: Explain when browser consent and device login can publish a pending OAuth Source. (authoring-run/938629ca-2175-425e-a4a7-3acc3850eabe - ab10c3b0dd281525c2c198d978246d9fc94eed81)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

@@ -429,13 +429,19 @@ function observedRefreshTokens(target: Target, secret: V1Secret | undefined) {
 
 function rotationState(
   context: CredentialDeploymentContext,
-  { sourceRef, before }: Rotation,
+  { sourceRef, delivery, before }: Rotation,
   secret: V1Secret | undefined,
   refreshed: RefreshTokenRecord | undefined,
   status: ProjectionStatus,
 ): DeliveryState {
   if (refreshed && status.current) {
     return status.expiresAt === refreshed.expiresAt ? "current" : "changed";
+  }
+  if (bindingSourceType(context, sourceRef.id) === "oauth2-refresh-token") {
+    // Custody commits a renewal before its push reaches the Pod, and a refused push
+    // stops renewal. The Pod keeps the token it holds until that token expires.
+    const expiresAt = (refreshed ?? delivery).expiresAt;
+    return expiresAt !== undefined && Date.parse(expiresAt) > Date.now() ? "pending" : "changed";
   }
   const after = status.gitDelivery;
   if (!before || !after || (!before.pending && before.version === after.version)) {
