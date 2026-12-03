@@ -209,7 +209,8 @@ func (r *runner) pinEndpoint(ctx context.Context) error {
 			return err
 		}
 		endpoint = resolved
-	} else if endpoint == "" || r.env["DOCKER_CONTEXT"] != "" {
+	} else if endpoint == "" {
+		// Match Docker CLI precedence: DOCKER_HOST outranks DOCKER_CONTEXT.
 		selected := r.env["DOCKER_CONTEXT"]
 		if selected == "" {
 			data, err := r.output(ctx, "docker", "context", "show")
