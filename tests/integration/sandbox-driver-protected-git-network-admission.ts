@@ -4,11 +4,11 @@ import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverOptions,
   type OpenShellSandboxDriverSelection,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type {
   SandboxHarnessContext,
   SandboxNetworkGrant,

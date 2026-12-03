@@ -52,7 +52,7 @@ export default {
           return rejected("MCP_TOOL_DISABLED", "This MCP tool is not enabled for this Agent.");
         }
         const audit = globalThis[recorder]?.(`${server}_${tool}`, ctx);
-        if (!audit && requiresAudit(ctx.config)) {
+        if (!audit && (requiresAudit(api.config) || requiresAudit(ctx.config))) {
           return rejected("AUDIT_UNAVAILABLE", "The managed tool audit recorder is unavailable.");
         }
         await audit?.decide(policy === "ask" ? "require_approval" : "allow");

@@ -6,7 +6,7 @@ import type { OpenShellBackendConfiguration } from "../../packages/contracts/src
 import {
   createOpenShellBackend,
   openShellProviderName,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import { certificateAuthority, signedLeaf } from "../helpers/certificates.ts";
 import { loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -20,7 +20,7 @@ import {
 import {
   GrpcOpenShellGatewayClient,
   OpenShellSecretCreateRefusedError,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 type WireTime = { seconds?: string; nanos?: number };
 type CredentialValues = Record<string, { value?: string; expiration_time?: WireTime }>;

@@ -1,5 +1,6 @@
 import { GatewayClientRequestError } from "@openclaw/gateway-client";
 import {
+  normalizeRuntimeToolName,
   permittedRuntimeToolText,
   runtimeToolArgumentSummary,
   runtimeAuditReference,
@@ -60,13 +61,8 @@ function readText(content: unknown): string | undefined {
 }
 
 function projectToolContent(message: Record<string, unknown>, link: ToolLink) {
-  const matchesName = (name: unknown) => {
-    const canonical =
-      link.runtimeSource === "codex" && (name === "bash" || name === "exec_command")
-        ? "exec"
-        : name;
-    return canonical === link.toolName;
-  };
+  const matchesName = (name: unknown) =>
+    normalizeRuntimeToolName(link.runtimeSource, name) === link.toolName;
   if (link.contentKind === "arguments") {
     if (message.role !== "assistant" || !Array.isArray(message.content)) {
       return undefined;
@@ -113,12 +109,10 @@ function projectMessage(result: unknown, { turnId, messageId, toolLink }: Messag
   if (toolLink) {
     // A tool link must match the original, committed run. User idempotency
     // keys and a different occurrence of the same tool cannot supply this link.
-    if (
-      metadata.runId !== turnId ||
-      metadata.truncated === true ||
-      toolLink.transcriptMessageId !== messageId ||
-      toolLink.turnId !== turnId
-    ) {
+    // chat.message.get sets __openclaw.truncated when maxChars caps sibling text,
+    // thinking, tool output, or diff fields; toolCall.arguments and
+    // details.approvalReviews are never truncated by maxChars.
+    if (metadata.runId !== turnId) {
       return undefined;
     }
     return projectToolContent(message, toolLink);
@@ -141,9 +135,12 @@ function projectMessage(result: unknown, { turnId, messageId, toolLink }: Messag
 
 /** Resolve IDs from an authorized audit row against the serving revision's chat history. */
 export async function readAgentAuditMessage(input: AuditMessageRead) {
-  const { computeDriver, revision, gatewayApiKey, sessionId, messageId } = input;
+  const { computeDriver, revision, gatewayApiKey, sessionId, turnId, messageId, toolLink } = input;
   if (
-    (input.toolLink !== undefined && input.toolLink.sessionId !== sessionId) ||
+    (toolLink !== undefined &&
+      (toolLink.sessionId !== sessionId ||
+        toolLink.turnId !== turnId ||
+        toolLink.transcriptMessageId !== messageId)) ||
     runtimeAuditReference(sessionId) !== sessionId ||
     runtimeAuditReference(messageId) !== messageId
   ) {

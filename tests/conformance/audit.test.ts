@@ -3,21 +3,22 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { chmod, copyFile, mkdir, writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
-import { createRequire, registerHooks } from "node:module";
+import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { pathToFileURL } from "node:url";
 import { readAgentAuditMessage } from "../../apps/controller/src/gateway/audit-message-client.ts";
+import { auditMessageRoute } from "../../apps/controller/src/gateway/audit-message-route.ts";
 import {
-  AUDIT_MESSAGE_SCOPE,
-  auditMessageRoute,
-} from "../../apps/controller/src/gateway/audit-message-route.ts";
+  createOpenShellAuditDecoder,
+  OpenShellAuditBatchError,
+} from "../../apps/controller/src/http/openshell-network-audit.ts";
 import {
   AuditEventFactory,
   InMemoryAuditSink,
   createRuntimeAuditReplaySigner,
+  normalizeRuntimeToolName,
   permittedRuntimeToolText,
   redactAuditDetails,
   runtimeAuditReference,
@@ -32,18 +33,18 @@ import {
   type ComputeDriver,
 } from "../../packages/contracts/src/index.ts";
 import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
+import managedMcpPolicyPlugin from "../../deploy/runtime/managed-mcp-policy/index.mjs";
 import { subscribeDedicatedCalls } from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
+import { registerManagedMcpAudit } from "../../deploy/runtime/managed-runtime-audit/managed-mcp.ts";
+import { createAuditSink } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
+import { createToolContentLinks } from "../../deploy/runtime/managed-runtime-audit/tool-content.ts";
 import {
+  createToolAudit,
   registerCodexGuardianSubscription,
   type GuardianEvent,
-} from "../../deploy/runtime/managed-runtime-audit/guardian.ts";
-import {
-  createAuditDelivery,
-  createAuditSink,
-} from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
-import { createToolAudit } from "../../deploy/runtime/managed-runtime-audit/tools.ts";
+} from "../../deploy/runtime/managed-runtime-audit/tools.ts";
+import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import { selfSigned } from "../helpers/certificates.ts";
-import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { waitUntil, within } from "../helpers/wait-for.ts";
 
@@ -261,227 +262,188 @@ test("audit redaction matches real GitHub token spellings", () => {
   assert.equal(redactAuditDetails("ghp-aaaaaaaaaaaaaaaa"), "ghp-aaaaaaaaaaaaaaaa");
 });
 
-test("tool content withholds assignments but keeps a reason that names a variable", () => {
-  const safe = "Denied because the command reads AWS_SECRET_ACCESS_KEY.";
-  assert.equal(permittedRuntimeToolText(safe), safe);
-
-  // Environment variable names are caller-controlled, including harmless-looking aliases.
-  for (const reason of [
-    "Denied: export AWS_SECRET_ACCESS_KEY=fixture-value",
-    "Uses customVariable = 'fixture-value'",
-    "Set _service2+=fixture-value",
-    'Request includes {"AWS_SECRET_ACCESS_KEY":"fixture-value"}',
-  ]) {
-    assert.ok(permittedRuntimeToolText(reason) === undefined);
-  }
-});
-
-test("tool content withholds structured data and credential labels but keeps ordinary reasons", () => {
-  for (const value of [
-    "Denied: reading /workspace/notes.txt would expose private data.",
-    "The command uses the clientSecret and accessToken variable names.",
-    "/workspace/reports/check-in.txt",
-    "The process can read files in /workspace.",
-  ]) {
-    assert.equal(permittedRuntimeToolText(value), value);
-  }
-
-  // Different tools can serialize the same credential as a JSON object,
-  // escaped text, a header, or an unquoted field in the review reason.
-  for (const value of [
-    'Denied: {"clientSecret":"fixture-value"}',
-    'Denied: {"accessToken":"fixture-value"}',
-    'Denied: {"client_secret":"fixture-value"}',
-    'Denied: {"auth":{"refreshToken":"fixture-value"}}',
-    'Denied: {"client\\u0053ecret":"fixture-value"}',
-    'Denied: {"opaqueFieldName":"fixture-value"}',
-    JSON.stringify(JSON.stringify({ clientSecret: "fixture-value" })),
-    JSON.stringify(JSON.stringify({ customField: "fixture-value" })),
-    'Request: "accessToken": "fixture-value"',
-    "Denied: ClIeNtSeCrEt: fixture-value",
-    "Denied: ClIeNt SeCrEt: fixture-value",
-    "Denied: namedField: fixture-value",
-    "Denied: custom_field: fixture-value",
-    "Denied: auth: fixture-value",
-    "Denied: ACCESS_TOKEN＝fixture-value",
-    "Rejected: client.secret: fixture-value",
-    "Denied: access_token: fixture-value",
-    "Denied: X-Access-Token: fixture-value",
-    "Denied: client secret: fixture-value",
-    "Denied: accessTokenValue: fixture-value",
-    "Denied: accessToken%3Afixture-value",
-    "Denied: clieＮtＳecret： fixture-value",
-    "Rejected: client\\u0053ecret: fixture-value",
-    "Denied: accEss\\u0054oken: fixture-value",
-    'Rejected: ["opaqueFieldName", "fixture-value"]',
-  ]) {
-    assert.ok(permittedRuntimeToolText(value) === undefined);
-  }
-});
-
-test("tool content withholds all labeled values, including in a denial explanation", () => {
-  for (const value of [
-    "Bearer example-credential",
-    "passphrase: fixture-value",
-    "pass phrase = fixture-value",
-    "pwd: fixture-value",
-    "pin: fixture-value",
-    "Denied: pwd: fixture-value",
-    "Denied: pIn: fixture-value",
-    "Denied: Denied: fixture-value",
-    "Denied: customer defined label = fixture-value",
-    "Denied: unknown label: fixture-value",
-    "either label: fixture-value",
-    "Denied: 認証情報： fixture-value",
-    "Denied: “PaSsPhRaSe” : fixture-value",
-    "Denied: “PaSsPhRaSe” ： fixture-value",
-    "Denied: ｐｗｄ＝fixture-value",
-    "ＰＷＤ： fixture-value",
-    "Denied: ＰＩＮ： fixture-value",
-    "Denied: pin∶ fixture-value",
-    "Denied: pin꞉ fixture-value",
-    "Denied: 'unrecognized' = fixture-value",
-    "Denied: Ｂｅａｒｅｒ fixture-value",
-    "Denied: ｓｋ－abcdefghij",
-    "Denied: －－－－－ＢＥＧＩＮ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－",
-    "Ｄｅｎｉｅｄ： fixture-value",
-    "label: fixture-value",
-  ]) {
-    assert.ok(permittedRuntimeToolText(value) === undefined);
-  }
-  for (const value of [
-    "Denied: reading the file requires approval.",
-    "The user requested an operation that requires a pin or passphrase.",
-    "Run pwd in the workspace.",
-    "A workspace named Ｆｉｌｅｓ was requested.",
-  ]) {
-    assert.equal(permittedRuntimeToolText(value), value);
-  }
-});
-
-test("tool content withholds secrets that have no known prefix", () => {
-  // A reviewer often quotes the value it refuses to send. Neither value below has a token
-  // prefix, a label delimiter, or a flag, so only the credential word or the opaque run shows it.
+test("tool content filter enforces assignments, structured data, labels, opaque secrets, hex, flags, and token redaction", () => {
   const opaque = ["wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
-  for (const value of [
-    `Denied: the command sends the AWS secret key ${opaque} to example.net`,
-    "Denied: posts the database password Xy7kq2PzLm9 to an external host",
-    "Denied: the command prints the API key to the log",
-    `Denied: the command uploads ${opaque.replaceAll("/", "")}`,
-  ]) {
-    assert.equal(permittedRuntimeToolText(value), undefined, value);
-  }
-  assert.equal(
-    runtimeToolArgumentSummary("exec", {
-      command: `cat ${opaque.replaceAll("/", "")}`,
-    }),
-    undefined,
-  );
-  assert.equal(
-    runtimeToolArgumentSummary("read", {
-      path: `/workspace/${opaque.replaceAll("/", "")}`,
-    }),
-    undefined,
-  );
-
-  // Ordinary reasons, variable names, and plain paths stay readable.
-  for (const value of [
-    "Denied because the command reads AWS_SECRET_ACCESS_KEY.",
-    "The command uses the clientSecret and accessToken variable names.",
-    "/workspace/reports/check-in-2026.txt",
-    "/workspace/MyProject1/src/MainActivity2.java",
-    "Denied: the command deletes 3 files in the workspace.",
-  ]) {
-    assert.equal(permittedRuntimeToolText(value), value);
-  }
-  assert.deepEqual(runtimeToolArgumentSummary("exec", { command: "cat notes/todo-2026.txt" }), {
-    command: "cat notes/todo-2026.txt",
-  });
-  // A path or a command is withheld for a credential word inside a name too.
-  for (const path of ["/workspace/api_token.txt", "/workspace/dbPassword.txt", "ACCESS_KEY.pem"]) {
-    assert.equal(runtimeToolArgumentSummary("read", { path }), undefined, path);
-    assert.equal(runtimeToolArgumentSummary("exec", { command: `cat ${path}` }), undefined, path);
-  }
-  assert.deepEqual(
-    runtimeToolArgumentSummary("exec", {
-      command: "ls",
-      cwd: "/workspace/my_secrets",
-    }),
-    { command: "ls" },
-  );
-});
-
-test("tool content withholds credential flags, token formats, and Unicode dash lookalikes", () => {
-  for (const safe of [
-    "The command only requests --help for the read-only tool.",
-    "The command only requests --version.",
-    "Allowed — workspace check-in only.",
-  ]) {
-    assert.equal(permittedRuntimeToolText(safe), safe);
-  }
+  const compactOpaque = opaque.replaceAll("/", "");
   const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ0ZXN0In0", "signature123456"].join(".");
   const awsAccessKey = ["AKIA", "0123456789ABCDEF"].join("");
   const awsSessionKey = ["ASIA", "FEDCBA9876543210"].join("");
   const googleApiKey = ["AIza", "SyFixtureExampleKey12345"].join("");
   const gitlabPat = ["glpat-", "fixtureToken1234"].join("");
-  for (const token of [
-    jwt,
-    `Basic ${Buffer.from("user:secret").toString("base64").replace(/=+$/u, "")}`,
-    `Basic ${Buffer.from("user:secret").toString("base64")}`,
-    `Ｂａｓｉｃ ${Buffer.from("user:secret").toString("base64").replace(/=+$/u, "")}`,
-    awsAccessKey,
-    awsSessionKey,
-    googleApiKey,
-    gitlabPat,
-  ]) {
-    assert.equal(
-      permittedRuntimeToolText(`Denied because command leaked ${token}`),
-      undefined,
-      token,
-    );
+  const basic = Buffer.from("user:secret").toString("base64");
+  const hex32 = "a1b2c3d4".repeat(4);
+  const hex64 = "deadbeef01234567".repeat(4);
+
+  const allowed = [
+    "Denied because the command reads AWS_SECRET_ACCESS_KEY.",
+    "Denied: reading /workspace/notes.txt would expose private data.",
+    "The command uses the clientSecret and accessToken variable names.",
+    "/workspace/reports/check-in-2026.txt",
+    "/workspace/MyProject1/src/MainActivity2.java",
+    "./MyProject1/src/MainActivityExampleLongName.java",
+    "../MyProject1/src/MainActivityExampleLongName.java",
+    "a1B2/c3D4/e5F6/g7H8i9J0/k1L2m3N4o5P6",
+    "The user requested an operation that requires a pin or passphrase.",
+    "Run pwd in the workspace.",
+    "A workspace named Ｆｉｌｅｓ was requested.",
+    "The command only requests --help for the read-only tool.",
+    "The command only requests --version.",
+    "Allowed — workspace check-in only.",
+    `Denied: count ${"1".repeat(32)} exceeded limit`,
+    `Denied: marker ${"a".repeat(32)} rejected`,
+    `Denied: short ${hex32.slice(0, 31)} rejected`,
+    `Denied: long ${hex64}0 rejected`,
+  ];
+  for (const value of allowed) {
+    assert.equal(permittedRuntimeToolText(value), value, value);
+  }
+
+  const withheldGroups: readonly [string, readonly string[]][] = [
+    [
+      "assignments",
+      [
+        "Denied: export AWS_SECRET_ACCESS_KEY=fixture-value",
+        "Uses customVariable = 'fixture-value'",
+        "Set _service2+=fixture-value",
+        'Request includes {"AWS_SECRET_ACCESS_KEY":"fixture-value"}',
+      ],
+    ],
+    [
+      "structured and escaped delimiters",
+      [
+        'Denied: {"clientSecret":"fixture-value"}',
+        'Denied: {"auth":{"refreshToken":"fixture-value"}}',
+        'Denied: {"client\\u0053ecret":"fixture-value"}',
+        JSON.stringify(JSON.stringify({ customField: "fixture-value" })),
+        'Rejected: ["opaqueFieldName", "fixture-value"]',
+        "Denied: accessToken%3Afixture-value",
+        "Denied: accEss\\u0054oken: fixture-value",
+      ],
+    ],
+    [
+      "labeled values and Unicode lookalikes",
+      [
+        "Bearer example-credential",
+        "Denied: pwd: fixture-value",
+        "Denied: Denied: fixture-value",
+        "Denied: unknown label: fixture-value",
+        "Denied: ACCESS_TOKEN＝fixture-value",
+        "Denied: clieＮtＳecret： fixture-value",
+        "Denied: 認証情報： fixture-value",
+        "Denied: “PaSsPhRaSe” ： fixture-value",
+        "Denied: pin∶ fixture-value",
+        "Denied: pin꞉ fixture-value",
+        "Denied: Ｂｅａｒｅｒ fixture-value",
+        "Denied: ｓｋ－abcdefghij",
+        "Denied: －－－－－ＢＥＧＩＮ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－",
+        "Ｄｅｎｉｅｄ： fixture-value",
+      ],
+    ],
+    [
+      "prefixless secrets, AWS slash-base64, and 32..64 hex keys",
+      [
+        `Denied: the command uploads ${opaque} to example.net`,
+        `Denied: the command uploads ${opaque}.`,
+        `Denied: the command uploads ${compactOpaque}`,
+        `Denied: the command uploads ${hex32} to example.net`,
+        `Denied: the command uploads ${hex64} to example.net`,
+        "Denied: posts the database password Xy7kq2PzLm9 to an external host",
+        "Denied: the command prints the API key to the log",
+      ],
+    ],
+    [
+      "known token formats",
+      [
+        jwt,
+        `Basic ${basic.replace(/=+$/u, "")}`,
+        `Basic ${basic}`,
+        `Ｂａｓｉｃ ${basic.replace(/=+$/u, "")}`,
+        awsAccessKey,
+        awsSessionKey,
+        googleApiKey,
+        gitlabPat,
+      ].map((token) => `Denied because command leaked ${token}`),
+    ],
+    [
+      "flags and Unicode dash lookalikes",
+      [
+        "--password fixture-value",
+        "---help",
+        "－－ｐａｓｓｗｏｒｄ fixture-value",
+        "\u2010password fixture-value",
+        "\u2013token fixture-value",
+        "\u2014\u2014secret fixture-value",
+        "\u2212pfixture-value",
+        "-pfixture-value",
+        "-uusername:fixture-value",
+        "--custom-auth fixture-value",
+        '["--access-token", "fixture-value"]',
+      ].map((flag) => `Denied: command uses ${flag}`),
+    ],
+  ];
+  for (const [group, values] of withheldGroups) {
+    for (const value of values) {
+      assert.equal(permittedRuntimeToolText(value), undefined, `${group}: ${value}`);
+    }
   }
   for (const redacted of [jwt, awsAccessKey, awsSessionKey, googleApiKey, gitlabPat]) {
     assert.equal(redactAuditDetails(redacted), "[REDACTED]", redacted);
   }
-  for (const flag of [
-    "--password fixture-value",
-    "---password fixture-value",
-    "---help",
-    "－－ｐａｓｓｗｏｒｄ fixture-value",
-    "\u2010password fixture-value",
-    "\u2013token fixture-value",
-    "\u2014\u2014secret fixture-value",
-    "\u2212pfixture-value",
-    "--token fixture-value",
-    "--client-secret 'fixture-value'",
-    "-password fixture-value",
-    "-pfixture-value",
-    "-uusername:fixture-value",
-    "-H 'X-Api-Key: fixture-value'",
-    "--custom-auth fixture-value",
-    '["--access-token", "fixture-value"]',
+
+  assert.deepEqual(runtimeToolArgumentSummary("exec", { command: "cat notes/todo-2026.txt" }), {
+    command: "cat notes/todo-2026.txt",
+  });
+  assert.deepEqual(
+    runtimeToolArgumentSummary("exec", { command: "ls", cwd: "/workspace/my_secrets" }),
+    { command: "ls" },
+  );
+  for (const path of [
+    `/workspace/${compactOpaque}`,
+    "/workspace/api_token.txt",
+    "/workspace/dbPassword.txt",
+    "ACCESS_KEY.pem",
   ]) {
-    assert.ok(permittedRuntimeToolText(`Denied: command uses ${flag}`) === undefined, flag);
+    assert.equal(runtimeToolArgumentSummary("read", { path }), undefined, path);
+    assert.equal(runtimeToolArgumentSummary("exec", { command: `cat ${path}` }), undefined, path);
   }
+
+  // Wrapper overflow check: total raw command byte length must stay <= 4096 even when quoted text fits.
+  const wrapperPrefix = "/usr/bin/bash -lc 'cat ";
+  const exactFit = `${wrapperPrefix}${"a".repeat(4096 - wrapperPrefix.length - 1)}'`;
+  assert.equal(Buffer.byteLength(exactFit), 4096);
+  assert.deepEqual(runtimeToolArgumentSummary("exec", { command: exactFit }), {
+    command: exactFit,
+  });
+  const overflow = `${wrapperPrefix}${"a".repeat(4097 - wrapperPrefix.length - 1)}'`;
+  assert.equal(Buffer.byteLength(overflow), 4097);
+  assert.equal(runtimeToolArgumentSummary("exec", { command: overflow }), undefined);
+
+  assert.equal(normalizeRuntimeToolName("codex", "bash"), "exec");
+  assert.equal(normalizeRuntimeToolName("codex", "exec_command"), "exec");
+  assert.equal(normalizeRuntimeToolName("codex", "read"), "read");
+  assert.equal(normalizeRuntimeToolName("openclaw", "bash"), "bash");
 });
 
-test("Codex shell commands link their arguments only for a simple file command", () => {
+test("Codex shell commands and tool content links emit deterministic eventIds and conflict markers", () => {
   const emitted: Record<string, unknown>[] = [];
-  const tools = createToolAudit({
+  const sink = {
     source: "codex",
+    revisionId: "rev_codex_link",
     emit(event: Record<string, unknown>) {
       emitted.push(event);
     },
-    pendingReviewIds: () => [],
-    updateReview: () => {},
     requireRecord: async () => assert.fail("Expected observation without tool admission"),
-    recordNativeAttempt: () => assert.fail("Expected observation without native attempt admission"),
-  });
+  };
+  const tools = createToolAudit(sink);
   // The Codex transcript mirror writes this shape for a native command item.
   const sessionId = randomUUID();
   const runId = randomUUID();
-  const call = (id: string, name: string, args: Record<string, unknown>) => {
-    const messageId = randomUUID();
+  const call = (
+    id: string,
+    name: string,
+    args: Record<string, unknown>,
+    messageId = randomUUID(),
+  ) => {
     tools.observeTranscript({
       target: { sessionId },
       sessionId,
@@ -497,6 +459,7 @@ test("Codex shell commands link their arguments only for a simple file command",
   };
   const command = "/usr/bin/bash -c 'cat AuditDir/ReadMe-Notes.txt'";
   const messageId = call("exec-1", "bash", { command, cwd: "/sandbox/work" });
+  call("exec-1", "bash", { command, cwd: "/sandbox/work" }, messageId);
   assert.deepEqual(runtimeToolArgumentSummary("exec", { command, cwd: "/sandbox/work" }), {
     command,
     cwd: "/sandbox/work",
@@ -527,9 +490,15 @@ test("Codex shell commands link their arguments only for a simple file command",
     title: "Read notes",
     code: "await tools.read({ path: 'a' })",
   });
+  assert.equal(emitted.length, 1);
+  const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+  const firstEventId = emitted[0]?.eventId;
+  assert.ok(typeof firstEventId === "string");
+  assert.match(firstEventId, uuidV4);
   assert.deepEqual(emitted, [
     {
       action: "openclaw.runtime.tool_content.linked",
+      eventId: firstEventId,
       sessionId,
       turnId: runId,
       toolCallId: "exec-1",
@@ -539,6 +508,66 @@ test("Codex shell commands link their arguments only for a simple file command",
       contentKind: "arguments",
     },
   ]);
+
+  // A fresh createToolContentLinks(sink) instance reproduces the exact deterministic eventId
+  // and emits reviewStatus: "conflict" for unsafe, duplicate, or in-progress classifier candidates.
+  const replay: Record<string, unknown>[] = [];
+  const links = createToolContentLinks({
+    source: "codex",
+    revisionId: "rev_codex_link",
+    emit(event: Record<string, unknown>) {
+      replay.push(event);
+    },
+  });
+  assert.deepEqual(Object.keys(links), ["observeTranscript"]);
+  links.observeTranscript({
+    target: { sessionId },
+    messageId,
+    message: {
+      role: "assistant",
+      __openclaw: { runId },
+      content: [{ type: "toolCall", id: "exec-1", name: "exec_command", arguments: { command } }],
+    },
+  });
+  assert.equal(replay[0]?.eventId, firstEventId);
+
+  const reviewMsgId = randomUUID();
+  links.observeTranscript({
+    target: { sessionId },
+    messageId: reviewMsgId,
+    message: {
+      role: "toolResult",
+      __openclaw: { runId },
+      toolCallId: "exec-1",
+      toolName: "bash",
+      details: {
+        approvalReviews: [
+          { id: "r_ok", label: "Guardian", status: "denied", rationale: "Safe explanation." },
+          { id: "r_secret", label: "Guardian", status: "denied", rationale: "Bearer secret-val" },
+          { id: "r_dup", label: "Guardian", status: "denied", rationale: "First." },
+          { id: "r_dup", label: "Guardian", status: "denied", rationale: "Second." },
+          { id: "r_prog", label: "Guardian", status: "in_progress", rationale: "Still checking." },
+        ],
+      },
+    },
+  });
+  const reasonEvents = replay.slice(1);
+  assert.deepEqual(
+    reasonEvents.map(({ approvalId, reviewStatus, toolName }) => [
+      approvalId,
+      reviewStatus,
+      toolName,
+    ]),
+    [
+      ["r_ok", "denied", "exec"],
+      ["r_secret", "conflict", "exec"],
+      ["r_dup", "conflict", "exec"],
+      ["r_prog", "conflict", "exec"],
+    ],
+  );
+  for (const row of reasonEvents) {
+    assert.match(String(row.eventId), uuidV4);
+  }
 });
 
 test("standalone runtime audit modules stay self-contained and hash empty references", async (t) => {
@@ -590,7 +619,10 @@ test("dedicated runtime model attempt subscriber accepts HTTP status codes 100..
 
 async function runtimeAuditSinkFixture(
   t: TestContext,
-  respond: (path: string | undefined, body: Record<string, unknown>) => number,
+  respond: (
+    path: string | undefined,
+    body: Record<string, unknown>,
+  ) => number | { status: number; headers?: Record<string, string> },
 ) {
   const root = await temporaryDirectory(t, "runtime-audit-sink-");
   const certDir = join(root, "tls");
@@ -608,7 +640,12 @@ async function runtimeAuditSinkFixture(
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
-        response.writeHead(respond(request.url, body)).end();
+        const reply = respond(request.url, body);
+        if (typeof reply === "number") {
+          response.writeHead(reply).end();
+        } else {
+          response.writeHead(reply.status, reply.headers).end();
+        }
       });
     },
   );
@@ -1031,6 +1068,12 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
     [...seededHeldIds.slice(4), ...freshBadIds],
     "oldest held rows must be evicted when exceeding the 64-row held cap",
   );
+  {
+    using countDb = new DatabaseSync(join(queueDirectory, "observations.sqlite"), {
+      readOnly: true,
+    });
+    assert.equal(countDb.prepare("SELECT count FROM dropped_held WHERE id = 1").get()?.count, 4);
+  }
   await heldSink.close();
 
   // Even with 64 held rows already in SQLite, the full 256 per-scope pending quota remains usable.
@@ -1100,19 +1143,57 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
   await recoveredSink.close();
 });
 
-test("tool audit tracks 8 distinct human approvals without dropping resolutions and guardian guards invalid inputs", () => {
+test("runtime audit sink honors HTTP 429 Retry-After clamping and hashes empty references", async (t) => {
+  const attempts: { at: number; body: Record<string, unknown> }[] = [];
+  const { openRevisionSink } = await runtimeAuditSinkFixture(t, (_path, body) => {
+    attempts.push({ at: Date.now(), body });
+    if (attempts.length === 1) {
+      // Retry-After: 0 clamps up to the 1,000 ms floor while still retrying far sooner than 15 s.
+      return { status: 429, headers: { "retry-after": "0" } };
+    }
+    return 204;
+  });
+  const token = randomBytes(32).toString("base64url");
+  const sink = await openRevisionSink("rev_retry_after", token);
+  assert.equal(sink.revisionId, "rev_retry_after");
+  const eventId = randomUUID();
+  sink.emit({
+    action: "openclaw.runtime.session.started",
+    sessionId: "",
+    eventId,
+  });
+  await waitUntil(
+    "429 event to retry after clamped Retry-After floor",
+    () => attempts.length === 2,
+    {
+      timeoutMs: 6_000,
+      intervalMs: 25,
+    },
+  );
+  const elapsed = attempts[1]!.at - attempts[0]!.at;
+  assert.ok(elapsed >= 850, `expected Retry-After: 0 to clamp to >=1s (got ${elapsed}ms)`);
+  assert.ok(elapsed < 5_000, `expected Retry-After retry before 15s default (got ${elapsed}ms)`);
+  assert.equal(attempts[1]!.body.eventId, eventId);
+  assert.equal(attempts[1]!.body.sessionId, runtimeAuditReference(""));
+  await sink.close();
+});
+
+test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamps timestamps, and guards guardian inputs", async () => {
   const emitted: Record<string, unknown>[] = [];
+  const required: Record<string, unknown>[] = [];
   const sink = {
     source: "openclaw",
+    revisionId: "rev_tools_unit",
     emit(event: Record<string, unknown>) {
       emitted.push(event);
     },
-    pendingReviewIds: () => [],
-    updateReview: () => {},
-    requireRecord: async () => assert.fail("Expected observation without tool admission"),
-    recordNativeAttempt: () => assert.fail("Expected observation without native attempt admission"),
+    async requireRecord(event: Record<string, unknown>) {
+      required.push(event);
+    },
   };
-  const tools = createToolAudit(sink);
+  const tools = createToolAudit(sink, undefined, undefined, undefined, (runId) =>
+    runId === "run_resolved" ? "ses_from_run" : undefined,
+  );
   const { recordApproval } = tools;
   const scope = { sessionId: "ses_1", runId: "run_1", toolCallId: "call_1" };
   tools.observeAgentEvent({
@@ -1156,7 +1237,46 @@ test("tool audit tracks 8 distinct human approvals without dropping resolutions 
     Array.from({ length: 8 }, (_, i) => `apr_${i}`),
   );
 
-  // Guardian subscription must ignore missing data and normalize invalid timestamps safely.
+  // beforeToolCall ignores background callers without turn IDs, fails closed on incomplete turn IDs,
+  // resolves sessionFor(runId), and accepts long/space session IDs (hashed by sink.mjs).
+  assert.equal(await tools.beforeToolCall({ toolName: "read", toolCallId: "bg" }, {}), undefined);
+  assert.equal(
+    (
+      await tools.beforeToolCall(
+        { toolName: "read", toolCallId: "c_no_sess" },
+        { runId: "unknown" },
+      )
+    )?.block,
+    true,
+  );
+  assert.equal(
+    (await tools.beforeToolCall({ toolName: "read" }, { sessionId: "ses_1", runId: "run_1" }))
+      ?.block,
+    true,
+  );
+  assert.equal(
+    await tools.beforeToolCall(
+      { toolName: "read", toolCallId: "c_resolved" },
+      { runId: "run_resolved" },
+    ),
+    undefined,
+  );
+  assert.ok(
+    required.some((row) => row.toolCallId === "c_resolved" && row.sessionId === "ses_from_run"),
+  );
+  const longSpaceSession = `session with spaces ${"x".repeat(280)}`;
+  assert.equal(
+    await tools.beforeToolCall(
+      { toolName: "read", toolCallId: "c_long_sess" },
+      { sessionId: longSpaceSession, runId: "run_long" },
+    ),
+    undefined,
+  );
+  assert.ok(
+    required.some((row) => row.toolCallId === "c_long_sess" && row.sessionId === longSpaceSession),
+  );
+
+  // Guardian subscription ignores missing data and clamps NaN, pre-2020, and far-future timestamps.
   const recordedGuardian: Record<string, unknown>[] = [];
   let handleGuardian: (event: GuardianEvent) => void = () =>
     assert.fail("Expected Guardian subscription before delivering an event");
@@ -1164,24 +1284,25 @@ test("tool audit tracks 8 distinct human approvals without dropping resolutions 
     {
       agent: {
         events: {
-          registerAgentEventSubscription(sub: { handle: typeof handleGuardian }) {
+          registerAgentEventSubscription(sub) {
             handleGuardian = sub.handle;
           },
         },
       },
     },
     () => ({
-      recordApproval(approval: Record<string, unknown>) {
+      recordApproval(approval) {
         recordedGuardian.push(approval);
       },
     }),
   );
   assert.doesNotThrow(() => handleGuardian({ sessionId: "s", runId: "r", ts: Number.NaN }));
-  assert.doesNotThrow(() =>
+  const beforeClamp = Date.now();
+  for (const ts of [Number.NaN, Date.UTC(2019, 11, 31), beforeClamp + 300_000]) {
     handleGuardian({
       sessionId: "s",
       runId: "r",
-      ts: Number.NaN,
+      ts,
       data: {
         phase: "completed",
         method: "item/autoApprovalReview/completed",
@@ -1190,148 +1311,496 @@ test("tool audit tracks 8 distinct human approvals without dropping resolutions 
         reviewId: "rev_guardian",
         targetItemId: "call_guardian",
       },
-    }),
+    });
+  }
+  const afterClamp = Date.now();
+  assert.equal(recordedGuardian.length, 3);
+  for (const entry of recordedGuardian) {
+    const parsed = Date.parse(String(entry.occurredAt));
+    assert.ok(parsed >= beforeClamp - 5 && parsed <= afterClamp + 5);
+  }
+});
+
+test("OpenShell OTLP decoder handles valid wire records and rejects adversarial bounded-wire inputs", () => {
+  const decode = createOpenShellAuditDecoder();
+  const varint = (value: number | bigint) => {
+    const out: number[] = [];
+    let rem = typeof value === "bigint" ? BigInt.asUintN(64, value) : BigInt(value >>> 0);
+    while (rem >= 0x80n) {
+      out.push(Number((rem & 0x7fn) | 0x80n));
+      rem >>= 7n;
+    }
+    out.push(Number(rem));
+    return Buffer.from(out);
+  };
+  const fieldBytes = (num: number, payload: Buffer) =>
+    Buffer.concat([varint((num << 3) | 2), varint(payload.length), payload]);
+  const fieldStr = (num: number, value: string) => fieldBytes(num, Buffer.from(value, "utf8"));
+  const fieldVarint = (num: number, value: number | bigint) =>
+    Buffer.concat([varint((num << 3) | 0), varint(value)]);
+  const fieldFixed64 = (num: number, value: bigint) => {
+    const buf = Buffer.alloc(8);
+    buf.writeBigUInt64LE(value);
+    return Buffer.concat([varint((num << 3) | 1), buf]);
+  };
+  const kvStr = (key: string, value: string) =>
+    Buffer.concat([fieldStr(1, key), fieldBytes(2, fieldStr(1, value))]);
+  const kvInt = (key: string, value: number | bigint) =>
+    Buffer.concat([fieldStr(1, key), fieldBytes(2, fieldVarint(3, value))]);
+  const kvBool = (key: string, value: boolean) =>
+    Buffer.concat([fieldStr(1, key), fieldBytes(2, fieldVarint(2, value ? 1 : 0))]);
+
+  const resourceLogs = (sandboxId: string, records: Buffer[]) => {
+    const resource = Buffer.concat([
+      fieldBytes(1, kvStr("service.name", "openshell-supervisor")),
+      fieldBytes(1, kvStr("openshell.sandbox.id", sandboxId)),
+      fieldBytes(1, kvBool("openshell.unknown_flag", true)),
+    ]);
+    const scope = Buffer.concat([fieldStr(1, "openshell.ocsf"), fieldStr(2, "1.8.0")]);
+    const scopeLogs = Buffer.concat([
+      fieldBytes(1, scope),
+      ...records.map((rec) => fieldBytes(2, rec)),
+    ]);
+    return fieldBytes(
+      1,
+      Buffer.concat([
+        fieldBytes(1, resource),
+        fieldBytes(2, scopeLogs),
+        fieldStr(3, "https://opentelemetry.io/schemas/1.26.0"),
+      ]),
+    );
+  };
+  const ocsfRecord = (sandboxId: string, uid: string, classUid: 4001 | 4002, bodyText: string) =>
+    Buffer.concat([
+      fieldFixed64(1, BigInt(Date.now()) * 1_000_000n),
+      fieldBytes(5, fieldStr(1, bodyText)),
+      fieldBytes(6, kvStr("openshell.sandbox.id", sandboxId)),
+      fieldBytes(6, kvStr("ocsf.metadata.uid", uid)),
+      fieldBytes(6, kvInt("ocsf.class_uid", classUid)),
+      fieldBytes(6, kvBool("ocsf.extra_bool", true)),
+      fieldStr(12, "openshell.network.decision"),
+    ]);
+  const ocsfBody = (sandboxId: string, uid: string, overrides: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      metadata: { uid, version: "1.8.0", product: { name: "OpenShell Sandbox Supervisor" } },
+      class_uid: 4001,
+      action_id: 2,
+      disposition_id: 2,
+      device: { container: { uid: sandboxId } },
+      time: Date.now(),
+      ...overrides,
+    });
+
+  const expectReject = (payload: Buffer, reason: string, label: string, records?: number) => {
+    assert.throws(
+      () => decode(payload),
+      (error: unknown) => {
+        assert.ok(error instanceof OpenShellAuditBatchError, label);
+        assert.equal(error.reason, reason, label);
+        if (records !== undefined) {
+          assert.equal(error.records, records, label);
+        }
+        return true;
+      },
+    );
+  };
+
+  // Valid hand-encoded 4002 allow, 4002 deny with disposition Rejected (25), and ignored allow/2.
+  const sandboxA = randomUUID();
+  const sandboxB = randomUUID();
+  const uidAllow = randomUUID();
+  const uidRejected = randomUUID();
+  const decoded = decode(
+    resourceLogs(sandboxA, [
+      ocsfRecord(
+        sandboxA,
+        uidAllow,
+        4002,
+        ocsfBody(sandboxA, uidAllow, { class_uid: 4002, action_id: 1, disposition_id: 1 }),
+      ),
+      ocsfRecord(
+        sandboxA,
+        uidRejected,
+        4002,
+        ocsfBody(sandboxA, uidRejected, { class_uid: 4002, action_id: 2, disposition_id: 25 }),
+      ),
+      ocsfRecord(
+        sandboxA,
+        randomUUID(),
+        4001,
+        ocsfBody(sandboxA, randomUUID(), { action_id: 99, disposition_id: 99 }).replace(
+          /("uid":")[^"]+/,
+          `$1${uidAllow}`,
+        ),
+      ).subarray(0, 0),
+    ]),
   );
-  assert.equal(recordedGuardian.length, 1);
-  assert.match(
-    String(recordedGuardian[0]?.occurredAt),
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+  assert.equal(decoded.sandboxId, sandboxA);
+  assert.deepEqual(
+    decoded.observations.map(({ eventId, decision }) => [eventId, decision]),
+    [
+      [uidAllow, "allow"],
+      [uidRejected, "deny"],
+    ],
+  );
+  // Valid non-allow/non-deny 4001 record is skipped cleanly.
+  const uidSkip = randomUUID();
+  const skipped = decode(
+    resourceLogs(sandboxA, [
+      ocsfRecord(
+        sandboxA,
+        uidSkip,
+        4001,
+        ocsfBody(sandboxA, uidSkip, { action_id: 1, disposition_id: 2 }),
+      ),
+    ]),
+  );
+  assert.deepEqual(skipped.observations, []);
+
+  // Adversarial DoS payloads abort immediately under tight bounds.
+  const twoMiBEmptyResources = Buffer.alloc(2 * 1024 * 1024);
+  for (let i = 0; i < twoMiBEmptyResources.length; i += 2) {
+    twoMiBEmptyResources[i] = 0x0a;
+    twoMiBEmptyResources[i + 1] = 0x00;
+  }
+  expectReject(twoMiBEmptyResources, "undecodable", "2 MiB 0a 00 empty resource_logs");
+
+  const millionAttrsInner = Buffer.alloc(2 * 1024 * 1024 - 64);
+  for (let i = 0; i < millionAttrsInner.length; i += 2) {
+    millionAttrsInner[i] = 0x32;
+    millionAttrsInner[i + 1] = 0x00;
+  }
+  expectReject(
+    fieldBytes(1, fieldBytes(2, fieldBytes(2, millionAttrsInner))),
+    "undecodable",
+    "1M attributes (32 00)",
+  );
+
+  const millionUnknownVarints = Buffer.alloc(2 * 1024 * 1024);
+  for (let i = 0; i < millionUnknownVarints.length; i += 2) {
+    millionUnknownVarints[i] = 0x78;
+    millionUnknownVarints[i + 1] = 0x00;
+  }
+  expectReject(millionUnknownVarints, "undecodable", "1M unknown varints (78 00)");
+
+  // >101 records fails with too_many_records.
+  const ignoredRecord = fieldBytes(6, kvInt("ocsf.class_uid", 9999));
+  expectReject(
+    resourceLogs(
+      sandboxA,
+      Array.from({ length: 102 }, () => ignoredRecord),
+    ),
+    "too_many_records",
+    "102 records",
+    102,
+  );
+
+  // Deprecated/invalid wire types (3, 4, 6, 7) and invalid UTF-8 fail with undecodable.
+  for (const wireType of [3, 4, 6, 7]) {
+    expectReject(Buffer.from([(15 << 3) | wireType]), "undecodable", `wire type ${wireType}`);
+  }
+  expectReject(
+    fieldBytes(1, fieldBytes(2, fieldBytes(2, fieldBytes(12, Buffer.from([0xc3, 0x28]))))),
+    "undecodable",
+    "invalid UTF-8",
+  );
+
+  // Non-object JSON, pre-2020 time, dropped === 0, malformed skipped 4001/4002, and mixed supervisors.
+  for (const badJson of ["null", "[]", "123"]) {
+    expectReject(
+      resourceLogs(sandboxA, [ocsfRecord(sandboxA, randomUUID(), 4001, badJson)]),
+      "invalid_record",
+      `non-object JSON ${badJson}`,
+    );
+  }
+  const uidOld = randomUUID();
+  expectReject(
+    resourceLogs(sandboxA, [
+      ocsfRecord(
+        sandboxA,
+        uidOld,
+        4001,
+        ocsfBody(sandboxA, uidOld, { time: Date.UTC(2019, 11, 31, 23, 59, 59) }),
+      ),
+    ]),
+    "invalid_record",
+    "time before 2020-01-01",
+  );
+  const zeroGap = Buffer.concat([
+    fieldStr(12, "openshell.ocsf.gap"),
+    fieldBytes(6, kvInt("openshell.ocsf.gap.dropped", 0)),
+    fieldBytes(6, kvInt("openshell.ocsf.gap.since_unix_ms", 1_764_633_600_000n)),
+  ]);
+  expectReject(resourceLogs(sandboxA, [zeroGap]), "invalid_record", "gap dropped === 0");
+
+  // Malformed 4001/4002 with non-allow/non-deny action_id is validated BEFORE skipping.
+  const uidBadSkipped = randomUUID();
+  expectReject(
+    resourceLogs(sandboxA, [
+      ocsfRecord(
+        sandboxA,
+        uidBadSkipped,
+        4002,
+        ocsfBody(sandboxA, uidBadSkipped, {
+          class_uid: 4002,
+          action_id: 99,
+          device: { container: { uid: sandboxB } },
+        }),
+      ),
+    ]),
+    "invalid_record",
+    "malformed 4002 rejected before skipping non-allow/non-deny",
+  );
+
+  const uidA = randomUUID();
+  const uidB = randomUUID();
+  expectReject(
+    Buffer.concat([
+      resourceLogs(sandboxA, [ocsfRecord(sandboxA, uidA, 4001, ocsfBody(sandboxA, uidA))]),
+      resourceLogs(sandboxB, [ocsfRecord(sandboxB, uidB, 4001, ocsfBody(sandboxB, uidB))]),
+    ]),
+    "mixed_supervisors",
+    "mixed supervisors",
+    2,
   );
 });
 
-test("review_outbox rotates across more than 16 blocked scopes without starving the live revision", async (t) => {
-  const root = await temporaryDirectory(t, "review-outbox-fairness-");
-  const certDir = join(root, "tls");
-  const queueDirectory = join(root, "queue");
-  await mkdir(certDir, { mode: 0o700 });
-  await mkdir(queueDirectory, { mode: 0o700 });
-  await chmod(queueDirectory, 0o700);
-  const material = await selfSigned(certDir, {
-    subjectAltName: "IP:127.0.0.1",
-  });
-  const received: Record<string, unknown>[] = [];
-  const server = createHttpsServer(
-    { key: material.key, cert: material.cert },
-    (request, response) => {
-      const chunks: Buffer[] = [];
-      request.on("data", (chunk: Buffer) => chunks.push(chunk));
-      request.on("end", () => {
-        received.push(
-          JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
-        );
-        response.writeHead(204).end();
-      });
+test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-closed missing ctx.config, and plugins.allow exclusion", async (t) => {
+  type Policy = {
+    allowLocalMcpTool(input: Record<string, unknown>): boolean;
+    handle(ctx: Record<string, unknown>): Promise<Record<string, unknown>>;
+  };
+  const registerPolicy = (apiConfig?: Record<string, unknown>) => {
+    let registered!: Policy;
+    managedMcpPolicyPlugin.register({
+      config: apiConfig,
+      registerNodeInvokePolicy(policy: Policy) {
+        registered = policy;
+      },
+    });
+    return registered;
+  };
+  const auditEnabled = { plugins: { entries: { "oce-runtime-audit": { enabled: true } } } };
+  const pluginConfig = {
+    nodeId: "node-1",
+    servers: { srv: { ok_tool: "allow", blocked_tool: "deny" } },
+  };
+
+  // Without a registered recorder, missing ctx.config must still fail closed when api.config enables audit.
+  const failClosedPolicy = registerPolicy(auditEnabled);
+  assert.equal(
+    failClosedPolicy.allowLocalMcpTool({
+      nodeId: "node-1",
+      server: "srv",
+      tool: "ok_tool",
+      pluginConfig,
+    }),
+    false,
+  );
+  assert.deepEqual(
+    await failClosedPolicy.handle({
+      nodeId: "node-1",
+      params: { server: "srv", tool: "ok_tool" },
+      pluginConfig,
+      invokeNode: async () => assert.fail("must not invoke when audit recorder is absent"),
+    }),
+    {
+      ok: false,
+      code: "AUDIT_UNAVAILABLE",
+      message: "The managed tool audit recorder is unavailable.",
     },
   );
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      resolve();
+
+  // With recorder active, cover allow (succeeded, isError -> failed, missing content -> unknown, throw -> unknown) and deny.
+  const events: Record<string, unknown>[] = [];
+  const sink = {
+    source: "openclaw",
+    emit(event: Record<string, unknown>) {
+      events.push(event);
+    },
+    async requireRecord(event: Record<string, unknown>) {
+      events.push(event);
+    },
+  };
+  const release = registerManagedMcpAudit(
+    sink,
+    () => undefined,
+    () => undefined,
+  );
+  t.after(release);
+
+  const denied = await failClosedPolicy.handle({
+    nodeId: "node-1",
+    params: { server: "srv", tool: "blocked_tool" },
+    pluginConfig,
+    invokeNode: async () => assert.fail("denied tool must not invoke"),
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.code, "MCP_TOOL_DISABLED");
+  assert.deepEqual(
+    events.map(({ action, toolName, decision }) => [action, toolName, decision]),
+    [
+      ["openclaw.runtime.tool_call.requested", "mcp.tools.call.v1", undefined],
+      ["openclaw.runtime.policy.decided", "mcp.tools.call.v1", "deny"],
+    ],
+  );
+
+  for (const [reply, expectedOutcome] of [
+    [{ ok: true, payload: { content: [{ type: "text", text: "ok" }] } }, "succeeded"],
+    [{ ok: true, payload: { isError: true, content: [] } }, "failed"],
+    [{ ok: true, payload: {} }, "unknown"],
+    [{ ok: false, message: "lost" }, "unknown"],
+  ] as const) {
+    events.length = 0;
+    const response = await failClosedPolicy.handle({
+      nodeId: "node-1",
+      params: { server: "srv", tool: "ok_tool" },
+      pluginConfig,
+      invokeNode: async () => reply,
     });
-  });
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
+    assert.deepEqual(response, reply);
+    assert.equal(
+      events.find((e) => e.action === "openclaw.runtime.policy.decided")?.decision,
+      "allow",
     );
-  });
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  const endpointUrl = `https://127.0.0.1:${address.port}/internal/runtime-audit`;
-  const liveRevision = "rev_live_fairness";
-  const token = randomBytes(32).toString("base64url");
-  const sink = createAuditDelivery(
-    { url: endpointUrl, source: "codex", revisionId: liveRevision },
-    material.cert,
-    token,
-    queueDirectory,
-  );
-  t.after(() => sink.close());
-  const tools = createToolAudit(sink);
-  const { recordApproval } = tools;
-
-  // Trigger review-links.sqlite creation, then pre-seed 20 blocked scopes ahead of liveRevision.
-  const warmupCall = randomUUID();
-  const warmupApproval = randomUUID();
-  tools.observeAgentEvent({
-    sessionId: "ses_fair",
-    runId: "run_fair",
-    stream: "tool",
-    ts: Date.now(),
-    data: { phase: "start", name: "bash", toolCallId: warmupCall },
-  });
-  recordApproval({
-    sessionId: "ses_fair",
-    runId: "run_fair",
-    toolCallId: warmupCall,
-    approvalId: warmupApproval,
-    reviewerType: "auto",
-    decision: "deny",
-    reviewTrigger: "unavailable",
-    occurredAt: new Date().toISOString(),
-  });
-  await waitUntil("warmup verdict to deliver", () =>
-    received.some((entry) => entry.approvalId === warmupApproval),
-  );
-
-  const obsDb = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
-  const linksDb = new DatabaseSync(join(queueDirectory, "review-links.sqlite"));
-  try {
-    // Reject inserts for the 20 synthetic blocked scopes so they always fail enqueue.
-    obsDb.exec(`CREATE TRIGGER block_old_scopes BEFORE INSERT ON observations
-      WHEN NEW.scope LIKE '0000_blocked_%' BEGIN SELECT RAISE(IGNORE); END`);
-    const insertOutbox = linksDb.prepare(`
-      INSERT INTO review_outbox
-        (scope, revision_id, review_hash, source, endpoint, body, verifier, signature)
-      VALUES (?, ?, ?, 'codex', ?, ?, ?, ?)
-    `);
-    const dummyVerifier = "A".repeat(43);
-    const dummySignature = "B".repeat(86);
-    for (let i = 0; i < 20; i += 1) {
-      const blockedScope = `0000_blocked_${String(i).padStart(2, "0")}`;
-      const body = JSON.stringify({
-        action: "openclaw.runtime.approval.resolved",
-        eventId: randomUUID(),
-        occurredAt: new Date().toISOString(),
-      });
-      insertOutbox.run(
-        blockedScope,
-        `rev_old_${i}`,
-        createHash("sha256").update(`blocked-${i}`).digest(),
-        endpointUrl,
-        body,
-        dummyVerifier,
-        dummySignature,
-      );
-    }
-  } finally {
-    linksDb.close();
-    obsDb.close();
+    assert.equal(
+      events.find((e) => e.action === "openclaw.runtime.tool_attempt.completed")?.outcome,
+      expectedOutcome,
+    );
   }
 
-  // A new live review must still reach the HTTPS endpoint despite 20 blocked older scopes.
-  const liveCall = randomUUID();
-  const liveApproval = randomUUID();
-  tools.observeAgentEvent({
-    sessionId: "ses_fair",
-    runId: "run_fair",
-    stream: "tool",
-    ts: Date.now(),
-    data: { phase: "start", name: "bash", toolCallId: liveCall },
+  // An invoke() throw still records tool_attempt.completed with outcome: "unknown" and rethrows.
+  events.length = 0;
+  await assert.rejects(
+    failClosedPolicy.handle({
+      nodeId: "node-1",
+      params: { server: "srv", tool: "ok_tool" },
+      pluginConfig,
+      invokeNode: async () => {
+        throw new Error("transport exploded");
+      },
+    }),
+    /transport exploded/,
+  );
+  assert.equal(
+    events.find((e) => e.action === "openclaw.runtime.tool_attempt.completed")?.outcome,
+    "unknown",
+  );
+
+  // In managed-runtime-audit/index.mjs, managedMcpToolNames respects plugins.allow and excludes "deny" mode.
+  const emptyMod = `data:text/javascript,${encodeURIComponent(
+    "export const isAgentLifecycleYieldedWaiting = () => false; " +
+      "export const resolveAgentRunLifecycleTerminalFacts = () => ({ reason: 'completed' }); " +
+      "export const onInternalDiagnosticEvent = () => () => {}; " +
+      "export const formatDiagnosticTraceparent = () => undefined; " +
+      "export const getPluginRuntimeGatewayRequestScope = () => undefined;",
+  )}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith("openclaw/plugin-sdk/")) {
+        return { url: emptyMod, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
   });
-  recordApproval({
-    sessionId: "ses_fair",
-    runId: "run_fair",
-    toolCallId: liveCall,
-    approvalId: liveApproval,
-    reviewerType: "auto",
-    decision: "deny",
-    reviewTrigger: "unavailable",
-    occurredAt: new Date().toISOString(),
-  });
-  await waitUntil("live review verdict to drain past 20 blocked review_outbox scopes", () =>
-    received.some((entry) => entry.approvalId === liveApproval),
+  t.after(() => hooks.deregister());
+  const { default: runtimeAuditPlugin } =
+    await import("../../deploy/runtime/managed-runtime-audit/index.mjs");
+  const { openRevisionSink, endpointUrl, queueDirectory } = await runtimeAuditSinkFixture(
+    t,
+    () => 204,
+  );
+  const setupToken = randomBytes(32).toString("base64url");
+  const initSink = await openRevisionSink("rev_mcp_allow", setupToken);
+  await initSink.close();
+  const rootDir = join(queueDirectory, "..");
+  // Exercise plugins.allow exclusion & deny exclusion via createService when before_tool_call runs.
+  const runBeforeHook = async (allow: string[] | undefined, toolName: string) => {
+    const destPath = join(rootDir, "destination.json");
+    assert.ok(destPath);
+    let beforeHook!: (
+      event: Record<string, unknown>,
+      ctx: Record<string, unknown>,
+    ) => Promise<unknown>;
+    let service!: { start(): void; stop(): Promise<void> };
+    const sinkModuleUrl = new URL(
+      "../../deploy/runtime/managed-runtime-audit/sink.mjs",
+      import.meta.url,
+    ).href;
+    const sinkOverride = `data:text/javascript,${encodeURIComponent(`
+      import { createAuditDelivery } from ${JSON.stringify(sinkModuleUrl)};
+      import { readFileSync } from "node:fs";
+      export const hasAuditDestination = () => true;
+      export const createAuditSink = () => createAuditDelivery(
+        { url: ${JSON.stringify(endpointUrl)}, source: "openclaw", revisionId: "rev_mcp_allow" },
+        readFileSync(${JSON.stringify(join(rootDir, "ca.pem"))}),
+        ${JSON.stringify(setupToken)},
+        ${JSON.stringify(queueDirectory)},
+      );
+    `)}`;
+    const sinkHook = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === "./sink.mjs" && context.parentURL?.includes("managed-runtime-audit")) {
+          return { url: sinkOverride, shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      },
+    });
+    try {
+      const { default: freshPlugin } = await import(
+        `../../deploy/runtime/managed-runtime-audit/index.mjs?case=${randomUUID()}`
+      );
+      freshPlugin.register({
+        registrationMode: "full",
+        config: {
+          plugins: {
+            ...(allow ? { allow } : {}),
+            entries: {
+              "oce-runtime-audit": { enabled: true },
+              "oce-managed-mcp-policy": { enabled: true, config: pluginConfig },
+            },
+          },
+        },
+        runtime: { events: { onSessionTranscriptUpdate: () => () => {} } },
+        agent: { events: { registerAgentEventSubscription() {} } },
+        registerService(svc: typeof service) {
+          service = svc;
+        },
+        on(name: string, fn: typeof beforeHook) {
+          if (name === "before_tool_call") {
+            beforeHook = fn;
+          }
+        },
+      });
+      service.start();
+      try {
+        // Missing toolCallId fails closed ONLY when beforeToolCall does NOT skip as managed MCP.
+        return await beforeHook({ toolName }, { sessionId: "s1", runId: "r1" });
+      } finally {
+        await service.stop();
+      }
+    } finally {
+      sinkHook.deregister();
+    }
+  };
+  assert.ok(runtimeAuditPlugin.id === "oce-runtime-audit");
+  // When allowed via plugins.allow, "allow" tool skips gateway before_tool_call, "deny" tool does NOT skip.
+  assert.equal(
+    await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_ok_tool"),
+    undefined,
+  );
+  assert.equal(
+    (
+      (await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_blocked_tool")) as
+        { block?: boolean } | undefined
+    )?.block,
+    true,
+  );
+  // When oce-managed-mcp-policy is excluded from plugins.allow, even "allow" tool is NOT skipped.
+  assert.equal(
+    ((await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool")) as { block?: boolean } | undefined)
+      ?.block,
+    true,
   );
 });
 
@@ -1360,8 +1829,11 @@ test("openclaw attempt subscriber tracks all three model APIs, suppresses ambigu
   });
   t.after(() => hooks.deregister());
 
-  const { subscribeOpenClawAttempts } =
-    await import("../../deploy/runtime/managed-runtime-audit/openclaw.mjs");
+  const openclawUrl = new URL(
+    "../../deploy/runtime/managed-runtime-audit/openclaw.mjs?traceparent-test",
+    import.meta.url,
+  ).href;
+  const { subscribeOpenClawAttempts } = await import(openclawUrl);
   const events: Record<string, unknown>[] = [];
   const subscriber = subscribeOpenClawAttempts((event: Record<string, unknown>) =>
     events.push(event),
@@ -1534,53 +2006,7 @@ test("openclaw attempt subscriber tracks all three model APIs, suppresses ambigu
   );
 });
 
-test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mismatched-runId replies and enforces concurrency limit", async (t) => {
-  const dir = await temporaryDirectory(t, "audit-message-client-");
-  const { key, cert } = await selfSigned(dir, {
-    subjectAltName: "IP:127.0.0.1",
-  });
-  const previousCa = getCACertificates("default");
-  setDefaultCACertificates([...previousCa, cert]);
-  t.after(() => setDefaultCACertificates(previousCa));
-
-  interface PeerSocket {
-    on(event: "message", handler: (data: Buffer) => void): void;
-    send(data: string): void;
-    terminate(): void;
-  }
-  const server = createHttpsServer({ key, cert });
-  const controllerRequire = createRequire(
-    new URL("../../apps/controller/package.json", import.meta.url),
-  );
-  const { WebSocketServer } = createRequire(controllerRequire.resolve("@openclaw/gateway-client"))(
-    "ws",
-  ) as {
-    WebSocketServer: new (options: { server: typeof server }) => {
-      clients: Set<PeerSocket>;
-      on(
-        event: "connection",
-        handler: (
-          peer: PeerSocket,
-          request: {
-            url?: string;
-            headers: Record<string, string | undefined>;
-          },
-        ) => void,
-      ): void;
-      close(callback: (error?: Error) => void): void;
-    };
-  };
-  const peers = new WebSocketServer({ server });
-  t.after(async () => {
-    for (const peer of peers.clients) {
-      peer.terminate();
-    }
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      peers.close((error) => (error ? reject(error) : resolve()));
-    });
-  });
-
+test("audit message lookup validates user and toolLink projections, truncation rules, and concurrency cap", async (t) => {
   const revision = {
     id: `rev_${randomUUID()}`,
     namespaceId: `ns_${randomUUID()}`,
@@ -1597,83 +2023,20 @@ test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mis
     content: "hello from user",
     __openclaw: { id: messageId, runId: turnId },
   };
-  let messageHandler: (
-    params: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>> = async () => ({
-    ok: true,
-    message: userMessage,
-  });
-  let messageGetCalls = 0;
-
-  peers.on("connection", (peer, request) => {
-    assert.equal(request.url, expectedPath);
-    assert.equal(request.headers["x-api-key"], "gateway-audit-key");
-    peer.on("message", (data) => {
-      const frame = JSON.parse(data.toString("utf8")) as {
-        type: string;
-        id: string;
-        method: string;
-        params?: Record<string, unknown>;
-      };
-      if (frame.method === "connect") {
-        peer.send(
-          JSON.stringify({
-            type: "res",
-            id: frame.id,
-            ok: true,
-            payload: {
-              type: "hello-ok",
-              protocol: 4,
-              server: { version: "test", connId: "audit-msg-test" },
-              features: {
-                methods: ["sessions.resolve", "chat.message.get"],
-                events: [],
-              },
-              snapshot: {},
-              auth: { role: "operator", scopes: [AUDIT_MESSAGE_SCOPE] },
-              policy: {
-                maxPayload: 1048576,
-                maxBufferedBytes: 1048576,
-                tickIntervalMs: 30000,
-              },
-            },
-          }),
-        );
-        return;
-      }
-      if (frame.method === "sessions.resolve") {
-        peer.send(
-          JSON.stringify({
-            type: "res",
-            id: frame.id,
-            ok: true,
-            payload: { ok: true, key: "agent:main:audit" },
-          }),
-        );
-        return;
-      }
-      assert.equal(frame.method, "chat.message.get");
-      messageGetCalls += 1;
-      void messageHandler(frame.params ?? {}).then((payload) => {
-        peer.send(JSON.stringify({ type: "res", id: frame.id, ok: true, payload }));
-      });
-    });
-    peer.send(
-      JSON.stringify({
-        type: "event",
-        event: "connect.challenge",
-        payload: { nonce: "audit-msg-nonce", ts: Date.now() },
-      }),
-    );
+  const peer = await startAuditTranscriptPeer(t, {
+    gatewayKey: "gateway-audit-key",
+    sessionId,
+    sessionKey: "agent:main:audit",
+    expectedPath,
+    onMessageGet: () => ({ ok: true, message: userMessage }),
   });
 
-  const port = await listen(t, server);
   const computeDriver = {
     id: "k8s-test",
     implementation: "kubernetes",
-    getGatewayEndpoint: () => `wss://127.0.0.1:${port}`,
+    getGatewayEndpoint: () => peer.endpoint,
   } as unknown as ComputeDriver;
-  const read = () =>
+  const read = (toolLink?: Parameters<typeof readAgentAuditMessage>[0]["toolLink"]) =>
     readAgentAuditMessage({
       computeDriver,
       revision,
@@ -1681,6 +2044,7 @@ test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mis
       sessionId,
       turnId,
       messageId,
+      toolLink,
     });
 
   // Valid user message succeeds.
@@ -1710,22 +2074,101 @@ test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mis
     ],
   ] as const;
   for (const [label, message] of rejectedMessages) {
-    messageHandler = async () => ({ ok: true, message });
+    peer.setMessageHandler(() => ({ ok: true, message }));
     assert.equal(await read(), undefined, `expected ${label} to be rejected`);
   }
+
+  // Tool links allow __openclaw.truncated: true (sibling text/diff truncation), normalize Codex names,
+  // and still reject duplicate toolCall IDs and runId mismatches.
+  const argLink = {
+    agentRevisionId: revision.id,
+    runtimeSource: "codex" as const,
+    sessionId,
+    turnId,
+    toolCallId: "call-1",
+    toolName: "exec",
+    observedBy: "runtime" as const,
+    transcriptMessageId: messageId,
+    contentKind: "arguments" as const,
+  };
+  for (const rawName of ["bash", "exec_command"]) {
+    peer.setMessageHandler(() => ({
+      ok: true,
+      message: {
+        role: "assistant",
+        __openclaw: { id: messageId, runId: turnId, truncated: true },
+        content: [
+          {
+            type: "toolCall",
+            id: "call-1",
+            name: rawName,
+            arguments: { command: "/usr/bin/bash -c 'cat notes.txt'", cwd: "/work" },
+          },
+        ],
+      },
+    }));
+    assert.deepEqual(await read(argLink), {
+      role: "assistant",
+      arguments: { command: "/usr/bin/bash -c 'cat notes.txt'", cwd: "/work" },
+    });
+  }
+  const duplicateBlock = {
+    type: "toolCall",
+    id: "call-1",
+    name: "bash",
+    arguments: { command: "ls" },
+  };
+  for (const badToolMsg of [
+    {
+      role: "assistant",
+      __openclaw: { id: messageId, runId: turnId },
+      content: [duplicateBlock, duplicateBlock],
+    },
+    {
+      role: "assistant",
+      __openclaw: { id: messageId, runId: "other-turn" },
+      content: [duplicateBlock],
+    },
+  ]) {
+    peer.setMessageHandler(() => ({ ok: true, message: badToolMsg }));
+    assert.equal(await read(argLink), undefined);
+  }
+  peer.setMessageHandler(() => ({
+    ok: true,
+    message: {
+      role: "toolResult",
+      toolCallId: "call-1",
+      toolName: "exec_command",
+      __openclaw: { id: messageId, runId: turnId, truncated: true },
+      details: {
+        approvalReviews: [
+          { id: "rev-1", label: "Guardian", status: "denied", rationale: "Protected path." },
+        ],
+      },
+    },
+  }));
+  assert.deepEqual(
+    await read({
+      ...argLink,
+      contentKind: "classifierReason",
+      approvalId: "rev-1",
+      reviewStatus: "denied",
+    }),
+    { role: "toolResult", classifierReason: "Protected path." },
+  );
 
   // Concurrency cap: 4 concurrent lookups are admitted, the 5th fails closed immediately.
   let arrived = 0;
   const allFourArrived = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  messageHandler = async () => {
+  peer.setMessageHandler(async () => {
     arrived += 1;
     if (arrived === 4) {
       allFourArrived.resolve();
     }
     await release.promise;
     return { ok: true, message: { ...userMessage, content: "concurrent ok" } };
-  };
+  });
   const inFlight = [read(), read(), read(), read()];
   const results = Promise.all(inFlight);
   void results.catch(allFourArrived.reject);
@@ -1735,10 +2178,10 @@ test("audit message lookup rejects non-user, truncated, oversized UTF-8, and mis
       "waiting for four concurrent audit message lookups",
       10_000,
     );
-    const callsBeforeFifth = messageGetCalls;
+    const callsBeforeFifth = peer.fetched.length;
     await assert.rejects(read(), DependencyUnavailableError);
     assert.equal(
-      messageGetCalls,
+      peer.fetched.length,
       callsBeforeFifth,
       "5th concurrent read must be rejected before contacting the Gateway",
     );

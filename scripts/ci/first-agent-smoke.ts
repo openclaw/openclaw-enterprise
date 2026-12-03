@@ -135,10 +135,19 @@ async function smoke() {
     ]),
   );
   let diagnosticStack: (LocalSetup & Partial<SmokeStack>) | undefined;
-  // Run parallel audit checks to completion so every branch appears in the timing
-  // report, then fail immediately at the end of the group.
-  async function settleAll(operations: readonly (() => Promise<void>)[]) {
-    const results = await Promise.allSettled(operations.map((operation) => operation()));
+  // Run every audit check to completion so each appears in the timing report.
+  async function settleAll(
+    operations: readonly (() => Promise<void>)[],
+    { sequential = false } = {},
+  ) {
+    const results: PromiseSettledResult<void>[] = [];
+    if (sequential) {
+      for (const operation of operations) {
+        results.push(...(await Promise.allSettled([operation()])));
+      }
+    } else {
+      results.push(...(await Promise.allSettled(operations.map((operation) => operation()))));
+    }
     const errors = results.filter((result) => result.status === "rejected");
     if (errors.length > 0) {
       throw new Error(errors.map(({ reason }) => String(reason)).join("\n"));
@@ -194,7 +203,9 @@ async function smoke() {
     const readCodexAudit = codexReader.readAudit;
     const readEmbeddedAudit = embeddedReader.readAudit;
     let linkedEventId: string | undefined;
-    await settleAll([
+    // Both readers modify IAM grants in this Namespace. A concurrent grant can block
+    // the other reader's audit requests, so finish each check before starting the next.
+    const initialAuditChecks = [
       () =>
         smokeStep("codex-chat", async () => {
           const first = await checkLinkedChat(
@@ -225,7 +236,8 @@ async function smoke() {
           );
           await expectPersistedRuntimeAudit(stack, embedded.revisionId, await readEmbeddedAudit());
         }),
-    ]);
+    ];
+    await settleAll(initialAuditChecks, { sequential: true });
     await smokeStep("public-read", async () => {
       const previousIds = new Set((await readCodexAudit()).events.map(({ id }) => id));
       await publicReadTurn(stack, codex, reader);
@@ -282,8 +294,8 @@ async function smoke() {
     await step("write and read Codex workspace after start", () =>
       checkCodexWorkspaceFile(stack, codex.agent, workspaceAfterStart, { write: true }),
     );
-    await smokeStep("chat-after-start", () =>
-      settleAll([
+    await smokeStep("chat-after-start", async () => {
+      await settleAll([
         async () => {
           await checkHttpTurnAudit(
             stack,
@@ -292,8 +304,13 @@ async function smoke() {
             embeddedReader,
             "embedded-openclaw",
           );
-          await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader);
-          await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+          await proveEmbeddedFileToolAudit(
+            stack,
+            embedded.agent,
+            embeddedRevision,
+            embeddedReader,
+            ["admitted-success", "admitted-failure"],
+          );
         },
         async () => {
           await chatCodexWithAudit(
@@ -309,8 +326,13 @@ async function smoke() {
           }
           await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
         },
-      ]),
-    );
+      ]);
+      // withRefusedToolAdmission alters occ.audit_events; run it only after Codex writes settle.
+      await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader, [
+        "admission-refused",
+      ]);
+      await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+    });
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
     assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;

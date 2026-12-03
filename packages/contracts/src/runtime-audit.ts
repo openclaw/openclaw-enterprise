@@ -33,24 +33,33 @@ const model = {
   model: reference,
   provider: reference,
 };
-const outcome = Type.Enum(["succeeded", "failed", "cancelled", "unknown"]);
+const outcomeValues = ["succeeded", "failed", "cancelled", "unknown"] as const;
+const outcome = Type.Enum(outcomeValues);
+const outcomeWithBlocked = Type.Enum([...outcomeValues, "blocked"]);
 const digest = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const toolFields = {
   toolCallId: reference,
   toolName: Type.String({ pattern: "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$" }),
 };
-const gatewayToolPolicy = Type.Enum([
+const gatewayToolPolicyValues = [
   "tool_policy",
   "gateway_tool_audit",
   "exec_policy",
   "codex_guardian",
-]);
+] as const;
+const toolPolicy = Type.Enum([...gatewayToolPolicyValues, "managed_mcp_policy"]);
 
 function runtimeEvent<
   const Action extends string,
   Fields extends TProperties,
   Source extends TSchema = typeof source,
->(action: Action, fields: Fields, constraints: Record<string, unknown> = {}, producer?: Source) {
+>(
+  action: Action,
+  fields: Fields,
+  constraints: Record<string, unknown> = {},
+  producer?: Source,
+  detailConstraints: Record<string, unknown> = constraints,
+) {
   const closed = { additionalProperties: false };
   const observation = Type.Object(
     {
@@ -65,7 +74,7 @@ function runtimeEvent<
   );
   const details = Type.Object(
     { agentRevisionId: RevisionId, runtimeSource: (producer ?? source) as Source, ...fields },
-    { ...closed, ...constraints },
+    { ...closed, ...detailConstraints },
   );
   const projection = Type.Object(
     {
@@ -78,6 +87,7 @@ function runtimeEvent<
   return {
     action,
     observation,
+    details,
     projection,
     pageEntry<Common extends TProperties>(common: Common) {
       return Type.Object({ ...common, ...projection.properties }, closed);
@@ -95,19 +105,27 @@ function turnSchemas<Fields extends TProperties>(fields: Fields) {
     runtimeEvent("openclaw.runtime.turn.started", fields, constraints),
     runtimeEvent(
       "openclaw.runtime.turn.completed",
-      { ...fields, outcome: Type.Union([outcome, Type.Literal("blocked")]) },
+      { ...fields, outcome: outcomeWithBlocked },
       constraints,
     ),
   ] as const;
 }
 
+const linkedTurnFields = {
+  ...turn,
+  messageId: reference,
+  messageLink: Type.Literal("linked"),
+};
+const linkedTurns = [
+  runtimeEvent("openclaw.runtime.turn.started", linkedTurnFields),
+  runtimeEvent("openclaw.runtime.turn.completed", {
+    ...linkedTurnFields,
+    outcome: outcomeWithBlocked,
+  }),
+] as const;
+
 export function linkedTurnEntry<Common extends TProperties>(common: Common) {
-  const linked = turnSchemas({
-    ...turn,
-    messageId: reference,
-    messageLink: Type.Literal("linked"),
-  });
-  return schemaUnion(linked.map((schema) => schema.pageEntry(common)));
+  return schemaUnion(linkedTurns.map((schema) => schema.pageEntry(common)));
 }
 
 const reviewTrigger = Type.Enum([
@@ -119,12 +137,88 @@ const reviewTrigger = Type.Enum([
   "unavailable",
 ]);
 
-// A human decision has no classifier trigger. Every automatic review names the
-// trigger or explicitly records that the reviewer did not expose one.
-function approvalSchemas<Fields extends TProperties>(fields: Fields) {
-  const automatic = { ...fields, reviewerType: Type.Literal("auto"), reviewTrigger };
-  const human = { ...fields, reviewerType: Type.Literal("human") };
+function toolObserverConstraints(options: {
+  readonly pinRuntimeSource: boolean;
+  readonly constrainPolicy?: boolean;
+}) {
+  const thenProperties: Record<string, unknown> = {};
+  if (options.pinRuntimeSource) {
+    thenProperties.runtimeSource = { const: "openclaw" };
+  }
+  if (options.constrainPolicy) {
+    thenProperties.policy = { const: "managed_mcp_policy" };
+  }
+  return {
+    if: {
+      type: "object",
+      required: ["observedBy"],
+      properties: { observedBy: { const: "managed_mcp" } },
+    },
+    then: {
+      type: "object",
+      ...(Object.keys(thenProperties).length > 0 ? { properties: thenProperties } : {}),
+      not: { type: "object", required: ["messageId"] },
+    },
+    else: {
+      type: "object",
+      required: ["sessionId", "turnId"],
+      ...(options.constrainPolicy
+        ? { properties: { policy: { enum: [...gatewayToolPolicyValues] } } }
+        : {}),
+    },
+  };
+}
+
+function toolSchemas() {
+  const tool = {
+    ...toolFields,
+    observedBy: Type.Enum(["gateway_hook", "runtime", "managed_mcp"]),
+    sessionId: Type.Optional(reference),
+    turnId: Type.Optional(reference),
+    messageId: Type.Optional(reference),
+  };
+  const attempt = { ...tool, attemptId: reference };
+  const obsConstraint = toolObserverConstraints({ pinRuntimeSource: false });
+  const detailConstraint = toolObserverConstraints({ pinRuntimeSource: true });
+  const policyObsConstraint = toolObserverConstraints({
+    pinRuntimeSource: false,
+    constrainPolicy: true,
+  });
+  const policyDetailConstraint = toolObserverConstraints({
+    pinRuntimeSource: true,
+    constrainPolicy: true,
+  });
+  // Only runtime observers emit automatic reviews; gateway_hook and managed_mcp
+  // are restricted to human approvals. Every automatic review names its trigger
+  // or records that the reviewer did not expose one.
+  const automatic = {
+    ...turn,
+    ...toolFields,
+    observedBy: Type.Literal("runtime"),
+    approvalId: reference,
+    reviewerType: Type.Literal("auto"),
+    reviewTrigger,
+  };
+  const human = { ...tool, approvalId: reference, reviewerType: Type.Literal("human") };
   return [
+    runtimeEvent(
+      "openclaw.runtime.tool_call.requested",
+      tool,
+      obsConstraint,
+      undefined,
+      detailConstraint,
+    ),
+    runtimeEvent(
+      "openclaw.runtime.policy.decided",
+      {
+        ...tool,
+        policy: toolPolicy,
+        decision: Type.Enum(["allow", "deny", "require_approval"]),
+      },
+      policyObsConstraint,
+      undefined,
+      policyDetailConstraint,
+    ),
     runtimeEvent("openclaw.runtime.approval.requested", automatic),
     runtimeEvent("openclaw.runtime.approval.resolved", {
       ...automatic,
@@ -137,46 +231,60 @@ function approvalSchemas<Fields extends TProperties>(fields: Fields) {
         "unavailable",
       ]),
     }),
-    runtimeEvent("openclaw.runtime.approval.requested", human),
-    runtimeEvent("openclaw.runtime.approval.resolved", {
-      ...human,
-      decision: Type.Enum([
-        "allow-once",
-        "allow-always",
-        "allow-session",
-        "deny",
-        "expired",
-        "cancelled",
-        "unavailable",
-      ]),
-      reviewerId: Type.Optional(reference),
-      nativeApprovalId: Type.Optional(reference),
-    }),
-  ] as const;
-}
-
-function toolSchemas<Fields extends TProperties, Policy extends TSchema>(
-  tool: Fields,
-  policy: Policy,
-) {
-  const attempt = { ...tool, attemptId: reference };
-  return [
-    runtimeEvent("openclaw.runtime.tool_call.requested", tool),
-    runtimeEvent("openclaw.runtime.policy.decided", {
-      ...tool,
-      policy,
-      decision: Type.Enum(["allow", "deny", "require_approval"]),
-    }),
-    ...approvalSchemas({ ...tool, approvalId: reference }),
-    runtimeEvent("openclaw.runtime.tool_attempt.admitted", {
-      ...attempt,
-      approvalId: Type.Optional(reference),
-    }),
-    runtimeEvent("openclaw.runtime.tool_attempt.started", attempt),
-    runtimeEvent("openclaw.runtime.tool_attempt.completed", {
-      ...attempt,
-      outcome: Type.Union([outcome, Type.Literal("blocked")]),
-    }),
+    runtimeEvent(
+      "openclaw.runtime.approval.requested",
+      human,
+      obsConstraint,
+      undefined,
+      detailConstraint,
+    ),
+    runtimeEvent(
+      "openclaw.runtime.approval.resolved",
+      {
+        ...human,
+        decision: Type.Enum([
+          "allow-once",
+          "allow-always",
+          "allow-session",
+          "deny",
+          "expired",
+          "cancelled",
+          "unavailable",
+        ]),
+        reviewerId: Type.Optional(reference),
+        nativeApprovalId: Type.Optional(reference),
+      },
+      obsConstraint,
+      undefined,
+      detailConstraint,
+    ),
+    runtimeEvent(
+      "openclaw.runtime.tool_attempt.admitted",
+      {
+        ...attempt,
+        approvalId: Type.Optional(reference),
+      },
+      obsConstraint,
+      undefined,
+      detailConstraint,
+    ),
+    runtimeEvent(
+      "openclaw.runtime.tool_attempt.started",
+      attempt,
+      obsConstraint,
+      undefined,
+      detailConstraint,
+    ),
+    runtimeEvent(
+      "openclaw.runtime.tool_attempt.completed",
+      {
+        ...attempt,
+        outcome: outcomeWithBlocked,
+      },
+      obsConstraint,
+      undefined,
+      detailConstraint,
+    ),
   ] as const;
 }
 
@@ -251,19 +359,7 @@ const commonGatewaySchemas = [
     provider: reference,
     errorCode: Type.Optional(Type.String({ pattern: "^[45][0-9]{2}$" })),
   }),
-  ...toolSchemas(
-    { ...turn, ...toolFields, observedBy: Type.Enum(["gateway_hook", "runtime"]) },
-    gatewayToolPolicy,
-  ),
-  ...toolSchemas(
-    {
-      ...toolFields,
-      observedBy: Type.Literal("managed_mcp"),
-      sessionId: Type.Optional(reference),
-      turnId: Type.Optional(reference),
-    },
-    Type.Literal("managed_mcp_policy"),
-  ),
+  ...toolSchemas(),
 ];
 
 const network = runtimeEvent(
@@ -321,25 +417,93 @@ export type RuntimeAuditObservation =
   Static<typeof RuntimeAuditObservationSchema> | Static<typeof network.observation>;
 export type RuntimeAuditSource = Static<typeof source> | "openshell";
 
+type RuntimeSchema = (typeof schemas)[number];
+
+type PageEntryUnion<
+  Common extends TProperties,
+  Schema extends { readonly projection: TSchema },
+> = Schema extends { readonly projection: infer Projection extends TSchema }
+  ? Static<ReturnType<typeof Type.Object<Common>>> & Static<Projection>
+  : never;
+
+function uniqueSchemas<Schema extends TSchema>(variants: readonly Schema[]): Schema[] {
+  const seen = new Set<string>();
+  const unique: Schema[] = [];
+  for (const variant of variants) {
+    const key = JSON.stringify(variant);
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(variant);
+    }
+  }
+  return unique;
+}
+
+function hoistedPageEntry<
+  Common extends TProperties,
+  Schema extends {
+    readonly action: string;
+    readonly details: TSchema;
+    readonly projection: TSchema;
+  },
+>(common: Common, variants: readonly Schema[]) {
+  return Type.Unsafe<PageEntryUnion<Common, Schema>>(
+    Type.Object(
+      {
+        ...common,
+        event: Type.Literal("runtime_activity"),
+        action: Type.Enum([...new Set(variants.map((schema) => schema.action))]),
+        details: Type.Union(uniqueSchemas(variants.map((schema) => schema.details))),
+      },
+      { additionalProperties: false },
+    ),
+  );
+}
+
+const schemasByAction = new Map<string, RuntimeSchema[]>();
+for (const schema of schemas) {
+  const group = schemasByAction.get(schema.action);
+  if (group === undefined) {
+    schemasByAction.set(schema.action, [schema]);
+  } else {
+    group.push(schema);
+  }
+}
+
 export function runtimeAuditPageEntry<Common extends TProperties>(common: Common) {
-  return schemaUnion(schemas.map((schema) => schema.pageEntry(common)));
+  return hoistedPageEntry(common, schemas);
+}
+
+export function linkedMessagePageEntry<Common extends TProperties>(common: Common) {
+  return hoistedPageEntry(common, [...linkedTurns, argumentLink, reasonLink] as const);
 }
 
 export function projectRuntimeAgentAuditDetails(action: unknown, details: unknown) {
-  if (details === null || typeof details !== "object" || Array.isArray(details)) {
+  if (
+    typeof action !== "string" ||
+    details === null ||
+    typeof details !== "object" ||
+    Array.isArray(details)
+  ) {
     return undefined;
   }
-  for (const schema of schemas) {
-    if (schema.action !== action) {
-      continue;
+  const candidates = schemasByAction.get(action);
+  if (candidates === undefined) {
+    return undefined;
+  }
+  const entries = Object.entries(details);
+  for (const schema of candidates) {
+    const fields = schema.details.properties;
+    const projectedDetails: Record<string, unknown> = {};
+    for (const [key, value] of entries) {
+      if (Object.hasOwn(fields, key)) {
+        projectedDetails[key] = value;
+      }
     }
-    const fields = schema.projection.properties.details.properties;
     const projection = {
       event: "runtime_activity",
       action,
-      details: Object.fromEntries(
-        Object.entries(details).filter(([key]) => Object.hasOwn(fields, key)),
-      ),
+      details: projectedDetails,
     };
     if (Check(schema.projection, projection)) {
       return projection;

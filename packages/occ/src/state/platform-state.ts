@@ -54,11 +54,15 @@ import { cancelledDeviceAuthorization } from "../device-authorization.ts";
 import { repositoryRemovalWorkKey } from "../repository-withdrawal.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   isCanonicalRepositoryGrantList,
+  isDirectCredentialSourceRequest,
   assertExecutionAdmission,
   validateConnectionTemplateDestinations,
   MAX_AGENT_CREDENTIAL_SOURCES,
   normalizeAgentNetworkProxy,
+  validRequestPath,
 } from "@openclaw-enterprise/contracts";
 import { memoryEgressSendReceipts } from "./egress-send-receipts.ts";
 import type { StoredSendReceipt } from "../egress-send-receipts.ts";
@@ -519,6 +523,34 @@ export function credentialSourcesMatch(
   if (!explicit.every((sourceId, index) => frozen[index] === sourceId)) {
     return false;
   }
+  const modelSourceId =
+    owner.harnessAuth?.method === "credential_source" ? owner.harnessAuth.sourceId : undefined;
+  const expectedDirect = new Map<string, string>();
+  for (const entry of owner.credentialSources ?? []) {
+    if (entry.environment === undefined) {
+      continue;
+    }
+    if (entry.sourceId === modelSourceId || expectedDirect.has(entry.sourceId)) {
+      return false;
+    }
+    expectedDirect.set(entry.sourceId, entry.environment);
+  }
+  for (const binding of revision.credentialDeployment?.bindings ?? []) {
+    if (binding.consumer.kind !== "credential_source") {
+      continue;
+    }
+    if (
+      binding.sourceRef.namespaceId !== owner.namespaceId ||
+      binding.consumer.sourceId !== binding.sourceRef.id ||
+      expectedDirect.get(binding.consumer.sourceId) !== binding.projection.environment ||
+      !expectedDirect.delete(binding.consumer.sourceId)
+    ) {
+      return false;
+    }
+  }
+  if (expectedDirect.size !== 0) {
+    return false;
+  }
   const bindings = (revision.credentialDeployment?.bindings ?? []).filter(
     (binding) => binding.consumer.kind === "plugin",
   );
@@ -719,6 +751,7 @@ export function validStandaloneCredentialDeployment(
   let modelBindings = 0;
   let repositoryBinding = false;
   const pluginConsumers = new Set<string>();
+  const credentialSourceConsumers = new Set<string>();
   for (const binding of policy.bindings) {
     const snapshot = snapshots.find(({ sourceId }) => sourceId === binding.sourceRef.id);
     if (
@@ -761,6 +794,31 @@ export function validStandaloneCredentialDeployment(
         return false;
       }
       pluginConsumers.add(key);
+    } else if (binding.consumer.kind === "credential_source") {
+      const injection = policy.injectionPolicies.find(
+        ({ bindingRef }) => bindingRef === binding.bindingRef,
+      );
+      if (
+        (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
+        !snapshot.connectionTemplate ||
+        binding.consumer.sourceId !== snapshot.sourceId ||
+        (auth.method === "credential_source" && snapshot.sourceId === auth.sourceId) ||
+        // Shape only: the reserved-name lists follow the OpenClaw pin, so a stored revision
+        // must stay readable after a later pin reserves its name. Admission applies the rule.
+        binding.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(binding.projection.environment) ||
+        credentialSourceConsumers.has(binding.consumer.sourceId) ||
+        !injection ||
+        injection.allowedRequests.length === 0 ||
+        injection.allowedRequests.some(
+          (request) =>
+            !isDirectCredentialSourceRequest(request) ||
+            !validRequestPath(request.requestPolicy?.path ?? "", true),
+        )
+      ) {
+        return false;
+      }
+      credentialSourceConsumers.add(binding.consumer.sourceId);
     } else if (binding.consumer.kind === "repository") {
       repositoryBinding = true;
     } else {
@@ -2235,6 +2293,17 @@ function repositories(
         throw new ResourceConflictError("OAuth custody already exists.");
       }
       snapshot.connectionTokenCustody.set(key, storedCopy(custody));
+    },
+    bringForwardTokenRefresh: async (namespaceId, sourceId, observedVersion, nextRefreshAt) => {
+      const key = agentKey(namespaceId, sourceId);
+      const custody = snapshot.connectionTokenCustody.get(key);
+      if (!custody?.nextRefreshAt || custody.scheduledVersion === observedVersion) {
+        return;
+      }
+      const scheduled = Date.parse(custody.nextRefreshAt);
+      if (scheduled > Date.now() && scheduled > Date.parse(nextRefreshAt)) {
+        snapshot.connectionTokenCustody.set(key, storedCopy({ ...custody, nextRefreshAt }));
+      }
     },
     recordTokenSchedule: async (namespaceId, sourceId, schedule) => {
       const key = agentKey(namespaceId, sourceId);

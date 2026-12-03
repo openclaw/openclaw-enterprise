@@ -87,7 +87,7 @@ Extend the [Gateway audit plugin](../../deploy/runtime/managed-runtime-audit/)
 from Milestone 2. Add tool, policy, approval, and attempt actions to the existing
 [Agent audit history](../../docs/guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
 A managed tool can report its request, policy decision, approval request,
-approval verdict, attempt admission, and result under one invocation ID.
+approval verdict, attempt admission, start, and result under one `toolCallId`.
 
 1. Define each producer's fields in the [runtime schemas](../../packages/contracts/src/runtime-audit.ts).
    OCC binds each event to the enrolled revision. Include turn identifiers
@@ -107,16 +107,26 @@ approval verdict, attempt admission, and result under one invocation ID.
 
 - The managed MCP integration uses both OCE plugins, private HTTPS, PostgreSQL,
   and the authorized reader with a fixture reviewer and node. A lost reply
-  produces six linked rows ending in an unknown result. A denied review or
-  rejected admission prevents the node invocation.
-- First Agent Smoke checks model-driven tools in the installed runtimes.
-  Check the attempt ID across hook admission and reported completion.
-  A logical command result leaves internal sandbox retries unobserved.
-- A local Helm deployment enrolled a revision-specific Sandbox. Its allowed
-  and denied network decisions appeared in the authorized Agent audit read.
-  Stopping the Agent removed the binding.
-- The PostgreSQL receipt tests check rollback on a refused audit insert.
-  A lost reply preserves the receipt and its authorization on retry.
+  produces seven linked rows (`tool_call.requested`, `policy.decided`,
+  `approval.requested`, `approval.resolved`, `tool_attempt.admitted`,
+  `tool_attempt.started`, and `tool_attempt.completed` ending in `outcome: "unknown"`)
+  grouped under one `toolCallId` (`local-` UUID when no verified host run
+  identity is present). A denied review or rejected admission prevents the node
+  invocation.
+- First Agent Smoke checks model-driven tools in embedded OpenClaw and
+  dedicated Codex (the two runtimes it deploys; dedicated OpenClaw is covered
+  outside First Agent Smoke). Check the attempt ID across hook admission and
+  reported completion. A logical command result leaves internal sandbox retries
+  unobserved.
+- A local Helm deployment enrolled a revision-specific Sandbox and verified an
+  `allow` network decision in the authorized Agent audit read. `deny` decisions
+  and binding removal on unbind or grant revocation are verified in
+  `tests/integration/postgres-agent-audit-sandbox-case.ts`.
+- The PostgreSQL `repository_send` receipt test checks rollback on a refused
+  audit insert (`tests/integration/postgres-prepared-repository-git-broker.test.ts`).
+  The PostgreSQL `egress_send` transaction test checks that a lost commit reply
+  preserves the receipt and its authorization on retry
+  (`tests/integration/postgres-egress-policy-transaction.test.ts`).
 
 ## Manual Notes
 
@@ -124,6 +134,7 @@ approval verdict, attempt admission, and result under one invocation ID.
 
 ## Changelog
 
+- 2026-12-03: Align Milestone 3 verification scope with seven linked MCP rows, embedded OpenClaw and dedicated Codex smoke coverage, local Helm `allow` vs integration `deny`/unbind proofs, and `repository_send` rollback evidence.
 - 2026-12-02 21:00: Align plan scope and Milestone 2 steps with final delivered M1 and M2 coverage.
 - 2026-11-20 12:08: Adapt Milestone 3 to the Gateway plugin in #6397. (authoring-run/fb9d5c95-634f-48b0-b530-57f4e4070cf4 - fdfeb68f18ed3c13a1d6264c1873eedca50ba3a6)
 - 2026-11-19 13:59: Add Milestone 3 delivery and verification. (authoring-run/b27b9b49-3582-4508-b240-99f8b49e047d - 0a07df5f47c4f46422e79d3bf1a7127e6c20cc9a)

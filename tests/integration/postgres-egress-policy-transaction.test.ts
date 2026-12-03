@@ -209,6 +209,13 @@ for (const storage of ["memory", "postgres"] as const) {
         assert.ok(ready);
         const reads = f.secretReads;
         assert.equal(reads - beforeResolve, 0, "credential-free resolution does not read a Secret");
+        const egressAuditCount = async () =>
+          (await f.controller.transact((unit: PlatformUnitOfWork) => unit.audit.list())).filter(
+            (row) =>
+              row.action === "openclaw.runtime.policy.decided" &&
+              row.details?.policy === "egress_send",
+          ).length;
+        const egressDecisionsBefore = storage === "postgres" ? await egressAuditCount() : 0;
         armed = true;
         const result = await f.authorize(f.permitRequest(captured, ready, { noMaterial: true }));
         if (ordering === "permit first") {
@@ -269,6 +276,28 @@ for (const storage of ["memory", "postgres"] as const) {
             });
           }
         } else {
+          if (storage === "postgres" && ordering === "revoke first") {
+            assert.ok(attempt);
+            const refusedAttemptId = attempt.attemptId;
+            const audit = await f.controller.transact((unit: PlatformUnitOfWork) =>
+              unit.audit.list(),
+            );
+            const refusedDecisions = audit.filter(
+              (row) =>
+                row.action === "openclaw.runtime.policy.decided" &&
+                row.details?.policy === "egress_send" &&
+                row.details?.attemptId === refusedAttemptId,
+            );
+            assert.equal(refusedDecisions.length, 0);
+            assert.equal(
+              audit.filter(
+                (row) =>
+                  row.action === "openclaw.runtime.policy.decided" &&
+                  row.details?.policy === "egress_send",
+              ).length,
+              egressDecisionsBefore,
+            );
+          }
           assert.ok(
             (await f.resolve(capture())).refused,
             "cold work observes the committed revoke",

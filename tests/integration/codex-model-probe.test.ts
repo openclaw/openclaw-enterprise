@@ -12,7 +12,10 @@ import type {
   RUNTIME_DIAGNOSTIC_CODES,
   RuntimeFailureCause,
 } from "@openclaw-enterprise/contracts";
-import { AGENT_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import {
+  AGENT_RUNTIME_ENTRYPOINT,
+  codexLaunchEntrypoint,
+} from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { requireLogRecord } from "../helpers/json-lines.ts";
 import { readJsonLines } from "../helpers/json-lines-file.ts";
@@ -30,11 +33,13 @@ type LauncherAuth =
       OCE_CODEX_CHATGPT_ACCOUNT: string;
       CODEX_ACCESS_TOKEN?: string;
     };
+type ComputeProbeFixture = { temporaryDirectory?: string };
 type RecoveryScenario = {
   name: string;
   input: RecoveryInput;
   attempts: 1 | 2;
   npmLauncher?: true;
+  computeProbe?: ComputeProbeFixture;
   cause?: RuntimeFailureCause;
 } & (
   { ready: true; code?: never } | { ready?: never; code: (typeof RUNTIME_DIAGNOSTIC_CODES)[number] }
@@ -223,6 +228,7 @@ async function startLauncher(
   stopAfterTimeout = false,
   auth: LauncherAuth = { CODEX_LOGIN_MODE: "api_key", OPENAI_API_KEY: "credential-canary" },
   npmLauncher = false,
+  computeProbe?: ComputeProbeFixture,
 ) {
   assert.ok(image);
   assert.ok(
@@ -241,13 +247,17 @@ async function startLauncher(
     await rm(directory, { recursive: true, force: true });
   });
   await Promise.all([
-    writeFile(join(directory, "entrypoint.cjs"), AGENT_RUNTIME_ENTRYPOINT),
+    writeFile(
+      join(directory, "entrypoint.cjs"),
+      computeProbe === undefined ? AGENT_RUNTIME_ENTRYPOINT : codexLaunchEntrypoint(),
+    ),
     npmLauncher
       ? writeNpmLauncher(directory)
       : writeFile(join(directory, "codex"), codexFixture, { mode: 0o755 }),
     writeFile(join(directory, "scenario"), scenario),
     writeFile(join(directory, "calls"), ""),
   ]);
+  const temporaryDirectory = computeProbe?.temporaryDirectory;
   const child = spawn(
     "docker",
     [
@@ -273,6 +283,7 @@ async function startLauncher(
       `type=bind,src=${join(directory, "calls")},dst=/home/node/calls`,
       "-e",
       "PATH=/fixture:/usr/local/bin:/usr/bin:/bin",
+      ...(temporaryDirectory === undefined ? [] : ["-e", `TMPDIR=${temporaryDirectory}`]),
       "-e",
       "CODEX_HOME=/home/node/codex",
       "-e",
@@ -462,7 +473,13 @@ test(
     // A missing local image is setup failure, not a model-probe timeout.
     await execute("docker", ["image", "inspect", image], { timeout: 10000 });
     const scenarios: RecoveryScenario[] = [
-      { name: "timeout then success", input: "recover", attempts: 2, ready: true },
+      {
+        name: "timeout then success",
+        input: "recover",
+        attempts: 2,
+        ready: true,
+        computeProbe: {},
+      },
       { name: "two timeouts", input: "timeout", attempts: 2, code: "MODEL_PROBE_TIMEOUT" },
       // Finding 2274: behind the image's npm launcher, the timeout must still end the native
       // process; its open pipes held the first attempt past the timeout, and it kept running.
@@ -486,6 +503,24 @@ test(
       },
       { name: "malformed output", input: "malformed", attempts: 1, code: "MODEL_PROBE_FAILED" },
       { name: "tool event", input: "tool", attempts: 1, code: "MODEL_PROBE_FAILED" },
+      // A missing parent or a file in place of the temp directory must keep the
+      // launcher available for failure readback without starting a model request.
+      {
+        name: "missing probe temporary directory",
+        input: "rejected",
+        attempts: 1,
+        computeProbe: { temporaryDirectory: "/fixture/missing-probe-parent" },
+        code: "MODEL_PROBE_FAILED",
+        cause: { kind: "WRAPPER_ERROR" },
+      },
+      {
+        name: "probe temporary directory is a file",
+        input: "rejected",
+        attempts: 1,
+        computeProbe: { temporaryDirectory: "/fixture/scenario" },
+        code: "MODEL_PROBE_FAILED",
+        cause: { kind: "WRAPPER_ERROR" },
+      },
     ];
     // Every scenario has its own container, so the backoff termination case
     // runs beside them: its first 30 s probe timeout overlaps theirs.
@@ -498,7 +533,9 @@ test(
             false,
             undefined,
             scenario.npmLauncher,
+            scenario.computeProbe,
           );
+          const temporaryDirectory = scenario.computeProbe?.temporaryDirectory;
           await waitFor(
             () =>
               launcher.output().includes("APP_SERVER_STARTED") ||
@@ -510,7 +547,7 @@ test(
           assert.equal(snapshot.calls.filter((args) => args.includes("login")).length, 1);
           assert.equal(
             snapshot.calls.filter((args) => args.includes("exec")).length,
-            scenario.attempts,
+            temporaryDirectory === undefined ? scenario.attempts : 0,
           );
           assert.equal(
             snapshot.calls.filter((args) => args.includes("app-server")).length,
@@ -519,6 +556,12 @@ test(
           assert.equal(snapshot.runtimeFailure?.code, scenario.code);
           if (scenario.cause !== undefined) {
             assert.deepEqual(snapshot.runtimeFailure?.cause, scenario.cause);
+          }
+          if (temporaryDirectory !== undefined) {
+            assert.equal(snapshot.runtimeFailure?.check, "model-probe");
+            const published =
+              launcher.output() + launcher.errors() + JSON.stringify(snapshot.status);
+            assert.ok(!published.includes(temporaryDirectory), "Probe path reached diagnostics.");
           }
           assert.deepEqual(snapshot.probeDirectories, []);
           // A timed-out or failed check leaves no Codex process behind: only a ready launcher

@@ -59,14 +59,18 @@ export async function startListener(t: TestContext, app: App) {
       listener.close((error) => (error ? reject(error) : resolve())),
     );
   });
-  const post = (
+  const postResponse = (
     event: unknown,
     token: string,
     source = "openclaw",
     path = route,
     extraHeaders: Record<string, string> = {},
   ) =>
-    new Promise<number | undefined>((resolve, reject) => {
+    new Promise<{
+      status: number | undefined;
+      headers: Record<string, string | string[] | undefined>;
+      body: string;
+    }>((resolve, reject) => {
       const request = httpsRequest(
         {
           host: "127.0.0.1",
@@ -82,15 +86,34 @@ export async function startListener(t: TestContext, app: App) {
           },
         },
         (response) => {
-          response.resume();
-          response.once("end", () => resolve(response.statusCode));
+          const chunks: Buffer[] = [];
+          response.on("data", (chunk: Buffer) => chunks.push(chunk));
+          response.once("end", () =>
+            resolve({
+              status: response.statusCode,
+              headers: response.headers,
+              body: Buffer.concat(chunks).toString("utf8"),
+            }),
+          );
           response.once("error", reject);
         },
       );
       request.once("error", reject);
       request.end(Buffer.isBuffer(event) ? event : JSON.stringify(event));
     });
-  return { post, ca: tls.cert, endpoint: `https://127.0.0.1:${address.port}${route}` };
+  const post = async (
+    event: unknown,
+    token: string,
+    source = "openclaw",
+    path = route,
+    extraHeaders: Record<string, string> = {},
+  ) => (await postResponse(event, token, source, path, extraHeaders)).status;
+  return {
+    post,
+    postResponse,
+    ca: tls.cert,
+    endpoint: `https://127.0.0.1:${address.port}${route}`,
+  };
 }
 
 export function credential(
@@ -124,12 +147,12 @@ export async function checkGatewayAudit(
     codex: AgentRevision;
     replacementId: string;
     actorId: string;
-    readPage: (agentId: string) => Promise<AgentAuditPage>;
+    readPage: (agentId: string, cursor?: string) => Promise<AgentAuditPage>;
     warnings: () => readonly Readonly<Record<string, unknown>>[];
   },
 ) {
   const { app, state, pool, migrationUrl, revision, replacementId } = input;
-  const { post, ca, endpoint } = await startListener(t, app);
+  const { post, postResponse, ca, endpoint } = await startListener(t, app);
   const { grant, token } = credential(revision);
   const replacement = credential({ ...revision, id: replacementId });
   const other = credential(input.other);
@@ -618,7 +641,7 @@ export async function checkGatewayAudit(
     token: replacement.token,
     agentId: revision.agentId,
     revisionId: replacementId,
-    readPage: () => input.readPage(revision.agentId),
+    readPage: (cursor?: string) => input.readPage(revision.agentId, cursor),
   });
   const linkedEvent = events.find(
     (entry) =>
@@ -825,7 +848,6 @@ export async function checkGatewayAudit(
     post,
     readPage: input.readPage,
     openclaw: { agentId: revision.agentId, revisionId: replacementId, token: replacement.token },
-    retired: { revisionId: revision.id, token },
     codex: { agentId: input.codex.agentId, revisionId: input.codex.id, token: codex.token },
   });
   await checkSandboxAudit(
@@ -834,8 +856,10 @@ export async function checkGatewayAudit(
     state,
     { ...revision, id: replacementId },
     replacement,
+    endpoint,
     post,
-    () => input.readPage(revision.agentId),
+    postResponse,
+    (cursor?: string) => input.readPage(revision.agentId, cursor),
     input.warnings,
   );
   // The Sandbox case ends by removing this grant. Restore it for the headroom cases below.
@@ -846,7 +870,8 @@ export async function checkGatewayAudit(
     revision: { ...revision, id: replacementId },
     startCapped: async (maxBytes) => {
       const capped = await input.startCappedApp(maxBytes);
-      return { post: (await startListener(t, capped.app)).post, pool: capped.pool };
+      const listener = await startListener(t, capped.app);
+      return { post: listener.post, postResponse: listener.postResponse, pool: capped.pool };
     },
     post,
     gateway: {

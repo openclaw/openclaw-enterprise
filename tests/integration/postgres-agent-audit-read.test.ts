@@ -12,6 +12,7 @@ import { createHarnessConfiguration } from "../helpers/harness-configuration.ts"
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
+import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
@@ -332,10 +333,11 @@ test(
         codex: peerDeployment.json().data,
         replacementId: deploymentId,
         actorId: principal.id,
-        readPage: async (agentId) => {
+        readPage: async (agentId, cursor) => {
+          const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "?limit=100";
           const response = await inject(
             "GET",
-            `/namespaces/${namespace.id}/agents/${agentId}/audit-events`,
+            `/namespaces/${namespace.id}/agents/${agentId}/audit-events${query}`,
           );
           assert.equal(response.statusCode, 200, response.body);
           return response.json().data;
@@ -439,20 +441,12 @@ test(
         assert.ok(recovered);
         const evidence = recovered;
         // The tool and turn can fall on different pages as producers report more events.
-        const events: AgentAuditPage["events"][number][] = [];
-        let cursor: string | null = null;
-        do {
-          const query: string = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+        const events = await readAllAuditEvents(async (cursor) => {
+          const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "?limit=100";
           const page = await inject("GET", auditPath + query);
           assert.equal(page.statusCode, 200, page.body);
-          const data: AgentAuditPage = page.json().data;
-          events.push(...data.events);
-          cursor = data.nextCursor;
-        } while (
-          cursor &&
-          (!events.some((entry) => entry.id === evidence.linkedTurnEventId) ||
-            !events.some((entry) => entry.id === evidence.toolLinkEventId))
-        );
+          return page.json().data as AgentAuditPage;
+        });
         const turn = events.find((event) => event.id === evidence.linkedTurnEventId);
         assert.ok(
           turn?.event === "runtime_activity" && turn.action === "openclaw.runtime.turn.started",

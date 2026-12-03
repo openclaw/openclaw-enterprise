@@ -30,7 +30,7 @@ import {
   type OpenShellSandboxDriverOptions,
   type OpenShellSandboxDriverSelection,
   type WorkspaceNodeBinding,
-} from "../openshell.ts";
+} from "./driver.ts";
 import {
   OpenShellSandboxAlreadyExistsError,
   OpenShellProviderAlreadyExistsError,
@@ -39,10 +39,10 @@ import {
   type OpenShellSandboxCreateRequest,
   type OpenShellSandboxResponse,
   type OpenShellPolicyRequest,
-} from "../openshell-gateway-client.ts";
-import type { openShellManagedMcpPolicies } from "../openshell-managed-mcp-policy.ts";
-import type { openShellPluginPolicy } from "../openshell-plugin-policy.ts";
-import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "../openshell-policy.ts";
+} from "../../../backends/openshell/gateway-client.ts";
+import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
+import type { openShellPluginPolicy } from "./plugin-policy.ts";
+import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
   deleteRetiredGitProviders,

@@ -224,13 +224,16 @@ ordinary API listener returns HTTP `404` for `/internal/runtime-audit`.
   produces one session, two turns, and distinct linked messages. Two inputs in
   one embedded OpenClaw request omit the message link and return HTTP `404` on
   message lookup.
-- **Tool calls.** Embedded OpenClaw reads a workspace file. Only a reader
-  with both audit permissions can open its path. The event list omits
-  the path and file contents. An admitted read of a missing file reports
-  failure. If PostgreSQL refuses admission, the tool cannot return the
-  file contents. Dedicated Codex reads a public repository.
-  For both tools, match the request, admission and result by turn, call
-  and attempt ID.
+- **Tool calls.** Embedded OpenClaw reads a workspace file (`proveEmbeddedFileToolAudit`).
+  The reader already granted both `read_audit` and `read_audit_content` during
+  `embedded-audit` opens the linked `arguments` path without exposing the file
+  contents or user prompt (`403` enforcement for a `read_audit`-only reader is
+  checked in `embedded-audit` for turn messages and in
+  `tests/integration/postgres-agent-audit-read.test.ts` for linked tool content).
+  The event list omits the path and file contents. An admitted read of a missing
+  file reports failure. If PostgreSQL refuses admission, the tool cannot return
+  the file contents. Dedicated Codex reads a public repository. For both tools,
+  match the request, admission and result by turn, call and attempt ID.
 - **Stop and start.** Stopping both Agents revokes their runtime audit grants.
   Starting new revisions records fresh runtime audit events on the new
   revisions, and message lookup for the superseded Codex revision returns HTTP

@@ -611,6 +611,10 @@ const deploymentConsumer = Type.Union([
     strictDeploymentShape,
   ),
   Type.Object(
+    { kind: Type.Literal("credential_source"), sourceId: nonemptyDeploymentString },
+    strictDeploymentShape,
+  ),
+  Type.Object(
     { kind: Type.Literal("model"), providerId: nonemptyDeploymentString },
     strictDeploymentShape,
   ),
@@ -672,12 +676,22 @@ function validCredentialDeployment(
   }
   const bindings = new Set<string>();
   const environments = new Set<string>();
+  const credentialSourceConsumers = new Set<string>();
   for (const binding of deployment.bindings) {
-    if (bindings.has(binding.bindingRef) || environments.has(binding.projection.environment)) {
+    if (
+      bindings.has(binding.bindingRef) ||
+      environments.has(binding.projection.environment) ||
+      (binding.consumer.kind === "credential_source" &&
+        (binding.consumer.sourceId !== binding.sourceRef.id ||
+          credentialSourceConsumers.has(binding.consumer.sourceId)))
+    ) {
       return false;
     }
     bindings.add(binding.bindingRef);
     environments.add(binding.projection.environment);
+    if (binding.consumer.kind === "credential_source") {
+      credentialSourceConsumers.add(binding.consumer.sourceId);
+    }
   }
   for (const injection of deployment.injectionPolicies) {
     if (

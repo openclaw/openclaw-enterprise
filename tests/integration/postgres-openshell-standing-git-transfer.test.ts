@@ -180,7 +180,7 @@ test(
       model,
       runtime: "runtime-files",
       policy: async (
-        box: import("../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts").OpenShellSandboxResponse,
+        box: import("../../apps/controller/src/backends/openshell/gateway-client.ts").OpenShellSandboxResponse,
       ) => box.spec?.policy as Record<string, unknown>,
       execution: async () => workload,
     };

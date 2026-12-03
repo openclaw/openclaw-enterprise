@@ -9,7 +9,7 @@ export type ToolIdentity = {
   turnId: string;
   toolCallId: string;
   messageId?: string;
-  toolName?: string;
+  toolName: string;
 };
 
 export type ToolApprovalInput = ToolScope & {
@@ -39,54 +39,9 @@ export type RuntimeToolRow = Record<string, unknown> & {
 
 export type ToolAuditSink = {
   source: string;
+  revisionId?: string;
   emit(row: RuntimeToolRow): void;
   requireRecord(row: RuntimeToolRow, signal?: AbortSignal): Promise<void>;
-  recordNativeAttempt(
-    key: string,
-    toolName: string,
-    phase: "pending" | "admitted" | "refused" | "started" | "completed",
-  ): boolean;
 };
 
-export type ReviewStatus = "approved" | "denied" | "timed_out" | "aborted" | "in_progress";
-
-export type ReviewCandidate = {
-  messageId: string;
-  status: ReviewStatus | undefined;
-  eligible: boolean;
-  ambiguous: boolean;
-};
-
-export type ReviewClaim = {
-  first?: ReviewCandidate | undefined;
-  ambiguous?: boolean | undefined;
-};
-
-type ReviewVerdict = {
-  decision: string;
-  reviewTrigger: string | undefined;
-  messageId?: string;
-  eventId: string;
-  occurredAt: string;
-};
-
-type ReviewState = ReviewClaim & {
-  toolName?: string;
-  pending?: Record<string, ReviewClaim>;
-  verdicts?: ReviewVerdict[];
-  delivery?: {
-    status: ReviewStatus | "conflict" | undefined;
-    eventId: string;
-    occurredAt: string;
-  };
-};
-
-export type ToolReviewSink = Pick<ToolAuditSink, "emit"> & {
-  pendingReviewIds(callKey: string): Iterable<string>;
-  updateReview(
-    key: string,
-    fold: (state: ReviewState) => false | void,
-    eventsFor: (state: ReviewState) => RuntimeToolRow[],
-    trusted?: { callKey: string; approvalId: string },
-  ): void;
-};
+export type ToolContentSink = Pick<ToolAuditSink, "source" | "revisionId" | "emit">;

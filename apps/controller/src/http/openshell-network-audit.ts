@@ -1,51 +1,429 @@
-import { fileURLToPath } from "node:url";
-
-import { loadSync, type MessageTypeDefinition } from "@grpc/proto-loader";
 import type { RuntimeAuditObservation } from "@openclaw-enterprise/contracts";
+import { asRecord } from "@openclaw-enterprise/utils";
+
+interface OtlpAnyValue {
+  readonly string_value?: string | undefined;
+  readonly int_value?: string | undefined;
+}
 
 interface OtlpAttribute {
-  readonly key?: string;
-  readonly value?: { readonly string_value?: string; readonly int_value?: string };
+  readonly key: string;
+  readonly value?: OtlpAnyValue | undefined;
 }
 
 interface OtlpLogRecord {
-  readonly attributes?: readonly OtlpAttribute[];
-  readonly body?: { readonly string_value?: string };
-  readonly event_name?: string;
+  readonly attributes: readonly OtlpAttribute[];
+  readonly body?: OtlpAnyValue | undefined;
+  readonly event_name: string;
 }
 
-interface OtlpLogsRequest {
-  readonly resource_logs?: readonly {
-    readonly resource?: { readonly attributes?: readonly OtlpAttribute[] };
-    readonly scope_logs?: readonly {
-      readonly scope?: { readonly name?: string };
-      readonly log_records?: readonly OtlpLogRecord[];
-    }[];
-  }[];
+interface OtlpScopeLogs {
+  readonly scope?: { readonly name: string } | undefined;
+  readonly log_records: readonly OtlpLogRecord[];
+}
+
+interface OtlpResourceLogs {
+  readonly resource?: { readonly attributes: readonly OtlpAttribute[] } | undefined;
+  readonly scope_logs: readonly OtlpScopeLogs[];
+}
+
+interface MutableAnyValue {
+  string_value?: string | undefined;
+  int_value?: string | undefined;
+}
+
+interface MutableAttribute {
+  key: string;
+  value?: MutableAnyValue | undefined;
+}
+
+interface MutableResource {
+  readonly attributes: MutableAttribute[];
+}
+
+interface MutableScope {
+  name: string;
+}
+
+interface MutableLogRecord {
+  body?: MutableAnyValue | undefined;
+  readonly attributes: MutableAttribute[];
+  event_name: string;
+}
+
+interface MutableScopeLogs {
+  scope?: MutableScope | undefined;
+  readonly log_records: MutableLogRecord[];
+}
+
+interface MutableResourceLogs {
+  resource?: MutableResource | undefined;
+  readonly scope_logs: MutableScopeLogs[];
 }
 
 type NetworkDecision = Extract<RuntimeAuditObservation, { policy: "network_policy" }>;
 
-const OTLP_TYPE = "opentelemetry.proto.collector.logs.v1.ExportLogsServiceRequest";
-const OTLP_PROTO = fileURLToPath(new URL("./proto/otlp-audit-logs.proto", import.meta.url));
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const MIN_OCCURRED_AT_MS = Date.UTC(2020, 0, 1);
 const SANDBOX_ID = "openshell.sandbox.id";
 const GAP_EVENT = "openshell.ocsf.gap";
 const GAP_DROPPED = "openshell.ocsf.gap.dropped";
 const GAP_SINCE = "openshell.ocsf.gap.since_unix_ms";
 // OpenShell sends up to 100 records plus one loss report.
 const MAX_RECORDS = 101;
+const MAX_TOTAL_FIELDS = 16_384;
+const MAX_RESOURCE_LOGS = 64;
+const MAX_SCOPE_LOGS = 64;
+const MAX_ATTRIBUTES = 128;
+const MAX_STRING_BYTES = 262_144;
+const MAX_JSON_BYTES = 262_144;
 export const OPENSHELL_AUDIT_BYTES = 2 * 1024 * 1024;
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+class WireDecodeError extends Error {}
+
+class WireReader {
+  readonly bytes: Uint8Array;
+  offset = 0;
+  fields = 0;
+  records = 0;
+
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes;
+  }
+
+  readTag(end: number): number {
+    this.fields += 1;
+    if (this.fields > MAX_TOTAL_FIELDS) {
+      throw new WireDecodeError();
+    }
+    let tag = 0;
+    let multiplier = 1;
+    for (let i = 0; i < 5; i += 1) {
+      if (this.offset >= end) {
+        throw new WireDecodeError();
+      }
+      const byte = this.bytes[this.offset++]!;
+      if (i === 4 && byte > 0x0f) {
+        throw new WireDecodeError();
+      }
+      tag += (byte & 0x7f) * multiplier;
+      if ((byte & 0x80) === 0) {
+        if (tag >>> 3 === 0) {
+          throw new WireDecodeError();
+        }
+        return tag;
+      }
+      multiplier *= 128;
+    }
+    throw new WireDecodeError();
+  }
+
+  readLength(end: number): number {
+    let length = 0;
+    let multiplier = 1;
+    for (let i = 0; i < 5; i += 1) {
+      if (this.offset >= end) {
+        throw new WireDecodeError();
+      }
+      const byte = this.bytes[this.offset++]!;
+      if (i === 4 && byte > 0x07) {
+        throw new WireDecodeError();
+      }
+      length += (byte & 0x7f) * multiplier;
+      if ((byte & 0x80) === 0) {
+        if (length > end - this.offset) {
+          throw new WireDecodeError();
+        }
+        return length;
+      }
+      multiplier *= 128;
+    }
+    throw new WireDecodeError();
+  }
+
+  readSubmessageEnd(end: number): number {
+    const length = this.readLength(end);
+    return this.offset + length;
+  }
+
+  readString(end: number, maxBytes: number): string {
+    const length = this.readLength(end);
+    if (length > maxBytes) {
+      throw new WireDecodeError();
+    }
+    const start = this.offset;
+    this.offset = start + length;
+    return length === 0 ? "" : UTF8.decode(this.bytes.subarray(start, this.offset));
+  }
+
+  readInt64(end: number): string {
+    let raw = 0n;
+    for (let i = 0; i < 10; i += 1) {
+      if (this.offset >= end) {
+        throw new WireDecodeError();
+      }
+      const byte = this.bytes[this.offset++]!;
+      if (i === 9 && byte > 0x01) {
+        throw new WireDecodeError();
+      }
+      raw |= BigInt(byte & 0x7f) << BigInt(i * 7);
+      if ((byte & 0x80) === 0) {
+        return BigInt.asIntN(64, raw).toString(10);
+      }
+    }
+    throw new WireDecodeError();
+  }
+
+  skip(wireType: number, end: number): void {
+    switch (wireType) {
+      case 0: {
+        for (let i = 0; i < 10; i += 1) {
+          if (this.offset >= end) {
+            throw new WireDecodeError();
+          }
+          const byte = this.bytes[this.offset++]!;
+          if (i === 9 && byte > 0x01) {
+            throw new WireDecodeError();
+          }
+          if ((byte & 0x80) === 0) {
+            return;
+          }
+        }
+        throw new WireDecodeError();
+      }
+      case 1:
+        if (end - this.offset < 8) {
+          throw new WireDecodeError();
+        }
+        this.offset += 8;
+        return;
+      case 2: {
+        const length = this.readLength(end);
+        this.offset += length;
+        return;
+      }
+      case 5:
+        if (end - this.offset < 4) {
+          throw new WireDecodeError();
+        }
+        this.offset += 4;
+        return;
+      default:
+        // Reject deprecated groups (3, 4) and invalid wire types (6, 7).
+        throw new WireDecodeError();
+    }
+  }
+}
+
+function readAnyValue(
+  reader: WireReader,
+  end: number,
+  target: MutableAnyValue,
+  maxStringBytes: number,
+): void {
+  while (reader.offset < end) {
+    const tag = reader.readTag(end);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (field === 1) {
+      if (wire !== 2) {
+        throw new WireDecodeError();
+      }
+      target.string_value = reader.readString(end, maxStringBytes);
+      target.int_value = undefined;
+    } else if (field === 3) {
+      if (wire !== 0) {
+        throw new WireDecodeError();
+      }
+      target.int_value = reader.readInt64(end);
+      target.string_value = undefined;
+    } else {
+      reader.skip(wire, end);
+      // Other OTLP AnyValue oneof variants (bool, double, array, kvlist, bytes) clear earlier values.
+      if (field === 2 || field === 4 || field === 5 || field === 6 || field === 7) {
+        target.string_value = undefined;
+        target.int_value = undefined;
+      }
+    }
+  }
+}
+
+function readKeyValue(reader: WireReader, end: number): MutableAttribute {
+  const entry: MutableAttribute = { key: "" };
+  while (reader.offset < end) {
+    const tag = reader.readTag(end);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (field === 1) {
+      if (wire !== 2) {
+        throw new WireDecodeError();
+      }
+      entry.key = reader.readString(end, MAX_STRING_BYTES);
+    } else if (field === 2) {
+      if (wire !== 2) {
+        throw new WireDecodeError();
+      }
+      const subEnd = reader.readSubmessageEnd(end);
+      entry.value ??= {};
+      readAnyValue(reader, subEnd, entry.value, MAX_STRING_BYTES);
+    } else {
+      reader.skip(wire, end);
+    }
+  }
+  return entry;
+}
+
+function readResource(reader: WireReader, end: number, target: MutableResource): void {
+  while (reader.offset < end) {
+    const tag = reader.readTag(end);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (field === 1) {
+      if (wire !== 2 || target.attributes.length >= MAX_ATTRIBUTES) {
+        throw new WireDecodeError();
+      }
+      const subEnd = reader.readSubmessageEnd(end);
+      target.attributes.push(readKeyValue(reader, subEnd));
+    } else {
+      reader.skip(wire, end);
+    }
+  }
+}
+
+function readScope(reader: WireReader, end: number, target: MutableScope): void {
+  while (reader.offset < end) {
+    const tag = reader.readTag(end);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (field === 1) {
+      if (wire !== 2) {
+        throw new WireDecodeError();
+      }
+      target.name = reader.readString(end, MAX_STRING_BYTES);
+    } else {
+      reader.skip(wire, end);
+    }
+  }
+}
+
+function readLogRecord(reader: WireReader, end: number): MutableLogRecord {
+  const record: MutableLogRecord = { attributes: [], event_name: "" };
+  while (reader.offset < end) {
+    const tag = reader.readTag(end);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (field === 5) {
+      if (wire !== 2) {
+        throw new WireDecodeError();
+      }
+      const subEnd = reader.readSubmessageEnd(end);
+      record.body ??= {};
+      readAnyValue(reader, subEnd, record.body, MAX_JSON_BYTES);
+    } else if (field === 6) {
+      if (wire !== 2 || record.attributes.length >= MAX_ATTRIBUTES) {
+        throw new WireDecodeError();
+      }
+      const subEnd = reader.readSubmessageEnd(end);
+      record.attributes.push(readKeyValue(reader, subEnd));
+    } else if (field === 12) {
+      if (wire !== 2) {
+        throw new WireDecodeError();
+      }
+      record.event_name = reader.readString(end, MAX_STRING_BYTES);
+    } else {
+      reader.skip(wire, end);
+    }
+  }
+  return record;
+}
+
+function readScopeLogs(reader: WireReader, end: number): MutableScopeLogs {
+  const scopeLogs: MutableScopeLogs = { log_records: [] };
+  while (reader.offset < end) {
+    const tag = reader.readTag(end);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (field === 1) {
+      if (wire !== 2) {
+        throw new WireDecodeError();
+      }
+      const subEnd = reader.readSubmessageEnd(end);
+      scopeLogs.scope ??= { name: "" };
+      readScope(reader, subEnd, scopeLogs.scope);
+    } else if (field === 2) {
+      if (wire !== 2) {
+        throw new WireDecodeError();
+      }
+      const subEnd = reader.readSubmessageEnd(end);
+      reader.records += 1;
+      if (reader.records > MAX_RECORDS) {
+        throw new OpenShellAuditBatchError("too_many_records", reader.records, undefined);
+      }
+      scopeLogs.log_records.push(readLogRecord(reader, subEnd));
+    } else {
+      reader.skip(wire, end);
+    }
+  }
+  return scopeLogs;
+}
+
+function readResourceLogs(reader: WireReader, end: number): MutableResourceLogs {
+  const resourceLogs: MutableResourceLogs = { scope_logs: [] };
+  while (reader.offset < end) {
+    const tag = reader.readTag(end);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (field === 1) {
+      if (wire !== 2) {
+        throw new WireDecodeError();
+      }
+      const subEnd = reader.readSubmessageEnd(end);
+      resourceLogs.resource ??= { attributes: [] };
+      readResource(reader, subEnd, resourceLogs.resource);
+    } else if (field === 2) {
+      if (wire !== 2 || resourceLogs.scope_logs.length >= MAX_SCOPE_LOGS) {
+        throw new WireDecodeError();
+      }
+      const subEnd = reader.readSubmessageEnd(end);
+      resourceLogs.scope_logs.push(readScopeLogs(reader, subEnd));
+    } else {
+      reader.skip(wire, end);
+    }
+  }
+  return resourceLogs;
+}
+
+function decodeOtlpLogsRequest(payload: Uint8Array): {
+  readonly resource_logs: readonly OtlpResourceLogs[];
+  readonly records: number;
+} {
+  if (!(payload instanceof Uint8Array) || payload.byteLength > OPENSHELL_AUDIT_BYTES) {
+    throw new WireDecodeError();
+  }
+  const reader = new WireReader(payload);
+  const resource_logs: MutableResourceLogs[] = [];
+  const end = payload.byteLength;
+  while (reader.offset < end) {
+    const tag = reader.readTag(end);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (field === 1) {
+      if (wire !== 2 || resource_logs.length >= MAX_RESOURCE_LOGS) {
+        throw new WireDecodeError();
+      }
+      const subEnd = reader.readSubmessageEnd(end);
+      resource_logs.push(readResourceLogs(reader, subEnd));
+    } else {
+      reader.skip(wire, end);
+    }
+  }
+  return { resource_logs, records: reader.records };
+}
 
 function attribute(attributes: readonly OtlpAttribute[] | undefined, key: string) {
   const values = attributes?.filter((entry) => entry.key === key);
   return values?.length === 1 ? values[0]?.value : undefined;
-}
-
-function object(value: unknown): Readonly<Record<string, unknown>> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Readonly<Record<string, unknown>>)
-    : undefined;
 }
 
 function networkDecision(record: OtlpLogRecord, sandboxId: string): NetworkDecision | undefined {
@@ -55,11 +433,31 @@ function networkDecision(record: OtlpLogRecord, sandboxId: string): NetworkDecis
     return undefined;
   }
   const source = record.body?.string_value;
-  if (source === undefined) {
+  if (source === undefined || Buffer.byteLength(source) > MAX_JSON_BYTES) {
     throw new Error("The OpenShell network audit record is invalid.");
   }
-  const body = object(JSON.parse(source) as unknown);
+  const body = asRecord(JSON.parse(source) as unknown);
   if (body === undefined) {
+    throw new Error("The OpenShell network audit record is invalid.");
+  }
+  const metadata = asRecord(body.metadata);
+  const product = asRecord(metadata?.product);
+  const eventId = metadata?.uid;
+  const time = body.time;
+  if (
+    body.class_uid !== Number(classUid) ||
+    metadata?.version !== "1.8.0" ||
+    product?.name !== "OpenShell Sandbox Supervisor" ||
+    attribute(record.attributes, SANDBOX_ID)?.string_value !== sandboxId ||
+    asRecord(asRecord(body.device)?.container)?.uid !== sandboxId ||
+    typeof eventId !== "string" ||
+    !UUID.test(eventId) ||
+    attribute(record.attributes, "ocsf.metadata.uid")?.string_value !== eventId ||
+    typeof time !== "number" ||
+    !Number.isSafeInteger(time) ||
+    time < MIN_OCCURRED_AT_MS ||
+    time > Date.now() + 60_000
+  ) {
     throw new Error("The OpenShell network audit record is invalid.");
   }
   // Every denied action is a deny, whatever the disposition: OpenShell reports a refused
@@ -71,26 +469,6 @@ function networkDecision(record: OtlpLogRecord, sandboxId: string): NetworkDecis
     decision = "allow";
   } else {
     return undefined;
-  }
-  const metadata = object(body.metadata);
-  const product = object(metadata?.product);
-  const eventId = metadata?.uid;
-  const time = body.time;
-  if (
-    body.class_uid !== Number(classUid) ||
-    metadata?.version !== "1.8.0" ||
-    product?.name !== "OpenShell Sandbox Supervisor" ||
-    attribute(record.attributes, SANDBOX_ID)?.string_value !== sandboxId ||
-    object(object(body.device)?.container)?.uid !== sandboxId ||
-    typeof eventId !== "string" ||
-    !UUID.test(eventId) ||
-    attribute(record.attributes, "ocsf.metadata.uid")?.string_value !== eventId ||
-    typeof time !== "number" ||
-    !Number.isSafeInteger(time) ||
-    time < 0 ||
-    time > Date.now() + 60_000
-  ) {
-    throw new Error("The OpenShell network audit record is invalid.");
   }
   return {
     action: "openclaw.runtime.policy.decided",
@@ -148,32 +526,29 @@ function lossReport(record: OtlpLogRecord) {
   const dropped = count(attribute(record.attributes, GAP_DROPPED));
   const since = count(attribute(record.attributes, GAP_SINCE));
   // The latest time a JavaScript Date can hold.
-  if (dropped === undefined || since === undefined || since > 8_640_000_000_000_000) {
+  if (
+    dropped === undefined ||
+    dropped < 1 ||
+    since === undefined ||
+    since > 8_640_000_000_000_000
+  ) {
     throw new Error("The OpenShell loss report is invalid.");
   }
   return { dropped, since };
 }
 
 export function createOpenShellAuditDecoder() {
-  const definition = loadSync(OTLP_PROTO, { keepCase: true, longs: String })[OTLP_TYPE];
-  if (definition === undefined || !("deserialize" in definition)) {
-    throw new Error("The OpenShell OTLP logs decoder is unavailable.");
-  }
-  const decode = (definition as MessageTypeDefinition<object, OtlpLogsRequest>).deserialize;
   return (payload: Buffer): OpenShellAuditBatch => {
-    let request: OtlpLogsRequest;
+    let decoded: ReturnType<typeof decodeOtlpLogsRequest>;
     try {
-      request = decode(payload);
-    } catch {
+      decoded = decodeOtlpLogsRequest(payload);
+    } catch (error) {
+      if (error instanceof OpenShellAuditBatchError) {
+        throw error;
+      }
       throw new OpenShellAuditBatchError("undecodable", undefined, undefined);
     }
-    const resources = request.resource_logs ?? [];
-    const records = resources
-      .flatMap((entry) => entry.scope_logs ?? [])
-      .reduce((total, scope) => total + (scope.log_records?.length ?? 0), 0);
-    if (records > MAX_RECORDS) {
-      throw new OpenShellAuditBatchError("too_many_records", records, undefined);
-    }
+    const { resource_logs: resources, records } = decoded;
     const observations: NetworkDecision[] = [];
     let reporter: string | undefined;
     let dropped = 0;
@@ -185,11 +560,11 @@ export function createOpenShellAuditDecoder() {
       if (service !== "openshell-supervisor" || sandboxId === undefined || !UUID.test(sandboxId)) {
         continue;
       }
-      for (const scope of entry.scope_logs ?? []) {
+      for (const scope of entry.scope_logs) {
         if (scope.scope?.name !== "openshell.ocsf") {
           continue;
         }
-        for (const record of scope.log_records ?? []) {
+        for (const record of scope.log_records) {
           let event: NetworkDecision | ReturnType<typeof lossReport> | undefined;
           try {
             event =

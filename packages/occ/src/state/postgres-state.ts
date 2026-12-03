@@ -93,6 +93,8 @@ import type {
   ServicePrincipal,
 } from "@openclaw-enterprise/contracts";
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   normalizePluginDesiredState,
   normalizePluginApprovers,
   normalizeHarnessAuthBinding,
@@ -604,19 +606,42 @@ function agentCredentialSourcesFromJson(
   if (value == null) {
     return undefined;
   }
-  if (
-    !Array.isArray(value) ||
-    !value.every(
-      (entry: unknown) =>
-        typeof entry === "object" &&
-        entry !== null &&
-        Object.keys(entry).length === 1 &&
-        isNonEmptyString((entry as { sourceId?: unknown }).sourceId),
-    )
-  ) {
+  if (!Array.isArray(value)) {
     throw new Error("Persisted Agent credential sources are invalid.");
   }
-  return Object.freeze(value.map(({ sourceId }: { sourceId: string }) => ({ sourceId })));
+  const seenIds = new Set<string>();
+  const seenEnvironments = new Set<string>();
+  const parsed: AgentCredentialSourceBinding[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new Error("Persisted Agent credential sources are invalid.");
+    }
+    const record = entry as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (
+      keys.some((key) => key !== "sourceId" && key !== "environment") ||
+      !isNonEmptyString(record.sourceId) ||
+      seenIds.has(record.sourceId)
+    ) {
+      throw new Error("Persisted Agent credential sources are invalid.");
+    }
+    seenIds.add(record.sourceId);
+    if (Object.hasOwn(record, "environment")) {
+      if (
+        typeof record.environment !== "string" ||
+        record.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(record.environment) ||
+        seenEnvironments.has(record.environment)
+      ) {
+        throw new Error("Persisted Agent credential sources are invalid.");
+      }
+      seenEnvironments.add(record.environment);
+      parsed.push({ sourceId: record.sourceId, environment: record.environment });
+    } else {
+      parsed.push({ sourceId: record.sourceId });
+    }
+  }
+  return Object.freeze(parsed);
 }
 
 function agentForBrowsingFromRow(row: PostgresRow): Readonly<AgentRead> {
@@ -1368,7 +1393,11 @@ function auditDetails(event: AuditEvent): Record<string, unknown> | undefined {
   return Object.keys(details).length > 0 ? details : undefined;
 }
 
-async function appendAuditRow(client: PostgresQueryClient, event: AuditEvent) {
+async function appendAuditRow(
+  client: PostgresQueryClient,
+  event: AuditEvent,
+  matchOccurredAt = true,
+) {
   const details = auditDetails(event);
   const values = [
     event.id,
@@ -1402,19 +1431,138 @@ async function appendAuditRow(client: PostgresQueryClient, event: AuditEvent) {
       : new AuditAppendUnavailableError();
   }
   if (inserted.rowCount === 0) {
-    const sameEvent = await client.query(
-      `SELECT id FROM occ.audit_events
-       WHERE id = $1 AND occurred_at = $2::timestamptz AND kind = $3
-         AND actor_id = $4 AND action = $5 AND namespace_id IS NOT DISTINCT FROM $6
-         AND resource_kind = $7 AND resource_id = $8 AND outcome = $9
-         AND details IS NOT DISTINCT FROM $10::jsonb`,
-      values,
-    );
+    // Runtime producers with deterministic eventIds can re-emit identical evidence with
+    // a new wall-clock occurredAt after a restart. Keep the original occurred_at immutable
+    // and accept only when every non-timestamp evidence field matches exactly.
+    const sameEvent = matchOccurredAt
+      ? await client.query(
+          `SELECT id FROM occ.audit_events
+           WHERE id = $1 AND occurred_at = $2::timestamptz AND kind = $3
+             AND actor_id = $4 AND action = $5 AND namespace_id IS NOT DISTINCT FROM $6
+             AND resource_kind = $7 AND resource_id = $8 AND outcome = $9
+             AND details IS NOT DISTINCT FROM $10::jsonb`,
+          values,
+        )
+      : await client.query(
+          `SELECT id FROM occ.audit_events
+           WHERE id = $1 AND kind = $2 AND actor_id = $3 AND action = $4
+             AND namespace_id IS NOT DISTINCT FROM $5 AND resource_kind = $6
+             AND resource_id = $7 AND outcome = $8
+             AND details IS NOT DISTINCT FROM $9::jsonb`,
+          [values[0], ...values.slice(2)],
+        );
     if (sameEvent.rowCount !== 1) {
       throw new ResourceConflictError("The audit event ID already identifies different evidence.");
     }
   }
 }
+
+const SANDBOX_UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+
+function assertSandboxUuid(sandboxId: string): void {
+  if (!SANDBOX_UUID_PATTERN.test(sandboxId)) {
+    throw new ScopeViolationError("The Sandbox ID must be a lowercase UUID.");
+  }
+}
+
+async function appendAuditRows(client: PostgresQueryClient, events: readonly AuditEvent[]) {
+  if (events.length === 0) {
+    return;
+  }
+  const ids: string[] = [];
+  const occurredAts: string[] = [];
+  const kinds: string[] = [];
+  const actorIds: string[] = [];
+  const actions: string[] = [];
+  const namespaceIds: (string | null)[] = [];
+  const resourceKinds: string[] = [];
+  const resourceIds: string[] = [];
+  const outcomes: string[] = [];
+  const detailsValues: (string | null)[] = [];
+  for (const event of events) {
+    const details = auditDetails(event);
+    ids.push(event.id);
+    occurredAts.push(event.occurredAt);
+    kinds.push(event.kind);
+    actorIds.push(event.actorId);
+    actions.push(event.action);
+    namespaceIds.push(event.namespaceId ?? null);
+    resourceKinds.push(event.resource.kind);
+    resourceIds.push(event.resource.id);
+    outcomes.push(event.outcome);
+    detailsValues.push(details === undefined ? null : JSON.stringify(details));
+  }
+  const values = [
+    ids,
+    occurredAts,
+    kinds,
+    actorIds,
+    actions,
+    namespaceIds,
+    resourceKinds,
+    resourceIds,
+    outcomes,
+    detailsValues,
+  ];
+  let inserted;
+  try {
+    // Skip known IDs before the insert trigger checks capacity. A concurrent
+    // delivery may still win the insert, so verify every event on any conflict.
+    inserted = await client.query(
+      `INSERT INTO occ.audit_events
+       (id, occurred_at, kind, actor_id, action, namespace_id, resource_kind, resource_id,
+        outcome, details)
+       SELECT incoming.id, incoming.occurred_at, incoming.kind, incoming.actor_id, incoming.action,
+              incoming.namespace_id, incoming.resource_kind, incoming.resource_id,
+              incoming.outcome, incoming.details
+       FROM unnest(
+         $1::text[], $2::timestamptz[], $3::text[], $4::text[], $5::text[],
+         $6::text[], $7::text[], $8::text[], $9::text[], $10::jsonb[]
+       ) AS incoming(
+         id, occurred_at, kind, actor_id, action, namespace_id,
+         resource_kind, resource_id, outcome, details
+       )
+       WHERE NOT EXISTS (SELECT 1 FROM occ.audit_events AS existing WHERE existing.id = incoming.id)
+       ON CONFLICT (id) DO NOTHING`,
+      values,
+    );
+  } catch (error) {
+    const mapped = databaseError(error);
+    throw mapped instanceof AuditAppendUnavailableError || mapped instanceof ScopeViolationError
+      ? mapped
+      : new AuditAppendUnavailableError();
+  }
+  if ((inserted.rowCount ?? 0) < events.length) {
+    const sameEvents = await client.query(
+      `SELECT count(*)::integer AS matched
+       FROM unnest(
+         $1::text[], $2::timestamptz[], $3::text[], $4::text[], $5::text[],
+         $6::text[], $7::text[], $8::text[], $9::text[], $10::jsonb[]
+       ) AS incoming(
+         id, occurred_at, kind, actor_id, action, namespace_id,
+         resource_kind, resource_id, outcome, details
+       )
+       JOIN occ.audit_events AS existing
+         ON existing.id = incoming.id
+        AND existing.occurred_at = incoming.occurred_at
+        AND existing.kind = incoming.kind
+        AND existing.actor_id = incoming.actor_id
+        AND existing.action = incoming.action
+        AND existing.namespace_id IS NOT DISTINCT FROM incoming.namespace_id
+        AND existing.resource_kind = incoming.resource_kind
+        AND existing.resource_id = incoming.resource_id
+        AND existing.outcome = incoming.outcome
+        AND existing.details IS NOT DISTINCT FROM incoming.details`,
+      values,
+    );
+    const matched = Number(decodeQueryRows(sameEvents)[0]?.matched ?? 0);
+    if (matched !== events.length) {
+      throw new ResourceConflictError("The audit event ID already identifies different evidence.");
+    }
+  }
+}
+
+const receiptAuditFactory = new AuditEventFactory();
 
 // Called by the receipt owner inside the transaction that authorizes its send.
 export async function appendReceiptAuthorization(
@@ -1447,7 +1595,7 @@ export async function appendReceiptAuthorization(
   if (installation.rowCount !== 1) {
     throw new ScopeViolationError("The audit event Installation does not match.");
   }
-  const event = new AuditEventFactory().create({
+  const event = receiptAuditFactory.create({
     installationId: scope.installationId,
     namespaceId: scope.namespaceId,
     resource: { kind: "agent", id: scope.agentId, namespaceId: scope.namespaceId },
@@ -2092,6 +2240,7 @@ export class PostgresPlatformState implements PlatformStateStore {
   ): Promise<void> {
     const scope = [grant.namespaceId, grant.agentId, grant.agentRevisionId, grant.runtimeSource];
     await this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
       // Serialize enrollment for one Agent. A retry can reuse only its own credential.
       const eligible = await this.queryInTransaction(
         unit,
@@ -2110,13 +2259,37 @@ export class PostgresPlatformState implements PlatformStateStore {
       // The controller-owned Secret holds the current credential. A grant left by a lost
       // Secret is stale for this exact revision and source. Another revision's grant is
       // never replaced: the token digest stays unique.
-      await this.queryInTransaction(
+      // Preserve any live Sandbox binding across grant replacement so ON DELETE CASCADE
+      // cannot leave a running Sandbox unbound.
+      const replaced = await this.queryInTransaction(
         unit,
-        `DELETE FROM occ.gateway_runtime_audit_grants
+        `SELECT 1 FROM occ.gateway_runtime_audit_grants
          WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)
-           AND token_digest <> $5`,
+           AND token_digest <> $5
+         FOR UPDATE`,
         [...scope, grant.tokenDigest],
       );
+      let preservedSandboxId: string | undefined;
+      if (replaced.rows.length > 0) {
+        const binding = await this.queryInTransaction(
+          unit,
+          `SELECT sandbox_id FROM occ.sandbox_runtime_audit_bindings
+           WHERE (namespace_id, agent_id, revision_id) = ($1, $2, $3)
+           FOR UPDATE`,
+          [grant.namespaceId, grant.agentId, grant.agentRevisionId],
+        );
+        const existingBinding = decodeQueryRows(binding)[0];
+        if (existingBinding !== undefined) {
+          preservedSandboxId = text(existingBinding, "sandbox_id");
+        }
+        await this.queryInTransaction(
+          unit,
+          `DELETE FROM occ.gateway_runtime_audit_grants
+           WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)
+             AND token_digest <> $5`,
+          [...scope, grant.tokenDigest],
+        );
+      }
       await this.queryInTransaction(
         unit,
         `INSERT INTO occ.gateway_runtime_audit_grants
@@ -2129,6 +2302,16 @@ export class PostgresPlatformState implements PlatformStateStore {
          )`,
         [...scope, grant.tokenDigest],
       );
+      if (preservedSandboxId !== undefined) {
+        await this.queryInTransaction(
+          unit,
+          `INSERT INTO occ.sandbox_runtime_audit_bindings
+             (namespace_id, agent_id, revision_id, sandbox_id)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (namespace_id, agent_id, revision_id) DO NOTHING`,
+          [grant.namespaceId, grant.agentId, grant.agentRevisionId, preservedSandboxId],
+        );
+      }
       await this.queryInTransaction(
         unit,
         `INSERT INTO occ.gateway_runtime_audit_replay_verifiers
@@ -2156,6 +2339,7 @@ export class PostgresPlatformState implements PlatformStateStore {
   /** Revoke the revision's grant whatever its token: the caller has stopped its Gateway. */
   async removeGatewayRuntimeGrant(grant: GatewayRuntimeAuditGrant): Promise<void> {
     await this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
       // Match register/append lock order so concurrent revocations and appends cannot deadlock.
       await this.queryInTransaction(
         unit,
@@ -2203,9 +2387,18 @@ export class PostgresPlatformState implements PlatformStateStore {
     revision: { readonly namespaceId: string; readonly agentId: string; readonly id: string },
     sandboxId: string,
   ): Promise<boolean> {
+    assertSandboxUuid(sandboxId);
     const binding = [revision.namespaceId, revision.agentId, revision.id, sandboxId];
     // Execution-cluster Gateways have no grant for the control-cluster listener.
     return this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
+      // Serialize concurrent binding updates for one Agent and match the global
+      // agents -> grants -> bindings lock hierarchy.
+      await this.queryInTransaction(
+        unit,
+        `SELECT id FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR NO KEY UPDATE`,
+        [revision.namespaceId, revision.agentId],
+      );
       await this.queryInTransaction(
         unit,
         `INSERT INTO occ.sandbox_runtime_audit_bindings (namespace_id, agent_id, revision_id, sandbox_id)
@@ -2232,14 +2425,31 @@ export class PostgresPlatformState implements PlatformStateStore {
     readonly agentId: string;
     readonly id: string;
   }): Promise<void> {
-    await this.transactReadCommitted((unit) =>
-      this.queryInTransaction(
+    await this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
+      await this.queryInTransaction(
+        unit,
+        `SELECT id FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR NO KEY UPDATE`,
+        [revision.namespaceId, revision.agentId],
+      );
+      await this.queryInTransaction(
         unit,
         `DELETE FROM occ.sandbox_runtime_audit_bindings
          WHERE (namespace_id, agent_id, revision_id) = ($1, $2, $3)`,
         [revision.namespaceId, revision.agentId, revision.id],
-      ),
-    );
+      );
+    });
+  }
+
+  private async appendAuditRowsInTransaction(
+    unit: PlatformUnitOfWork,
+    events: readonly AuditEvent[],
+  ): Promise<void> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    await context.lifetime.run(() => appendAuditRows(context.client, events));
   }
 
   async appendSandboxRuntimeAudit(
@@ -2249,6 +2459,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       grant: Omit<GatewayRuntimeAuditGrant, "runtimeSource">,
     ) => readonly AuditEvent[],
   ): Promise<boolean> {
+    assertSandboxUuid(sandboxId);
     // Returns false, writing nothing, when no active Agent revision owns the Sandbox.
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
@@ -2290,11 +2501,37 @@ export class PostgresPlatformState implements PlatformStateStore {
         agentId: text(row, "agent_id"),
         agentRevisionId: text(row, "revision_id"),
       });
-      for (const event of events) {
-        await unit.audit.append(event);
+      if (events.length === 0) {
+        return true;
       }
+      for (const event of events) {
+        if (event.installationId !== installation.id) {
+          throw new ScopeViolationError(
+            "The resource does not belong to the server-owned Installation.",
+          );
+        }
+        if (event.resource.namespaceId !== event.namespaceId) {
+          throw new ScopeViolationError("The audit event and resource scopes do not match.");
+        }
+      }
+      await this.appendAuditRowsInTransaction(unit, events);
       return true;
     });
+  }
+
+  private async appendRuntimeAuditRowInTransaction(
+    unit: PlatformUnitOfWork,
+    event: AuditEvent,
+  ): Promise<void> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    await this.requireInstallation(context, event.installationId);
+    if (event.resource.namespaceId !== event.namespaceId) {
+      throw new ScopeViolationError("The audit event and resource scopes do not match.");
+    }
+    await context.lifetime.run(() => appendAuditRow(context.client, event, false));
   }
 
   private async appendRuntimeAuditEvidence(
@@ -2306,7 +2543,8 @@ export class PostgresPlatformState implements PlatformStateStore {
     if (installation === undefined) {
       throw new ScopeViolationError("A runtime audit event requires an Installation.");
     }
-    await unit.audit.append(
+    await this.appendRuntimeAuditRowInTransaction(
+      unit,
       build(installation.id, {
         namespaceId: text(row, "namespace_id"),
         agentId: text(row, "agent_id"),
@@ -5129,6 +5367,35 @@ export class PostgresPlatformState implements PlatformStateStore {
           if (pinned.rowCount !== 1) {
             throw new ResourceStateConflictError(
               "The model Connection Template changed or is being edited. Review the current Template before deploying.",
+            );
+          }
+        }
+        // Hold the direct and Plugin Template versions the same way, in ID order, without waiting.
+        const frozenTemplates = new Map<string, number>();
+        for (const { connectionTemplate } of revision.credentialSources ?? []) {
+          if (connectionTemplate === undefined) {
+            continue;
+          }
+          const { id, version } = connectionTemplate;
+          if ((frozenTemplates.get(id) ?? version) !== version) {
+            throw new ResourceStateConflictError(
+              "A Connection Template changed during deployment. Review the Agent before deploying.",
+            );
+          }
+          frozenTemplates.set(id, version);
+        }
+        if (frozenTemplates.size > 0) {
+          const ids = [...frozenTemplates.keys()].sort();
+          const pinned = await client.query(
+            `SELECT t.id FROM occ.connection_templates AS t
+               JOIN unnest($1::text[], $2::int[]) AS frozen(id, version)
+                 ON frozen.id = t.id AND frozen.version = t.current_version
+              ORDER BY t.id COLLATE "C" FOR SHARE OF t SKIP LOCKED`,
+            [ids, ids.map((id) => frozenTemplates.get(id))],
+          );
+          if (pinned.rowCount !== ids.length) {
+            throw new ResourceStateConflictError(
+              "A Connection Template changed or is being edited. Retry, or review the Agent before deploying.",
             );
           }
         }

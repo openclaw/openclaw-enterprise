@@ -1,21 +1,22 @@
 import { randomUUID } from "node:crypto";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
-import { createToolContentLinks } from "./tool-content.ts";
+import { normalizeRuntimeToolName } from "./runtime-tool-content.ts";
 import type {
   RuntimeToolRow,
   ToolApprovalInput,
   ToolAuditSink,
   ToolIdentity,
-  ToolReviewSink,
   ToolScope,
 } from "./tool-audit-types.ts";
-import { remember } from "./util.mjs";
+import { createToolContentLinks } from "./tool-content.ts";
+import { remember, stableId } from "./util.mjs";
 
 type CallScope = { sessionId: string; runId: string; toolCallId: string };
 type ObservedBy = "runtime" | "gateway_hook";
 type ReviewerType = "auto" | "human";
-type ApprovalStage = "requested" | "resolved";
+type NativeAttemptPhase = "pending" | "admitted" | "refused" | "started" | "completed";
+type NativeAttempt = { toolName: string; phase: NativeAttemptPhase };
 type Approval = {
   approvalId: string;
   decision: string | undefined;
@@ -27,20 +28,50 @@ type Approval = {
 };
 
 type TrackedCall = {
-  identity: ToolIdentity & { toolName: string };
+  identity: ToolIdentity;
   request: RuntimeToolRow;
   requestQueued: boolean;
   requestAcknowledged?: boolean;
   attempts: number;
   completed: boolean;
-  approvals: Map<string, Set<ApprovalStage>>;
+  approvals: Map<string, Map<string, boolean>>;
   native?: boolean;
   attemptId?: string;
   admissionRefused?: boolean;
   auditDenyRecorded?: boolean;
   toolPolicyDenyRecorded?: boolean;
 };
-type PendingApprovals = Map<string, Map<ApprovalStage, Approval>>;
+
+type PendingApprovals = Map<string, Map<string, Approval>>;
+
+export type GuardianEvent = {
+  sessionId?: string;
+  runId?: string;
+  ts?: number;
+  data?: Record<string, unknown> & {
+    phase?: string;
+    method?: string;
+    status?: unknown;
+    actionType?: unknown;
+    pluginId?: string;
+    reviewId?: unknown;
+    targetItemId?: string;
+  };
+};
+
+type GuardianApi = {
+  agent: {
+    events: {
+      registerAgentEventSubscription(subscription: {
+        id: string;
+        streams: string[];
+        phases: string[];
+        payload: "metadata";
+        handle(event: GuardianEvent): void;
+      }): void;
+    };
+  };
+};
 
 type AgentToolEvent = {
   sessionId?: string;
@@ -80,6 +111,8 @@ type ToolDiagnostic = ToolScope & {
 
 const maxTrackedCalls = 4096;
 const maxPendingApprovals = 8;
+const minEventTimeMs = Date.UTC(2020, 0, 1);
+const maxFutureSkewMs = 60_000;
 const reference = /^[^\s\x00-\x1f\x7f-\x9f]{1,256}$/u;
 const registeredToolName = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$/u;
 const reviewTriggers = new Set<unknown>([
@@ -119,6 +152,13 @@ const autoDecisions = new Set<unknown>([
   "unavailable",
   "require_approval",
 ]);
+const guardianActionTypes = new Set<unknown>(["command", "applyPatch", "mcpToolCall"]);
+const guardianDecisions = new Map<unknown, "allow-once" | "deny" | "expired" | "cancelled">([
+  ["approved", "allow-once"],
+  ["denied", "deny"],
+  ["timedOut", "expired"],
+  ["aborted", "cancelled"],
+]);
 export const toolAdmissionBudgetMs = 4_000;
 export const toolAdmissionRefused = Object.freeze({
   block: true,
@@ -141,37 +181,72 @@ export const toolDiagnosticTypes = [
   "tool.execution.blocked",
 ];
 
+function hasId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
 function isReference(value: unknown): value is string {
   return typeof value === "string" && reference.test(value);
 }
 
 function isCallScope(scope: ToolScope): scope is CallScope {
-  return isReference(scope.sessionId) && isReference(scope.runId) && isReference(scope.toolCallId);
+  return hasId(scope.sessionId) && hasId(scope.runId) && hasId(scope.toolCallId);
 }
 
 function keyFor({ sessionId, runId, toolCallId }: CallScope) {
-  return JSON.stringify([sessionId, runId, toolCallId]);
+  return JSON.stringify([
+    runtimeAuditReference(sessionId),
+    runtimeAuditReference(runId),
+    runtimeAuditReference(toolCallId),
+  ]);
 }
 
 function nativeAttemptKey(scope: ToolScope, attemptId: string) {
-  return JSON.stringify([isCallScope(scope) ? keyFor(scope) : undefined, attemptId]);
+  return isCallScope(scope) ? JSON.stringify([keyFor(scope), attemptId]) : undefined;
 }
 
 function approvalEntryKey(approvalId: string, reviewerType: ReviewerType) {
   return JSON.stringify([reviewerType, approvalId]);
 }
 
-function approvalStage(decision: string | undefined): ApprovalStage {
-  return decision === undefined ? "requested" : "resolved";
+function approvalStage(reviewerType: ReviewerType, decision: string | undefined) {
+  if (decision === undefined) {
+    return "requested";
+  }
+  // A different automatic verdict for an existing review must reach PostgreSQL
+  // so eligibleReasonLink detects the conflict instead of masking it in memory.
+  return reviewerType === "auto" ? `resolved:${decision}` : "resolved";
+}
+
+function trackApprovalStage<Value>(
+  approvals: Map<string, Map<string, Value>>,
+  entryKey: string,
+  stage: string,
+  value: Value,
+) {
+  let stages = approvals.get(entryKey);
+  if (stages?.has(stage)) {
+    return false;
+  }
+  if (!stages) {
+    if (approvals.size >= maxPendingApprovals) {
+      return false;
+    }
+    stages = new Map();
+    approvals.set(entryKey, stages);
+  }
+  stages.set(stage, value);
+  return true;
 }
 
 function eventTime(timestamp?: number) {
+  const now = Date.now();
   return timestamp !== undefined &&
     Number.isFinite(timestamp) &&
-    timestamp > 0 &&
-    timestamp < 253402300800000
+    timestamp >= minEventTimeMs &&
+    timestamp <= now + maxFutureSkewMs
     ? new Date(timestamp).toISOString()
-    : new Date().toISOString();
+    : new Date(now).toISOString();
 }
 
 function diagnosticOutcome(event: ToolDiagnostic) {
@@ -193,53 +268,132 @@ function diagnosticOutcome(event: ToolDiagnostic) {
   return event.terminalReason === "cancelled" ? "cancelled" : "failed";
 }
 
+export function registerCodexGuardianSubscription(
+  api: GuardianApi,
+  getToolAudit: () => { recordApproval(approval: ToolApprovalInput): void } | undefined,
+) {
+  api.agent.events.registerAgentEventSubscription({
+    id: "oce-runtime-audit-guardian",
+    streams: ["codex_app_server.guardian"],
+    phases: ["started", "completed"],
+    payload: "metadata",
+    handle({ sessionId, runId, ts, data }) {
+      if (!data) {
+        return;
+      }
+      const { phase, method, status, actionType, reviewId, targetItemId } = data;
+      // A stdin or execve review can target its parent command. A network
+      // review has no target item. Only link reviews for the tool itself.
+      if (
+        (data.pluginId !== undefined && data.pluginId !== "codex") ||
+        !guardianActionTypes.has(actionType)
+      ) {
+        return;
+      }
+      const started =
+        phase === "started" &&
+        method === "item/autoApprovalReview/started" &&
+        status === "inProgress";
+      const decision =
+        phase === "completed" && method === "item/autoApprovalReview/completed"
+          ? guardianDecisions.get(status)
+          : undefined;
+      if (!started && !decision) {
+        return;
+      }
+      // A command type identifies the action, not the rule that required review.
+      return getToolAudit()?.recordApproval({
+        sessionId,
+        runId,
+        toolCallId: targetItemId,
+        approvalId: reviewId,
+        decision,
+        policy: "codex_guardian",
+        reviewerType: "auto",
+        reviewTrigger: "unavailable",
+        occurredAt: eventTime(ts),
+      });
+    },
+  });
+}
+
 export function createToolAudit(
-  sink: ToolAuditSink & ToolReviewSink,
+  sink: ToolAuditSink,
   readMessageId?: (sessionId: string, runId: string) => string | undefined,
   isManagedMcpTool: (toolName: string) => boolean = () => false,
   admissionBudgetMs = toolAdmissionBudgetMs,
-  sessionFor: (runId: string | undefined) => string | undefined = () => undefined,
+  sessionFor: (runId: string) => string | undefined = () => undefined,
   workerRunsTools = false,
 ) {
+  const revisionId = sink.revisionId ?? "";
   const calls = new Map<string, TrackedCall>();
   const pendingApprovals = new Map<string, PendingApprovals>();
-  const { observeTranscript, acceptReview, bindPendingReviews } = createToolContentLinks(
-    sink,
-    normalizedToolName,
-  );
+  const nativeAttempts = new Map<string, NativeAttempt>();
+  const { observeTranscript } = createToolContentLinks(sink);
+
+  function normalizedToolName(toolName: string) {
+    return normalizeRuntimeToolName(sink.source, toolName);
+  }
 
   function scopeFor(
     sessionId: string | undefined,
     runId: string | undefined,
     toolCallId: string | undefined,
   ): ToolScope {
-    const resolved = sessionId ?? sessionFor(runId);
+    const resolved = hasId(sessionId) ? sessionId : hasId(runId) ? sessionFor(runId) : undefined;
     return { sessionId: resolved, runId, toolCallId };
+  }
+
+  function recordNativeAttempt(
+    key: string | undefined,
+    toolName: string,
+    phase: NativeAttemptPhase,
+  ) {
+    if (sink.source !== "openclaw" || !key) {
+      return false;
+    }
+    const existing = nativeAttempts.get(key);
+    if (phase === "pending") {
+      if (existing) {
+        return false;
+      }
+      remember(nativeAttempts, key, { toolName, phase }, maxTrackedCalls);
+      return true;
+    }
+    if (phase === "admitted" || phase === "refused") {
+      if (!existing || existing.toolName !== toolName || existing.phase !== "pending") {
+        return false;
+      }
+      remember(nativeAttempts, key, { toolName, phase }, maxTrackedCalls);
+      return true;
+    }
+    // A dedicated worker can report an attempt without calling the Gateway hook.
+    // Never treat a known pending or refused attempt as a new worker observation.
+    if (!existing) {
+      remember(nativeAttempts, key, { toolName, phase }, maxTrackedCalls);
+      return true;
+    }
+    if (existing.toolName !== toolName) {
+      return false;
+    }
+    const allowed =
+      (existing.phase === "admitted" && (phase === "started" || phase === "completed")) ||
+      (existing.phase === "started" && phase === "completed");
+    if (!allowed) {
+      return false;
+    }
+    remember(nativeAttempts, key, { toolName, phase }, maxTrackedCalls);
+    return true;
   }
 
   function approve(call: TrackedCall, approval: Approval) {
     const { approvalId, decision, occurredAt, policy, reviewerType, reviewTrigger, reviewerId } =
       approval;
-    // A different verdict for an existing review must reach the durable
-    // record. An in-memory "resolved" flag would hide the conflict.
-    if (decision && reviewerType === "auto") {
-      acceptReview(call.identity, { ...approval, decision });
-      return;
-    }
     const entryKey = approvalEntryKey(approvalId, reviewerType);
-    const stage = approvalStage(decision);
-    let stages = call.approvals.get(entryKey);
-    if (stages?.has(stage)) {
+    const stage = approvalStage(reviewerType, decision);
+    if (!trackApprovalStage(call.approvals, entryKey, stage, true)) {
       return;
     }
-    if (!stages) {
-      if (call.approvals.size >= maxPendingApprovals) {
-        return;
-      }
-      stages = new Set();
-      call.approvals.set(entryKey, stages);
-    }
-    stages.add(stage);
     if (!decision && policy) {
       sink.emit({
         action: "openclaw.runtime.policy.decided",
@@ -254,6 +408,24 @@ export function createToolAudit(
       action: decision
         ? "openclaw.runtime.approval.resolved"
         : "openclaw.runtime.approval.requested",
+      ...(decision
+        ? {
+            eventId: stableId(
+              "approval.resolved",
+              revisionId,
+              call.identity.sessionId,
+              call.identity.turnId,
+              call.identity.messageId ?? "",
+              call.identity.toolCallId,
+              call.identity.toolName,
+              approvalId,
+              reviewerType,
+              decision,
+              reviewerType === "auto" ? (reviewTrigger ?? "") : "",
+              reviewerType === "human" && isReference(reviewerId) ? reviewerId : "",
+            ),
+          }
+        : {}),
       ...call.identity,
       observedBy: "runtime",
       occurredAt,
@@ -263,12 +435,6 @@ export function createToolAudit(
       ...(decision ? { decision } : {}),
       ...(decision && reviewerType === "human" && isReference(reviewerId) ? { reviewerId } : {}),
     });
-  }
-
-  function normalizedToolName(toolName: string) {
-    return sink.source === "codex" && (toolName === "bash" || toolName === "exec_command")
-      ? "exec"
-      : toolName;
   }
 
   function rememberCall(
@@ -293,8 +459,6 @@ export function createToolAudit(
     if (current && current.identity.toolName !== name) {
       return;
     }
-    // Check the durable attempt before emitting a request for a call that
-    // has left the cache or is being replayed after a Gateway restart.
     if (acceptAttempt && !acceptAttempt(name, current)) {
       return;
     }
@@ -302,13 +466,12 @@ export function createToolAudit(
       return current;
     }
     const messageId = readMessageId?.(scope.sessionId, scope.runId);
-    // Review metadata goes to disk before the transport encodes it. A
-    // message is addressable only with the original safe session and ID.
+    // A message is addressable only with the original safe session and ID.
     const canLinkMessage =
-      isReference(messageId) &&
+      hasId(messageId) &&
       runtimeAuditReference(messageId) === messageId &&
       runtimeAuditReference(scope.sessionId) === scope.sessionId;
-    const identity = {
+    const identity: ToolIdentity = {
       sessionId: scope.sessionId,
       turnId: scope.runId,
       ...(canLinkMessage ? { messageId } : {}),
@@ -319,7 +482,16 @@ export function createToolAudit(
       action: "openclaw.runtime.tool_call.requested",
       ...identity,
       observedBy,
-      eventId: randomUUID(),
+      eventId: stableId(
+        "tool_call.requested",
+        revisionId,
+        identity.sessionId,
+        identity.turnId,
+        identity.messageId ?? "",
+        identity.toolCallId,
+        identity.toolName,
+        observedBy,
+      ),
       occurredAt,
     };
     const call: TrackedCall = {
@@ -340,9 +512,6 @@ export function createToolAudit(
       }
     }
     pendingApprovals.delete(key);
-    if (sink.source === "codex") {
-      bindPendingReviews(call.identity);
-    }
     return call;
   }
 
@@ -408,35 +577,22 @@ export function createToolAudit(
     ) {
       return;
     }
-    const call = known ?? rememberCall(scope, toolName, occurredAt, "runtime");
+    const call =
+      known ??
+      (toolName !== undefined ? rememberCall(scope, toolName, occurredAt, "runtime") : undefined);
     if (call) {
       approve(call, approval);
       return;
     }
-    // A Guardian decision can arrive before its tool start, or after the
-    // Gateway restarts. Keep it on disk so a future start can bind its name.
-    if (reviewerType === "auto" && decision && toolName === undefined) {
-      acceptReview(
-        { sessionId: scope.sessionId, turnId: scope.runId, toolCallId: scope.toolCallId },
-        { ...approval, decision },
-      );
+    if (toolName !== undefined) {
       return;
     }
     const pending: PendingApprovals = pendingApprovals.get(key) ?? new Map();
     const entryKey = approvalEntryKey(approvalId, reviewerType);
-    const stage = approvalStage(decision);
-    let stages = pending.get(entryKey);
-    if (stages?.has(stage)) {
+    const stage = approvalStage(reviewerType, decision);
+    if (!trackApprovalStage(pending, entryKey, stage, approval)) {
       return;
     }
-    if (!stages) {
-      if (pending.size >= maxPendingApprovals) {
-        return;
-      }
-      stages = new Map();
-      pending.set(entryKey, stages);
-    }
-    stages.set(stage, approval);
     remember(pendingApprovals, key, pending, maxTrackedCalls);
   }
 
@@ -464,17 +620,18 @@ export function createToolAudit(
       });
       return;
     }
+    const attemptId = data.attemptId;
     if (
-      !isReference(data.attemptId) ||
+      !isReference(attemptId) ||
       (data.phase !== "attempt_started" && data.phase !== "attempt_completed") ||
       (data.phase === "attempt_completed" && !nativeAttemptOutcomes.has(data.outcome))
     ) {
       return;
     }
     const started = data.phase === "attempt_started";
-    const key = nativeAttemptKey(scope, data.attemptId);
+    const key = nativeAttemptKey(scope, attemptId);
     const call = rememberCall(scope, data.name, occurredAt, "runtime", (name) =>
-      sink.recordNativeAttempt?.(key, name, started ? "started" : "completed"),
+      recordNativeAttempt(key, name, started ? "started" : "completed"),
     );
     if (!call) {
       return;
@@ -486,10 +643,21 @@ export function createToolAudit(
       action: started
         ? "openclaw.runtime.tool_attempt.started"
         : "openclaw.runtime.tool_attempt.completed",
+      eventId: stableId(
+        started ? "tool_attempt.started" : "tool_attempt.completed",
+        revisionId,
+        call.identity.sessionId,
+        call.identity.turnId,
+        call.identity.messageId ?? "",
+        call.identity.toolCallId,
+        call.identity.toolName,
+        attemptId,
+        started ? "" : data.outcome,
+      ),
       ...call.identity,
       observedBy: "runtime",
       occurredAt,
-      attemptId: data.attemptId,
+      attemptId,
       ...(started ? {} : { outcome: data.outcome }),
     });
   }
@@ -499,7 +667,7 @@ export function createToolAudit(
   function observeApprovalDecision({ sessionId, runId, ts, data }: AgentToolEvent) {
     // A late settlement can outlive its session. A reused run ID cannot identify it.
     if (
-      !isReference(sessionId) ||
+      !hasId(sessionId) ||
       data?.phase !== "resolved" ||
       (data.kind !== "exec" && data.kind !== "plugin") ||
       data.pluginId === "oce-managed-mcp-policy" ||
@@ -526,22 +694,21 @@ export function createToolAudit(
     observeNativeTool,
     observeApprovalDecision,
     async beforeToolCall(
-      event: { toolName: string; toolCallId?: string; attemptId?: string },
-      context: { sessionId?: string; runId?: string; abortSignal?: AbortSignal },
+      event: { toolName?: string; toolCallId?: string; attemptId?: string } | undefined,
+      context: { sessionId?: string; runId?: string; abortSignal?: AbortSignal } | undefined,
     ) {
-      if (isManagedMcpTool(event.toolName)) {
+      if (typeof event?.toolName === "string" && isManagedMcpTool(event.toolName)) {
         return;
       }
-      const scope = {
-        sessionId: context.sessionId,
-        runId: context.runId,
-        toolCallId: event.toolCallId,
-      };
-      if (!scope.sessionId || !scope.runId || !scope.toolCallId) {
-        // The Gateway cannot assign a turn to a direct or background caller without these IDs.
+      const scope = scopeFor(context?.sessionId, context?.runId, event?.toolCallId);
+      if (!scope.sessionId && !scope.runId) {
+        // The Gateway cannot assign a turn to a direct or background caller without turn IDs.
         return;
       }
-      const nativeAttemptId = sink.source === "openclaw" ? event.attemptId : undefined;
+      if (!isCallScope(scope)) {
+        return toolAdmissionRefused;
+      }
+      const nativeAttemptId = sink.source === "openclaw" ? event?.attemptId : undefined;
       if (nativeAttemptId !== undefined && !isReference(nativeAttemptId)) {
         return toolAdmissionRefused;
       }
@@ -551,15 +718,15 @@ export function createToolAudit(
       let untrackedRefusal = false;
       const call = rememberCall(
         scope,
-        event.toolName,
+        event?.toolName,
         eventTime(),
         "gateway_hook",
         attemptKey
           ? (name, current) => {
-              const accepted = sink.recordNativeAttempt?.(attemptKey, name, "pending");
+              const accepted = recordNativeAttempt(attemptKey, name, "pending");
               if (!accepted) {
                 if (current) {
-                  recordAdmissionRefusal(current, context.abortSignal);
+                  recordAdmissionRefusal(current, context?.abortSignal);
                 } else {
                   untrackedRefusal = true;
                 }
@@ -569,12 +736,12 @@ export function createToolAudit(
           : undefined,
       );
       if (!call) {
-        // After a restart or cache eviction the refused call is not in memory.
-        // Track it so that the stock block diagnostic is not a tool policy denial.
+        // After cache eviction the refused call is not in memory. Track it so
+        // that the stock block diagnostic is not reported as a tool policy denial.
         const refused =
-          untrackedRefusal && rememberCall(scope, event.toolName, eventTime(), "gateway_hook");
+          untrackedRefusal && rememberCall(scope, event?.toolName, eventTime(), "gateway_hook");
         if (refused) {
-          recordAdmissionRefusal(refused, context.abortSignal);
+          recordAdmissionRefusal(refused, context?.abortSignal);
         }
         return toolAdmissionRefused;
       }
@@ -582,7 +749,7 @@ export function createToolAudit(
         call.native = true;
       }
       const deadline = AbortSignal.timeout(admissionBudgetMs);
-      const callerSignal = context.abortSignal;
+      const callerSignal = context?.abortSignal;
       const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
       ++call.attempts;
       try {
@@ -593,6 +760,16 @@ export function createToolAudit(
         await sink.requireRecord(
           {
             action: "openclaw.runtime.tool_attempt.admitted",
+            eventId: stableId(
+              "tool_attempt.admitted",
+              revisionId,
+              call.identity.sessionId,
+              call.identity.turnId,
+              call.identity.messageId ?? "",
+              call.identity.toolCallId,
+              call.identity.toolName,
+              attemptId,
+            ),
             ...call.identity,
             observedBy: "gateway_hook",
             attemptId,
@@ -601,7 +778,7 @@ export function createToolAudit(
         );
         signal.throwIfAborted();
         if (attemptKey) {
-          if (!sink.recordNativeAttempt(attemptKey, call.identity.toolName, "admitted")) {
+          if (!recordNativeAttempt(attemptKey, call.identity.toolName, "admitted")) {
             throw new Error("Failed to mark native attempt admitted.");
           }
         } else {
@@ -609,7 +786,7 @@ export function createToolAudit(
         }
       } catch {
         if (attemptKey) {
-          sink.recordNativeAttempt(attemptKey, call.identity.toolName, "refused");
+          recordNativeAttempt(attemptKey, call.identity.toolName, "refused");
         }
         recordAdmissionRefusal(call, callerSignal);
         return toolAdmissionRefused;
@@ -637,6 +814,7 @@ export function createToolAudit(
       if (data.phase === "requested" && data.status === "pending") {
         recordApproval({
           ...scope,
+          toolName: "exec",
           approvalId: data.approvalId,
           occurredAt,
           policy: "exec_policy",
@@ -683,17 +861,29 @@ export function createToolAudit(
       }
       call.completed = true;
       const outcome = diagnosticOutcome(event);
+      const finalOutcome =
+        sink.source === "openclaw" && call.identity.toolName === "exec" && outcome === "succeeded"
+          ? "unknown"
+          : outcome;
       sink.emit({
         action: "openclaw.runtime.tool_attempt.completed",
+        eventId: stableId(
+          "tool_attempt.completed",
+          revisionId,
+          call.identity.sessionId,
+          call.identity.turnId,
+          call.identity.messageId ?? "",
+          call.identity.toolCallId,
+          call.identity.toolName,
+          attemptId,
+          finalOutcome,
+        ),
         ...call.identity,
         observedBy: "runtime",
         occurredAt,
         attemptId,
         // The OpenClaw exec wrapper can return approval-pending or a live process.
-        outcome:
-          sink.source === "openclaw" && call.identity.toolName === "exec" && outcome === "succeeded"
-            ? "unknown"
-            : outcome,
+        outcome: finalOutcome,
       });
     },
   };

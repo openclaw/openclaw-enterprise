@@ -231,7 +231,7 @@ An active setup claim blocks teardown for that Namespace. Compute checks
 deletion eligibility before participant cleanup. Unclaimed external namespaces
 stay intact (`compute-unclaimed`). If Compute setup never completed for an
 OCC-owned Namespace, OCC records `never-ready` and Compute deletes the backing
-namespace without participant cleanup. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box.ts)
+namespace without participant cleanup. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
 completes after 403/404 only when the same Kubernetes client confirms the exact
 backing Namespace's core-v1 `NotFound` (404). Later participants, including Compute,
 still run.
