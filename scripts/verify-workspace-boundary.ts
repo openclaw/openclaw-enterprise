@@ -7,7 +7,15 @@ import { verifyRepositoryCredentialBoundary } from "./verify-repository-credenti
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const activeApplications = ["controller"];
 const activePackages = ["utils", "contracts", "occ", "iam", "audit"];
-const activeGoPackages = ["cmd/occ", "internal/occcli", "internal/occclient", "internal/occdev"];
+const activeGoPackages = [
+  "cmd/occ",
+  "cmd/observer",
+  "internal/observercapture",
+  "internal/observerruntime",
+  "internal/occcli",
+  "internal/occclient",
+  "internal/occdev",
+];
 const activeSourceRoots = [
   ...activeApplications.map((name) => `apps/${name}/src`),
   ...activePackages.map((name) => `packages/${name}/src`),

@@ -10,6 +10,11 @@ test("Docker observer request shares only the immutable target network namespace
   const request = dockerObserverContainerCreateRequest({
     image: "observer@example.invalid/observer@sha256:qualified",
     immutableTargetContainerId: "target-container-id",
+    interfaceName: "eth0",
+    filterIdentity: "dns-filter-v1",
+    maximumDurationMs: 60000,
+    maximumCapturedRecords: 100,
+    maximumEncodedOutputBytes: 100000,
     ownership: {
       namespaceId: "namespace-observer",
       agentId: "agent-observer",
@@ -41,6 +46,7 @@ test("Docker observer request shares only the immutable target network namespace
     NetworkMode: "container:target-container-id",
     ReadonlyRootfs: true,
     CapDrop: ["ALL"],
+    CapAdd: ["NET_RAW"],
     SecurityOpt: ["no-new-privileges"],
     Privileged: false,
     RestartPolicy: { Name: "no" },
@@ -51,6 +57,11 @@ test("Docker observer request structurally omits independent networking and atta
   const request = dockerObserverContainerCreateRequest({
     image: "observer@example.invalid/observer@sha256:qualified",
     immutableTargetContainerId: "target-container-id",
+    interfaceName: "eth0",
+    filterIdentity: "dns-filter-v1",
+    maximumDurationMs: 60000,
+    maximumCapturedRecords: 100,
+    maximumEncodedOutputBytes: 100000,
     ownership: {
       namespaceId: "namespace-observer",
       agentId: "agent-observer",
@@ -80,8 +91,20 @@ test("Docker observer request structurally omits independent networking and atta
     assert.equal(Object.hasOwn(hostConfig, field), false, field);
   }
   assert.equal(Object.hasOwn(topLevel, "Env"), false, "Env");
-  assert.equal(Object.hasOwn(topLevel, "Cmd"), false, "Cmd");
+  assert.deepEqual(request.Cmd, [
+    "--target-container-id",
+    "target-container-id",
+    "--interface",
+    "eth0",
+    "--filter",
+    "dns-filter-v1",
+    "--maximum-duration-ms",
+    "60000",
+    "--maximum-captured-records",
+    "100",
+    "--maximum-encoded-output-bytes",
+    "100000",
+  ]);
   assert.equal(Object.hasOwn(hostConfig, "Mounts"), false, "Mounts");
-  assert.equal(Object.hasOwn(hostConfig, "CapAdd"), false, "CapAdd");
   assert.equal(Object.hasOwn(hostConfig, "PidMode"), false, "PidMode");
 });

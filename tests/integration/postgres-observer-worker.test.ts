@@ -161,7 +161,7 @@ async function admitObserverInvocation(
           cleanupPolicy: "observer_first",
           securityProfile: {
             profileId: qualification.securityProfileId,
-            capabilities: [],
+            capabilities: ["NET_RAW"],
             privileged: false,
           },
         },

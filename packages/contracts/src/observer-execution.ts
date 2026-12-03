@@ -30,7 +30,7 @@ export interface ObserverEvidenceDestination {
 
 export interface ObserverSecurityProfile {
   readonly profileId: string;
-  readonly capabilities: readonly [];
+  readonly capabilities: readonly ["NET_RAW"];
   readonly privileged: false;
 }
 

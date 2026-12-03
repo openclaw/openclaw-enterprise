@@ -123,7 +123,7 @@ export async function acceptCanonicalObserverTimestamp(context: TestContext): Pr
       cleanupPolicy: "observer_first" as const,
       securityProfile: {
         profileId: qualification.securityProfileId,
-        capabilities: [] as const,
+        capabilities: ["NET_RAW"] as const,
         privileged: false as const,
       },
     },

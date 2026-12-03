@@ -58,6 +58,9 @@ import {
   type EmbeddedContainerInspect,
   type ObservedEmbeddedGateway,
 } from "./embedded-gateway-recovery.ts";
+import { DockerObserverRuntime } from "./observer-runtime.ts";
+import type { DockerObserverAttach } from "./observer-runtime.ts";
+import { createDockerObserverAttach } from "./observer-attach-transport.ts";
 import { embeddedGatewayRecoveryPreamble } from "../embedded-gateway-owner.ts";
 import {
   gatewayManagedModeEnvironment,
@@ -546,6 +549,20 @@ export class DockerComputeDriver implements ComputeDriver {
     this.options = immutableCopy({
       ...options,
       ...(loggingAddress === undefined ? {} : { loggingAddress }),
+    });
+  }
+  private readonly attachObserver: DockerObserverAttach = createDockerObserverAttach(SOCKET_PATH);
+
+  createObserverRuntime(): DockerObserverRuntime {
+    return new DockerObserverRuntime({
+      engine: (method, path, body, expected, timeoutMs) =>
+        this.request(method, path, body, expected, timeoutMs),
+      attach: this.attachObserver,
+      targetContainerName: (context) =>
+        context.targetRole === "gateway"
+          ? this.gatewayContainerName(context.namespaceId, context.agentId)
+          : this.agentContainerName(context.namespaceId, context.agentId, context.revisionId),
+      namespaceNetworkName: (namespaceId) => this.networkName(namespaceId),
     });
   }
 

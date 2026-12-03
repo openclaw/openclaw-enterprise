@@ -2,17 +2,17 @@ import type { ObserverTargetRole } from "@openclaw-enterprise/contracts";
 
 export const DOCKER_OBSERVER_BACKEND_VERSION = "docker-observer-container-v1";
 
-const MANAGED_LABEL = "org.openclaw.enterprise.managed";
-const COMPUTE_DRIVER_LABEL = "org.openclaw.enterprise.compute-driver";
-const NAMESPACE_LABEL = "org.openclaw.enterprise.namespace-id";
-const AGENT_LABEL = "org.openclaw.enterprise.agent-id";
-const REVISION_LABEL = "org.openclaw.enterprise.revision-id";
-const ROLE_LABEL = "org.openclaw.enterprise.role";
-const OBSERVER_BACKEND_LABEL = "org.openclaw.enterprise.observer-backend";
-const OBSERVER_TARGET_ROLE_LABEL = "org.openclaw.enterprise.observer-target-role";
-const OBSERVER_INVOCATION_LABEL = "org.openclaw.enterprise.observer-invocation-id";
-const OBSERVER_EXPIRES_LABEL = "org.openclaw.enterprise.observer-expires-at";
-const OBSERVER_TARGET_IDENTITY_LABEL = "org.openclaw.enterprise.observer-target-identity";
+export const MANAGED_LABEL = "org.openclaw.enterprise.managed";
+export const COMPUTE_DRIVER_LABEL = "org.openclaw.enterprise.compute-driver";
+export const NAMESPACE_LABEL = "org.openclaw.enterprise.namespace-id";
+export const AGENT_LABEL = "org.openclaw.enterprise.agent-id";
+export const REVISION_LABEL = "org.openclaw.enterprise.revision-id";
+export const ROLE_LABEL = "org.openclaw.enterprise.role";
+export const OBSERVER_BACKEND_LABEL = "org.openclaw.enterprise.observer-backend";
+export const OBSERVER_TARGET_ROLE_LABEL = "org.openclaw.enterprise.observer-target-role";
+export const OBSERVER_INVOCATION_LABEL = "org.openclaw.enterprise.observer-invocation-id";
+export const OBSERVER_EXPIRES_LABEL = "org.openclaw.enterprise.observer-expires-at";
+export const OBSERVER_TARGET_IDENTITY_LABEL = "org.openclaw.enterprise.observer-target-identity";
 
 export interface DockerObserverOwnership {
   readonly namespaceId: string;
@@ -28,16 +28,23 @@ export interface DockerObserverContainerRequestInput {
   readonly image: string;
   readonly immutableTargetContainerId: string;
   readonly ownership: Readonly<DockerObserverOwnership>;
+  readonly interfaceName: string;
+  readonly filterIdentity: string;
+  readonly maximumDurationMs: number;
+  readonly maximumCapturedRecords: number;
+  readonly maximumEncodedOutputBytes: number;
 }
 
 export interface DockerObserverContainerCreateRequest {
   readonly Image: string;
+  readonly Cmd: readonly string[];
   readonly Labels: Readonly<Record<string, string>>;
   readonly HostConfig: {
     readonly NetworkMode: string;
     readonly ReadonlyRootfs: true;
     readonly CapDrop: readonly ["ALL"];
     readonly SecurityOpt: readonly ["no-new-privileges"];
+    readonly CapAdd: readonly ["NET_RAW"];
     readonly Privileged: false;
     readonly RestartPolicy: { readonly Name: "no" };
   };
@@ -48,6 +55,20 @@ export function dockerObserverContainerCreateRequest(
 ): DockerObserverContainerCreateRequest {
   return {
     Image: input.image,
+    Cmd: [
+      "--target-container-id",
+      input.immutableTargetContainerId,
+      "--interface",
+      input.interfaceName,
+      "--filter",
+      input.filterIdentity,
+      "--maximum-duration-ms",
+      String(input.maximumDurationMs),
+      "--maximum-captured-records",
+      String(input.maximumCapturedRecords),
+      "--maximum-encoded-output-bytes",
+      String(input.maximumEncodedOutputBytes),
+    ],
     Labels: {
       [MANAGED_LABEL]: "true",
       [COMPUTE_DRIVER_LABEL]: "docker",
@@ -65,6 +86,7 @@ export function dockerObserverContainerCreateRequest(
       NetworkMode: "container:" + input.immutableTargetContainerId,
       ReadonlyRootfs: true,
       CapDrop: ["ALL"],
+      CapAdd: ["NET_RAW"],
       SecurityOpt: ["no-new-privileges"],
       Privileged: false,
       RestartPolicy: { Name: "no" },
