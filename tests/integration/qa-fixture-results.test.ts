@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { readWorkflow, workflowCondition } from "./full-integration-workflow-fixture.ts";
 
 test("QA matrix summary refuses malformed evidence without printing its contents", async (t) => {
   const directory = await temporaryDirectory(t, "qa-summary-");
@@ -93,6 +94,94 @@ test("QA matrix summary distinguishes an initial snapshot from recorded outcomes
   const populated = await summarize("populated.md");
   assert.match(populated, /compose\/Codex \| model-ui \| synthetic stage \| passed/);
   assert.doesNotMatch(populated, /No stage outcomes were recorded/);
+});
+
+test("Full QA exposes only fixed failure labels and keeps blocked work separate", async (t) => {
+  const directory = await temporaryDirectory(t, "qa-failure-");
+  const evidence = join(directory, "qa-matrix-evidence");
+  const output = join(directory, "output");
+  const summary = join(directory, "summary");
+  const workflow = await readWorkflow("full-integration-execution");
+  const observer = workflow.jobs["qa-matrix"]?.steps?.find((step) => step.id === "snapshot");
+  assert.ok(observer && typeof observer.run === "string");
+  const command = observer.run;
+  assert.equal(observer["continue-on-error"], true);
+  // Release jobs can check out an older script that only knows the advisory format.
+  const context = {
+    failure: () => true,
+    steps: { initial: { outputs: { fresh: "true" } }, lane: { outcome: "failure" } },
+  };
+  assert.equal(workflowCondition(observer.if, { ...context, inputs: { source_sha: "" } }), true);
+  assert.equal(
+    workflowCondition(observer.if, { ...context, inputs: { source_sha: "older" } }),
+    false,
+  );
+  const marker = "private report text\n::warning::unexpected command";
+  const deployment = "preset deployment and supported authentication";
+  const row = (stage: string, outcome: string) => ({
+    cell: "compose/OpenClaw",
+    scenario: "model-ui",
+    stage,
+    outcome,
+    reason: marker,
+  });
+  const report = (outcomes: unknown[]) =>
+    JSON.stringify({
+      scope: "partial:selected",
+      selection: [{ cell: "compose/OpenClaw", scenarios: ["model-ui"], unselected: [] }],
+      outcomes,
+    });
+  await mkdir(evidence);
+  await writeFile(summary, "existing summary\n");
+
+  async function check(expected: string) {
+    await writeFile(output, "");
+    const child = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", command], {
+      cwd: new URL("../../", import.meta.url),
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        HOME: directory,
+        RUNNER_TEMP: directory,
+        GITHUB_OUTPUT: output,
+        GITHUB_STEP_SUMMARY: summary,
+      },
+      timeout: 5000,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout + child.stderr, "");
+    assert.equal(await readFile(output, "utf8"), `stages=${expected}\n`);
+    assert.equal(await readFile(summary, "utf8"), "existing summary\n");
+  }
+
+  // A blocked deployment must not obscure the actual failures or imply a cause.
+  const path = join(evidence, "matrix.json");
+  await writeFile(
+    path,
+    report([
+      row("trusted native UI and live WebSocket model response", "failed"),
+      row(deployment, "blocked"),
+      row("ordinary Agent cleanup", "failed"),
+      row("trusted native UI and live WebSocket model response", "failed"),
+      row("authenticated console login", "passed"),
+      row(deployment + marker, "failed"),
+    ]),
+  );
+  await check("failed Agent cleanup, native UI, other / blocked rows present");
+  await writeFile(path, report([row(deployment, "failed")]));
+  await check("failed deployment");
+  await writeFile(path, report([]));
+  await check("no failed rows");
+  await writeFile(path, marker);
+  await check("unavailable");
+
+  // A redirected evidence directory cannot supply even a plausible stage.
+  await writeFile(path, report([row(deployment, "failed")]));
+  const moved = join(directory, "moved");
+  await rename(evidence, moved);
+  await symlink(moved, evidence, "dir");
+  await check("unavailable");
 });
 
 test("native cron positive control requires its own successful completed run", async (t) => {

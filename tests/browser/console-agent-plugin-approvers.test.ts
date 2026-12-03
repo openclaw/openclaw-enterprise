@@ -2,6 +2,8 @@ import {
   enterManualModel,
   openAdvancedSettings,
   submitCreateAgent,
+  openCreateTab,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -3968,7 +3970,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     await route.fulfill(directoryResponse({ ...completeDirectory, candidates }));
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await openAdvancedSettings(page);
   // The approvers select looks like every other select on the form: it was bold with a thin
   // square border and no padding (finding 2401).
@@ -3987,6 +3989,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     await controlStyle(page.getByLabel("Default plugin approvers mode")),
     await controlStyle(page.getByLabel("Provider", { exact: true })),
   );
+  await openCreateTab(page, "plugins");
   await page.getByLabel("Default plugin approvers mode").selectOption("chosen");
   const people = page.getByRole("combobox", {
     name: "Default plugin approvers people",
@@ -4037,6 +4040,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     .getByRole("button", { name: "Remove Freeman Example (@freeman)", exact: true })
     .waitFor();
   releaseLookup.resolve();
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("Approver search Agent");
   await enterManualModel(page, "synthetic-model-key", "gpt-5.1");
   await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
@@ -4094,9 +4098,10 @@ test("Create Agent keeps the search Source out of plugin approver lookups", asyn
   await page.route(fixture.origin + lookupPath, (route) => route.fulfill(emptyDirectory));
   await page.clock.install();
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption({ label: preset.name });
+  await page.getByLabel("Preset", { exact: true }).selectOption({ label: preset.name });
   await page.getByRole("button", { name: "Use Preset", exact: true }).click();
   await openAdvancedSettings(page);
+  await openCreateTab(page, "plugins");
   await page.getByLabel("Default plugin approvers mode").selectOption("chosen");
   await page
     .getByLabel("Slack bot Credential Source for people search", { exact: true })
