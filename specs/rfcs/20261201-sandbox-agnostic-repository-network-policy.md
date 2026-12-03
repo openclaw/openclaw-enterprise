@@ -8,43 +8,68 @@ author: freeqaz
 
 - **ID:** RFC-20261201-sandbox-agnostic-repository-network-policy
 - **Created:** 2026-12-01
-- **Last updated:** 2026-12-02
+- **Last updated:** 2026-12-03
 - **RFC PR:** [#7745](https://github.com/openclaw/openclaw-enterprise/pull/7745)
-- **Related:** [Repository network policy](20261119-repository-network-policy.md) · [Issue creation](20261123-repository-issue-creation.md) · [Native PR publication](20261126-native-github-pr-publication.md) · [GitHub Template RFC #7482](https://github.com/openclaw/openclaw-enterprise/pull/7482) · [Credential Design 1.0](20261124-credential-design-1-0/index.md)
+- **Related:** [Repository network policy](20261119-repository-network-policy.md) · [Issue creation](20261123-repository-issue-creation.md) · [Native PR publication](20261126-native-github-pr-publication.md) · [Strands Box](20261118-strands-box/index.md) · [GitHub Template RFC #7482](https://github.com/openclaw/openclaw-enterprise/pull/7482) · [Credential Design 1.0](20261124-credential-design-1-0/index.md)
 
 <a id="problem-and-decision"></a>
 
-## Summary
+## Problem
 
-Give a coding Agent a private issue URL. It should read the discussion, push a fix, open and verify a pull request (PR), and post the PR link on the issue. OpenClaw Control Plane (OCC) owns native Git, Repository grants, and common deployment admission. A built-in GitHub Connection Template adds provider operations to the saved Repository binding, reusing a compatible managed Credential Source and the managed `gh` skill. No public Repo Driver API or selectable GitHub Plugin is introduced.
+An ordinary user should be able to give a deployed Agent a private GitHub issue URL so it reads the thread, pushes a fix, opens and checks a pull request (PR), comments the PR link back on the issue, and later handles another issue without redeploying.
 
-## Motivation
+Three constraints block that workflow today:
 
-The current shared Source path supports native Git and eligible PR-creation POST only. It strips Issues permission, so it cannot read private issues or comments. [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482) proposes the built-in Template and saved binding for provider operations. Extending a public Repo Driver for each GitHub feature or requiring duplicate user setup would complicate that design.
+1. **Missing issue access:** The shared `github-app-installation` path strips `issues` permissions, leaving only Git transport and eligible `POST /pulls`.
+2. **Adapter sprawl risk:** Adding public Repo Driver APIs per endpoint or duplicate GitHub Plugins complicates [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482).
+3. **Uneven sandbox enforcement:** OpenShell (`v0.1.11`) and Strands Box (`v0.3.3`) enforce different L7/TLS boundaries, and neither proxy can safely authorize `POST /graphql` bodies or `302` CI log redirects under a shared token.
+
+**Decision:** OpenClaw Control Plane (OCC) keeps Git, Repository grants, and admission internal, while a built-in GitHub Connection Template adds scoped REST operations onto the saved Repository binding, reusing a compatible Source and managed `gh` skill. OpenShell and Box qualify natively and independently for REST; GraphQL review threads and redirected CI log reads stay in a separate optional prototype.
 
 <a id="scope"></a>
 
 ## Goals
 
-- **G1:** Let an ordinary authorized user configure and deploy repository access without administering credentials.
-- **G2:** Preserve native Git and eligible PR POST while adding the private issue-to-PR workflow on independently qualified Sandboxes.
-- **G3:** Explore review-thread list, reply, and resolve, in a separate optional prototype. Qualify CI log reads independently.
+- **G1:** Let a non-admin configure and deploy repository access after one Admin delegation, without managing credentials.
+- **G2:** Preserve Git and `POST /pulls` while enabling private issue, conversation-comment, PR, and CI status REST routes across qualified sandboxes.
+- **G3:** Isolate GraphQL PR review threads and redirected CI job logs in an optional prototype track.
 
 ## Non-goals
 
-A general GitHub proxy, arbitrary GraphQL, a new public Repo Driver, and broad Driver or credential cleanup.
+A general GitHub proxy, arbitrary GraphQL passthrough, a new public Repo Driver, duplicate GitHub Plugins, or broad legacy cleanup.
 
 <a id="design"></a>
 
-## Proposal
+## What changes
 
-### Ownership and user workflow
+### Ownership, delegation, and reuse
 
-An Installation administrator chooses the GitHub App Client a Namespace may use and the maximum operations per repository. Registering a Client alone grants nothing. Recheck the delegation at deployment. Revoking it stops new use and starts the existing withdrawal procedure for affected running bindings. Report withdrawal complete only after verifying retirement. A non-admin with scoped Agent create, update, and deploy permissions selects repositories and chooses **Read-only** or **Contributor** for each. New selections default to Contributor when allowed. The editor shows effective Git, issue, PR, and ordinary conversation-comment capabilities and explains denials. Delegation grants no general Client or Credential Source rights.
+- **Admin delegation:** An Installation admin sets the Namespace GitHub App Client and per-repository ceilings. Delegation alone grants nothing; OCC rechecks it at deployment. Revocation blocks new use and runs withdrawal until retirement is verified.
+- **Member workflow:** A non-admin with Agent create/update/deploy permissions selects repositories and **Read-only** or **Contributor** (defaulting new selections to Contributor where allowed). The editor shows effective Git, issue, PR, and comment capabilities plus denials.
+- **Admission and Source reuse:** OCC verifies grants, ceilings, provider identity, and Source scope, pins the Template version on the saved binding, and reuses or creates an exact-scope Source without blanket Client/Source rights or cross-Agent authority sharing. Serving revisions keep existing renewal until redeploy; Worker rechecks authority before activation and renewal.
 
-OCC checks the Repository grant, Namespace ceiling, provider identity, and verified Source authority during admission. It pins the built-in Template version on the saved Repository binding. Existing Sources and serving revisions retain their saved renewal behavior. New operations take effect on the next deployment. OCC reuses a compatible Source or creates exactly the authorized Source under the delegation, without blanket Source rights or default creator ownership. Two Agents using the same installation can reuse compatible scope without sharing Agent authority. OCC saves effective operations in the revision, and the Worker rechecks authority before activation and renewal.
+### Built-in GitHub Connection Template routes
 
-Solid arrows show the existing native request path. Dashed arrows show the proposed admission changes and the independent experiment.
+Native Git and REST traffic flows directly from Workload through Sandbox and Credential Proxy via `gh api` or HTTPS. Paths are relative to `/repos/{owner}/{repo}`:
+
+| Task               | GitHub REST operation                            | Minimum effective access                                   |
+| ------------------ | ------------------------------------------------ | ---------------------------------------------------------- |
+| Metadata           | Existing `GET /repos/{o}/{r}`                    | Selected grant (public metadata baseline)                  |
+| Read issue         | `GET /issues/{n}`                                | Read-only + Issues read                                    |
+| Read/post comments | `GET` or `POST /issues/{n}/comments`             | Read-only to read, Contributor to post (shared with PRs)   |
+| Open PR            | Existing `POST /pulls`                           | Contributor + `pull_requests:write` + full Source coverage |
+| Read PR            | `GET /pulls/{n}`                                 | Read-only + PR read                                        |
+| CI runs / checks   | `GET /actions/runs`, `/commits/{sha}/check-runs` | Read-only + Actions/Checks read (logs `302` stay in G3)    |
+
+Safety invariants:
+
+- **Shared routes & `HEAD`:** Equate `HEAD` with `GET` where the backend does. Because `/issues/{n}` and `/issues/{n}/comments` overlap issues and PRs, display them together and withhold shared routes if either resource is explicitly denied. Never grant recursive subtrees (`/*` across `/`) for `{n}` or `{sha}`.
+- **Cross-repo bodies:** Require full-Source read coverage for `POST /pulls` (`head` repository); keep `POST /issues` deferred until cross-repository `parent_issue_id` cannot exceed grants.
+- **ID pinning & fail-closed checks:** Bind to verified installation, owner, and numeric repository ID so slug reuse cannot swap repositories and same-ID transfers re-verify authority. Verify mixed-grant scope, omit unsupported optional routes at deploy, refuse activation/renewal if protections drop, and withdraw without disrupting peers.
+
+## How the architecture works
+
+Native Git and REST never traverse OCC or the prototype. Solid arrows show implemented native paths; dashed arrows show proposed admission, Template routes, and the optional prototype.
 
 ```mermaid
 ---
@@ -56,94 +81,109 @@ config:
     primaryTextColor: "#344054"
     lineColor: "#8B949E"
   flowchart:
+    curve: linear
     nodeSpacing: 24
     rankSpacing: 28
     padding: 12
 ---
 flowchart TB
   User["<b>Agent editor</b><br/>Repository grants"] -.->|save and deploy| OCC["<b>OCC admission</b><br/>Git + GitHub Template"]
-  OCC -.->|freeze policy| Runtime["<b>Sandbox + Proxy</b><br/>Enforce and inject"]
+  OCC -.->|freeze policy| Runtime["<b>Sandbox and Proxy</b><br/>Enforce and inject"]
   Agent["<b>Coding Agent</b><br/>Git and managed gh"] -->|Git and native REST| Runtime
-  Runtime -->|forward| GitHub["<b>GitHub</b><br/>Granted repository"]
-  Agent -.->|review operation| Review["<b>Optional prototype</b><br/>Check grant and thread"]
-  Review -.->|fixed GraphQL| GitHub
+  Runtime -->|verified TLS| GitHub["<b>GitHub</b><br/>Granted repository"]
+  Agent -.->|review or log tool| Prototype["<b>Optional prototype</b><br/>Sidecar or MCP gate"]
+  Prototype -.->|fixed GraphQL or 302 fetch| GitHub
   classDef pending fill:#F3F4F6,stroke:#98A2AE,color:#344054,stroke-width:1px,stroke-dasharray:4 4
   classDef native fill:#E7F4F2,stroke:#648A83,color:#344054,stroke-width:1px
-  class User,OCC,Review pending
+  class User,OCC,Prototype pending
   class Runtime,Agent,GitHub native
 ```
 
-### Native enforcement
+### Runtime comparison: OpenShell vs Strands Box vs sidecar
 
-Git and admitted REST calls go through the Sandbox and Credential Proxy to GitHub without calling OCC per request. The first Template needs four route families. Paths below are relative to the verified repository. The skill uses `gh api`, and the same limits apply to direct requests.
+New REST operations require workload HTTPS, runtime-verified upstream TLS (`enforcesTls`), and host, method, path, query, and subject enforcement. Port 443 and `POST /pulls` exceptions do not qualify new routes; whole-Agent eligibility (`subject: "agent"`) awaits [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482) agreement where one container isolates one revision.
 
-| Member task                         | GitHub operation                     | Minimum effective access                                                                                       |
-| ----------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| Read the issue                      | `GET /issues/{n}`                    | Read-only, Issues read                                                                                         |
-| Read or post a conversation comment | `GET` or `POST /issues/{n}/comments` | Read-only to read, Contributor to post. Issues and PRs share the route. Respect explicit restrictions on both. |
-| Open the PR                         | Existing `POST /pulls`               | Contributor, PR write and read coverage across the Source                                                      |
-| Check the result                    | `GET /pulls/{n}`                     | Read-only, PR read                                                                                             |
+| Capability        | OpenShell `v0.1.11` (native)                                          | Strands Box `v0.3.3` (native)                                                                   | Optional sidecar / MCP prototype                          |
+| ----------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| **Subject**       | Binary plus all ancestors (`distinguishesExecutable: false`).         | Whole-Agent (`subject: "agent"` via `shell:spawn`).                                             | Needs Pod/caller auth bound to the Agent revision.        |
+| **Upstream TLS**  | `tls: auto` relays port-443 plaintext (`enforcesTls: false` today).   | `context.input.intercepted` required; rejects plaintext credentials.                            | Owns GitHub TLS; local hop still needs caller auth.       |
+| **Path `{n}`**    | Segment-aware `/` globs allow enumerated `[1-9][0-9]*` `{n}` rules.   | Cedar `like` crosses `/` with no regex; exact paths work, `{n}`/`{sha}` cannot narrow natively. | Code validates exact repository, PR, SHA, and thread IDs. |
+| **Query params**  | Per-key matchers (`?service=git-upload-pack` vs `git-receive-pack`).  | Cedar omits `query`; cannot narrow `/info/refs` or list filters.                                | Code checks allowed query parameters directly.            |
+| **Custody**       | Gateway Provider rotates in place; path-keyed (no method split).      | Non-overlapping `[egress.*]` prefixes + `credsd://` mount; Pod Stop ends mid-TTL.               | Holds or fetches short-lived token; adds custody surface. |
+| **GraphQL & 302** | AST checks operation/root fields only; blind to global IDs/variables. | Sees `body_bytes` only; cannot strip credentials across 302 redirects.                          | Pinned GraphQL + ID ownership check; tokenless 302s.      |
 
-An issue read can return a PR as an issue, including its title and body. Show issues and PR conversations together. If an explicit denial would be bypassed through a shared route, withhold that route. GitHub can assign a number after deployment. Include HEAD wherever the backend treats it as GET. Do not grant a subtree to match one number. Inline review threads are separate. Issue creation can follow once a cross-repository `parent_issue_id` cannot exceed the grant.
+### Strands Box native readiness and upstream asks
 
-For every newly admitted GitHub operation, the workload must use HTTPS and the trusted runtime must verify upstream TLS. Corresponding egress and credential-injection checks enforce the admitted host, method, path, and subject. We propose whole-Agent eligibility when the Sandbox isolates the Agent revision, pending agreement with #7482. OpenShell and Strands Box qualify independently. Port 443 and an existing PR-publication exception do not qualify new operations.
+Stock Box `v0.3.3` already provides whole-Agent isolation (`subject: "agent"`), verified TLS (`intercepted`), exact REST permits (`GET /repos/{o}/{r}`, `GET/POST /pulls`, `GET /issues`, `GET /actions/runs`), non-overlapping `credsd://` prefixes (`basic_auth`, `token `), and native `protocol = "mcp"` per-tool Cedar rules. Five AWS Box additions enable full native REST parity:
 
-TokenService holds tokens and limits repositories and permissions to verified scope. Renewal cannot expand saved authority and revoked scope fails closed. Name reuse must not substitute a different repository ID. A transfer can retain the same ID. Verify the authorized installation and owner, and qualify what an already issued token can reach before renewal or withdrawal. Check all token-visible repositories and cross-repository body semantics for mixed grants. Explicitly deny operations whose authority cannot be proved. Omit unsupported optional operations on fresh deployment. Refuse activation or renewal when a saved protection is lost. Withdrawal must preserve a peer's authorized access.
+1. **Segment-aware or regex `path` matching (P0):** Support single-segment globs or digit/regex classes on `http:request` so `{n}` and `{sha}` avoid sibling subtrees.
+2. **Query parameters in Cedar (P0):** Expose canonical query params in `NetworkRequestInput` to separate `git-upload-pack` from `git-receive-pack` and constrain list filters.
+3. **Method- and segment-scoped `[egress.*]` patterns (P1):** Allow `DestinationPattern` method filters and mid-path `*` without cross-method prefix collisions.
+4. **Per-request credential release/revocation (P1):** Add a post-Cedar `source://` external release hook with no cache so withdrawal revokes access without Pod Stop.
+5. **Header predicates in Cedar (P2):** Expose `Accept` and `Content-Type` on `http:request` to prevent unwanted media-type transforms.
 
-### Optional prototype
+### Why GraphQL stays separate and the sidecar trade-off
 
-Prototype list, reply, and resolve operations for PR review threads where native policy cannot safely authorize GraphQL inputs. Trusted code uses fixed GraphQL documents and validates repository, PR, and thread relationships. Reject caller queries and foreign global IDs. Prototype failure or absence cannot affect native work, and native requests never fall back to it automatically. It defines no production route or integration seam. Promotion requires proof of real caller authentication, saved-binding authorization, token custody, denial, and recovery. Keep CI log delivery independent too. From a PR head, identify the run, attempt and failed job. Reuse [native download work](https://github.com/openclaw/openclaw-enterprise/pull/7301) where possible. If the prototype fetches a signed redirect, validate the destination and return bounded log text. Never forward the API credential to storage or print the signed URL.
+REST encodes repository, resource, and mutability in method and URL paths. GitHub's `POST /graphql` multiplexes reads, mutations, variables, and opaque global node IDs (`pullRequestId`, `threadId`) in JSON bodies. OpenShell's AST checks only root fields; Box inspects only `body_bytes`. Neither verifies which repository owns a `threadId`, so exposing `POST /graphql` under a shared token breaks multi-repo boundaries.
+
+Routing routine Git/REST through a sidecar adds latency, failure coupling, and token custody where proxies work. An optional sidecar pays off only for two gaps:
+
+- **Fixed GraphQL review threads (`AC-4`):** Pins list, reply, and resolve operations and verifies `repository -> PR -> thread` ownership against the Agent grant. Exposing these via authenticated MCP (`protocol = "mcp"`) lets OpenShell and Box enforce per-tool policy natively.
+- **Redirected CI job logs (`AC-5`):** Finds the failed job from PR head, validates `302` storage redirects, omits GitHub credentials on storage fetches, strips signed URLs from logs, and returns bounded text (reusing [native download work](https://github.com/openclaw/openclaw-enterprise/pull/7301)).
+
+Its cost is strict isolation: prototype failure must leave native Git/REST working, and promotion requires real caller authentication, binding checks, and TokenService custody proof.
 
 ## Interface changes
 
 ### APIs
 
-Reuse existing per-repository grants in Agent create/update/deploy. Extend readback with effective operations and denial reasons, and bind the pinned Template to the saved Repository. The prototype adds no public endpoint.
+Reuse Agent create/update/deploy repository grants; surface effective operations and denials in readback; pin Template version on saved bindings. Prototype adds no public API.
 
 ### IAM
 
-Add explicit Admin delegation of the Namespace default. Reuse scoped Agent permissions and authorize any exact Source creation through that delegation. Do not add general Client or Source permissions.
+Add Namespace Admin delegation for Clients and repository ceilings; authorize exact Source creation via delegation without general Client/Source rights.
 
 ### Database entities
 
-Record the explicit Namespace delegation. Persist the pinned Template version and effective operations alongside the existing revision grants. Keep the effective grants of older revisions unchanged.
+Store Namespace delegations, pinned Template version, and effective operations on revisions while keeping prior revisions unchanged.
 
 ### Driver contracts
 
-No new public Repo Driver API. Keep Git compilation and common admission internal to OCC. Use existing Sandbox, Credential Proxy, and TokenService contracts where sufficient; submit any required contract change separately before implementation.
+No public Repo Driver API. Keep compilation and admission internal to OCC; propose Sandbox, Proxy, or TokenService contract changes separately.
 
 ## Simplifications
 
-One Repository selection and compatible Source serve Git and GitHub through the Template. Deliver without removing every legacy callback, compiler, or Driver.
+One Repository selection and compatible Source back Git and scoped REST via the Template without public Repo Driver expansion, legacy cleanup, or putting GraphQL/redirects into proxy contracts.
 
 ## Acceptance Criteria
 
-- **AC-1 (G1):** With real OCC API, IAM, Worker, and PostgreSQL, an Admin delegates once. An ordinary user creates, edits, and deploys two Agents on the same installation. Verify roles, effective capabilities, exact authorized Source creation or reuse, preserved old-Source renewal, and denied blanket Client or Source access.
-- **AC-2 (G2):** After deployment on each qualified OpenShell and Box pair, the user supplies an existing private issue. The real Agent reads it and its comments, pushes a fix, opens and reads a PR, and posts the PR link as an ordinary issue comment. The same Agent handles another issue without redeployment. Independently verify both issues, branches, PRs, and comments at GitHub. Issue creation is not required.
-- **AC-3 (G2):** Exercise Read-only versus Contributor, ungranted repositories, mixed scope and `parent_issue_id`, name reuse, same-ID transfer, plaintext, wrong method/path/subject, renewal, revoked scope, lost protection, withdrawal, and a peer. A denied operation never reaches its target, although an authorized metadata lookup may check that target. Verify the peer retains its authority.
-- **AC-4 (G3):** In an isolated prototype with real authenticated caller and provider dependencies, list, reply to, and resolve a review thread. Reject arbitrary GraphQL, a foreign repository/thread ID, and unauthorized callers before provider effects. Show that prototype failure leaves native work usable. Until authentication and custody are proved, this criterion remains unverified.
-
-- **AC-5 (G3):** From a private PR with a failing check, identify the tested commit and the failing assertion in the correct job log. Deny other repositories. Verify the storage request contains no GitHub credential and diagnostics contain no signed URL.
+- **AC-1 (G1):** Using real OCC API, IAM, Worker, and PostgreSQL, Admin delegates once; a member deploys two Agents on one installation. Verify effective access, denials, exact Source reuse/creation, preserved old renewal, and denied blanket rights.
+- **AC-2 (G2):** On each qualified OpenShell and Box runtime, give a deployed Agent a private issue URL. Verify issue/comment read, push, PR open/read, comment back, and a second issue without redeploying; verify all state at GitHub.
+- **AC-3 (G2):** Exercise `Read-only` vs `Contributor`, ungranted repositories, mixed scope, `parent_issue_id`, slug reuse, same-ID transfer, plaintext port 443, wrong method/path/query/subject, renewal, revoked scope, lost protection, and peer survival on withdrawal. Denied calls never reach target endpoints (authorized lookups excepted).
+- **AC-4 (G3):** In an isolated prototype with authenticated caller and real provider checks, list, reply to, and resolve a review thread; reject arbitrary GraphQL, foreign IDs, and unauthenticated callers while keeping native work usable on prototype failure.
+- **AC-5 (G3):** From a failing private PR check, identify the tested commit and failing assertion; deny other repositories, strip GitHub credentials from storage fetches, and omit signed URLs from diagnostics.
 
 ## Delivery and verification
 
-Deliver delegation and the native workflow first, extending [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482) and the existing publication and issue decisions. Qualify each runtime independently; prototype review threads separately. AC-1 through AC-5, installed runtime behavior, live GitHub outcomes, and production prototype authentication remain unverified by this RFC. Code can proceed alongside review, subject to specific holds.
+Deliver delegation and native REST first alongside [#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482); qualify OpenShell and Box independently and keep the GraphQL/log prototype decoupled. AC-1–AC-5, runtime behavior, live GitHub outcomes, and production prototype auth remain unverified.
 
 <a id="alternatives-and-open-decisions"></a>
 
 ## Rationale and alternatives
 
-A public Repo Driver expands a common contract for each provider feature. A selectable Plugin duplicates setup. Routing native traffic through OCC adds a dependency. The proposed split retains direct native access and isolates the harder operations for separate proof.
+Public Repo Drivers couple core contracts to provider endpoints; duplicate Plugins split setup; proxying native Git/REST through OCC or a sidecar adds custody and availability overhead where native proxies suffice once TLS and path/query rules close.
 
 ## Unresolved questions
 
-- **Security and repository owners:** Which mixed-grant operations and issue-creation `parent_issue_id` inputs can be safely admitted? Withhold operations whose authority cannot be proved.
-- **Runtime and #7482 owners:** Can whole-Agent isolation qualify new reads, and which OpenShell and Box versions enforce the required HTTPS and subject checks?
-- **Prototype owners:** Which authenticated caller and credential-custody mechanism can support review threads? No production seam is approved here.
+- **Security and repository owners:** Which mixed grants and `parent_issue_id` checks make native `POST /issues` safe?
+- **Runtime & #7482 owners:** Which OpenShell (`TlsMode::Require`, subjects) and Box versions (segment/query matchers, request-time release) qualify expanded REST?
+- **Prototype owners:** Which Pod caller-auth and custody model justifies promoting the GraphQL/redirect MCP prototype?
 
 ## References
 
 - [Repository access and credentials](../../docs/reference/repository-credentials/access-levels.md)
 - [Credential Sources](../../docs/reference/credential-sources.md)
+- [OpenShell Sandbox Driver](../../docs/reference/drivers/openshell-sandbox.md)
+- [Strands Box Driver](../../docs/reference/drivers/strands-box.md)
 - [Steven's review of #7745](https://github.com/openclaw/openclaw-enterprise/pull/7745#issuecomment-7325136763)
 - [GitHub Connection Template RFC #7482](https://github.com/openclaw/openclaw-enterprise/pull/7482)
