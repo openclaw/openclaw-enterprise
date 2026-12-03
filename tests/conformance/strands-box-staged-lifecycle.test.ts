@@ -2460,7 +2460,7 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     const box = await stagedDirectBox(t, 1);
     const oauthRef = box.oauth[0]!.binding.sourceRef;
     const store = new OAuthGrantStore(createTestSecretDriver().privateSecrets);
-    const { custody, schedule } = await store.create(
+    const { custody } = await store.create(
       {
         sourceId: oauthRef.id,
         secret: {

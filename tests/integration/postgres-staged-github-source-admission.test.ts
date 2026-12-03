@@ -3806,7 +3806,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     if (scenario.kind === "missing-git") {
       assert.equal(deployed.statusCode, 409, deployed.body);
       assert.equal(deployed.json().error.code, "RESOURCE_CONFLICT");
-      assert.match(deployed.json().error.message, /network policy cannot be enforced/u);
+      assert.match(
+        deployed.json().error.message,
+        /^Strands Box does not list github\.com:443 in policy\.network\.endpoints\./u,
+      );
       const saved = await state.read((view) => view.revisions.listRevisions(namespaceId, agentId));
       assert.deepEqual(saved, []);
       return;
