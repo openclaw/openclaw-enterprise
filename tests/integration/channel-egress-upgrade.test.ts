@@ -935,7 +935,7 @@ test("setup-channel-egress honors timeout-seconds and reports missing executable
     encoding: "utf8",
     env: { PATH: emptyBin },
   });
-  assert.equal(missingYq.status, 1, missingYq.error?.message);
+  assert.equal(missingYq.status, 1, missingYq.error?.message ?? missingYq.stderr);
   assert.equal(missingYq.stderr.trim(), "setup-channel-egress: yq is required on PATH");
   assert.doesNotMatch(missingYq.stderr, /secret-/);
 
@@ -950,14 +950,14 @@ test("setup-channel-egress honors timeout-seconds and reports missing executable
     encoding: "utf8",
     env: { PATH: yqOnlyBin },
   });
-  assert.equal(missingKubectl.status, 1, missingKubectl.error?.message);
+  assert.equal(missingKubectl.status, 1, missingKubectl.error?.message ?? missingKubectl.stderr);
   assert.equal(missingKubectl.stderr.trim(), "setup-channel-egress: kubectl is required on PATH");
   assert.doesNotMatch(missingKubectl.stderr, /secret-/);
 
   const invalidTimeout = spawnSync(python3, [...baseArgs, "--timeout-seconds", "0"], {
     encoding: "utf8",
   });
-  assert.equal(invalidTimeout.status, 1, invalidTimeout.error?.message);
+  assert.equal(invalidTimeout.status, 1, invalidTimeout.error?.message ?? invalidTimeout.stderr);
   assert.equal(
     invalidTimeout.stderr.trim(),
     "setup-channel-egress: --timeout-seconds must be positive",
