@@ -149,7 +149,7 @@ When `OCC_CONFIG_PATH` is absent, PostgreSQL-backed development selects the
 filesystem Configuration Driver from `OCC_DEVELOPMENT_CONFIGURATION_ROOT`.
 Compose sets that root to `/app/.development/configurations` and backs it with
 the `occ_configuration_data` named volume, mounted only into the controller.
-PostgreSQL remains the OCC metadata system of record.
+PostgreSQL stores OCC metadata.
 
 <span id="5-the-worker-selects-docker-compute-and-claims-durable-work" class="anchor-alias"></span>
 
