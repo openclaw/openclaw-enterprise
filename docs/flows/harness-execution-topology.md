@@ -108,19 +108,16 @@ The Strands supervisor and workload share read-only runtime objects. `listenerCe
 reads or execution updates. Refusal requires a new deployment. `runtimeAdmission`
 separately reads saved launch facts for cleanup and public-reader withdrawal.
 
-`runPreparationWave` runs independent reads and reconciles concurrently in
-ordered waves: baseline NetworkPolicies and `allow-dns` updates; pre-Gateway
-setup and Gateway observation before `observeGatewayPreparation`; pre-Deployment
-manifests (ConfigMaps, ServiceAccount, gateway NetworkPolicies, repository ingress,
-PVCs, and Secret delivery); `reconcileGatewayDeployment` prerequisites
-(trust, channel egress, node binding) before Gateway Deployment patches;
-`reconcileGatewayRoute` (`SecurityPolicy`, sandbox NetworkPolicy and chat Service
-before dependent `HTTPRoute`s) overlapped in dedicated mode with Agent
-ServiceAccount, Service/Harness route and NetworkPolicies before the Harness
-workload (and the Gateway Deployment only on a first Codex deploy);
-and post-Harness plugin-status policies. Waves link `AbortSignal` to `currentComputeAbortSignal()`,
-cancel siblings on first failure, await `Promise.allSettled`, then rethrow the
-stage-tagged error, and preserve caller-abort precedence.
+`runPreparationWave` runs independent operations concurrently: baseline
+policies; pre-Gateway setup and observation before `observeGatewayPreparation`;
+pre-Deployment manifests (ConfigMaps, plugin chunks, runtime audit,
+ServiceAccount, policies, repository, PVCs, Secrets); Gateway prerequisites
+before Deployment patches; `reconcileGatewayRoute` (`SecurityPolicy`, sandbox
+policy, chat Service before `HTTPRoute`s) with dedicated Agent manifests before
+Harness launch (and first Codex Gateway); and post-Harness plugin-status
+policies. Waves link `currentComputeAbortSignal()`, cancel siblings on failure,
+await `Promise.allSettled`, preserve caller aborts, and rethrow stage-tagged
+errors.
 
 For Secret-based authentication, Kubernetes prepares versioned Harness Secrets;
 dedicated Gateways receive no keys through that Harness binding. Staged Codex account delivery instead
@@ -352,6 +349,6 @@ removal.
 
 ## Changelog
 
-- 2026-12-01 02:04: Order chat Service before route; scope Gateway barrier. (authoring-run/209f3db5-5cb1-4ff2-8325-86ca4cde9ccc - f2bd40792fe5550caef0348157cd6b9e80d7ee89)
+- 2026-12-01 02:04: Order chat Service before route; scope Gateway barrier. (authoring-run/209f3db5-5cb1-4ff2-8325-86ca4cde9ccc - f2bd40792fe)
 
 [Harness execution topology documentation history](harness-execution-topology/history.md) preserves the older dated entries.
