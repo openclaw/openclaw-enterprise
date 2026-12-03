@@ -5473,20 +5473,14 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     this.openShellGit.validateRepositoryNetworkPolicy(revision);
   }
 
-  private deploymentNetworkDefaults(version: number, consumer: string | null | undefined) {
+  private deploymentNetworkDefaults(version: number, withoutArtifactRules: boolean) {
     const defaults = networkPolicies(this.options);
-    if (consumer === undefined || !this.options.policy.codexArtifactRuleNames?.length) {
+    if (!withoutArtifactRules || !this.options.policy.codexArtifactRuleNames?.length) {
       return defaults;
     }
     const { declaredRuleNames } = this.admitProtectedCodexArtifactPolicy(version);
     for (const name of declaredRuleNames) {
-      const rule = defaults[name]!;
-      const binaries = rule.binaries.filter(({ path }) => path === consumer);
-      if (binaries.length === 0) {
-        delete defaults[name];
-      } else {
-        defaults[name] = { ...rule, binaries };
-      }
+      delete defaults[name];
     }
     return defaults;
   }
@@ -5498,7 +5492,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot {
     const rules =
-      defaults ?? this.deploymentNetworkDefaults(version, scope?.pluginArtifactConsumer);
+      defaults ?? this.deploymentNetworkDefaults(version, scope?.pluginArtifactConsumer === null);
     // First, so the named refusal answers even when another check below would also fail.
     if (scope?.repositoryCredentials === true) {
       const overlap = this.gitRouteOverlap(rules, additions);

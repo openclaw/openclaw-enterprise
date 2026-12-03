@@ -106,26 +106,25 @@ test("quickstart configuration script explicitly selects the supplied artifact r
   assert.deepEqual(Object.keys(admitted.snapshot.defaults), ["codex-plugin-artifacts"]);
   assert.deepEqual(admitted.snapshot.additions, []);
 
-  // PAT deployments clip Installation package access to the active plugin consumer.
+  // Agents without plugin package access drop the Installation's package rules; the others
+  // keep them for every declared Codex executable.
   const allDefaults = driver.admitNetworkPolicy([], 1).defaults;
   const modelOnly = driver.admitNetworkPolicy([], 1, undefined, { pluginArtifactConsumer: null });
   const artifactName = "codex-plugin-artifacts";
   const { [artifactName]: artifactRule, ...otherDefaults } = allDefaults;
   assert.deepEqual(modelOnly.defaults, otherDefaults);
-  const binary = example.networkPolicies[0]!.binaries[0]!.path;
-  const installed = driver.admitNetworkPolicy([], 1, undefined, { pluginArtifactConsumer: binary });
   assert.ok(artifactRule && typeof artifactRule === "object" && !Array.isArray(artifactRule));
-  assert.deepEqual(installed.defaults, {
-    ...modelOnly.defaults,
-    [artifactName]: { ...artifactRule, binaries: [{ path: binary }] },
-  });
+  assert.deepEqual(
+    (artifactRule as { binaries: unknown }).binaries,
+    example.networkPolicies[0]!.binaries,
+  );
   // Repository revalidation must compare against the same scoped package policy.
   const repositories = admitRepositoryNetworkPolicy([], [])!;
   assert.deepEqual(
-    driver.admitRepositoryNetworkPolicy(repositories, installed, {
-      pluginArtifactConsumer: binary,
+    driver.admitRepositoryNetworkPolicy(repositories, modelOnly, {
+      pluginArtifactConsumer: null,
     }),
-    installed.defaults,
+    modelOnly.defaults,
   );
 
   // Applying a saved policy to the running model-only revision must keep its frozen defaults.
