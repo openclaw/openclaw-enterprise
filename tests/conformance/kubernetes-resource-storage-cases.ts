@@ -7,6 +7,7 @@ import {
   type KubernetesComputeDriverOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import {
+  admitLoggingConfiguration,
   requireConfiguration,
   ConfigurationValidationError,
 } from "../../packages/contracts/src/index.ts";
@@ -16,11 +17,17 @@ import {
   resourceRecords,
 } from "../helpers/kubernetes-rendered-resources.ts";
 import {
+  apiKeyAuth,
+  authContext,
+  digest,
   options,
   preparedAuth,
   routedRevision,
   tenant,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { recordingNativeSandbox } from "./kubernetes-dedicated-deploy-fixture.ts";
 
 export function checkRequiredResourceFields() {
   const configured = options().resources;
@@ -711,4 +718,374 @@ export function checkGatewayAndHarnessStorage() {
   const other = withNode({ ...revision, harness: { ...revision.harness, id: "codex" } });
   assert.notEqual(other.node.subPath, original.node.subPath);
   assert.deepEqual(other.mounts.slice(0, -1), original.mounts.slice(0, -1));
+}
+
+type FixtureObjects = ReturnType<typeof workspaceSetupFixture>["objects"];
+
+function gatewayDocumentObject(objects: FixtureObjects, agentId: string, revisionId: string) {
+  const key = [...objects.keys()].find((entry) =>
+    entry.endsWith(`:gateway-${digest(agentId)}-rev-${digest(revisionId)}`),
+  );
+  assert.ok(key !== undefined, "expected rendered Gateway ConfigMap");
+  const configMap = objects.get(key);
+  assert.ok(configMap !== undefined);
+  const data = resourceRecord(configMap.data, "Gateway ConfigMap data");
+  const raw = data["openclaw.json"];
+  assert.equal(typeof raw, "string");
+  return {
+    key,
+    configMap,
+    rendered: JSON.parse(raw as string) as Record<string, unknown>,
+  };
+}
+
+function gatewayStateClaimStorage(objects: FixtureObjects, agentId: string): unknown {
+  const key = [...objects.keys()].find(
+    (entry) =>
+      entry.startsWith("PersistentVolumeClaim:") &&
+      entry.endsWith(`:gateway-state-${digest(agentId)}`),
+  );
+  assert.ok(key !== undefined, "expected Gateway private-state PVC");
+  const claim = objects.get(key);
+  assert.ok(claim !== undefined);
+  const spec = resourceRecord(claim.spec, "Gateway PVC spec");
+  const resources = resourceRecord(spec.resources, "Gateway PVC resources");
+  const requests = resourceRecord(resources.requests, "Gateway PVC requests");
+  return requests.storage;
+}
+
+export async function checkGatewaySessionDiskBudgetDerivation() {
+  for (const [gatewayStorageSizeGiB, expectedBudget, expectedClaim] of [
+    [undefined, "5120mb", "10Gi"],
+    [1, "512mb", "1Gi"],
+    [20, "10240mb", "20Gi"],
+    [65536, "10240mb", "65536Gi"],
+  ] as const) {
+    for (const topology of ["embedded", "dedicated-codex", "dedicated-openclaw"] as const) {
+      const runtimeOptions = {
+        transportSecretPrefix: "transport",
+        gatewayStorageClassName: "local-path",
+        ...(gatewayStorageSizeGiB === undefined ? {} : { gatewayStorageSizeGiB }),
+      };
+      const provisions: Parameters<typeof recordingNativeSandbox>[0] extends (infer T)[]
+        ? T[]
+        : never = [];
+      const sandboxDriver =
+        topology === "dedicated-openclaw" ? recordingNativeSandbox(provisions) : undefined;
+      const { driver, revision, objects, state, context } = workspaceSetupFixture(
+        topology === "embedded",
+        true,
+        undefined,
+        { runtime: runtimeOptions },
+        sandboxDriver === undefined ? {} : { sandboxDriver },
+      );
+      let preparedRevision = revision;
+      if (topology === "dedicated-openclaw") {
+        const nativeConfiguration = createHarnessConfiguration("openclaw", "team/model");
+        const openai = nativeConfiguration.models.providers.openai;
+        assert.ok(openai !== undefined);
+        openai.baseUrl = "https://api.openai.com/v1";
+        openai.api = "openai-responses";
+        assert.ok(revision.configuration.gateway !== undefined);
+        preparedRevision = routedRevision(driver, {
+          id: revision.id,
+          agentId: revision.agentId,
+          harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
+          sandboxDriverId: sandboxDriver!.id,
+          harnessAuth: apiKeyAuth,
+          configuration: admitLoggingConfiguration(
+            {
+              ...nativeConfiguration,
+              gateway: revision.configuration.gateway,
+            },
+            "info",
+          ),
+          plugins: undefined,
+          workspaceSetup: undefined,
+        });
+      }
+      const submittedBefore = structuredClone(preparedRevision.configuration);
+      state.ready = true;
+      await driver.prepareRevision(preparedRevision, {
+        secretEnvironment: [],
+        ...(topology === "dedicated-openclaw"
+          ? authContext(preparedRevision, kubernetesNamespaceName(tenant.id))
+          : context),
+      });
+
+      const { rendered } = gatewayDocumentObject(
+        objects,
+        preparedRevision.agentId,
+        preparedRevision.id,
+      );
+      const session = resourceRecord(rendered.session, "rendered session");
+      const maintenance = resourceRecord(session.maintenance, "rendered session.maintenance");
+      assert.equal(maintenance.maxDiskBytes, expectedBudget);
+      assert.deepEqual(Object.keys(maintenance), ["maxDiskBytes"]);
+      assert.equal(gatewayStateClaimStorage(objects, preparedRevision.agentId), expectedClaim);
+      assert.deepEqual(
+        preparedRevision.configuration,
+        submittedBefore,
+        "deriving session.maintenance.maxDiskBytes must not mutate the stored revision",
+      );
+    }
+  }
+
+  // Sibling session and maintenance keys stay intact when deriving maxDiskBytes.
+  {
+    const { driver, revision, objects, state, context } = workspaceSetupFixture(true, true);
+    const updatedRevision = {
+      ...revision,
+      configuration: {
+        ...structuredClone(revision.configuration),
+        session: {
+          dmScope: "per-channel-peer",
+          maintenance: { maxEntries: 500, pruneAfter: "7d" },
+        },
+      },
+    };
+    state.ready = true;
+    await driver.prepareRevision(updatedRevision, { secretEnvironment: [], ...context });
+    const { rendered } = gatewayDocumentObject(
+      objects,
+      updatedRevision.agentId,
+      updatedRevision.id,
+    );
+    assert.deepEqual(rendered.session, {
+      dmScope: "per-channel-peer",
+      maintenance: { maxEntries: 500, pruneAfter: "7d", maxDiskBytes: "5120mb" },
+    });
+  }
+
+  // Explicit maxDiskBytes values (including falsy/disabling values) pass through verbatim.
+  for (const explicit of ["2gb", 268435456, false, 0, null, ""] as const) {
+    const { driver, revision, objects, state, context } = workspaceSetupFixture(false, true);
+    const updatedRevision = {
+      ...revision,
+      configuration: {
+        ...structuredClone(revision.configuration),
+        session: {
+          dmScope: "per-channel-peer",
+          maintenance: { maxDiskBytes: explicit },
+        },
+      },
+    };
+    state.ready = true;
+    await driver.prepareRevision(updatedRevision, { secretEnvironment: [], ...context });
+    const { rendered } = gatewayDocumentObject(
+      objects,
+      updatedRevision.agentId,
+      updatedRevision.id,
+    );
+    const session = resourceRecord(rendered.session, "rendered session");
+    const maintenance = resourceRecord(session.maintenance, "rendered session.maintenance");
+    assert.equal(maintenance.maxDiskBytes, explicit);
+  }
+
+  // Non-object session or session.maintenance shapes pass through untouched for OpenClaw validation.
+  for (const malformed of [
+    "invalid",
+    null,
+    ["not-an-object"],
+    { maintenance: null },
+    { maintenance: "invalid" },
+    { maintenance: ["not-an-object"] },
+  ] as const) {
+    const { driver, revision, objects, state, context } = workspaceSetupFixture(false, true);
+    const updatedRevision = {
+      ...revision,
+      configuration: {
+        ...structuredClone(revision.configuration),
+        session: structuredClone(malformed) as never,
+      },
+    };
+    state.ready = true;
+    await driver.prepareRevision(updatedRevision, { secretEnvironment: [], ...context });
+    const { rendered } = gatewayDocumentObject(
+      objects,
+      updatedRevision.agentId,
+      updatedRevision.id,
+    );
+    assert.deepEqual(rendered.session, malformed);
+  }
+
+  // Verification configurations without options.runtime provision no Gateway PVC and add no budget.
+  {
+    const { driver, revision, objects, state, context } = workspaceSetupFixture(false, false);
+    const { workspaceSetup: _unused, ...contextWithoutSetup } = context;
+    state.ready = true;
+    await driver.prepareRevision(revision, {
+      secretEnvironment: [],
+      ...contextWithoutSetup,
+    });
+    const { rendered } = gatewayDocumentObject(objects, revision.agentId, revision.id);
+    assert.equal(rendered.session, undefined);
+  }
+}
+
+export async function checkGatewaySessionDiskBudgetImmutableAdoption() {
+  // Existing immutable ConfigMaps rendered before this default (with or without sibling session keys)
+  // are adopted on re-preparation without rewriting, while altered budgets and never-rendered
+  // combinations are refused.
+  for (const submittedSession of [
+    undefined,
+    { dmScope: "per-channel-peer" },
+    { dmScope: "per-channel-peer", maintenance: { maxEntries: 500 } },
+  ]) {
+    const { driver, revision, objects, records, state, context } = workspaceSetupFixture(
+      false,
+      true,
+    );
+    const prepareContext = { secretEnvironment: [], ...context };
+    const updatedRevision = {
+      ...revision,
+      configuration:
+        submittedSession === undefined
+          ? structuredClone(revision.configuration)
+          : {
+              ...structuredClone(revision.configuration),
+              session: structuredClone(submittedSession),
+            },
+    };
+    state.ready = true;
+    assert.equal((await driver.prepareRevision(updatedRevision, prepareContext)).ready, true);
+    const {
+      key,
+      configMap: current,
+      rendered,
+    } = gatewayDocumentObject(objects, updatedRevision.agentId, updatedRevision.id);
+    const currentData = current.data ?? {};
+
+    // Pre-budget post-996 document: gateway.bind is "lan", maxDiskBytes absent.
+    const preBudget = structuredClone(rendered);
+    if (submittedSession === undefined) {
+      delete preBudget.session;
+    } else {
+      preBudget.session = structuredClone(submittedSession);
+    }
+    const keptPreBudget = {
+      ...structuredClone(current),
+      data: { ...currentData, "openclaw.json": JSON.stringify(preBudget) },
+    };
+    objects.set(key, structuredClone(keptPreBudget));
+    const writes = records.length;
+    assert.equal((await driver.prepareRevision(updatedRevision, prepareContext)).ready, true);
+    assert.deepEqual(
+      objects.get(key)?.data,
+      keptPreBudget.data,
+      "a pre-budget immutable ConfigMap stays intact",
+    );
+    assert.equal(
+      records.slice(writes).some(({ kind }) => kind === "ConfigMap"),
+      false,
+      "an immutable Gateway ConfigMap is never rewritten",
+    );
+
+    // If repair re-prepares the same active revision after its pre-budget ConfigMap is missing
+    // while the Gateway PVC is retained, Compute recreates the ConfigMap with the derived budget.
+    objects.delete(key);
+    const recreateWrites = records.length;
+    assert.equal((await driver.prepareRevision(updatedRevision, prepareContext)).ready, true);
+    assert.equal(
+      records.slice(recreateWrites).some(({ kind }) => kind === "ConfigMap"),
+      true,
+      "missing Gateway ConfigMap is recreated during repair",
+    );
+    assert.deepEqual(
+      gatewayDocumentObject(objects, updatedRevision.agentId, updatedRevision.id).rendered,
+      rendered,
+      "recreated Gateway ConfigMap applies the derived session.maintenance.maxDiskBytes budget",
+    );
+    assert.equal(
+      gatewayStateClaimStorage(objects, updatedRevision.agentId),
+      "10Gi",
+      "retained Gateway PVC stays intact when the missing ConfigMap is recreated",
+    );
+
+    // Pre-996 pre-budget document: neither gateway.bind nor derived maxDiskBytes.
+    const preLanAndBudget = structuredClone(preBudget);
+    delete (preLanAndBudget.gateway as Record<string, unknown>).bind;
+    const keptPreLan = {
+      ...structuredClone(current),
+      data: { ...currentData, "openclaw.json": JSON.stringify(preLanAndBudget) },
+    };
+    objects.set(key, structuredClone(keptPreLan));
+    assert.equal((await driver.prepareRevision(updatedRevision, prepareContext)).ready, true);
+    assert.deepEqual(objects.get(key)?.data, keptPreLan.data);
+
+    // Altered derived budget is refused.
+    const tamperedBudget = structuredClone(rendered);
+    (
+      (tamperedBudget.session as Record<string, unknown>).maintenance as Record<string, unknown>
+    ).maxDiskBytes = "2048mb";
+    objects.set(key, {
+      ...structuredClone(current),
+      data: { ...currentData, "openclaw.json": JSON.stringify(tamperedBudget) },
+    });
+    await assert.rejects(
+      driver.prepareRevision(updatedRevision, prepareContext),
+      /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+    );
+
+    // Never-rendered cross-product (derived budget present + gateway.bind absent) is refused.
+    const impossibleCrossProduct = structuredClone(rendered);
+    delete (impossibleCrossProduct.gateway as Record<string, unknown>).bind;
+    objects.set(key, {
+      ...structuredClone(current),
+      data: { ...currentData, "openclaw.json": JSON.stringify(impossibleCrossProduct) },
+    });
+    await assert.rejects(
+      driver.prepareRevision(updatedRevision, prepareContext),
+      /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+    );
+  }
+
+  // When an operator explicitly sets maxDiskBytes, an immutable ConfigMap dropping the whole
+  // session object, dropping only the maxDiskBytes leaf, or altering the explicit value is refused.
+  {
+    const { driver, revision, objects, state, context } = workspaceSetupFixture(false, true);
+    const prepareContext = { secretEnvironment: [], ...context };
+    const updatedRevision = {
+      ...revision,
+      configuration: {
+        ...structuredClone(revision.configuration),
+        session: {
+          dmScope: "per-channel-peer",
+          maintenance: { maxEntries: 500, maxDiskBytes: "2gb" },
+        },
+      },
+    };
+    state.ready = true;
+    await driver.prepareRevision(updatedRevision, prepareContext);
+    const {
+      key,
+      configMap: current,
+      rendered,
+    } = gatewayDocumentObject(objects, updatedRevision.agentId, updatedRevision.id);
+    const currentData = current.data ?? {};
+
+    const droppedSession = structuredClone(rendered);
+    delete droppedSession.session;
+
+    const droppedLeafOnly = structuredClone(rendered);
+    delete (
+      (droppedLeafOnly.session as Record<string, unknown>).maintenance as Record<string, unknown>
+    ).maxDiskBytes;
+
+    const alteredExplicit = structuredClone(rendered);
+    (
+      (alteredExplicit.session as Record<string, unknown>).maintenance as Record<string, unknown>
+    ).maxDiskBytes = "1gb";
+
+    for (const candidate of [droppedSession, droppedLeafOnly, alteredExplicit]) {
+      objects.set(key, {
+        ...structuredClone(current),
+        data: { ...currentData, "openclaw.json": JSON.stringify(candidate) },
+      });
+      await assert.rejects(
+        driver.prepareRevision(updatedRevision, prepareContext),
+        /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+      );
+    }
+  }
 }

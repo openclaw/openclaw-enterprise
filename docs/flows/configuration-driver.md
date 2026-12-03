@@ -1,7 +1,7 @@
 ---
 created: 2026-08-19
 updated: "2026-12-03"
-last_updated_session: "authoring-run/c3fc7a42-b93f-4576-b78e-f624d66701cc"
+last_updated_session: "authoring-run/b59c4237-a62f-46df-922d-c1829589c307"
 ---
 
 # Configuration Driver and Agent Revision Flow
@@ -229,6 +229,8 @@ its optional integration is skipped.
 
 ## Changelog
 
+- 2026-12-03 09:54: Kubernetes Compute derives an unset `session.maintenance.maxDiskBytes` from `runtime.gatewayStorageSizeGiB` (50%, capped at `10 GiB`) and accepts pre-budget immutable Gateway ConfigMaps during reconciliation. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 58eee5100)
+
 - 2026-12-03 07:52: Condense Configuration admission wording. (authoring-run/c3fc7a42-b93f-4576-b78e-f624d66701cc - 5bcad2cf)
 
 - 2026-12-03 07:44: Clarify the depth limit for inline Configuration values on Agent create preflight. (authoring-run/5691efe0-8ef0-4d59-85b0-e8001e4eb970 - b7c3c3ef)
@@ -278,7 +280,5 @@ its optional integration is skipped.
 - 2026-10-11 12:00: Configuration POST/PATCH admit every Configuration the Kubernetes Driver stores (6 x (1 MiB + 32 KiB) body) and check the create or update grant before reading the body. (fix-1118, finding 1118)
 - 2026-10-10 08:00: Kubernetes renders `gateway.bind: lan` for an omitted or `auto` bind; Kubernetes and Docker Compute refuse other unreachable listeners (other binds, non-`0.0.0.0` custom hosts, Tailscale exposure) before version creation. (fix-996-999, findings 996-998)
 - 2026-10-10 11:29: Refuse Kubernetes native listeners that pass local readiness but cannot serve Pod-IP routes before version creation. (authoring-run/f29e292f-76cb-44a1-88b5-e0244f9164fc - f8a837e33b5c03bc0c92065e979485ee06960150)
-- 2026-10-09 19:00: Configuration create and update refuse an `agents` roster every deployment refuses, with deployment's text, through the shared `requireDeployableRoster`; an existing row still reads and deploys as before. (q35-roster-save, finding 874)
-- 2026-10-09 15:00: OCC rechecks metadata after the failed Configuration delete or update transaction releases its row locks. OCC skips compensation if the recheck detects a changed or deleted row. Compensation proceeds if the recheck fails. (fix-944-945)
 
 [Configuration Driver flow documentation history](configuration-driver/history.md) preserves the older dated entries.

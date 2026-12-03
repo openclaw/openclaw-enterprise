@@ -161,9 +161,10 @@ its value, before an Agent revision exists. Kubernetes and Docker Compute also r
 listeners that routed traffic cannot reach, which the local readiness check would
 pass: a `gateway.bind` other than `auto`, `lan` or `custom`, `custom` unless
 `customBindHost` is `0.0.0.0`, and any `gateway.tailscale.mode` but `off`.
-Kubernetes renders `lan` for an omitted or `auto` bind; an Agent revision prepared before
-that keeps its immutable gateway document, and maintenance accepts exactly that
-earlier rendering, until the Agent is deployed again. Every Compute Driver refuses native TLS and
+Kubernetes renders `lan` for an omitted or `auto` bind and, with `runtime`
+configured, derives an unset `session.maintenance.maxDiskBytes` from Gateway
+storage capacity; earlier revisions keep existing immutable ConfigMaps during
+maintenance until redeployed or recreated during repair. Every Compute Driver refuses native TLS and
 a Codex approval policy outside `never`, `on-request` and `on-failure` this way;
 Kubernetes also refuses a `gateway.auth.password` other than the
 `OPENCLAW_GATEWAY_PASSWORD` reference. The selected PluginDriver's

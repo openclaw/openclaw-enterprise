@@ -278,6 +278,8 @@ import * as providerObservation from "./kubernetes-provider-observation-cases.ts
 import {
   checkCountedQuotaPrecision,
   checkGatewayAndHarnessStorage,
+  checkGatewaySessionDiskBudgetDerivation,
+  checkGatewaySessionDiskBudgetImmutableAdoption,
   checkGatewayStorageCapacity,
   checkGatewayStorageClassNames,
   checkGatewayStoragePlacement,
@@ -5109,11 +5111,12 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
       assert.equal(rendered.agents.defaults.model, "codex/openai-compatible/gpt-5");
       assert.equal(revision.configuration.agents.defaults.model, "codex/gpt-5");
     }
-    // Earlier controllers wrote an omitted or auto bind as submitted; that rendering differed
-    // from the current one only in this key. Kubernetes refuses edits to an immutable
+    // Earlier controllers wrote an omitted or auto bind as submitted and predated the derived
+    // session.maintenance.maxDiskBytes default. Kubernetes refuses edits to an immutable
     // ConfigMap, so re-preparing a revision prepared then (as maintenance and recovery do)
     // must keep that document instead of failing.
     const earlier = structuredClone(rendered);
+    delete earlier.session;
     if (bind === "auto") {
       earlier.gateway.bind = bind;
     } else {
@@ -5126,7 +5129,7 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
     objects.set(documentKey, structuredClone(kept));
     const writes = records.length;
     if (bind === "lan") {
-      // An explicit lan bind always rendered lan: nothing earlier to keep.
+      // An explicit lan bind always rendered lan: nothing pre-996 to keep with omitted bind.
       await assert.rejects(
         driver.prepareRevision(revision, context),
         /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
@@ -5134,6 +5137,21 @@ test("Kubernetes keeps a revision's gateway document rendered before the lan bin
     } else {
       assert.equal((await driver.prepareRevision(revision, context)).ready, true);
       assert.deepEqual(objects.get(documentKey).data, kept.data, "the earlier document stays");
+      // The never-rendered combination (derived session budget present with pre-996 bind) is refused.
+      const impossible = structuredClone(rendered);
+      if (bind === "auto") {
+        impossible.gateway.bind = bind;
+      } else {
+        delete impossible.gateway.bind;
+      }
+      objects.set(documentKey, {
+        ...structuredClone(current),
+        data: { ...current.data, "openclaw.json": JSON.stringify(impossible) },
+      });
+      await assert.rejects(
+        driver.prepareRevision(revision, context),
+        /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+      );
     }
     assert.equal(
       records.slice(writes).some(({ kind }) => kind === "ConfigMap"),
@@ -7757,6 +7775,16 @@ test(
 test(
   "Gateway storage capacity rejects invalid configuration before cluster operations",
   checkGatewayStorageCapacity,
+);
+
+test(
+  "Kubernetes derives session.maintenance.maxDiskBytes from Gateway storage capacity when omitted",
+  checkGatewaySessionDiskBudgetDerivation,
+);
+
+test(
+  "Kubernetes keeps pre-budget immutable Gateway ConfigMaps and rejects altered or impossible combinations",
+  checkGatewaySessionDiskBudgetImmutableAdoption,
 );
 
 test(
