@@ -151,7 +151,7 @@ function stagedManagedRelease(
     bindingRef: "model",
     sourceRef: sourceRef(modelSourceId),
     consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+    projection: { environment: "OPENAI_API_KEY" },
   };
   const plugin: DeploymentCredentialBinding = {
     bindingRef: "plugin",
@@ -162,7 +162,7 @@ function stagedManagedRelease(
       requirement: install.slotId,
       connection: "default",
     },
-    projection: { environment: install.credentialEnvironment, presentation: "bearer" },
+    projection: { environment: install.credentialEnvironment },
   };
   const modelRoute: DeploymentRequestMatch = {
     binary: "/usr/local/bin/node",
@@ -240,8 +240,17 @@ function stagedManagedRelease(
         networkAccessPolicy: { allowed: [modelRoute, ...pluginRoutes] },
         bindings,
         injectionPolicies: [
-          { bindingRef: model.bindingRef, allowedRequests: [modelRoute] },
-          { bindingRef: plugin.bindingRef, allowedRequests: pluginRoutes },
+          {
+            bindingRef: model.bindingRef,
+            allowedRequests: [{ ...modelRoute, presentation: { header: "authorization" } }],
+          },
+          {
+            bindingRef: plugin.bindingRef,
+            allowedRequests: pluginRoutes.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
         ],
       },
     },

@@ -199,6 +199,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preOAuthClientTokenUrls";
   }
   if (count === 107 && completedCount > 107) {
+    return "preCredentialRequestHeaders";
+  }
+  if (count === 108 && completedCount > 108) {
     return "preUpstreamProxyCredentialSources";
   }
   if (count === completedCount) {
@@ -579,9 +582,9 @@ async function checkMigration0097(client, installedCount, targetCount) {
  * @param {number} installedCount
  * @param {number} targetCount
  */
-async function checkMigration0108(client, installedCount, targetCount) {
-  // Only 0091 through 0107 store upstream proxy Namespace Secret selections.
-  if (installedCount < 91 || installedCount >= 108 || targetCount < 108) {
+async function checkMigration0109(client, installedCount, targetCount) {
+  // Only 0091 through 0108 store upstream proxy Namespace Secret selections.
+  if (installedCount < 91 || installedCount >= 109 || targetCount < 109) {
     return;
   }
   const { rows } = await client.query(
@@ -595,7 +598,7 @@ async function checkMigration0108(client, installedCount, targetCount) {
   if (rows[0]?.legacy_proxy_references === true) {
     throw Object.assign(
       new Error(
-        "Migration 0108 is blocked by legacy authenticated Network proxy selections. " +
+        "Migration 0109 is blocked by legacy authenticated Network proxy selections. " +
           "Delete affected Agents and settle their outstanding provisioning work on the current controller before retrying the upgrade.",
       ),
       { code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
@@ -679,7 +682,7 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
-      await checkMigration0108(client, installedCount, migrations.length);
+      await checkMigration0109(client, installedCount, migrations.length);
     }
     if (!checkOnly) {
       if (history === "completed") {

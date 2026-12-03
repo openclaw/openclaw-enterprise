@@ -2820,7 +2820,7 @@ cases.revisionTest(
         bindingRef: "model",
         sourceRef: source.ref,
         consumer: { kind: "model", providerId: "openai" },
-        projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+        projection: { environment: "OPENAI_API_KEY" },
       },
     ]);
     assert.deepEqual(deliveries, [

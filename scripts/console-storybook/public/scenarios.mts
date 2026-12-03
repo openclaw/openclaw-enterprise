@@ -1724,7 +1724,7 @@ const authoredScenarios = {
     ],
     description: "File edits, including empty text, survive tabs and pages until Save or Reload.",
     steps: [
-      "Choose User context and clear its text. Switch between Instructions and User context; check the Unsaved indicators and role descriptions. On a phone use Workspace file.",
+      "Choose User context and clear its text. Switch between Instructions and User context. Check the role descriptions and Unsaved indicators. On a phone, switch with Workspace file and look for Unsaved beside the filename above the editor.",
       "Switch to Configuration and back to Workspace files; the selected file and unsaved contents remain.",
       "Open Namespaces and return with Back. Instructions still contains the unsaved guidance, and AGENTS.md warns that it changed since editing started.",
       "Type Previous guidance in Instructions. Open Namespaces and return with Back again. Check that the warning stays visible and Save is enabled.",
@@ -1739,6 +1739,9 @@ const authoredScenarios = {
     deployed: true,
     description:
       "Choose Instructions (AGENTS.md), Personality (SOUL.md), Identity (IDENTITY.md), or User context (USER.md). Each file has a role description and its own Save and Reload. Changes apply to the live workspace.",
+    steps: [
+      "On desktop, wait for all four files to load. Type one character in Instructions and undo it. Unsaved appears and clears without moving the tabs or the editor.",
+    ],
   } satisfies LocalScenario,
   workspaceCleanCRLF: {
     group: "Components/Workspace",

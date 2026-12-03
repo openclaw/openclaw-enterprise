@@ -123,7 +123,14 @@ test("Google deployment describes only exact reviewed credential requests", asyn
     },
     connections: { account: { default: source } },
   });
-  const ids = new Set(description.credentials.account?.default?.networkRequirementIds);
+  const ids = new Set(
+    description.credentials.account?.default?.requests.map(
+      ({ networkRequirementId, presentation }) => {
+        assert.deepEqual(presentation, { header: "authorization" });
+        return networkRequirementId;
+      },
+    ),
+  );
   const rules = description.networkRequirements.filter(({ id }) => ids.has(id));
   const gmail = rules.filter(({ match }) => match.host === "gmail.googleapis.com");
   assert.ok(
@@ -552,7 +559,10 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
     [first, "tools.example", ["read"]],
     [second, "remote.example", ["read", "update"]],
   ] as const) {
-    const requests = account.networkRequirementIds.map((key) => rules.get(key)!);
+    const requests = account.requests.map(({ networkRequirementId, presentation }) => {
+      assert.deepEqual(presentation, { header: "authorization" });
+      return rules.get(networkRequirementId)!;
+    });
     assert.ok(requests.every(({ match }) => match.host === host));
     assert.deepEqual(
       requests.flatMap(({ match }) =>

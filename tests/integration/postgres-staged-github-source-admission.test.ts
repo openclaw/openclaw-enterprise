@@ -1050,7 +1050,7 @@ test(
       );
       assert.deepEqual(
         repositoryInjection.allowedRequests.filter(({ host }) => host === "api.github.com"),
-        publication,
+        publication.map((request) => ({ ...request, presentation: { header: "authorization" } })),
       );
       if (agents.length === 0) {
         // The obsolete standalone snapshot has a valid finite deadline and the same grants;
@@ -1079,7 +1079,13 @@ test(
               },
               injectionPolicies: deployedPolicy.injectionPolicies.map((injection) =>
                 injection.bindingRef === "repository"
-                  ? { ...injection, allowedRequests: [...injection.allowedRequests, readTarget] }
+                  ? {
+                      ...injection,
+                      allowedRequests: [
+                        ...injection.allowedRequests,
+                        { ...readTarget, presentation: { header: "authorization" } },
+                      ],
+                    }
                   : injection,
               ),
             }),
@@ -2448,7 +2454,10 @@ test(
       scopedPolicy.injectionPolicies
         .find(({ bindingRef }) => bindingRef === scopedBinding.bindingRef)
         ?.allowedRequests.filter(({ host }) => host === "api.github.com"),
-      scopedPublication,
+      scopedPublication.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
     );
     assert.notEqual(scopedBinding.sourceRef.id, gitSource.id);
     const scopedSource = await request(
@@ -2529,11 +2538,16 @@ test(
     assert.ok(gitRoutes.allowedRequests.every(({ binary }) => binary !== "/usr/local/bin/node"));
     assert.deepEqual(
       gitRoutes.allowedRequests.filter(({ host }) => host === "github.com"),
-      policy.networkAccessPolicy.allowed.filter(({ host }) => host === "github.com"),
+      policy.networkAccessPolicy.allowed
+        .filter(({ host }) => host === "github.com")
+        .map((request) => ({ ...request, presentation: { header: "authorization" } })),
     );
     assert.deepEqual(
       gitRoutes.allowedRequests.filter(({ host }) => host === "api.github.com"),
-      scopedPublication,
+      scopedPublication.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
     );
     assert.deepEqual(
       policy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),

@@ -16,7 +16,7 @@ covers Channel and Gateway Secret delivery. [Configuration secret bindings](conf
 
 1. Select a model Source, a Source in a Plugin connection, or GitHub repositories for the Agent. The selection grants no access by itself.
 2. OCC checks exact Source and repository permissions. It applies the Installation's network ceiling and matches the requested operations against a provider preset or the Source's Connection Template, scoped to [an executable or every process in the Agent](drivers/credential-proxy.md#interface).
-3. OCC saves the bindings and their policy in the Agent revision. The Sandbox enforces the network policy, and Credential Proxy injects credentials only for permitted requests. The Harness uses placeholders.
+3. OCC saves each binding and its approved requests in the Agent revision. Each request names the header chosen by the integration. The Sandbox enforces the network policy, and Credential Proxy injects credentials only for permitted requests. The Harness uses placeholders.
 4. TokenService commits credential replacements. With OCC custody, Proxy updates existing delivery copies. With OpenShell custody, it checks the updated authoritative Provider. A failed delivery can be retried.
 
 See [Credential Design 1.0](../../specs/rfcs/20261124-credential-design-1-0/index.md)
@@ -36,8 +36,8 @@ for implementation details.
 
 OpenShell may inject a credential into a matching plaintext HTTP request on
 port 443 or a [custom Codex model port](credential-sources/managed-static.md#custom-openai-compatible-endpoints).
-Executable rules include descendant processes. Substitution is not restricted
-to exact Bearer presentation. Sandbox attach, detach, and activation address the
+Executable rules include descendant processes. The Provider restricts substitution to
+`Authorization` but cannot enforce an exact Bearer prefix. Sandbox attach, detach, and activation address the
 Sandbox by name. The [Strands Box preview](drivers/strands-box.md#use-a-managed-openai-source)
 also supports one dedicated Codex Agent with one static OpenAI Source (stop before rotation).
 See [Credential Proxy](drivers/credential-proxy.md) for admission
