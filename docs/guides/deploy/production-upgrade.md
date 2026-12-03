@@ -226,8 +226,8 @@ replacement. With `--verify-agent`, preflight observes the workload before the u
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.
 
-After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources),
-freeze other Helm changes and automated OCC Deployment restarts and scaling.
+After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources), begin maintenance.
+Freeze other Helm changes and automated OCC Deployment restarts and scaling.
 The helper stops only this release's API and worker. Stop other Installation
 database writers, including independent APIs, workers and maintenance processes.
 Check node connectivity. Never force-delete OCC Pods. Verify partitioned processes
@@ -255,7 +255,7 @@ Writes, configured IAM activation and cleanup must pass before shutdown.
 
 Only supplied reports trigger preflight warnings for missing, inconclusive or
 rejected history. Rejection requires another recovery controller.
-Even without warnings, [run `recovery-history` on the recovery/candidate report](../../testing/postgresql.md#check-a-recovery-controller-before-maintenance)
+Always [run `recovery-history` on the recovery/candidate report](../../testing/postgresql.md#check-a-recovery-controller-before-maintenance)
 before maintenance (same candidate). Require exactly one `current` result and
 [read back candidate writes](../../testing/postgresql.md#rehearse-an-in-place-controller-switch).
 Writers stop. Online migration and rollback remain unqualified.
