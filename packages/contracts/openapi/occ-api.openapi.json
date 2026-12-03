@@ -15625,7 +15625,6 @@
                         },
                         "limits": [
                           {
-                            "access": "read",
                             "namespaces": [
                               {
                                 "access": "read",
@@ -15684,11 +15683,13 @@
                           "type": "object"
                         },
                         "limits": {
+                          "description": "Saved grants for this Client and GitHub installation, with any applicable OCE Installation maximum. An absent maximum adds no restriction. An explicit none blocks all grants.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
-                              "access": {
+                              "installationLimit": {
                                 "anyOf": [
+                                  { "const": "none", "type": "string" },
                                   { "const": "read", "type": "string" },
                                   { "const": "write", "type": "string" }
                                 ]
@@ -15725,7 +15726,7 @@
                               "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
                               "repositoryId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
                             },
-                            "required": ["repositoryId", "repository", "access", "namespaces"],
+                            "required": ["repositoryId", "repository", "namespaces"],
                             "type": "object"
                           },
                           "type": "array"
@@ -15883,7 +15884,6 @@
                   "value": {
                     "changes": [
                       {
-                        "access": "read",
                         "namespaces": [
                           {
                             "access": "read",
@@ -15899,67 +15899,99 @@
                 }
               },
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "changes": {
-                    "description": "For each listed repository, set the OCE Installation limit and replace the Namespace assignments for this Client and GitHub account. Removing the limit clears assignments across all Clients. Reductions can withdraw access from deployed Agents.",
-                    "items": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "access": {
-                          "anyOf": [
-                            { "const": "none", "type": "string" },
-                            { "const": "read", "type": "string" },
-                            { "const": "write", "type": "string" }
-                          ]
-                        },
-                        "namespaces": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "access": {
-                                "anyOf": [
-                                  { "const": "read", "type": "string" },
-                                  { "const": "write", "type": "string" }
-                                ]
-                              },
-                              "apiLimits": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "changes": {
+                        "description": "Replace only these repositories’ Namespace grants through this Client and GitHub installation. An empty namespaces list removes those grants. This never edits an Installation maximum.",
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "namespaces": {
+                              "items": {
                                 "additionalProperties": false,
                                 "properties": {
-                                  "pull_requests": { "const": "write", "type": "string" }
+                                  "access": {
+                                    "anyOf": [
+                                      { "const": "read", "type": "string" },
+                                      { "const": "write", "type": "string" }
+                                    ]
+                                  },
+                                  "apiLimits": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "pull_requests": { "const": "write", "type": "string" }
+                                    },
+                                    "required": ["pull_requests"],
+                                    "type": "object"
+                                  },
+                                  "namespaceId": {
+                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  }
                                 },
-                                "required": ["pull_requests"],
+                                "required": ["namespaceId", "access"],
                                 "type": "object"
                               },
-                              "namespaceId": {
-                                "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                "type": "string"
-                              }
+                              "maxItems": 128,
+                              "type": "array"
                             },
-                            "required": ["namespaceId", "access"],
-                            "type": "object"
+                            "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
+                            "repositoryId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
                           },
-                          "maxItems": 128,
-                          "type": "array"
+                          "required": ["repositoryId", "repository", "namespaces"],
+                          "type": "object"
                         },
-                        "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
-                        "repositoryId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
+                        "maxItems": 1000,
+                        "minItems": 1,
+                        "type": "array"
                       },
-                      "required": ["repositoryId", "repository", "access", "namespaces"],
-                      "type": "object"
+                      "version": {
+                        "description": "Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository.",
+                        "format": "uuid",
+                        "type": "string"
+                      }
                     },
-                    "maxItems": 1000,
-                    "minItems": 1,
-                    "type": "array"
+                    "required": ["version", "changes"],
+                    "type": "object"
                   },
-                  "version": {
-                    "description": "Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository.",
-                    "format": "uuid",
-                    "type": "string"
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "installationLimits": {
+                        "description": "Separately restrict these repository IDs across all Clients. Use none to deny access or null to clear the maximum. A reduction can withdraw deployed access. Raising or clearing the maximum never grants or restores access.",
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "access": {
+                              "anyOf": [
+                                { "const": "none", "type": "string" },
+                                { "const": "read", "type": "string" },
+                                { "const": "write", "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "repository": { "maxLength": 140, "minLength": 3, "type": "string" },
+                            "repositoryId": { "pattern": "^[1-9][0-9]{0,15}$", "type": "string" }
+                          },
+                          "required": ["repositoryId", "repository", "access"],
+                          "type": "object"
+                        },
+                        "maxItems": 1000,
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "version": {
+                        "description": "Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository.",
+                        "format": "uuid",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["version", "installationLimits"],
+                    "type": "object"
                   }
-                },
-                "required": ["version", "changes"],
-                "type": "object"
+                ]
               }
             }
           },
@@ -16098,7 +16130,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Set Installation limits and Namespace assignments for selected repositories",
+        "summary": "Edit Namespace grants for a Client or separately restrict repositories across Clients",
         "tags": ["Connections"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }

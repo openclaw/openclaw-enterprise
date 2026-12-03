@@ -58,23 +58,25 @@ export interface GitHubNamespaceAccess {
   readonly apiLimits?: { readonly pull_requests: "write" };
 }
 
-/** The Installation limit applies across Clients. Assignments belong to one Client and installation. */
-export interface GitHubRepositoryLimit extends GitHubDiscoveredRepository {
-  readonly access: "read" | "write";
+/** A Client edit replaces only this GitHub installation's grants for the repository. */
+export interface GitHubRepositoryChange extends GitHubDiscoveredRepository {
   readonly namespaces: readonly GitHubNamespaceAccess[];
+}
+
+export interface GitHubRepositoryLimit extends GitHubRepositoryChange {
+  /** An absent maximum adds no restriction. An explicit "none" denies access. */
+  readonly installationLimit?: "none" | "read" | "write";
+}
+
+/** A separate administrator edit applies across Clients. Only null clears the maximum. */
+export interface GitHubInstallationLimitChange extends GitHubDiscoveredRepository {
+  readonly access: "none" | "read" | "write" | null;
 }
 
 export interface GitHubRepositoryPolicy {
   readonly version: string;
   readonly repositories: readonly GitHubRepositoryLimit[];
 }
-
-export type GitHubRepositoryChange =
-  | GitHubRepositoryLimit
-  | (GitHubDiscoveredRepository & {
-      readonly access: "none";
-      readonly namespaces: readonly GitHubNamespaceAccess[];
-    });
 
 /** The signing key is used only within the selected TokenService. */
 export interface GitHubAppClient extends CredentialClientRegistration {

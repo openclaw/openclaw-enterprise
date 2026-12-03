@@ -130,7 +130,20 @@ export const GitHubRepositoriesResponse = Type.Object(
         version,
         installation,
         repositories: Type.Optional(Type.Array(Type.Object(repository, strict))),
-        limits: Type.Array(Type.Object({ ...repository, access, ...assignments }, strict)),
+        limits: Type.Array(
+          Type.Object(
+            {
+              ...repository,
+              ...assignments,
+              installationLimit: Type.Optional(installationLimit),
+            },
+            strict,
+          ),
+          {
+            description:
+              "Saved grants for this Client and GitHub installation, with any applicable OCE Installation maximum. An absent maximum adds no restriction. An explicit none blocks all grants.",
+          },
+        ),
       },
       strict,
     ),
@@ -138,21 +151,37 @@ export const GitHubRepositoriesResponse = Type.Object(
   },
   strict,
 );
-export const GitHubRepositoriesBody = Type.Object(
-  {
-    version,
-    changes: Type.Array(
-      Type.Object({ ...repository, access: installationLimit, ...assignments }, strict),
-      {
-        minItems: 1,
-        maxItems: maxGitHubPolicyRepositories,
+const changeCount = { minItems: 1, maxItems: maxGitHubPolicyRepositories };
+export const GitHubRepositoriesBody = Type.Union([
+  Type.Object(
+    {
+      version,
+      changes: Type.Array(Type.Object({ ...repository, ...assignments }, strict), {
+        ...changeCount,
         description:
-          "For each listed repository, set the OCE Installation limit and replace the Namespace assignments for this Client and GitHub account. Removing the limit clears assignments across all Clients. Reductions can withdraw access from deployed Agents.",
-      },
-    ),
-  },
-  strict,
-);
+          "Replace only these repositories’ Namespace grants through this Client and GitHub installation. An empty namespaces list removes those grants. This never edits an Installation maximum.",
+      }),
+    },
+    strict,
+  ),
+  Type.Object(
+    {
+      version,
+      installationLimits: Type.Array(
+        Type.Object(
+          { ...repository, access: Type.Union([...installationLimit.anyOf, Type.Null()]) },
+          strict,
+        ),
+        {
+          ...changeCount,
+          description:
+            "Separately restrict these repository IDs across all Clients. Use none to deny access or null to clear the maximum. A reduction can withdraw deployed access. Raising or clearing the maximum never grants or restores access.",
+        },
+      ),
+    },
+    strict,
+  ),
+]);
 export const GitHubPolicyResponse = Type.Object(
   { data: Type.Object({ version }, strict), meta: Meta },
   strict,

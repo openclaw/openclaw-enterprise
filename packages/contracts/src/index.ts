@@ -196,6 +196,7 @@ export type {
   GitHubRepositoryLimit,
   GitHubRepositoryPolicy,
   GitHubRepositoryChange,
+  GitHubInstallationLimitChange,
   CredentialClient,
   OAuthClientAuthMethod,
 } from "./credential-clients.ts";

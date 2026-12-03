@@ -17,9 +17,8 @@ const installation = {
 };
 const discoveredApp = { appId: "789", appName: "Example App", installations: [installation] };
 const discoveredRepo = { repositoryId: "234", repository: "example/site" };
-const repoLimit = {
+const repoGrant = {
   ...discoveredRepo,
-  access: "read",
   namespaces: [{ namespaceId, access: "read" }],
 };
 const agentId = id("agt");
@@ -459,7 +458,7 @@ export const requestExamples = {
   },
   previewGitHubApp: { appId: "789", privateKey: "example-app-private-key" },
   updateGitHubAppInstallations: { version: uuid, installations: [installation] },
-  updateGitHubAppRepositories: { version: uuid, changes: [repoLimit] },
+  updateGitHubAppRepositories: { version: uuid, changes: [repoGrant] },
   rotateCredentialClient: { kind: "oauth2", clientSecret: "replacement-example-client-secret" },
   deployAgent: {},
   deployAgentFirst: {
@@ -649,7 +648,7 @@ export const responseExamples = {
     version: uuid,
     installation,
     repositories: [discoveredRepo],
-    limits: [repoLimit],
+    limits: [repoGrant],
   },
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
