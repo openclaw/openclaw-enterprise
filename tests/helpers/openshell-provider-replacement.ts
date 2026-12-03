@@ -233,20 +233,14 @@ async function prepareInstallation(
   assert.ok(origin && apiUrl.origin === origin, "Select the approved replacement API origin");
   const serviceKey = await protectedText(input.serviceKeyFile, "replacement service key");
   type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
-  const api = async (
-    method: Method,
-    path: string,
-    body?: unknown,
-    allowMissing = false,
-    query?: URLSearchParams,
-  ): Promise<unknown> => {
+  const request = async (method: Method, path: string, body?: unknown, query?: URLSearchParams) => {
     const destination = new URL(origin);
     destination.pathname = path;
     if (query) {
       destination.search = query.toString();
     }
     assert.ok(destination.pathname.startsWith("/namespaces/"));
-    const response = await fetch(destination, {
+    return fetch(destination, {
       method,
       headers: {
         "x-api-key": serviceKey,
@@ -256,17 +250,27 @@ async function prepareInstallation(
       signal: AbortSignal.timeout(30_000),
       redirect: "error",
     });
+  };
+  const responseData = async (response: Response, label: string, allowMissing = false) => {
     if (allowMissing && response.status === 404) {
       return undefined;
     }
     // Do not put credential source bodies or server diagnostics into failure output.
-    assert.ok(response.ok, `${method} ${path}: HTTP ${response.status}`);
+    assert.ok(response.ok, `${label}: HTTP ${response.status}`);
     if (response.status === 204) {
       return undefined;
     }
-    const payload = decodeJson(await response.text(), `${method} ${path} response`);
-    return checked(object, payload, `${method} ${path} envelope`).data;
+    const payload = decodeJson(await response.text(), `${label} response`);
+    return checked(object, payload, `${label} envelope`).data;
   };
+  const api = async (
+    method: Method,
+    path: string,
+    body?: unknown,
+    allowMissing = false,
+    query?: URLSearchParams,
+  ): Promise<unknown> =>
+    responseData(await request(method, path, body, query), `${method} ${path}`, allowMissing);
   const apiData = async <Schema extends TSchema>(
     schema: Schema,
     method: Method,
@@ -352,7 +356,26 @@ async function prepareInstallation(
     }
     sources.push(seed);
   }
-  const role = await apiData(resourceId, "POST", `${base}/iam/roles`, {
+  // A create can commit before we receive its server-assigned ID. The name helps the
+  // operator locate a candidate, but it cannot establish ownership for deletion.
+  const createForCleanup = async (
+    collection: "iam/roles" | "agents",
+    body: { name: string; [key: string]: unknown },
+  ) => {
+    let response: Response | undefined;
+    try {
+      response = await request("POST", `${base}/${collection}`, body);
+      return checked(resourceId, await responseData(response, collection), collection);
+    } catch {
+      const status = response ? ` (HTTP ${response.status})` : "";
+      const digest = createHash("sha256").update(body.name).digest("hex");
+      throw new Error(
+        `No confirmed ID for POST ${collection}${status}. Before retrying, reconcile the create in the selected Namespace. ` +
+          `SHA-256 of the requested name: ${digest}. Verify ownership before deleting anything.`,
+      );
+    }
+  };
+  const role = await createForCleanup("iam/roles", {
     name: `Replacement sources ${randomUUID()}`,
     permissions: [{ action: "operate", resourceKind: "credential_source" }],
   });
@@ -429,7 +452,7 @@ async function prepareInstallation(
   ) => {
     const [source] = sources;
     assert.ok(source);
-    const agent = await apiData(resourceId, "POST", `${base}/agents`, {
+    const agent = await createForCleanup("agents", {
       name: `provider-replacement-${randomUUID()}`,
       configurationId: input.configurationId,
       executionMode: "dedicated",

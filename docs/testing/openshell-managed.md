@@ -187,8 +187,16 @@ other Agent is stopped. The test also redeploys unchanged, updates the Source
 and network grant separately and together, and checks that curl succeeds only
 while granted.
 
-Cleanup removes the test-created Agents, bindings and role. Both prepared Sources
-survive. Missing input skips the standalone test. A selected QA run requires it
+Cleanup uses confirmed IDs to remove the test's Agents, bindings and role. It keeps
+both prepared Sources. If a role or Agent was created but the helper received no
+usable ID, that resource can remain. The helper reports the collection and the
+SHA-256 of the requested name. It does not repeat the POST.
+
+To find a candidate in the selected Namespace, hash its exact UTF-8 name without
+a trailing newline. A matching hash alone does not prove ownership. Confirm what
+the original request created before deleting anything or running the test again.
+
+Missing input skips the standalone test. A selected QA run requires it
 with `OCC_TEST_QA_SCENARIOS=openshell-provider-replacement` and the Kubernetes
 Codex preset. The Git replacement and template resource cases use their own
 inputs.
