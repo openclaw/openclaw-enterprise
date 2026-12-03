@@ -343,6 +343,7 @@ Work records `REPOSITORY_EXECUTION_REDEPLOY_REQUIRED`; `getDeploymentStatus` pro
 
 `apps/controller/src/worker.ts:ControllerWorker.processRepositoryCleanup` consumes
 owner-bound Work without admission or delivery. Terminal Work closes attempts and calls `stopRevision`, preserving replacements. Compute mismatch or stop failure retries. Completion requires disposal and retirement; missing sessions prove neither. Attempts survive deletion.
+When a permanent maintenance failure retired the revision, `getDeploymentStatus` reports `failed` with that code, for example `CREDENTIAL_SOURCE_VERSION_CHANGED`.
 
 `ControllerWorker.withdrawExpiredRepositoryAccess` retires the original version for IAM
 refusal, confirmed actor or Agent-principal absence, required model-source withdrawal,
