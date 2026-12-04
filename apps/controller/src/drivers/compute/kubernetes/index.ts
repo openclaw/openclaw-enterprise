@@ -10776,32 +10776,40 @@ export class KubernetesComputeDriver implements ComputeDriver {
       );
     }
     const clients = await this.clients(namespace.plane);
-    await this.request(
-      () =>
-        clients.objects.delete(
-          {
-            apiVersion: {
-              HTTPRoute: GATEWAY_API_VERSION,
-              SecurityPolicy: GATEWAY_SECURITY_POLICY_API_VERSION,
-              NetworkPolicy: "networking.k8s.io/v1",
-            }[kind],
-            kind,
-            metadata: { name, namespace: namespace.name },
-          },
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          {
-            preconditions: {
-              uid: existing.metadata.uid,
-              resourceVersion: existing.metadata.resourceVersion,
+    try {
+      await this.request(
+        () =>
+          clients.objects.delete(
+            {
+              apiVersion: {
+                HTTPRoute: GATEWAY_API_VERSION,
+                SecurityPolicy: GATEWAY_SECURITY_POLICY_API_VERSION,
+                NetworkPolicy: "networking.k8s.io/v1",
+              }[kind],
+              kind,
+              metadata: { name, namespace: namespace.name },
             },
-          } as V1DeleteOptions,
-        ),
-      { mutating: true },
-    );
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            {
+              preconditions: {
+                uid: existing.metadata.uid,
+                resourceVersion: existing.metadata.resourceVersion,
+              },
+            } as V1DeleteOptions,
+          ),
+        { mutating: true },
+      );
+    } catch (error) {
+      // Garbage collection can remove a policy with its route between
+      // observation and DELETE. Confirm absence below even after a 404.
+      if (numericErrorStatus(error) !== 404) {
+        throw error;
+      }
+    }
     // Kubernetes can acknowledge deletion while finalizers retain the object.
     // Wait for absence before deleting a dependent policy or reusing the name.
     if ((await this.getOwned(kind, name, namespace, ownership)) !== undefined) {

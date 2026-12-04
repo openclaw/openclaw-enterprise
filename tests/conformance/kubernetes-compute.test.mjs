@@ -8255,18 +8255,23 @@ test("a service-key exception requires the exact stored route and cannot survive
   assert.equal(get("SecurityPolicy"), undefined);
   assert.equal(get("NetworkPolicy"), undefined);
 
-  // Losing the create response must not leave a policy that the controller
-  // never verified. The exact route can remain under inherited authentication.
-  clients.objects.create = async (body) => {
-    const created = await create(body);
-    if (body.kind === "SecurityPolicy" && body.metadata.name === name) {
-      throw Object.assign(new Error("policy creation interrupted"), { statusCode: 503 });
-    }
-    return created;
-  };
-  await assert.rejects(activate(), /Kubernetes API answered HTTP 503/);
-  assert.ok(get("HTTPRoute"));
-  assert.equal(get("SecurityPolicy"), undefined);
+  // An ambiguous response and a concurrent creator can both leave the
+  // correct grant. Verify and retain it rather than undoing another pass.
+  for (const statusCode of [503, 409]) {
+    const policyKey = `SecurityPolicy:${namespace}:${name}`;
+    objects.delete(policyKey);
+    clients.objects.create = async (body) => {
+      const created = await create(body);
+      if (body.kind === "SecurityPolicy" && body.metadata.name === name) {
+        get("SecurityPolicy").metadata.uid = `winning-policy-${statusCode}`;
+        throw Object.assign(new Error("policy creation interrupted"), { statusCode });
+      }
+      return created;
+    };
+    await activate();
+    assert.equal(get("SecurityPolicy").metadata.uid, `winning-policy-${statusCode}`);
+  }
+  objects.delete(`SecurityPolicy:${namespace}:${name}`);
 
   // A route replaced under the same name during policy creation cannot
   // inherit the exception. Kubernetes may also default the backend weight.
@@ -8373,8 +8378,17 @@ test("preview publication follows activation and withdrawal survives a partial s
   assert.ok(preview("SecurityPolicy"));
   assert.ok(preview("NetworkPolicy"));
   assert.ok(get("Service"));
-  clients.objects.delete = remove;
   objects.delete(`HTTPRoute:${namespace}:${name}-sandbox`);
+  // Garbage collection can win the race after Compute reads the policy.
+  // Confirm absence and finish this stop without consuming another retry.
+  clients.objects.delete = async (...args) => {
+    const [object] = args;
+    if (object.kind === "SecurityPolicy" && object.metadata.name === active.metadata.name) {
+      objects.delete(`SecurityPolicy:${namespace}:${name}-sandbox`);
+      throw Object.assign(new Error("policy already collected"), { statusCode: 404 });
+    }
+    return remove(...args);
+  };
   await driver.stopRevision(revision);
   assert.equal(preview("SecurityPolicy"), undefined);
   assert.equal(preview("NetworkPolicy"), undefined);

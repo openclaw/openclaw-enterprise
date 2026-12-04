@@ -2,7 +2,7 @@
 
 When Helm runs OCC, put [Gateway routing](../../reference/gateway-routing.md#routing-configuration)
 in Helm values. If the installed files use flat settings such as
-`gatewayRouting.apiKeySecretName`, convert **both** files during a controller
+`gatewayRouting.apiKeySecretName`, prepare **both** files for a controller
 upgrade. The helper checks an equivalent conversion. It refuses new access,
 changed peers and unrelated edits outside the
 [permitted upgrade changes](production-upgrade.md#include-reviewed-settings).
@@ -35,12 +35,17 @@ If OCC runs outside Helm, follow [external routing](#outside-helm).
 
 ## Convert an installed Helm release
 
-Compare the installed files first. Stop if Helm and Compute disagree on
-routing enablement, Gateway name, namespaces, effective hostname, target or
+For bundled Kubernetes Compute, compare the installed files first. Stop if
+Helm and Compute disagree on routing enablement, Gateway name, namespaces, effective hostname, target or
 Agent port, or preview enablement or domain. This includes a disabled chart
 Gateway with Installation routing. Choose direct access, Helm routing or
 external management outside Helm. Resolve the disagreement separately before
 attempting conversion.
+
+Other Compute Drivers can use a release with a private chart Gateway.
+If the Installation has no Compute `gatewayRouting` block and previews are
+off, move only the Helm settings. Keep the Driver configuration unchanged.
+Public domains require bundled Kubernetes Compute.
 
 Keep `--values` and `--installation` as the exact live baseline. Make
 [private candidate copies](production-upgrade.md#include-reviewed-settings).
@@ -68,7 +73,8 @@ mapping below.
    Keep the transferred port, Secret and peers beside `domains`. Omit disabled
    preview settings. Do not add `channels` during conversion.
 
-3. For routed installations, read `drivers.compute.configuration.gatewayRouting`.
+3. If bundled Kubernetes Compute routes traffic, read
+   `drivers.compute.configuration.gatewayRouting`.
    Transfer `endpointPort` to Helm `private.endpointPort`. If previews are
    enabled, transfer `sandbox.publicPort` to `public.externalPort`. Both default
    to 443. **Delete the entire

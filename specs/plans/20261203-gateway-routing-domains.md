@@ -35,17 +35,17 @@ The base revision has no local copy.
 5. Allow equivalent conversion in the production upgrade helper. Keep ingress
    closed through conversion and recovery. Reconcile affected Agents before
    reopening access. Follow the current operator instructions in the routing
-   reference and its linked guides.
+   [conversion and recovery guide](../../docs/guides/deploy/gateway-routing-upgrade.md).
 
 ## Verification
 
-| Criterion | Evidence to collect |
+| Criterion | Verification and remaining work |
 | --- | --- |
-| AC-1 | Render each configuration, start consumers, compare effective settings and exercise mixed ownership, external, direct and two-cluster refusals. |
-| AC-2 | Inspect attachment, policy and TLS on an enforcing cluster. Exercise permitted peers, forbidden peers, forged identities, wrong hosts and private browser, machine and node credentials. |
-| AC-3 | Render two real previews in a browser. Check origins, cookies, assets, unsupported methods and continued delivery after one Agent stops. |
+| AC-1 | Helm, startup and upgrade checks exercise all five configurations. They cover custom ports, mixed ownership, external and direct access, and the two-cluster hostname requirement. |
+| AC-2 | On k3d, Envoy accepted the routes and policies. Probes checked TLS, peer restrictions, wrong authorities, machine credentials, delegated subjects and node authentication. Chromium completed a real turn through the private Control UI. |
+| AC-3 | Chromium rendered two Dedicated Agent attachments on distinct preview origins. Probes checked cookie isolation, unknown hosts and methods. Verify continued delivery after one Agent stops. |
 | AC-4 | Blocked on a provider with exclusive dispatch. Verify delivery and credential, sender, audience, path and native-hook refusals before admitting one. |
-| AC-5 | Convert a preview installation, reject unrelated changes and exercise recovery. Change domains, remove explicit overrides, interrupt cleanup, retry and check stale URLs. |
+| AC-5 | A live upgrade and rollback preserved the preview hostname and content after reconciliation. The helper refused expanded access and unrelated edits. Check domain changes, explicit overrides, interrupted cleanup and stale URLs. |
 | AC-6 | Fail Dedicated replacement on each side of the stop boundary. Check route conditions, request results and recovery. Continuous callback checks depend on AC-4. |
 
 ## Dependencies

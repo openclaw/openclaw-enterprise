@@ -177,11 +177,11 @@ The default is Helm Service DNS on port `443`. Check readiness separately.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:reconcileGatewayRoute`
 provisions operator and Dedicated node routes. For node and preview exceptions,
-`reconcileGatewayException` revokes stale owned policies before repair.
-It applies the route, verifies ownership, revision, Service UID and rules,
-then creates the policy with the HTTPRoute UID as owner. It rechecks both
-objects and attempts revocation on mismatch. A foreign route blocks repair.
-Compute preserves newer revisions. Check
+`reconcileGatewayException` withdraws changed routes before their policies.
+It verifies ownership, revision, Service UID and rules before binding the
+policy to the HTTPRoute UID. After an uncertain write it checks both objects.
+Retries repair missing grants without replacing a serving predecessor's node
+rules. Foreign routes block repair. Check
 [live enforcement](../reference/gateway-routing.md#route-specific-exceptions)
 separately.
 

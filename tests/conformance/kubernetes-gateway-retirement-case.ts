@@ -80,6 +80,7 @@ function retirementFixture(
   const { resources, observe, read, readNamespaced } = observedResources();
   const deletions: Deletion[] = [];
   let failServiceDelete = false;
+  let failNodePolicyCreate = false;
 
   function reset(...snapshot: ObservedResource[]) {
     resources.clear();
@@ -159,6 +160,9 @@ function retirementFixture(
           return read(kind, metadata.namespace, metadata.name);
         },
         async create(body: Parameters<Clients["objects"]["create"]>[0]) {
+          if (body.kind === "SecurityPolicy" && failNodePolicyCreate) {
+            throw Object.assign(new Error("policy create interrupted"), { statusCode: 503 });
+          }
           return this.patch(body);
         },
         async patch(body: Parameters<Clients["objects"]["patch"]>[0]) {
@@ -211,6 +215,9 @@ function retirementFixture(
     nodeResources,
     clearNodeResources,
     deletions,
+    setNodePolicyFailure(value: boolean) {
+      failNodePolicyCreate = value;
+    },
     setServiceDeleteFailure(value: boolean) {
       failServiceDelete = value;
     },
@@ -425,8 +432,31 @@ export async function checkGatewayRetirement() {
   // Preparing its successor must create one under the serving revision, or
   // node readiness would wait for activation while activation waits for it.
   fixture.clearNodeResources();
+  fixture.setNodePolicyFailure(true);
+  await assert.rejects(
+    driver["reconcileGatewayRoute"](candidate, ownership, target),
+    /policy create interrupted/,
+  );
+  const interrupted = fixture.nodeResources();
+  assert.equal(interrupted.size, 1);
+  const enrollment = interrupted.get("HTTPRoute");
+  assert.ok(enrollment);
+  assert.equal(enrollment.metadata.annotations?.["openclaw.dev/agent-revision-id"], active.id);
+  assert.doesNotMatch(JSON.stringify(enrollment), /__openclaw__\/native-hook/);
+
+  // Retry must repair the missing grant without adding the candidate's hook.
+  fixture.setNodePolicyFailure(false);
   await driver["reconcileGatewayRoute"](candidate, ownership, target);
-  assert.deepEqual(fixture.nodeResources(), activeNodeResources);
+  const repaired = fixture.nodeResources();
+  assert.deepEqual(repaired.get("HTTPRoute"), enrollment);
+  assert.equal(
+    repaired.get("SecurityPolicy")?.metadata.ownerReferences?.[0]?.uid,
+    enrollment.metadata.uid,
+  );
+  assert.equal(
+    repaired.get("SecurityPolicy")?.metadata.annotations?.["openclaw.dev/agent-revision-id"],
+    active.id,
+  );
   await driver["removeRetiredGateway"](candidate, target);
   expectChatRetirement(candidate);
 
@@ -434,11 +464,11 @@ export async function checkGatewayRetirement() {
   // revision. Retiring the predecessor must leave it usable by the new node.
   observeGateway(candidate);
   await driver["reconcileGatewayRoute"](candidate, ownership, target);
-  // Cutover revokes the old revision's exception before publishing the
-  // replacement under the same route name.
+  // Cutover withdraws the old route before its policy, then creates a new
+  // route. A non-forced apply cannot take over the POST writer's fields.
   assert.deepEqual(
     deletions.map(([kind]) => kind),
-    ["SecurityPolicy"],
+    ["HTTPRoute", "SecurityPolicy"],
   );
   deletions.length = 0;
   const candidateNodes = fixture.nodeResources();
