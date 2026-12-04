@@ -15,6 +15,33 @@ function policyFailure(error: unknown): boolean {
   );
 }
 
+async function matchingTerminalDescriptor(
+  client: PostgresQueryClient,
+  event: AuditEvent,
+  ordinal: number,
+  descriptor: AuditContentDescriptor,
+  payload: SealedAuditContent,
+): Promise<boolean> {
+  const result = await client.query(
+    `SELECT 1 FROM occ.audit_content_descriptors
+    WHERE event_id=$1 AND ordinal=$2 AND namespace_id=$3 AND agent_id=$4 AND kind=$5 AND policy_version=$6
+      AND original_status=$7 AND ref=$8::uuid AND expires_at=$9::timestamptz
+      AND (removed_at IS NOT NULL OR expires_at <= clock_timestamp())`,
+    [
+      event.id,
+      ordinal,
+      event.namespaceId,
+      event.resource.id,
+      descriptor.kind,
+      descriptor.capturePolicyVersion,
+      descriptor.status,
+      reference(descriptor),
+      payload.expiresAt,
+    ],
+  );
+  return result.rowCount === 1;
+}
+
 /** Called only by the independent writer, in the same transaction as metadata. */
 export async function appendProtectedAuditContent(
   client: PostgresQueryClient,
@@ -144,6 +171,17 @@ export async function appendProtectedAuditContent(
       await client.query("ROLLBACK TO SAVEPOINT audit_content_item");
       if (!policyFailure(error)) {
         throw error;
+      }
+      // Expiry can commit after the optimistic replay check and before the
+      // payload insert. Recheck the exact immutable descriptor after rollback;
+      // expiration is already terminal even if its cleanup worker is pending.
+      if (
+        payload &&
+        ref &&
+        (await matchingTerminalDescriptor(client, event, ordinal, descriptor, payload))
+      ) {
+        await client.query("RELEASE SAVEPOINT audit_content_item");
+        continue;
       }
       lost++;
       try {

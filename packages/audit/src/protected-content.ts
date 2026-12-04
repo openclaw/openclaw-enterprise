@@ -181,9 +181,16 @@ function sanitize(
       state.redacted = true;
       return REDACTED;
     }
-    const prefix = value.slice(0, 64).trimStart();
+    const limit = Math.min(state.remaining, 1024 * 1024);
+    // Trim across the whole bounded decoding layer. A fixed-size prefix lets
+    // sufficiently long leading whitespace hide serialized media.
+    const prefix = value.slice(0, limit + 1).trimStart();
+    if (prefix.length === 0 && value.length > limit) {
+      state.redacted = true;
+      state.truncated = true;
+      return REDACTED;
+    }
     if (prefix.startsWith("{") || prefix.startsWith("[") || prefix.startsWith('"')) {
-      const limit = Math.min(state.remaining, 1024 * 1024);
       if (value.length > limit || Buffer.byteLength(value) > limit) {
         state.redacted = true;
         state.truncated = true;
@@ -191,12 +198,7 @@ function sanitize(
       }
       try {
         const parsed: unknown = JSON.parse(value);
-        const nestedPrefix = typeof parsed === "string" ? parsed.slice(0, 64).trimStart() : "";
-        if (
-          (typeof parsed === "object" && parsed !== null) ||
-          (typeof parsed === "string" &&
-            ["{", "[", '"'].some((start) => nestedPrefix.startsWith(start)))
-        ) {
+        if ((typeof parsed === "object" && parsed !== null) || typeof parsed === "string") {
           return sanitize(parsed, false, state, depth + 1);
         }
       } catch {

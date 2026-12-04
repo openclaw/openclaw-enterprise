@@ -8052,7 +8052,42 @@ test(
     if (delay > 0) {
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
-    assert.equal((await db.app.query("SELECT occ.expire_audit_content(100) AS n")).rows[0].n, 1);
+    const { appendProtectedAuditContent } =
+      await import("../../packages/occ/src/state/postgres-audit-content.ts");
+    await db.app.query("BEGIN");
+    let overlapped = false;
+    try {
+      const client = {
+        query: async (statement, parameters) => {
+          const result = await db.app.query(statement, parameters);
+          if (
+            typeof statement === "string" &&
+            statement.includes("SELECT original_status, ref, removed_at")
+          ) {
+            assert.equal(overlapped, false);
+            overlapped = true;
+            assert.equal(
+              (await db.migrator.query("SELECT occ.expire_audit_content(100) AS n")).rows[0].n,
+              1,
+            );
+          }
+          return result;
+        },
+      };
+      assert.equal(
+        await appendProtectedAuditContent(client, first.event, [first.protectedContent.payload]),
+        0,
+      );
+      await db.app.query("COMMIT");
+    } catch (error) {
+      await db.app.query("ROLLBACK");
+      throw error;
+    }
+    assert.equal(
+      overlapped,
+      true,
+      "expiry committed between the replay check and payload insertion",
+    );
     replayState = new PostgresPlatformState(pool, { auditDelivery: { retryDelayMs: 5 } });
     replayState.observeProtectedAudit(first.event, [first.protectedContent.payload]);
     await replayState.auditDelivery.close(2000);
