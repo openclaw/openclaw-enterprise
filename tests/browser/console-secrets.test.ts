@@ -208,9 +208,8 @@ async function clientConsoleFixture(
 }
 
 test("Credentials opens the unified inventory and lets an Installation administrator manage shared templates", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Template editors", {
-    publicOrigin: true,
-  });
+  const fixture = await clientConsoleFixture(t, { publicOrigin: true });
+  const namespace = await fixture.createNamespace("Template editors", { ready: true });
   const { page } = await newPage(t, fixture, {
     browser,
     context: { permissions: ["clipboard-read", "clipboard-write"] },
@@ -227,7 +226,27 @@ test("Credentials opens the unified inventory and lets an Installation administr
   await sections.getByRole("link", { name: "Connection templates" }).click();
   await page.getByText("Setup required", { exact: true }).waitFor();
   const registerGoogle = page.getByRole("button", { name: "Register client using Google OAuth" });
-  assert.equal(await registerGoogle.count(), 0);
+  // The starter already identifies the issuer and token URL. Only sign-in needs the callback.
+  await registerGoogle.click();
+  const registration = dialog(page, "Register credential client");
+  await registration.getByText(/You can register a client now/).waitFor();
+  assert.equal(await registration.getByLabel("Callback URL", { exact: true }).count(), 0);
+  await registration.getByLabel("Client name").fill("Shared Google client");
+  await registration.getByLabel("Client ID", { exact: true }).fill("google-test-client");
+  await registration
+    .getByLabel("Token endpoint authentication method", { exact: true })
+    .selectOption("none");
+  const registered = responseTo(page, "POST", fixture.origin + "/credential-clients");
+  await registration.getByRole("button", { name: "Register client" }).click();
+  const created = await registered;
+  assert.equal(created.status(), 201, await created.text());
+  const client = (await created.json()).data;
+  assert.equal(client.issuer, "https://accounts.google.com");
+  assert.deepEqual(client.allowedTokenUrls, ["https://oauth2.googleapis.com/token"]);
+  await page
+    .getByText("Registered Shared Google client. Manage it in Credential clients.")
+    .waitFor();
+  await page.getByText("Setup required", { exact: true }).waitFor();
   const editGoogle = page.getByRole("button", { name: "Edit Google OAuth", exact: true });
   await editGoogle.click();
   const googleEditor = dialog(page, "Edit connection template");

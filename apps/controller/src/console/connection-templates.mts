@@ -349,7 +349,7 @@ export function renderConnectionTemplates(
               String(template.current.version),
             ],
             actions: [
-              ...(oauth && template.current.configured
+              ...(oauth
                 ? [
                     button("Register client", () => registerClient(template), {
                       size: "sm",
@@ -644,21 +644,9 @@ function openConnectionTemplateEditor(
   const saveHint = element(
     "p",
     { className: "hint" },
-    "Save the template to get its callback URL. Then choose Register client in the template list.",
+    "Save the template to get its callback URL.",
   );
-  if (oauthVersion?.configured) {
-    callback.append(oauthCallback(oauthVersion.redirectUri));
-  } else if (oauthVersion) {
-    callback.append(
-      element(
-        "p",
-        { className: "hint" },
-        "Review the provider settings and destinations. Save this template, then choose Register client in the template list.",
-      ),
-    );
-  } else {
-    callback.append(saveHint);
-  }
+  callback.append(oauthVersion ? oauthCallback(oauthVersion) : saveHint);
   const save = button(
     template
       ? version?.mode === "static"

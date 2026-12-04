@@ -5,7 +5,9 @@
 Open **Pages/Credentials → Connection templates**. Choose **Register client**
 on the Support MCP row. Check the issuer, token URL and callback. Cancel and
 check that focus returns to the same button. Repeat at phone width.
-Save the Google OAuth starter and check that its row now offers registration.
+Open registration on the Google OAuth starter. Check the issuer, token URL
+and setup instructions. Cancel, save the template and reopen registration.
+The form now shows the callback URL.
 Reporting API uses static credentials and has no registration action.
 
 ## Manage Secrets

@@ -11,10 +11,12 @@ check the Namespace registration and consent limits first.
 
 ## Register a client
 
-If you have a configured OAuth template, choose **Register client** in its
-**Actions** column. The form uses the saved issuer and token URL and shows the
-callback URL. Registration leaves the template unchanged. Other compatible
-templates can use the same client.
+Choose **Register client** in an OAuth template’s **Actions** column to use
+its saved issuer and token URL. This works even when the template shows
+**Setup required**. Before anyone signs in, finish the template setup and
+[register the callback URL](#register-the-callback) with the provider.
+Registration leaves the template unchanged. Other compatible templates can
+use the same client.
 
 To enter the settings yourself, open **Credentials → Credential clients →
 Register client** and select **OAuth 2.0**.

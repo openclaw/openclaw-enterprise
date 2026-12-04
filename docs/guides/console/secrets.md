@@ -9,22 +9,28 @@ note under it says so.
 
 ## Register a Google OAuth client
 
-1. As an Installation administrator, open **Credentials → Connection templates**
-   and edit **Google OAuth**. A new starter shows **Setup required**.
+As an Installation administrator, open **Credentials → Connection templates**.
+On the **Google OAuth** row, choose **Register client**. You can register an
+existing Google client even when the template shows **Setup required**.
+
+Check the issuer and **Template token URL**. Enter the client ID and secret
+from Google, then choose **Register client**. Add another token URL only if
+you trust it to receive this client’s credentials. You cannot edit the URL
+list after registration. Compatible templates can reuse the client.
+
+Before anyone signs in, configure the callback. You can also do this first
+if you need the URL to create your Google client.
+
+1. Choose **Edit** on the Google OAuth row.
 2. Review the issuer and OAuth URLs. Leave **Use shared callback URL** off
    unless the provider returns the exact issuer in `iss` on every authorization
    response, including errors. Expand **API destinations** and include only
    hosts you trust to receive existing accounts’ access tokens. Save the settings.
-3. In the Google OAuth row, choose **Register client** and copy the **Callback
-   URL**. If you see **Public origin required**, have the Installation operator
+3. Reopen **Edit** and copy the **Callback URL**.
+   If you see **Public origin required**, have the Installation operator
    [configure the public origin](../../reference/connection-templates.md#register-the-callback) first.
    Register the exact URL as an authorized redirect URI for your application
    in Google Cloud.
-4. Check the issuer and **Template token URL** before entering the client ID
-   and secret from Google.
-   Add another URL only if you trust it to receive this Client’s credentials.
-   You cannot edit the URL list after registration.
-5. Choose **Register client**. You can reuse the client with compatible templates.
 
 See [Connection templates](../../reference/connection-templates.md) for setup
 and account sign-in.

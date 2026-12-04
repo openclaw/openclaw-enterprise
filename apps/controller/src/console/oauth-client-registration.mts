@@ -67,7 +67,14 @@ function fixedValue(value: string) {
 }
 
 /** Only the server can determine which callback belongs to a saved Template version. */
-export function oauthCallback(redirectUri: string | undefined) {
+export function oauthCallback({ configured, redirectUri }: OAuthTemplate["current"]) {
+  if (!configured) {
+    return element(
+      "p",
+      { className: "hint" },
+      "You can register a client now. Before anyone signs in, review and save the template, then add its callback URL to your OAuth app.",
+    );
+  }
   if (!redirectUri) {
     return element(
       "p",
@@ -211,7 +218,7 @@ export function openCredentialClientRegistration(
     "fieldset",
     { className: "connection-template-fields" },
     version
-      ? oauthCallback(version.redirectUri)
+      ? oauthCallback(version)
       : element(
           "p",
           { className: "hint" },
