@@ -47,6 +47,7 @@ export function registerTopologyLaunchCases(): void {
       name,
       executionMode: "embedded",
       harnessAuth: { method: "credential_source", sourceId: credentialId },
+      credentialSources: [{ sourceId: credentialId }],
     });
     assert.deepEqual(rendered.configuration?.values, expectedValues);
   });

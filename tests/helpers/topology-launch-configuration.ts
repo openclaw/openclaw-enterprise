@@ -163,13 +163,16 @@ type TopologyLaunchValues = Readonly<Record<string, unknown>> & {
   };
 };
 
-export function topologyModelAuth(
+export function topologyModelBindings(
   ref: SecretReference | CredentialSourceReference,
   method: "api_key" | "codex_pat" = "api_key",
 ) {
   return ref.kind === "credential_source"
-    ? { method: "credential_source" as const, sourceId: ref.id }
-    : { method, source: ref };
+    ? {
+        harnessAuth: { method: "credential_source" as const, sourceId: ref.id },
+        credentialSources: [{ sourceId: ref.id }],
+      }
+    : { harnessAuth: { method, source: ref } };
 }
 
 export function createTopologyPresetTemplate(
@@ -195,7 +198,7 @@ export function createTopologyPresetTemplate(
     agent: {
       name: "{{ vars.name }}",
       executionMode: mode,
-      harnessAuth: topologyModelAuth(
+      ...topologyModelBindings(
         { ...model, id: "{{ vars.credentialId }}" },
         modelAuthenticationMethod,
       ),

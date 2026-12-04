@@ -2028,6 +2028,7 @@ export async function runOidcAgentChatUpgradeScenario(
     executionMode: "embedded",
     configurationId: configuration.data.id,
     harnessAuth: topology.agent.harnessAuth,
+    credentialSources: topology.agent.credentialSources,
     nativeAdmin: true,
     expectedConfigurationGeneration: configuration.data.generation,
   });

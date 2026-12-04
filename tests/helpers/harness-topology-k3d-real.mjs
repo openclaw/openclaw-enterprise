@@ -35,7 +35,7 @@ import { buildControllerTopologyManifests } from "./topology-controller-manifest
 import {
   createNativeTopologyConfiguration,
   createTopologyPresetTemplate,
-  topologyModelAuth,
+  topologyModelBindings,
 } from "./topology-launch-configuration.ts";
 import { parseGatewayObservation } from "./normal-agent-observation-receipts.ts";
 import { sessionEvidenceScript } from "./normal-agent-gateway-evidence.ts";
@@ -2097,7 +2097,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         `/namespaces/${namespaceId}/agents/${ungranted.agent.id}`,
         {
           configurationId: ungranted.agent.configurationId,
-          harnessAuth: topologyModelAuth(unowned.ref, modelAuthentication.method),
+          ...topologyModelBindings(unowned.ref, modelAuthentication.method),
         },
         [modelCredential, unownedValue],
         "Harness auth assignment without exact credential operate",
@@ -2290,10 +2290,8 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       configurationId: configuration.data.id,
     });
     assert.equal(agent.status, 201, JSON.stringify(agent.error));
-    assert.deepEqual(
-      agent.data.harnessAuth,
-      topologyModelAuth(secretApi.model.ref, modelAuthentication.method),
-    );
+    assert.deepEqual(agent.data.harnessAuth, launch.agent.harnessAuth);
+    assert.deepEqual(agent.data.credentialSources, launch.agent.credentialSources);
     await assertPresetIndependent(configuration);
     const provisionedGatewayPassword = await provisionAgentTransportSecret(
       directory,
@@ -2998,7 +2996,7 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
   );
   const rebound = await topology.request("PATCH", agentPath, {
     configurationId: topology.agent.configurationId,
-    harnessAuth: topologyModelAuth(invalidSecret.ref),
+    ...topologyModelBindings(invalidSecret.ref),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
   });
   assertNoSecretMaterial(rebound, [invalidKey], "invalid-key binding response");
@@ -3172,6 +3170,7 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
   const restored = await topology.request("PATCH", agentPath, {
     configurationId: topology.agent.configurationId,
     harnessAuth: validBinding,
+    credentialSources: topology.agent.credentialSources,
   });
   assert.equal(restored.status, 200, JSON.stringify(restored.error));
   const recovery = await topology.request("POST", `${agentPath}/deploy`);
@@ -5842,6 +5841,7 @@ async function assertSameNamespaceSecretSharing(context, topology) {
     configurationId: configuration.data.id,
     executionMode: "embedded",
     harnessAuth: topology.agent.harnessAuth,
+    credentialSources: topology.agent.credentialSources,
   });
   assert.equal(agent.status, 201, JSON.stringify(agent.error));
   const boundConfiguration = await topology.request(
@@ -6239,7 +6239,7 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}`,
     {
       configurationId: topology.agent.configurationId,
-      harnessAuth: topologyModelAuth(replacement.ref),
+      ...topologyModelBindings(replacement.ref),
     },
   );
   assert.equal(rebound.status, 200, JSON.stringify(rebound.error));
@@ -6414,7 +6414,7 @@ async function assertDedicatedToEmbeddedCutover(context, topology) {
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}`,
     {
       configurationId: configuration.data.id,
-      harnessAuth: topologyModelAuth(model.ref),
+      ...topologyModelBindings(model.ref),
       executionMode: "embedded",
     },
   );

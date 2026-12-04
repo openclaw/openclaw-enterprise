@@ -39,6 +39,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { inlineProbeCommand } from "../helpers/kubernetes-real.ts";
+import { topologyModelBindings } from "../helpers/topology-launch-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import {
   kubeconfigPath,
@@ -828,10 +829,7 @@ test(
               workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
             }),
         executionMode,
-        harnessAuth:
-          modelRef.kind === "credential_source"
-            ? { method: "credential_source", sourceId: modelRef.id }
-            : { method: "api_key", source: modelRef },
+        ...topologyModelBindings(modelRef),
       });
       assert.equal(created.status, 201, JSON.stringify(created.error));
       assert.ok(created.data);
@@ -1793,6 +1791,7 @@ test(
         configurationId: embeddedDelete.configurationId,
         executionMode: "dedicated",
         harnessAuth: separateTenant.harnessAuth,
+        credentialSources: [],
       },
     );
     assert.equal(updatedEmbedded.status, 400, JSON.stringify(updatedEmbedded.error));
