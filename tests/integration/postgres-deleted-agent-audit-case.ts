@@ -4,6 +4,8 @@ import pg from "pg";
 import { auditContentCipher } from "../../packages/audit/src/index.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
@@ -304,10 +306,42 @@ export async function checkDeletedAgentAudit(
           )
         ).rows[0].waiting,
     );
-    const requested = await inject("POST", deletion);
+    // A second login prevents the session lock from serializing these requests.
+    const origin = "https://console.oce.localhost";
+    const second = await signInToControllerApp(fixture.app, fixture.adminAccount, { origin });
+    await migrator.query("BEGIN");
+    await migrator.query("LOCK TABLE occ.deleted_agents IN EXCLUSIVE MODE NOWAIT");
+    const pid = (await migrator.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const requests = Promise.all([
+      inject("POST", deletion),
+      fixture.app.inject({
+        method: "POST",
+        url: deletion,
+        headers: authenticatedHeaders(second, { origin, host: "127.0.0.1" }),
+      }),
+    ]);
+    try {
+      await waitForLockWaiter(pool, pid, "two purge requests at the deleted Agent", { count: 2 });
+    } finally {
+      await migrator.query("ROLLBACK");
+      await requests;
+    }
+    const [requested, duplicate] = await requests;
     assert.equal(requested.statusCode, 202, requested.body);
+    assert.equal(duplicate.statusCode, 202, duplicate.body);
+    // No cleanup can run before the held write commits. Authorization to read
+    // old evidence ends with the accepted request, even when bytes still exist.
+    assert.equal(
+      (await pool.query("SELECT 1 FROM occ.audit_content_payloads WHERE ref=$1", [itemRef]))
+        .rowCount,
+      1,
+    );
+    assert.equal((await inject("GET", deletion)).statusCode, 200);
+    assert.equal((await inject("GET", contentPath)).statusCode, 404);
+    assert.equal((await inject("GET", base + "/audit-events?projectionVersion=6")).statusCode, 404);
     assert.equal(requested.json().data.policyVersion, policy.json().data.version);
     assert.equal(requested.json().data.requestedBy, principal.id);
+    assert.deepEqual(duplicate.json().data, requested.json().data);
     assert.equal(
       (await pool.query("SELECT id FROM occ.audit_events WHERE id=$1", [pendingId])).rowCount,
       0,
