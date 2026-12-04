@@ -86,7 +86,7 @@ import {
 } from "../helpers/envoy-workspace-gateway.mjs";
 import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.ts";
 import { issueServingCertificate } from "./keycloak-issuer-material.ts";
-import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.mjs";
+import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.ts";
 import {
   pollReplacementActivation,
   redeployOpenShellReplacement,

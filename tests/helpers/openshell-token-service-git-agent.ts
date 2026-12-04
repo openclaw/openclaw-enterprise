@@ -538,6 +538,18 @@ export async function verifyNativeGitAgent(
       revision.repositoryCredentials.bindings[0]?.repositoryRef === allowedRef,
     "Only the selected Repository may enter the active revision.",
   );
+  // The upgrade helper reads this inventory before it stops the controller writers.
+  const inventory = await data<{
+    namespaces: { id: string; agents: Record<string, unknown>[] }[];
+  }>("GET", "/installation/deployment-inventory", 200);
+  const listed = inventory.namespaces
+    .find(({ id }) => id === namespaceId)
+    ?.agents.find(({ id }) => id === reader.agentId);
+  assert.deepEqual(
+    [listed?.activeRevisionId, listed?.repositoryWorkerRestart],
+    [revision.id, "not-applicable"],
+    "A Source-backed OpenShell Git revision must survive a controller-only upgrade.",
+  );
 
   const gitProvider = renewal
     ? openShellProviderName(gitSourceId)
@@ -873,9 +885,19 @@ export async function verifyNativeGitAgent(
     return;
   }
   assert.ok(tcpProbe);
-  await runInHarness(
+  // A TLS failure or timeout can also make Git exit 128. Require the Supervisor
+  // to deny discovery for the omitted repository during this Harness execution.
+  await expectNativeDecisions(
     reader,
-    `${read} >/dev/null && ! git ls-remote --exit-code https://github.com/${deniedName}.git HEAD >/dev/null 2>&1 || exit 1`,
+    [(line) => discoveryDenied(line, "git-upload-pack", deniedName)],
+    () =>
+      runInHarness(
+        reader,
+        [
+          `${read} >/dev/null`,
+          `code=0; git ls-remote --exit-code https://github.com/${deniedName}.git HEAD >/dev/null 2>&1 || code=$?; test "$code" -eq 128`,
+        ].join("\n"),
+      ),
   );
   await tcpProbe.verify((script) => runInHarness(reader, script));
   // Write only to the disposable repository explicitly named for this run.

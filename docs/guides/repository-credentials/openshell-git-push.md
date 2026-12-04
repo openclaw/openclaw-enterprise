@@ -181,3 +181,6 @@ active revision. To retain read access,
 change the repository setting to **Read-only Git**, save the draft, and deploy
 again. To remove all repository access, clear the repository selection and
 save the draft.
+
+If an operator has prepared a development workspace, [use the Agent to check
+code changes](../topics/repository-development.md).
