@@ -3752,6 +3752,30 @@ const boxGitOptions = {
 
 const boxGitCases = [
   [
+    "Strands Box refuses material after deployer loses model Source authority at SDK authentication",
+    { kind: "downgrade", during: "material", revoke: "actor", target: "model" },
+  ],
+  [
+    "Strands Box refuses material after Agent loses model Source authority at SDK authentication",
+    { kind: "downgrade", during: "material", revoke: "agent", target: "model" },
+  ],
+  [
+    "Strands Box accepts material with model Source authority at SDK authentication",
+    { kind: "downgrade", during: "material", revoke: "control", target: "model" },
+  ],
+  [
+    "Strands Box refuses activation after deployer loses model Source authority at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "actor", target: "model" },
+  ],
+  [
+    "Strands Box refuses activation after Agent loses model Source authority at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "agent", target: "model" },
+  ],
+  [
+    "Strands Box accepts activation with model Source authority at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "control", target: "model" },
+  ],
+  [
     "Strands Box refuses stale issue delivery after Agent Source IAM removal during material",
     { kind: "downgrade", during: "material", revoke: "agent" },
   ],
@@ -4163,8 +4187,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       allowRepositoryAccess: true,
     } as const;
     const active = await makeBoxRuntime(agentGrant);
-    // Only the Source operate binding will be removed. Keep the delegate's deploy,
-    // configuration, policy, client creation and model permissions independent.
+    // Give the delegate distinct Source grants so the test can remove exactly one.
     let deployer = principal.id;
     const deploy = async () => {
       if (!("revoke" in scenario) || scenario.revoke !== "actor") {
@@ -4427,6 +4450,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           }
           if ("revoke" in scenario) {
             const subjectId = scenario.revoke === "actor" ? deployer : revision.servicePrincipalId;
+            const modelTarget = "target" in scenario && scenario.target === "model";
+            const revokedId = modelTarget ? modelSourceId : sourceId;
+            const retainedId = modelTarget ? sourceId : modelSourceId;
+            if (scenario.revoke === "control") {
+              changed = true;
+              return;
+            }
             const grants = await state.read(({ iamPolicy }) =>
               iamPolicy.listAccessBindings(namespaceId),
             );
@@ -4434,9 +4464,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               (g) =>
                 g.subjectId === subjectId &&
                 g.resourceKind === "credential_source" &&
-                g.resourceId === sourceId,
+                g.resourceId === revokedId,
             );
-            assert.equal(exact.length, 1, "one exact repository Source grant");
+            assert.equal(exact.length, 1, "one exact Source grant");
             const can = async (principalId: string, id: string) =>
               (
                 await active.boxed.selectedDriver("iam").authorize({
@@ -4445,18 +4475,18 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                   resource: { kind: "credential_source", id, namespaceId },
                 })
               ).allowed;
-            assert.equal(await can(subjectId, sourceId), true);
+            assert.equal(await can(subjectId, revokedId), true);
             const revoked = await active.request(
               "DELETE",
               `${base}/iam/access-bindings/${exact[0]!.id}`,
             );
             assert.equal(revoked.statusCode, 204, revoked.body);
-            assert.equal(await can(subjectId, sourceId), false);
-            assert.equal(await can(subjectId, modelSourceId), true);
+            assert.equal(await can(subjectId, revokedId), false);
+            assert.equal(await can(subjectId, retainedId), true);
             assert.equal(
               await can(
                 scenario.revoke === "actor" ? revision.servicePrincipalId : deployer,
-                sourceId,
+                revokedId,
               ),
               true,
             );
@@ -4490,7 +4520,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         if (scenario.during === "queued") {
           await downgrade();
         }
-        if (
+        let posts: readonly string[] = [];
+        if ("target" in scenario) {
+          posts = await harness.observeAuthenticatedCreate(
+            scenario.during === "material" ? "Secret" : "ConfigMap",
+            scenario.during === "material" ? materialName : releaseName,
+            () => settledAfterChange.run(downgrade),
+          );
+        } else if (
           scenario.during !== "queued" &&
           scenario.during !== "material" &&
           scenario.during !== "supersede"
@@ -4504,7 +4541,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             },
           );
         }
-        if (scenario.during === "material" || scenario.during === "supersede") {
+        if (
+          !("target" in scenario) &&
+          (scenario.during === "material" || scenario.during === "supersede")
+        ) {
           const proxy = active.boxed.selectedDriver("credential_proxy_delivery");
           assert.ok(proxy instanceof StrandsBoxCredentialProxyDriver);
           const configure = proxy.configureDeployment.bind(proxy);
@@ -4533,6 +4573,20 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const settled = await settledAfterChange.reached();
           assert.equal(settled.revisionId, revisionId);
           assert.ok(changed, "the real saved Agent must change before this release");
+          if ("target" in scenario) {
+            if (scenario.revoke === "control") {
+              assert.deepEqual(posts, [
+                "/api/v1/namespaces/" +
+                  k8sNamespace +
+                  "/" +
+                  (scenario.during === "material" ? "secrets" : "configmaps"),
+              ]);
+              assert.equal(harness.materialCreates(), 1);
+              assert.equal(harness.releaseCreates(), 1);
+              return;
+            }
+            assert.deepEqual(posts, [], "no SDK POST after model Source permission removal");
+          }
           if (scenario.during === "queued" || scenario.during === "material") {
             assert.equal(harness.materialCreates(), 0, "stale repository material CREATE");
             assert.equal(materialUid(), undefined, "stale repository material was staged");

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
+import { recordingApiServer, writeKubeconfig } from "../conformance/kubernetes-client-fixture.ts";
 import { execFileSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -586,6 +588,71 @@ export async function attachStagedBoxKubernetesHarness(
           removed.resolve();
         },
       };
+    },
+    // Route just the selected write through the SDK. Keep the in-memory cluster for
+    // everything else and record what actually reaches the HTTPS peer.
+    async observeAuthenticatedCreate(
+      kind: "Secret" | "ConfigMap",
+      name: string,
+      beforePost: () => Promise<void>,
+    ) {
+      const directory = await temporaryDirectory(t, "box-final-iam-");
+      const posts: string[] = [];
+      const api = await recordingApiServer(t, directory, (request, response) => {
+        if (request.method === "POST") {
+          posts.push(request.url!);
+          response.writeHead(201, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              kind,
+              apiVersion: "v1",
+              metadata: { name, namespace: kubernetesNamespace },
+            }),
+          );
+          return;
+        }
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            kind: "APIResourceList",
+            apiVersion: "v1",
+            groupVersion: "v1",
+            resources: [
+              {
+                name: kind.toLowerCase() + "s",
+                singularName: "",
+                namespaced: true,
+                kind,
+                verbs: ["create"],
+              },
+            ],
+          }),
+        );
+      });
+      const { sdk, clientConfiguration, kubeConfig } = await createKubernetesClientConfiguration(
+        await writeKubeconfig(directory, api, "fixture-token"),
+        (message) => new Error(message),
+      );
+      const authenticate = kubeConfig.applySecurityAuthentication.bind(kubeConfig);
+      t.mock.method(
+        kubeConfig,
+        "applySecurityAuthentication",
+        async (...args: Parameters<typeof authenticate>) => {
+          await authenticate(...args);
+          if (args[0].getHttpMethod().toString() === "POST") {
+            await beforePost();
+          }
+        },
+      );
+      const client = new sdk.KubernetesObjectApi(clientConfiguration);
+      const create = objects.create.bind(objects);
+      t.mock.method(objects, "create", async (ref: KubernetesObject) => {
+        if (ref.kind === kind && ref.metadata?.name === name) {
+          await client.create(ref);
+        }
+        return create(ref);
+      });
+      return posts;
     },
     retainedObjects: transport.objects,
     releaseCreates: () => releaseCreates,

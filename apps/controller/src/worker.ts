@@ -6223,6 +6223,15 @@ export class ControllerWorker {
     if (denied !== undefined) {
       return denied;
     }
+    return this.authorizeRevisionResources(claim, revision, operation, view);
+  }
+
+  private async authorizeRevisionResources(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+    operation: "reconcile" | "withdraw",
+    view?: PlatformReadView,
+  ): Promise<RevisionDispatchResult | undefined> {
     const driver = this.iam;
     const configurationAuthorization: AuthorizationRequest = {
       principalId: claim.actorId,
@@ -7017,18 +7026,12 @@ export class ControllerWorker {
           ) {
             throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
           }
-          if (source) {
-            // A Namespace IAM edit can revoke just this Source during target or
-            // transport preparation without changing the Agent or its saved grants.
-            for (const principalId of [claim.actorId, revision.servicePrincipalId]) {
-              const denied = await this.checkGrant(this.iam, {
-                principalId,
-                action: "operate",
-                resource: binding.sourceRef,
-              });
-              this.requireDeploymentAuthorization(claim, revision, denied);
-            }
-          }
+          // The final request can carry credentials from several Sources in one Secret.
+          this.requireDeploymentAuthorization(
+            claim,
+            revision,
+            await this.authorizeRevisionResources(claim, revision, "reconcile", unit),
+          );
         },
       );
     return (release) => fence(() => withRepositoryTransportFence(fence, release));
