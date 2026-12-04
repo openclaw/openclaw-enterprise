@@ -1,5 +1,5 @@
 import { randomUUID, scryptSync } from "node:crypto";
-import { readFileSync, watchFile } from "node:fs";
+import { readFileSync, statSync, watchFile } from "node:fs";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
@@ -501,14 +501,19 @@ function turn(transport, model, request, respond, closed, caller) {
 
 let channelSocket;
 let channelNonce;
+let sendPendingMessage;
 const channelPeer = "USMOKE001";
 const dm = "DSMOKE001";
 // Only the local smoke stand-in receives this fixture. Send once over its
 // existing Socket Mode connection, after the proxy and Gateway are ready.
 if (slackStandIn) {
   const file = "/fixture/smoke-slack-nonce";
-  watchFile(file, { interval: 250, persistent: false }, (stat) => {
-    if (!stat.isFile() || channelNonce || channelSocket?.readyState !== 1) {
+  sendPendingMessage = () => {
+    if (
+      channelNonce ||
+      channelSocket?.readyState !== 1 ||
+      !statSync(file, { throwIfNoEntry: false })?.isFile()
+    ) {
       return;
     }
     const nonce = readFileSync(file, "utf8");
@@ -550,7 +555,8 @@ if (slackStandIn) {
       }),
     );
     emit({ event: "slack-dm-sent", caller: "A" });
-  });
+  };
+  watchFile(file, { interval: 250, persistent: false }, sendPendingMessage);
 }
 
 async function acceptFixtureReply(request, response) {
@@ -748,6 +754,9 @@ server.on("upgrade", (request, socket, head) => {
           debug_info: { host: "smoke" },
         }),
       );
+      if (caller === "A") {
+        sendPendingMessage?.();
+      }
     });
     return;
   }
