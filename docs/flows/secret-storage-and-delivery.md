@@ -1,38 +1,25 @@
 ---
 created: 2026-08-28
 updated: 2026-12-04
-last_updated_session: authoring-run/aa1a5759-d98e-48f8-83b4-13a38fe571c7
+last_updated_session: authoring-run/fa175d4c-facb-41bf-898d-311a35be3d2b
 ---
 
 # Secret Storage and Gateway Delivery Flow
 
 ## Overview
 
-An authorized owner binds a Credential Source or Namespace Secret in
-Configuration and deploys the consuming Agent. OCC admits references.
-Kubernetes supplies values only to each selected Gateway.
-Harness model authentication uses the
-[shared Agent binding flow](native-service-account-credential-delivery.md).
-The local installer also grants a new Agent access and verifies a model response.
-Credential issuance and provider internals are outside this flow.
+An operator binds a Credential Source or Namespace Secret in Configuration.
+OCC checks access at deployment. Kubernetes supplies the value to the selected
+Gateway. [Harness model authentication](native-service-account-credential-delivery.md)
+has its own bindings.
 
 ## Entry Points
 
-`apps/controller/src/index.ts:createFastifyApp`
-
-- [Gateway Source bindings](../reference/configuration/secrets.md#secret-bindings) select ready static Sources in the same Namespace.
-- `POST /namespaces/:namespaceId/secrets`: a ready Namespace and caller
-  authorization to create the Secret in that Namespace.
-- Configuration create/update, Agent create/update assignment, and the existing
-  Agent deployment action: authorized exact Secret references, same-Namespace
-  bindings, exact Agent assignment authority, and an approved Harness/Compute
-  selection.
-- Local installer: `scripts/first-agent.ts:main` uses the bootstrap service key.
-- Source: [HTTP handlers](../../apps/controller/src/index.ts),
-  [OpenClawController](../../packages/occ/src/controller.ts), and
-  [KubernetesSecretDriver](../../apps/controller/src/drivers/secret/kubernetes/index.ts).
-- The console and [OCC CLI](../guides/cli.md#provision-integration-secrets)
-  use these HTTP operations for OCC-authorized writes.
+- [HTTP handlers](../../apps/controller/src/index.ts) (`createFastifyApp`) serve the Console and [OCC CLI](../guides/cli.md#provision-integration-secrets).
+- `POST /namespaces/:namespaceId/secrets` requires permission to create a Secret in a ready Namespace.
+- [OCC](../../packages/occ/src/controller.ts) checks exact Secret access, Configuration assignment and Harness/Compute compatibility. [Gateway Source bindings](../reference/configuration/secrets.md#secret-bindings) require ready static Sources in the same Namespace.
+- [KubernetesSecretDriver](../../apps/controller/src/drivers/secret/kubernetes/index.ts) stores values.
+- First Agent (`scripts/first-agent.ts:main`) uses the bootstrap service key.
 
 ## Flow
 
@@ -322,6 +309,8 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-04 20:15: Distinguish the Embedded Source from the direct Dedicated Secret during recovery. (authoring-run/fa175d4c-facb-41bf-898d-311a35be3d2b - 7a146e82a0fc6acd8e4d2602f0b78de52558654a)
+- 2026-12-04 20:12: Shorten the entry points and First Agent recovery steps. (authoring-run/03af07bf-a661-4afe-9730-faf1513c3e6e - f6441bcd10f3694b9aa1d727827fd915a02d315b)
 - 2026-12-04 18:56: Keep invalid resume records intact when selecting a model Source. (authoring-run/aa1a5759-d98e-48f8-83b4-13a38fe571c7 - 8d5eaf42a363458fa6442772372a79bdd394947b)
 - 2026-12-04 18:13: Preserve unrecognized resume records. (authoring-run/4b681a73-1df8-4782-989d-8ebf76118965 - b9be3836093a44642a59a007e8d865b0ecc82d24)
 - 2026-12-04 18:02: Check saved Source and Secret IDs before First Agent reuses or replaces credentials. (authoring-run/7c6f27aa-2737-406b-8739-64bef71c5657 - 75cc238c9cf9d00bb7f82c67a2e8d5e52677d42c)
