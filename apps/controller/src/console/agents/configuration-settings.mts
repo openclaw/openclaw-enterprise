@@ -765,10 +765,11 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
   }
 
   // Follows what the reader types in a text or number control. Each keystroke goes to the
-  // document at once. An emptied box that unsets its setting waits until the reader presses
-  // Enter or leaves the box: to remove the key now and add it at the next keystroke would move
-  // it in the JSON. The rows are drawn again then. The browser sends no change event when the
-  // text ends as it began (typed, then cleared), so leaving the box settles the value too.
+  // document at once, an emptied box that unsets its setting too. The next keystroke would add
+  // the key again at the end of its group, so it starts from the document before the box was
+  // emptied: the key keeps its place in the JSON. The rows are drawn again when the reader
+  // presses Enter or leaves the box. The browser sends no change event when the text ends as it
+  // began (typed, then cleared), so leaving the box settles the value too.
   function trackTyping(
     input: HTMLInputElement,
     path: Path,
@@ -776,15 +777,26 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     valid = () => true,
   ) {
     let typing = false;
+    // The documents before and after the emptied box removed its key.
+    let emptied: { before: Document; after: Document } | undefined;
     input.addEventListener("input", () => {
       if (!valid()) {
         return;
       }
       typing = true;
       const value = typed();
-      if (value !== undefined) {
+      if (value === undefined) {
+        const before = emptied?.before ?? current;
         track(path, value);
+        emptied = { before, after: current };
+        return;
       }
+      // Another writer (the host, after it rewrote the JSON) leaves a newer document.
+      if (emptied && current === emptied.after) {
+        current = emptied.before;
+      }
+      emptied = undefined;
+      track(path, value);
     });
     input.addEventListener("change", () => {
       if (valid()) {
