@@ -617,3 +617,74 @@ test(
     });
   },
 );
+
+test(
+  "PostgreSQL audit shutdown expires a blocked writer without waiting for the ledger lock",
+  postgresRequestAudit,
+  async (context) => {
+    const migrationUrl = apiRequestAuditMigrationUrl();
+    const fixture = await createPostgresAgentApp(context, { label: "audit-shutdown", authSecret });
+    const { PostgresPlatformState } = await import("../../packages/occ/src/index.ts");
+    const applicationName = `audit-shutdown-${randomUUID()}`;
+    const businessPool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
+    const auditPool = new pg.Pool({
+      connectionString: databaseUrl,
+      max: 1,
+      application_name: applicationName,
+    });
+    const state = new PostgresPlatformState(businessPool, { auditPool });
+    const installation = await state.loadInstallation();
+    assert.ok(installation);
+    let closed = false;
+    context.after(async () => {
+      if (!closed) {
+        await state.close();
+      }
+    });
+    await withPool(migrationUrl, async (migrator: Pool) => {
+      const holder = await migrator.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+        await state.auditSink.append({
+          id: `aud_${randomUUID()}`,
+          installationId: installation.id,
+          occurredAt: new Date().toISOString(),
+          kind: "mutation",
+          actorId: "unresolved",
+          action: "agent.shutdown_test",
+          resource: { kind: "installation", id: installation.id },
+          outcome: "success",
+        });
+        await waitFor(
+          "blocked PostgreSQL audit writer",
+          async () =>
+            (
+              await fixture.pool.query(
+                "SELECT pid FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock'",
+                [applicationName],
+              )
+            ).rows[0]?.pid,
+        );
+        const started = performance.now();
+        await state.close();
+        closed = true;
+        assert.ok(performance.now() - started < 1_500, "audit shutdown exceeded its deadline");
+        assert.equal(state.auditDelivery.health().unconfirmedEvents, 1);
+        assert.equal(state.auditDelivery.health().queuedEvents, 0);
+        await waitUntil(
+          "writer connection removed after abort",
+          async () =>
+            (
+              await fixture.pool.query("SELECT 1 FROM pg_stat_activity WHERE application_name=$1", [
+                applicationName,
+              ])
+            ).rowCount === 0,
+        );
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+      }
+    });
+  },
+);

@@ -4311,6 +4311,7 @@ export class ControllerWorker {
               auditDisposition: "keep",
               reasonCode: "AGENT_DELETED",
               attemptCount: claim.attemptCount,
+              ...(claim.auditAttemptId ? { attemptId: claim.auditAttemptId } : {}),
               workId: claim.idempotencyKey,
             },
           });

@@ -381,6 +381,7 @@ interface TransactionContext {
   nativeIAM: { readonly state: PersistedNativeIAMState; readonly statement: number } | undefined;
   readonly auditEvents: AuditEvent[];
   auditBytes: number;
+  readonly auditDrops: Map<string, number>;
 }
 
 type TransactionWork<T> =
@@ -3157,18 +3158,26 @@ export class PostgresPlatformState implements PlatformStateStore {
     }
   };
 
+  private recordStagedDrop(context: TransactionContext | undefined, code: string): void {
+    if (context) {
+      context.auditDrops.set(code, (context.auditDrops.get(code) ?? 0) + 1);
+    } else {
+      this.auditDelivery.recordLoss(code);
+    }
+  }
+
   private stageAudit(context: TransactionContext, event: AuditEvent): void {
     try {
       const encoded = JSON.stringify(event);
       const bytes = Buffer.byteLength(encoded);
       if (context.auditEvents.length >= 1024 || bytes > 8 * 1024 * 1024 - context.auditBytes) {
-        this.auditDelivery.recordLoss("AUDIT_TRANSACTION_BUFFER_FULL");
+        this.recordStagedDrop(context, "AUDIT_TRANSACTION_BUFFER_FULL");
         return;
       }
       context.auditEvents.push(JSON.parse(encoded) as AuditEvent);
       context.auditBytes += bytes;
     } catch {
-      this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+      this.recordStagedDrop(context, "AUDIT_EVENT_INVALID");
     }
   }
 
@@ -3176,7 +3185,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     try {
       const installationId = context?.installation?.id ?? this.knownInstallationId;
       if (installationId === undefined) {
-        this.auditDelivery.recordLoss("AUDIT_SCOPE_UNAVAILABLE");
+        this.recordStagedDrop(context, "AUDIT_SCOPE_UNAVAILABLE");
         return;
       }
       const { work, action, reasonCode, outcome } = observation;
@@ -3218,7 +3227,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.stageAudit(context, event);
       }
     } catch {
-      this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+      this.recordStagedDrop(context, "AUDIT_EVENT_INVALID");
     }
   }
 
@@ -3285,6 +3294,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     let result: T;
     let committedAuditEvents: readonly AuditEvent[];
     let stagedAuditEvents: readonly AuditEvent[] = [];
+    let stagedAuditDrops: ReadonlyMap<string, number> = new Map();
     try {
       try {
         client.on?.("error", onTransportError);
@@ -3347,8 +3357,10 @@ export class PostgresPlatformState implements PlatformStateStore {
         nativeIAM: undefined,
         auditEvents: [],
         auditBytes: 0,
+        auditDrops: new Map(),
       };
       stagedAuditEvents = context.auditEvents;
+      stagedAuditDrops = context.auditDrops;
       let run: () => Promise<T>;
       if (transaction.mode === "read") {
         const { work } = transaction;
@@ -3408,6 +3420,11 @@ export class PostgresPlatformState implements PlatformStateStore {
         }
       }
       if (committing) {
+        for (const count of stagedAuditDrops.values()) {
+          for (let index = 0; index < count; index++) {
+            this.auditDelivery.recordUnconfirmed("AUDIT_BUSINESS_COMMIT_UNCONFIRMED");
+          }
+        }
         for (const _event of stagedAuditEvents) {
           this.auditDelivery.recordUnconfirmed("AUDIT_BUSINESS_COMMIT_UNCONFIRMED");
         }
@@ -3436,6 +3453,11 @@ export class PostgresPlatformState implements PlatformStateStore {
         client.removeListener?.("error", onTransportError);
       } catch {
         cleanupFailed = true;
+      }
+    }
+    for (const [code, count] of stagedAuditDrops) {
+      for (let index = 0; index < count; index++) {
+        this.auditDelivery.recordLoss(code);
       }
     }
     for (const event of committedAuditEvents) {
@@ -6354,10 +6376,10 @@ export class PostgresPlatformState implements PlatformStateStore {
                 if (event) {
                   this.stageAudit(context, event);
                 } else {
-                  this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+                  this.recordStagedDrop(context, "AUDIT_EVENT_INVALID");
                 }
               } catch {
-                this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+                this.recordStagedDrop(context, "AUDIT_EVENT_INVALID");
               }
             }
           : undefined,

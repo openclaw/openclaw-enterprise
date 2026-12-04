@@ -366,7 +366,8 @@
         "PostgreSQL retains the mutation and result audit when an admitted client disconnects",
         "Milestone 4 permits authorized work while the PostgreSQL audit writer is unavailable",
         "an audit outage permits exact-grant evidence reads and denies a signed-in caller without that grant",
-        "a lost checked-out audit connection leaves the API serving permitted requests"
+        "a lost checked-out audit connection leaves the API serving permitted requests",
+        "PostgreSQL audit shutdown expires a blocked writer without waiting for the ledger lock"
       ]
     },
     {

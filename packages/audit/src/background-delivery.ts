@@ -60,6 +60,7 @@ export class BackgroundAuditDelivery {
   private unconfirmedEvents = 0;
   private incident: Incident | undefined;
   private gapQueued = false;
+  private retryGap: PendingEvent | undefined;
   private closed = false;
   private reasonCode: string | undefined;
   private reportedState: string | undefined;
@@ -195,9 +196,8 @@ export class BackgroundAuditDelivery {
       this.remove(item);
       if (item.gap) {
         this.gapQueued = false;
-      } else {
-        this.queueGap(item.event.installationId);
       }
+      this.queueGap(item.event.installationId);
       if (
         this.incident &&
         !this.incident.lost &&
@@ -222,7 +222,9 @@ export class BackgroundAuditDelivery {
         this.remove(item);
         if (item.gap) {
           this.gapQueued = false;
-          this.mergeIncident(item.gap);
+          // A lost acknowledgement may mean this exact gap already committed.
+          // Keep its ID and immutable payload for the next recovery attempt.
+          this.retryGap = { ...item, attempts: 0 };
         } else {
           this.failure(code, item.uncertain ? "unconfirmed" : "lost");
         }
@@ -251,8 +253,22 @@ export class BackgroundAuditDelivery {
   }
 
   private queueGap(installationId: string): void {
+    if (this.gapQueued || this.closed) {
+      return;
+    }
+    if (this.retryGap) {
+      const retry = this.retryGap;
+      if (this.pending.length >= this.maxEvents || retry.bytes > this.maxBytes - this.bytes) {
+        return;
+      }
+      this.retryGap = undefined;
+      this.gapQueued = true;
+      this.pending.unshift(retry);
+      this.bytes += retry.bytes;
+      return;
+    }
     const incident = this.incident;
-    if (!incident || !(incident.lost || incident.unconfirmed) || this.gapQueued || this.closed) {
+    if (!incident || !(incident.lost || incident.unconfirmed)) {
       return;
     }
     const reasons = [...incident.reasons].sort();

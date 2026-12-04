@@ -35,7 +35,7 @@ import {
   type AuditEvent,
   type ComputeDriver,
 } from "../../packages/contracts/src/index.ts";
-import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
+import { DependencyUnavailableError, PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import managedMcpPolicyPlugin from "../../deploy/runtime/managed-mcp-policy/index.mjs";
 import { subscribeDedicatedCalls } from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
 import { registerManagedMcpAudit } from "../../deploy/runtime/managed-runtime-audit/managed-mcp.ts";
@@ -2259,4 +2259,79 @@ test("audit gaps distinguish rejected writes from uncertain acknowledgements and
   assert.deepEqual(second?.details?.reasonCodes, ["AUDIT_CAPACITY_EXCEEDED"]);
   assert.ok(String(second?.details?.firstObservedAt) >= String(first?.details?.lastObservedAt));
   await queue.close();
+});
+
+test("a gap with a lost acknowledgement reuses the original evidence ID and payload", async () => {
+  const gaps: AuditEvent[] = [];
+  let gapAttempts = 0;
+  const queue = new BackgroundAuditDelivery({
+    maxAttempts: 1,
+    write: async (event) => {
+      if (event.action === "audit.collection_gap.observed") {
+        gaps.push(event);
+        if (++gapAttempts === 1) {
+          throw new AuditWriteFailure("AUDIT_COMMIT_UNCONFIRMED", "unconfirmed");
+        }
+      }
+    },
+  });
+  queue.recordLoss("AUDIT_QUEUE_FULL");
+  queue.enqueue(deliveryEvent("recovery-first"));
+  await waitFor("gap acknowledgement loss", () =>
+    gaps.length === 1 && queue.health().queuedEvents === 0 ? true : undefined,
+  );
+  queue.enqueue(deliveryEvent("recovery-again"));
+  await waitFor("gap redelivery", () => (gaps.length === 2 ? true : undefined));
+  assert.deepEqual(
+    gaps[1],
+    gaps[0],
+    "a committed gap must not gain a new ID or count the loss twice",
+  );
+  assert.equal(gaps[0]?.details?.lostEventCount, 1);
+  await queue.close();
+});
+
+test("transaction-local audit overflow follows rollback, unknown commit, and confirmed commit", async () => {
+  let commit: "ok" | "unknown" = "ok";
+  const client = {
+    async query(statement: string) {
+      if (statement === "COMMIT" && commit === "unknown") {
+        throw new Error("lost COMMIT reply");
+      }
+      return { rows: [], rowCount: 0, command: statement.split(" ")[0] };
+    },
+    release() {},
+  };
+  const state = new PostgresPlatformState({ connect: async () => client, end: async () => {} });
+  const oversized = {
+    ...deliveryEvent("oversized"),
+    details: { marker: "x".repeat(8 * 1024 * 1024) },
+  };
+  await assert.rejects(
+    state.transact(async (unit) => {
+      await unit.audit.append(oversized);
+      throw new Error("business rollback");
+    }),
+    /business rollback/,
+  );
+  assert.equal(
+    state.auditDelivery.health().lostEvents,
+    0,
+    "rolled-back changes generate no exact loss",
+  );
+  commit = "unknown";
+  await assert.rejects(
+    state.transact((unit) => unit.audit.append(oversized)),
+    /outcome is unknown/,
+  );
+  assert.equal(state.auditDelivery.health().lostEvents, 0);
+  assert.equal(state.auditDelivery.health().unconfirmedEvents, 1);
+  commit = "ok";
+  await state.transact((unit) => unit.audit.append(oversized));
+  assert.equal(
+    state.auditDelivery.health().lostEvents,
+    1,
+    "a confirmed commit establishes the dropped observation",
+  );
+  await state.close();
 });

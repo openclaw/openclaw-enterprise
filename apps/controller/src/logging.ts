@@ -607,7 +607,8 @@ export function emitOccLogEvent(logger: OccLogger, event: Readonly<Record<string
   if (
     eventName.endsWith(".warning") ||
     eventName.endsWith("-warning") ||
-    WARNING_EVENTS.has(eventName)
+    WARNING_EVENTS.has(eventName) ||
+    (eventName === "audit.delivery_health" && ["delayed", "gap"].includes(String(record.state)))
   ) {
     logger.warn(record);
     return;
