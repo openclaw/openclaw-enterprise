@@ -35,6 +35,7 @@ import {
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   compileOpenShellCredentialPolicy,
+  openShellBindingProviderName,
   openShellCredentialProviderName,
 } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
@@ -1387,6 +1388,189 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
     credential_binding: { provider: pluginProvider },
   });
   return loaded;
+}
+
+export async function verifyNativeStagedGooglePolicy(): Promise<void> {
+  const gateway = workspaceGatewayClient();
+  const backend = backendFor(gateway);
+  // OpenShell TokenService owns the Sources, so the Proxy attaches each Source's own Provider.
+  const driver = new OpenShellSandboxDriver(openShellWorkspaceHarnessConfiguration(), {
+    id: "openshell-sandbox",
+    implementation: "openshell",
+    backend: {
+      ...backend,
+      drivers: { sandbox: "openshell-sandbox", token_service: "openshell-token-service" },
+    },
+  });
+  const fixture = runtimeSandboxFixture(driver, { harnessId: "openclaw" });
+  fixture.requirements.credentialAttachments = [];
+  const modelGrant = {
+    id: "model",
+    binary: "/usr/local/bin/node",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const { binary, host, ports } = modelGrant;
+  const model: DeploymentCredentialBinding = {
+    bindingRef: "model",
+    sourceRef: {
+      kind: "credential_source",
+      namespaceId: fixture.revision.namespaceId,
+      id: "cs_model",
+    },
+    consumer: { kind: "model", providerId: "openai" },
+    projection: { environment: "OPENAI_API_KEY" },
+  };
+  const googleSource = { ...model.sourceRef, id: "cs_google" };
+  const selection = {
+    enabled: true,
+    driverPolicy: {
+      releaseSha256: managedGoogleInstall.releaseSha256,
+      credentials: { account: googleSource.id },
+    },
+  };
+  const description = await new OCCPluginDriver().describeDeployment({
+    plugin: { catalog: "driver", pluginId: managedGoogleInstall.id },
+    selection,
+    connections: { account: { default: googleSource } },
+  });
+  const account = description.credentials.account?.default;
+  assert.ok(account);
+  const credentialed = new Set(
+    account.requests.map(({ networkRequirementId }) => networkRequirementId),
+  );
+  // A manual Gmail Template (gmail.googleapis.com:443, /gmail/v1/**, GET) admits the Plugin's
+  // Gmail read requests for the credential; public discovery stays network-only.
+  const gmailRequests = description.networkRequirements
+    .filter(
+      ({ id, match }) =>
+        credentialed.has(id) &&
+        match.host === "gmail.googleapis.com" &&
+        match.requestPolicy?.type === "http" &&
+        match.requestPolicy.method === "GET",
+    )
+    .map(({ match }) => match);
+  const discovery = description.networkRequirements
+    .filter(({ id }) => !credentialed.has(id))
+    .map(({ match }) => match);
+  assert.ok(gmailRequests.length > 0 && discovery.length > 0);
+  const pluginBinding: DeploymentCredentialBinding = {
+    bindingRef: JSON.stringify(["plugin", managedGoogleInstall.id, "account", "default"]),
+    sourceRef: account.sourceRef,
+    consumer: {
+      kind: "plugin",
+      pluginId: managedGoogleInstall.id,
+      requirement: "account",
+      connection: "default",
+    },
+    projection: account.projection,
+  };
+  const credentialDeployment: NonNullable<AgentRevision["credentialDeployment"]> = {
+    driver: {
+      id: driver.id,
+      implementation: driver.implementation,
+      configurationId: "a".repeat(64),
+    },
+    proxyDriverId: driver.id,
+    networkAccessPolicy: { allowed: [{ binary, host, ports }, ...gmailRequests, ...discovery] },
+    bindings: [model, pluginBinding],
+    injectionPolicies: [
+      {
+        bindingRef: model.bindingRef,
+        allowedRequests: [
+          {
+            binary,
+            host,
+            ports,
+            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+            presentation: { header: "authorization" },
+          },
+        ],
+      },
+      {
+        bindingRef: pluginBinding.bindingRef,
+        allowedRequests: gmailRequests.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
+      },
+    ],
+  };
+  const revision: AgentRevision = {
+    ...completeSandboxRevision(fixture.revision, {
+      method: "credential_source",
+      sourceId: model.sourceRef.id,
+      sourceType: "static",
+      tokenServiceInstanceId: "tokens",
+    }),
+    credentialSources: [
+      { sourceId: model.sourceRef.id, sourceType: "static", tokenServiceInstanceId: "tokens" },
+      {
+        sourceId: googleSource.id,
+        sourceType: "oauth2-refresh-token",
+        tokenServiceInstanceId: "tokens",
+      },
+    ],
+    plugins: {
+      driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      plugins: { [managedGoogleInstall.id]: selection },
+    },
+    sandboxPolicy: driver.admitNetworkPolicy([modelGrant], 1),
+    executionAdmission: { version: 8, mode: "standalone" },
+    credentialDeployment,
+  };
+  const context = { ...fixture.context, revision, requirements: fixture.requirements };
+  gateway.createSandbox = async (request) => {
+    const sandbox = storedSandbox(request, {
+      id: SANDBOX_FIXTURE_ID,
+      resourceVersion: "1",
+      serviceUrls: {},
+    });
+    gateway.sandboxes.set(sandbox.name, sandbox);
+    return sandbox;
+  };
+  await driver.ensureNamespace(context);
+  const target = await driver.provisionStagedHarness(context);
+  const sandbox = [...gateway.sandboxes.values()].find(({ id }) => id === target.sandboxId);
+  assert.ok(sandbox);
+  // The native Proxy attaches each Source's own Provider. For the Google account that name is
+  // the one a legacy guarded attachment uses, so a staged revision must not be mistaken for one.
+  const googleProvider = openShellBindingProviderName(pluginBinding, true);
+  assert.equal(googleProvider, openShellProviderName(googleSource.id));
+  gateway.sandboxes.set(sandbox.name, {
+    ...sandbox,
+    spec: {
+      ...sandbox.spec!,
+      providers: [openShellBindingProviderName(model, true), googleProvider],
+    },
+    resourceVersion: "2",
+  });
+  gateway.updatePolicy = async ({ policy, expectedResourceVersion }) => {
+    const current = gateway.sandboxes.get(sandbox.name)!;
+    assert.equal(expectedResourceVersion, current.resourceVersion);
+    gateway.sandboxes.set(sandbox.name, { ...current, spec: { ...current.spec!, policy } });
+  };
+  const snapshot = revision.sandboxPolicy!;
+  await driver.applyNetworkPolicy(context, {
+    snapshot,
+    expectedProviderVersion: "2",
+    operationId: revision.id,
+  });
+  assert.equal((await driver.observeNetworkPolicy(context, snapshot)).matches, true);
+  const loaded = gateway.sandboxes.get(sandbox.name)!.spec!.policy as {
+    network_policies: Record<string, { endpoints: Record<string, unknown>[] }>;
+  };
+  // Gmail is reachable only through the Proxy's exact credential routes for the pinned executable.
+  const gmail = Object.values(loaded.network_policies)
+    .flatMap(({ endpoints }) => endpoints)
+    .filter(
+      (endpoint) =>
+        endpoint.host === "gmail.googleapis.com" && endpoint.path !== "/$discovery/rest",
+    );
+  assert.equal(gmail.length, gmailRequests.length);
+  for (const endpoint of gmail) {
+    assert.deepEqual(endpoint.credential_binding, { provider: googleProvider });
+  }
 }
 
 export async function verifyStagedHarnessActivation(t: TestContext): Promise<void> {

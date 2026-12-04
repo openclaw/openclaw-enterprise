@@ -56,6 +56,7 @@ export type GitHubProtocolOptions = RepositoryOptions & {
   beforeMetadataResponse?: MetadataGate | undefined;
   issueResponse?: (reply: IssueResponse) => IssueResponse;
   issueResponseGate?: Gate;
+  discoveryLink?: (next: string) => string;
   revokeResponseGate?: Gate;
   draftResponse?: (body: CreatedPull) => unknown;
   metadataResponse?: (body: RepositoryMetadata) => unknown;
@@ -97,6 +98,7 @@ export function createGitHubProtocol({
   beforeMetadataResponse,
   issueResponse = (response) => response,
   issueResponseGate,
+  discoveryLink = (link) => link,
   /** Awaited after GitHub revokes a token, before its answer is sent. */
   revokeResponseGate,
   draftResponse = (body) => body,
@@ -128,6 +130,36 @@ export function createGitHubProtocol({
   const trace: RequestTrace[] = [];
   const errors: string[] = [];
   let appIdentityId = Number(fixtureAppId);
+  const account = { id: 1, login: repository.split("/")[0]!, type: "Organization" };
+  const installations = [
+    {
+      id: Number(fixtureInstallationId),
+      account,
+      target_type: account.type,
+      target_id: account.id,
+      suspended_at: null as string | null,
+      permissions: {
+        metadata: "read",
+        contents: "write",
+        issues: "write",
+        pull_requests: "write",
+        checks: "read",
+        statuses: "read",
+      } as Record<string, string>,
+    },
+  ];
+  let repositories = repositoryResources.map(({ repo }) => ({
+    repositoryId: String(repo.id),
+    repository: repo.full_name,
+  }));
+  let nextRepositories: typeof repositories | undefined;
+  const redirects = new Map<string, { repositoryId: string; visible?: unknown }>();
+  function metadata({ repository, repositoryId }: (typeof repositories)[number]) {
+    return { id: Number(repositoryId), full_name: repository, owner: account };
+  }
+  function byPath(path: string) {
+    return repositories.find(({ repository }) => repository.toLowerCase() === path.toLowerCase());
+  }
   let disconnectMutation: { method: string; matches: (path: string) => boolean } | undefined;
   function disconnect(request: IncomingMessage, response: ServerResponse, url: URL) {
     if (
@@ -172,28 +204,52 @@ export function createGitHubProtocol({
         response.writeHead(status, { "content-type": "application/json", ...headers });
         response.end(JSON.stringify(value));
       };
-      if (request.method === "GET" && url.pathname === "/app") {
-        try {
-          authority.verifyAppJwt(request.headers.authorization);
-          json(200, { id: appIdentityId });
-        } catch {
-          json(401, { message: "Unauthorized" });
-        }
-        return;
-      }
+      const page = (items: readonly unknown[], wrap: (slice: unknown[]) => unknown) => {
+        const size = Number(url.searchParams.get("per_page") ?? 30);
+        const number = Number(url.searchParams.get("page") ?? 1);
+        const end = size * number;
+        const next = new URL(request.url!, `https://${request.headers.host}`);
+        next.searchParams.set("page", String(number + 1));
+        json(
+          200,
+          wrap(items.slice(end - size, end)),
+          end < items.length ? { link: discoveryLink(`<${next.href}>; rel="next"`) } : {},
+        );
+      };
+      const membership = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(url.pathname);
       if (
         request.method === "GET" &&
-        url.pathname === `/app/installations/${fixtureInstallationId}`
+        (url.pathname === "/app" || url.pathname.startsWith("/app/installations") || membership)
       ) {
         try {
           authority.verifyAppJwt(request.headers.authorization);
-          json(200, {
-            id: Number(fixtureInstallationId),
-            app_id: appIdentityId,
-            account: { login: repository.split("/")[0] },
-          });
         } catch {
           json(401, { message: "Unauthorized" });
+          return;
+        }
+        const all = installations.map((item) => ({ ...item, app_id: appIdentityId }));
+        if (membership) {
+          const moved = redirects.get(membership[1]!.toLowerCase());
+          if (moved) {
+            json(
+              301,
+              { message: "Moved Permanently" },
+              {
+                location: `/repositories/${moved.repositoryId}/installation`,
+              },
+            );
+            return;
+          }
+          const installed =
+            byPath(membership[1]!) && all.find(({ id }) => id === Number(fixtureInstallationId));
+          json(installed ? 200 : 404, installed ?? { message: "Not found" });
+        } else if (url.pathname === "/app") {
+          json(200, { id: appIdentityId, name: "Fixture App", installations_count: all.length });
+        } else if (url.pathname === "/app/installations") {
+          page(all, (items) => items);
+        } else {
+          const item = all.find(({ id }) => url.pathname === `/app/installations/${id}`);
+          json(item ? 200 : 404, item ?? { message: "Not found" });
         }
         return;
       }
@@ -261,6 +317,45 @@ export function createGitHubProtocol({
         json(401, { message: "Unauthorized" });
         return;
       }
+      if (request.method === "GET" && url.pathname === "/installation/repositories") {
+        const visible = repositories.filter(({ repositoryId }) =>
+          authority.permitsRepository(request.headers.authorization, repositoryId),
+        );
+        page(visible.map(metadata), (items) => ({
+          total_count: visible.length,
+          repositories: items,
+        }));
+        if (nextRepositories) {
+          repositories = nextRepositories;
+          nextRepositories = undefined;
+        }
+        return;
+      }
+      const permissions = authority.permissions(request.headers.authorization);
+      assert.ok(permissions, "no permissions for authorized credential");
+      // Discovery reads the current installation inventory, which may have changed
+      // since the fixture created its Git resources.
+      const exact = /^\/repos\/([^/]+\/[^/]+)$/.exec(url.pathname);
+      const numeric = /^\/repositories\/(\d+)$/.exec(url.pathname);
+      if (
+        request.method === "GET" &&
+        (exact || numeric) &&
+        permissions.metadata === "read" &&
+        Object.keys(permissions).length === 1
+      ) {
+        const repo = exact
+          ? byPath(exact[1]!)
+          : repositories.find(({ repositoryId }) => repositoryId === numeric![1]);
+        if (repo && authority.permitsRepository(request.headers.authorization, repo.repositoryId)) {
+          json(200, metadata(repo));
+        } else {
+          const moved = [...redirects.values()].find(
+            ({ repositoryId }) => repositoryId === numeric?.[1],
+          );
+          json(moved?.visible ? 200 : 404, moved?.visible ?? { message: "Not found" });
+        }
+        return;
+      }
       if (request.method === "GET" && url.pathname === `/repos/${repository}`) {
         await beforeMetadataResponse?.({ request, response });
       }
@@ -293,8 +388,6 @@ export function createGitHubProtocol({
         json(404, { message: "Not Found" });
         return;
       }
-      const permissions = authority.permissions(request.headers.authorization);
-      assert.ok(permissions, "no permissions for authorized credential");
       const result = graph
         ? selectedResources.dispatchGraphQL(graph, permissions)
         : selectedResources.dispatch({
@@ -357,6 +450,16 @@ export function createGitHubProtocol({
     authorizeRepository: authority.authorizeRepository,
     acceptStatic: authority.acceptStatic,
     tokenState: authority.tokenState,
+    installations,
+    setRepositories(items: readonly { repositoryId: string; repository: string }[]) {
+      repositories = [...items];
+    },
+    setRepositoriesAfterPage(items: readonly { repositoryId: string; repository: string }[]) {
+      nextRepositories = [...items];
+    },
+    redirectRepository(repository: string, repositoryId: string, visible?: unknown) {
+      redirects.set(repository.toLowerCase(), { repositoryId, visible });
+    },
     setAppPublicKey: authority.setAppPublicKey,
     setAppIdentityId(id: number) {
       appIdentityId = id;
