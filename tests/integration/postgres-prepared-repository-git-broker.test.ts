@@ -1385,6 +1385,7 @@ for (const mode of [
       withdraw,
       admitReplacement,
       pool,
+      state,
       agent,
       revision,
     } = await fixture<Broker>(t, {
@@ -1446,29 +1447,39 @@ for (const mode of [
     assert.equal(gh.issuesOfTokens.length, 1);
 
     if (mode === "audit unavailable") {
-      // Reject only the audit insert after the owner has claimed the draft allowance.
-      // Rollback must release the claim and withhold the request from GitHub.
       const migrator = new pg.Client({ connectionString: auditMigrationUrl });
       await migrator.connect();
       try {
         await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_repo_audit
           CHECK (details->>'policy' IS DISTINCT FROM 'repository_send') NOT VALID`);
         try {
-          assert.ok((await send()).status >= 400);
-          assert.equal(observed().length, 0);
-          const claim = await pool.query(
+          const first = await send();
+          assert.equal(first.status, 201, first.text);
+          const receipt = jsonObject(first.text);
+          const committed = await pool.query(
             "SELECT receipt_id FROM occ.prepared_repository_draft_pulls WHERE operation_id=$1",
             [operationId],
           );
-          assert.equal(claim.rowCount, 0);
+          assert.equal(committed.rowCount, 1);
+          assert.ok(committed.rows[0].receipt_id);
+          await waitFor("repository audit writer to encounter the live outage", () =>
+            state.auditDelivery.health().failedDeliveries > 0 ? true : undefined,
+          );
+          const replay = await send();
+          assert.equal(replay.status, 201, replay.text);
+          assert.deepEqual(jsonObject(replay.text), receipt);
+          assert.equal(observed().length, 1, "receipt replay must not repeat the provider effect");
+          const afterReplay = await pool.query(
+            "SELECT receipt_id FROM occ.prepared_repository_draft_pulls WHERE operation_id=$1",
+            [operationId],
+          );
+          assert.equal(afterReplay.rows[0].receipt_id, committed.rows[0].receipt_id);
         } finally {
           await migrator.query("ALTER TABLE occ.audit_events DROP CONSTRAINT reject_repo_audit");
         }
       } finally {
         await migrator.end();
       }
-      assert.equal((await send()).status, 201);
-      assert.equal(observed().length, 1);
       return;
     }
 
