@@ -1151,8 +1151,7 @@ async function repositoryPolicyConsole(
     controller.registerDriver(repositoryAdmission.policy);
     controller.selectDriver("repo", repositoryAdmission.policy.id);
   }
-  const store = controller.selectedDriver("secret").privateSecrets;
-  assert.ok(store);
+  const store = controller.selectedDriver("secret");
   const instance = await controller.activateTokenServiceInstance(
     "console-model-owner",
     crypto.randomUUID(),

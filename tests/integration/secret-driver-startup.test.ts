@@ -22,6 +22,7 @@ import { createGitHubDiscovery } from "../../apps/controller/src/connections/git
 import {
   KubernetesSecretDriver,
   SecretBackendUnavailableError,
+  SecretOwnershipError,
 } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
 import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -109,7 +110,7 @@ test("secret-driver-startup requires one bundled SecretDriver selection and vali
   });
 });
 
-test("TokenService startup keeps marker ownership with the selected private Secret Driver", async (t) => {
+test("TokenService startup checks the identity marker in the selected Secret Driver", async (t) => {
   const core = new FakeSecretCoreV1Api();
   const state = new InMemoryPlatformState();
   const createdAt = new Date().toISOString();
@@ -277,12 +278,15 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     replacement.currentTokenServiceInstanceId(),
   );
   assert.equal(core.secrets.size, 2);
-  assert.deepEqual(
-    [...core.secrets.values()]
-      .map((secret) => secret.metadata.annotations?.["openclaw.dev/secret-driver-id"])
-      .sort(),
-    ["secret-a", "secret-b"],
-  );
+  const ownerKey = "openclaw.dev/secret-driver-id";
+  const markers = [...core.secrets.values()].map((secret) => secret.metadata.annotations);
+  assert.deepEqual(markers.map((marker) => marker?.[ownerKey]).sort(), ["secret-a", "secret-b"]);
+
+  // A restart must refuse a marker at the right address if its live owner changed.
+  const marker = markers.find((entry) => entry?.[ownerKey] === "secret-b");
+  assert.ok(marker);
+  marker[ownerKey] = "secret-a";
+  await assert.rejects(start("secret-b", "worker"), SecretOwnershipError);
 });
 
 async function githubOwner(gh: GitHubFixture) {
@@ -300,7 +304,7 @@ async function githubOwner(gh: GitHubFixture) {
   const owner = new OCCTokenServiceDriver(
     "occ",
     installation.id,
-    driver.privateSecrets,
+    driver,
     instanceId,
     state,
     undefined,

@@ -111,7 +111,7 @@ export async function assertRetiredOAuthGrantRequiresConsent({
 
     // Keep a still-valid pre-upgrade credential in the private store. Neither its
     // remaining lifetime nor another renewal attempt can authorize new delivery.
-    const store = createTestSecretDriver().privateSecrets;
+    const store = createTestSecretDriver();
     const saved = privateGrant(template, new Date(Date.now() + 3_000_000));
     await store.create(secretRef, saved);
     await store.create(device.secret_ref, privateGrant(device, new Date(0)));

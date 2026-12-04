@@ -16,7 +16,7 @@ import type {
   GitHubAppClient,
   GitHubAppInstallationCredentialSource,
   PrivateSecretRef,
-  PrivateSecretStore,
+  SecretDriver,
   JSONSchema,
   ResolvedCredential,
   SourceLifecycleConfig,
@@ -203,7 +203,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   });
   readonly id: string;
   private readonly installationId: string;
-  private readonly store: PrivateSecretStore;
+  private readonly store: SecretDriver;
   private readonly tokenServiceInstanceId: string;
   private readonly state: PlatformStateStore;
   private readonly oauth: OAuthAccountTokens | undefined;
@@ -218,7 +218,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   constructor(
     id: string,
     installationId: string,
-    store: PrivateSecretStore,
+    store: SecretDriver,
     tokenServiceInstanceId: string,
     state: PlatformStateStore,
     credentialProxy?: Pick<CredentialProxyDriver, "notifyCredentialUpdated">,

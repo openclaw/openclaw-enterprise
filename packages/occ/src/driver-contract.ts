@@ -66,13 +66,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     );
   }
   if (driver.capability === "secret") {
-    return (
-      ["create", "update", "delete", "resolve"].every(
-        (operation) => typeof candidate[operation] === "function",
-      ) &&
-      (candidate.withValue === undefined || typeof candidate.withValue === "function") &&
-      (candidate.readCredentialInput === undefined ||
-        typeof candidate.readCredentialInput === "function")
+    return ["create", "update", "compareAndSwap", "delete", "resolve", "withValue"].every(
+      (operation) => typeof candidate[operation] === "function",
     );
   }
   if (driver.capability === "token_service") {

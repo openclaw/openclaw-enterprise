@@ -6,13 +6,17 @@ kind: reference/driver
 
 ## Overview
 
-`SecretDriver` stores secret values for an OpenClaw Namespace and validates the
-backend references used to deliver them. OpenClaw Control Plane (OCC) owns the
-Secret ID, Namespace, authorization, references, and public metadata. The Driver
-owns backend storage and must verify that stored material still belongs to the
-requested Secret. Compute delivers workload projections. OCC returns only Secret
-metadata to API readers. Trusted server-side operations can read the current
-value through the selected Secret Driver.
+OpenClaw Control Plane (OCC) uses one `SecretDriver` for two kinds of storage.
+
+- **Credential Sources and Clients.** OCC TokenService stores each value at an
+  internal address. The Source or Client owns the value. This creates no
+  Namespace Secret that users can list or bind.
+- **Namespace Secrets.** OCC also manages these as separate API resources.
+  It assigns each Secret an ID, checks permissions and returns only metadata.
+  Compute can deliver the value to an authorized workload.
+
+OpenShell TokenService keeps its own credentials in OpenShell Providers.
+Compute manages any copies it makes for an Agent revision separately.
 
 Trusted Installation YAML requires the bundled Kubernetes implementation,
 including when Compute is SSH; delivery to SSH hosts is unsupported. Default
@@ -21,38 +25,38 @@ Compose without Installation YAML selects no Secret Driver. See
 
 ## Interface
 
-The [shared interface](../../../packages/contracts/src/drivers/secret/index.ts) requires four
-storage and projection methods and optionally supports transient server-side use.
+The [Driver](../../../packages/contracts/src/drivers/secret/index.ts)
+checks the exact owner on every operation.
 
-| Method                                    | Contract                                                                                                                            |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `create(identity, value)`                 | Store the value for OCC's `{ id, namespaceId, name }` and return a safe backend reference.                                          |
-| `update(secret, value)`                   | Replace the value at the stored, owned backend identity. Returns no value and does not report delivery.                             |
-| `delete(secret)`                          | Remove only the backend object belonging to this Secret. Returns no value.                                                          |
-| `resolve(secret)`                         | Check live ownership and return only the reference safe to use for projection. Never return the value or substitute another object. |
-| `compareAndSwap(secret, expected, value)` | Optional. Replace the value only if it matches the expected value. Return false on mismatch.                                        |
-| `withValue(secret, use)`                  | Optional. Verify ownership, pass the current value to the trusted callback, and return its result.                                  |
-| `readCredentialInput(input)`              | Optional. Read the current value and version from the owned Secret. OCC has no runtime caller for this method.                      |
+| Method           | Contract                                                                                                                                     |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create`         | Store a new value without overwriting another one. For a Namespace Secret, also return the backend reference.                                |
+| `withValue`      | Read an internal TokenService address and pass its value to a trusted server callback.                                                       |
+| `update`         | Replace the value at its existing address.                                                                                                   |
+| `compareAndSwap` | Replace a TokenService value only if it still matches the expected value. This prevents a late OAuth refresh from overwriting a newer grant. |
+| `delete`         | Delete the owned value and confirm its absence. A retry succeeds if the value is already gone.                                               |
+| `resolve`        | Verify a Namespace Secret and return the reference that Compute needs for delivery. The reference contains no credential.                    |
 
-The current `SecretBackendRef` contains `namespaceName`, `name`, `key`, and
-`uid`; these are internal metadata, never caller-selected locations. The public
-`SecretMetadata` contains only `id`, `namespaceId`, `name`, and a platform `ref`.
-OCC rejects empty values, NUL, invalid text, and values above 65,536 UTF-8 bytes.
+### Source and Client storage
 
-OCC can use optional `withValue` for trusted operations on a Namespace Secret.
-Active Slack credential validation and directory lookup use ready static
-Credential Sources in the same Namespace. Managed model and Plugin credentials
-use the separate TokenService custody path.
+OCC TokenService supplies a `PrivateSecretRef`. It contains the Installation ID
+and an address that identifies the TokenService instance and the exact
+[Source](../credential-sources.md) or [Client](../connection-templates.md).
+The address includes the owner's Namespace when it has one. For Clients, it
+also identifies the purpose and the OAuth issuer or GitHub App ID.
 
-For `readCredentialInput`, [`CredentialInputRead`](../../../packages/contracts/src/drivers/credential-proxy/index.ts)
-supplies the stored `secret`, `retention: "none"`, and a `lifetime`. Honor its
-`signal` and absolute `deadlineAt` across backend calls and retries. Return a
-`VersionedSecretValue` with `value`, `version`, `authoritativeObservedAt`, and
-optional `expiresAt`. Read each value from the authoritative store without
-caching it. Kubernetes verifies the stored UID and returns the object's
-`resourceVersion` as the version.
+The API creates or reads the store identity marker. The Worker reads it at
+startup. Keep this marker and the existing addresses when updating the Driver.
+Kubernetes stores these values in the
+[Installation storage namespace](kubernetes-secret.md#tokenservice-private-custody).
 
-The optional `privateSecrets` store holds [TokenService Sources](../credential-sources.md) and [credential client secrets](../connection-templates.md). OCC supplies the Installation ID and an opaque address for the resource and its owner. The Driver creates, replaces, reads and deletes that value. Compare-and-swap fences OAuth grant replacement. An absent value counts as deleted, so the Worker can finish an interrupted retirement. Namespace Secret APIs and workload projections cannot access this material.
+### Namespace Secret storage
+
+OCC records the `SecretBackendRef` returned by `create`. It contains
+`namespaceName`, `name`, `key` and `uid`. Users cannot select a backend address.
+The public `SecretMetadata` contains only `id`, `namespaceId`, `name` and
+a platform `ref`. OCC rejects empty values, NUL, invalid text and values
+above 65,536 UTF-8 bytes.
 
 ## IAM
 
@@ -79,15 +83,11 @@ Backend permissions and encryption remain the operator's responsibility. See
 
 ## Lifecycle
 
-Startup constructs the selected Driver from trusted configuration. The shared
-interface has no initializer or destructor; process shutdown does not delete
-Secrets. OCC requires a ready Namespace for creation and updates; the current
-projection path also requires the tenant infrastructure to be ready.
+To create or update a Namespace Secret, OCC requires a ready Namespace.
+On creation, OCC records the backend reference. If the transaction fails,
+OCC requests cleanup. If the commit outcome is unknown, OCC keeps the value.
+An update overwrites the stored value. Redeploy to deliver it.
 
-On creation, the Driver writes the value and OCC stores the returned identity.
-OCC registers backend deletion for a known failed transaction; it does not do
-so when the commit outcome is unknown. Updates overwrite the backend value: OCC
-keeps no prior value for rollback, and success means stored, not delivered.
 Deletion is refused with `409` while a Configuration, credential source, Agent
 draft, selected version, pending deployment, or queued or running Agent
 provisioning request still references the Secret. The message names each
@@ -110,13 +110,11 @@ Hosted Codex Plugin discovery uses a ready TokenService account Source.
 Curated catalogs can support discovery without a credential. See
 [Plugin discovery](plugin.md#selection-and-catalogs).
 
-During deployment admission, the API asks `resolve` to verify that the current
-backend identity still matches OCC's record. The Agent revision pins the Driver ID
-and normalized binding, not the backend locator or secret bytes. The worker
-later rechecks permissions and loads current OCC metadata; it does not call the
-Secret Driver. Compute receives a temporary delivery reference. In the current
-Kubernetes implementation, gateway bindings go only to the selected gateways;
-model API keys go only to the Harness that executes the model.
+During admission, the API calls `resolve` to check a Namespace Secret against
+OCC's record. The revision records the Driver ID and binding. The Worker
+checks permissions again and passes a delivery reference to Compute.
+Kubernetes Compute delivers Gateway bindings to the selected Gateways and
+model keys to the Harness that executes the model.
 
 ## Limits
 

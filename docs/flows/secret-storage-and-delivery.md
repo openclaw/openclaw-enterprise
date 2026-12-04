@@ -99,10 +99,10 @@ A successful but refused create uses the returned UID and resourceVersion.
 There is no value journal or automatic replay; a pending create can require
 operator recovery.
 
-`privateSecretStore` applies the same conditional removal to confirmed but
-refused OAuth-client creates. OCC keeps the hidden registration and selected
-Driver until `cleanupCredentialClients` confirms deletion or absence. Ordinary private
-ownership checks and unknown SQL outcomes remain unchanged. See
+`createStoredCredential` uses the same conditional deletion if Kubernetes
+creates a Client Secret but returns an object that fails the ownership check.
+OCC keeps the Client's internal record and Driver ID until
+`cleanupCredentialClients` confirms the value is gone. See
 [private custody](../reference/drivers/kubernetes-secret.md#tokenservice-private-custody).
 
 Secret mutations share the 12-second Kubernetes budget of
@@ -267,11 +267,9 @@ project namespace Secrets, so controller compromise remains outside workload iso
 
 `packages/occ/src/secret-operations.ts:updateSecret`
 
-[updateSecret](../../packages/occ/src/secret-operations.ts) serializes the write and uses
-Kubernetes concurrency/ownership checks. It changes only the stored value; the
-response retains the same ref. No Agent revision, binding, or running environment is
-updated, and no controller automatically restarts the gateway. A successful update
-means stored, not delivered.
+[updateSecret](../../packages/occ/src/secret-operations.ts) serializes writes.
+Kubernetes checks ownership and the resource version. Updating a value keeps
+the same reference and leaves bindings, revisions and running Pods unchanged.
 
 For coordinated channel replacement, stop the Agent before updating credentials
 individually. If an update fails, repair it before deploying. For Gateway Source
@@ -289,10 +287,10 @@ Configuration, Agent drafts, selected revisions, or pending work. The `409` resp
 `readSecret` show up to 50 references, ordered by kind and ID. OCC names references the
 caller can read and counts the rest.
 
-The Kubernetes Secret Driver checks ownership and sends DELETE with the stored UID
-and current resource version. OCC removes its record when Kubernetes accepts the
-request or reports the object missing. A finalizer can keep the object in
-Kubernetes after OCC removes its record.
+The Kubernetes Secret Driver checks ownership and sends DELETE with the stored UID and
+current resource version. OCC removes the PostgreSQL record after the Driver confirms
+absence. If a finalizer delays deletion, OCC returns `503` and keeps the record.
+Retry after the finalizer clears. OCC also retains the record if ownership changes.
 
 Gateway replacement leaves the Namespace Secret in storage. To revoke its use immediately,
 stop the workloads or revoke the credential at its issuer.
@@ -336,11 +334,13 @@ stop the workloads or revoke the credential at its issuer.
 
 - 2026-12-04 16:03: Require complete Secret lookup output. (authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 
+- 2026-12-04 09:30: Explain Client cleanup and delayed deletion. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 4591ed6aad61218fa9729252e53beb581904a2cd)
 - 2026-12-04 08:58: Trace the OpenShell Provider read with the shared operator key. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-12-04 01:26: Identify the Worker operator mount. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - d6e0b1fb9d87c85d1a502d8464b0d36c9c046f5a)
 
 - 2026-12-02 19:57: Trace OpenShell Source resolution and the revision copy. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)
 - 2026-11-30 11:04: Clarify first-Agent authentication failure. (authoring-run/eecdf67e-f323-49aa-970b-30933b04d342 - 66bd721e1c291dc60b1a38e21c2cec70773a28d9)
+- 2026-11-26 17:37: Confirm Kubernetes Secret absence before removing its OCC record. (authoring-run/f45ede94-8b6c-4c71-86c4-3cf15cd0540c - 972a23356848ff30bc40eaa375536eb1424eddca)
 - 2026-11-26 10:21: Describe Slack Source delivery separately from remaining Namespace Secret bindings. (authoring-run/289d45aa-7fc1-43db-bc12-472d3ac827c5 - 3733308f3a1a47555563c351f97f5113c8993091)
 - 2026-11-21 16:05: Allow simple formatting in assistant nonce proof. (authoring-run/1065fff4-04fa-4b9e-b140-4ed9dbdde80f - ff770f5bef21b30cc12018e776add31a606d6f0d)
 
