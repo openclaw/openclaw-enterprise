@@ -217,17 +217,14 @@ async function main(): Promise<void> {
     }
     options.set(name, value);
   }
+  if (operation === "open" && (options.has("--duration-seconds") || options.has("--profile"))) {
+    process.stderr.write("Unbound sessions are retired. Use --request-json for prepared Git.\n");
+    process.exitCode = 1;
+    return;
+  }
   const allowed =
     operation === "open"
-      ? [
-          "--socket",
-          "--duration-seconds",
-          "--profile",
-          "--request-json",
-          "--output",
-          "--ca",
-          "--admission-id",
-        ]
+      ? ["--socket", "--request-json", "--output", "--ca", "--admission-id"]
       : ["--socket", "--session"];
   if ([...options.keys()].some((key) => !allowed.includes(key))) {
     throw new Error("invalid-arguments");
@@ -239,21 +236,10 @@ async function main(): Promise<void> {
   if (operation === "open") {
     const requestPath = options.get("--request-json");
     const directory = options.get("--output");
-    if (
-      !directory ||
-      (requestPath && (options.has("--duration-seconds") || options.has("--profile")))
-    ) {
+    if (!directory || !requestPath) {
       throw new Error("invalid-arguments");
     }
-    const body = requestPath
-      ? await readBoundRequest(requestPath)
-      : {
-          durationSeconds: Number(options.get("--duration-seconds")),
-          profile: options.get("--profile"),
-        };
-    if (!Number.isSafeInteger(body.durationSeconds) || body.durationSeconds <= 0) {
-      throw new Error("invalid-arguments");
-    }
+    const body = await readBoundRequest(requestPath);
     const caPath = options.get("--ca");
     const ca = caPath ? await readFile(caPath) : undefined;
     if (ca && ca.length > clientSessionFileMaxBytes["ca.pem"]) {

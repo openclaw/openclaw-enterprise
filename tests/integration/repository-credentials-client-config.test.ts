@@ -79,6 +79,18 @@ const opened: RepositoryCredentialSessionResult = {
     repository: "example/project",
   },
 };
+function operatorRequest() {
+  return {
+    namespaceId: "namespace-test",
+    repositoryRef: "project",
+    durationSeconds: 60,
+    profile: "git-write",
+    preparedOnly: true,
+    deadlineWallMs: Date.now() + 60_000,
+    expectedBinding: opened.session.binding,
+  };
+}
+
 const protocol = (path = "example/project.git", extra = "") =>
   `protocol=https\nhost=credentials.example.test\npath=${path}\n${extra}\n`;
 // Children get an allowlisted environment, so they only share the Node compile cache when
@@ -822,20 +834,8 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
     t.after(() => new Promise((resolve) => server.close(resolve)));
     server.listen(socket);
     await once(server, "listening");
-    const request = {
-      namespaceId: "namespace-test",
-      repositoryRef: "project",
-      durationSeconds: 60,
-      profile: "git-read",
-      preparedOnly: true,
-      deadlineWallMs: Date.now() + 60_000,
-      expectedBinding: {
-        providerInstanceId: "provider-test",
-        repositoryId: "repository-test",
-        grantId: "grant-test",
-      },
-    };
-    const invoke = (path: string, extra: string[] = []) =>
+    const request = operatorRequest();
+    const invoke = (path: string | undefined, extra: string[] = []) =>
       run(
         process.execPath,
         [
@@ -845,8 +845,7 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
           socket,
           "--output",
           join(parent, "session"),
-          "--request-json",
-          path,
+          ...(path ? ["--request-json", path] : []),
           ...extra,
         ],
         { env: clean(), allowFailure: true },
@@ -884,12 +883,11 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
       refused(await invoke(requestPath));
     }
     await writeFile(requestPath, JSON.stringify(request), { mode: 0o600 });
-    for (const extra of [
-      ["--duration-seconds", "60"],
-      ["--profile", "git-read"],
-    ]) {
-      refused(await invoke(requestPath, extra));
-    }
+    // The retired command must fail before the broker can reserve an admission.
+    const retired = await invoke(undefined, ["--duration-seconds", "60", "--profile", "git-write"]);
+    assert.equal(retired.code, 1);
+    assert.match(retired.stderr, /retired.*--request-json/);
+    assert.equal(requests.length, 0);
     await chmod(requestPath, 0o644);
     refused(await invoke(requestPath));
     await chmod(requestPath, 0o600);
@@ -930,6 +928,8 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
     t.after(() => new Promise((resolve) => server.close(resolve)));
     server.listen(socket);
     await once(server, "listening");
+    const requestPath = join(parent, "request.json");
+    await writeFile(requestPath, JSON.stringify(operatorRequest()), { mode: 0o600 });
     const open = (output: string) =>
       run(
         process.execPath,
@@ -940,10 +940,8 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
           socket,
           "--output",
           output,
-          "--duration-seconds",
-          "60",
-          "--profile",
-          "git-read",
+          "--request-json",
+          requestPath,
         ],
         { env: clean(), allowFailure: true },
       );
@@ -999,13 +997,13 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
 
   // Keep the long case late so it shares the CPU with fewer cases on a loaded host.
   it(
-    "development token push policy protects native destinations and preserves common-directory hooks",
+    "prepared push policy protects native destinations and preserves common-directory hooks",
     { timeout: 120000 },
     async (t) => {
       const origin = "https://localhost";
       const fixture = await startCredentialServiceFixture(t, {
         gateway: { listen: "127.0.0.1:0", publicOrigin: origin },
-        configuration: { pushRefAllowlist: ["refs/heads/exact", "refs/heads/agent/*"] },
+        pushRef: "refs/heads/exact",
       });
       assert.ok(fixture);
       const ca: unknown = fixture.tls.ca;
@@ -1064,32 +1062,35 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
         await readFile(pushedInput, "utf8"),
         "HEAD " + head + " refs/heads/exact " + "0".repeat(40) + "\n",
       );
-      await invoke(["-C", linked, "push", "origin", "+HEAD:refs/heads/agent/one"]);
-      assert.equal(await fixture.git.ref("refs/heads/agent/one"), head);
-      // Equivalent native HTTPS spellings retain the same allowlist decision. The
-      // pushes are independent, so each batch runs two at a time (the gateway admits
-      // four exchanges per session): first the allowed pushes, then every refused
-      // one, with no allowed push in flight.
+      // Advance the same permitted ref for each spelling. A no-op push would
+      // not exercise the hook or send receive-pack to the broker.
       const spellings = [
         "https://github.com/fixture/repository.git/",
         "https://github.com/fixture/repository/",
         "https://gateway-session@localhost/fixture/repository.git",
         "https://gateway-session@localhost/fixture/repository.git/",
       ];
-      await runPushPairs(
-        spellings.map((destination, index) => async () => {
-          const ref = `refs/heads/agent/spelling-${index}`;
-          await invoke(["-C", linked, "push", destination, "HEAD:" + ref]);
-          assert.equal(await fixture.git.ref(ref), head);
-        }),
-      );
+      for (const destination of spellings) {
+        await invoke([
+          "-C",
+          linked,
+          "commit",
+          "--allow-empty",
+          "-m",
+          "Advance the admitted branch",
+        ]);
+        const updated = (await invoke(["-C", linked, "rev-parse", "HEAD"])).stdout.trim();
+        await invoke(["-C", linked, "push", destination, "HEAD:refs/heads/exact"]);
+        assert.equal(await fixture.git.ref("refs/heads/exact"), updated);
+      }
+      await invoke(["-C", linked, "commit", "--allow-empty", "-m", "Attempt mixed push"]);
       const before = await snapshot();
       const gitTrace: readonly unknown[] = fixture.git.trace;
       const trace = gitTrace.length;
       await runPushPairs(
         [
           ...spellings.map((destination) => [destination, "HEAD:refs/heads/main"]),
-          ["origin", "HEAD:refs/heads/agent/mixed", "HEAD:refs/heads/main"],
+          ["origin", "HEAD:refs/heads/exact", "HEAD:refs/heads/main"],
           ["origin", "HEAD:refs/tags/v1"],
           ["origin", ":refs/heads/main"],
           ["origin", "HEAD:refs/heads/agents/outside"],
@@ -1130,9 +1131,9 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
       }
       assert.equal(await snapshot(), before);
       assert.equal(reachedReceivePack(gitTrace.slice(trace)), false);
-      await invoke(["-C", linked, "push", "origin", ":refs/heads/agent/one"]);
+      await invoke(["-C", linked, "push", "origin", ":refs/heads/exact"]);
       assert.equal(
-        (await invoke(["-C", linked, "ls-remote", "origin", "refs/heads/agent/one"])).stdout,
+        (await invoke(["-C", linked, "ls-remote", "origin", "refs/heads/exact"])).stdout,
         "",
       );
       await writeFile(join(checkout, ".git/hooks/pre-push"), "#!/bin/sh\nexit 7\n", {
@@ -1140,12 +1141,9 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
       });
       const beforeVeto = await snapshot();
       const vetoTrace = gitTrace.length;
-      const vetoed = await invoke(
-        ["-C", linked, "push", "origin", "HEAD:refs/heads/agent/vetoed"],
-        {
-          allowFailure: true,
-        },
-      );
+      const vetoed = await invoke(["-C", linked, "push", "origin", "HEAD:refs/heads/exact"], {
+        allowFailure: true,
+      });
       assert.notEqual(vetoed.code, 0);
       assert.equal(await snapshot(), beforeVeto);
       assert.equal(reachedReceivePack(gitTrace.slice(vetoTrace)), false);

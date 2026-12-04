@@ -8,7 +8,7 @@ import type { RequestHead } from "../../../access/backend-contracts.ts";
 import { parseUnambiguousJson } from "../../../../json-members.ts";
 import { parseCanonicalGitHubOrigin } from "../origin.ts";
 import { planDraftPull } from "../prepared-draft-pull.ts";
-import { classifyRoute } from "./classification.ts";
+import { classifyGitRoute } from "./classification.ts";
 import { allowsGraphqlInput } from "../graphql-input.ts";
 import { allowsReceivePackInput } from "./receive-pack.ts";
 
@@ -384,13 +384,8 @@ function gitOperation(
   repository: string,
   pushRef?: string,
 ): Selection {
-  const route = classifyRoute(head, {
-    repository,
-    profile: "git-ref-write",
-    targetBytes: 8192,
-    graphql: "deny",
-  });
-  if (!route || route.kind === "api") {
+  const route = classifyGitRoute(head, { repository, targetBytes: 8192 });
+  if (!route) {
     return { denied: "route_unsupported" };
   }
   // Git gzips upload-pack bodies over 1024 bytes. That body is opaque here (only its size is

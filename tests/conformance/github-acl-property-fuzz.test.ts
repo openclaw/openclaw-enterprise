@@ -22,12 +22,8 @@ import {
   matchesConfiguredGitHubRepository,
   validateGitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
-import {
-  classifyRoute,
-  type GitHubGraphqlMode,
-} from "../../apps/controller/src/drivers/repo/github/access/routes/classification.ts";
+import { classifyGitRoute } from "../../apps/controller/src/drivers/repo/github/access/routes/classification.ts";
 import { selectGitHubRequest } from "../../apps/controller/src/drivers/repo/github/access/routes/request-selection.ts";
-import type { GitHubTokenProfile } from "../../apps/controller/src/drivers/repo/github/access/types.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 
 // Deterministic Mulberry32 PRNG — seeded so every run exercises the exact same corpus with zero flakes.
@@ -106,7 +102,7 @@ function makeRequestHead(options: {
   };
 }
 
-test("default-deny property fuzz: selectGitHubRequest and classifyRoute refuse 1,200+ adversarial paths and hosts", () => {
+test("default-deny property fuzz: selectGitHubRequest and classifyGitRoute refuse 1,200+ adversarial paths and hosts", () => {
   const rng = createRng(0x5eed1a0c);
   const admitted = [
     { repository: "Fixture/Repository.git" },
@@ -224,10 +220,10 @@ test("default-deny property fuzz: selectGitHubRequest and classifyRoute refuse 1
         `expected git default-deny for path=${JSON.stringify(path)} query=${JSON.stringify(endpoint.query)}`,
       );
 
-      // Also verify classifyRoute denies every mutated/unadmitted target against both admitted repos.
+      // Also verify classifyGitRoute denies every mutated/unadmitted target against both admitted repos.
       const rawTarget = path + (endpoint.query ? `?${endpoint.query}` : "");
       for (const repo of admitted) {
-        const route = classifyRoute(
+        const route = classifyGitRoute(
           makeRequestHead({
             method: endpoint.method,
             rawTarget,
@@ -236,15 +232,13 @@ test("default-deny property fuzz: selectGitHubRequest and classifyRoute refuse 1
           }),
           {
             repository: repo.repository,
-            profile: "git-full",
             targetBytes: 8192,
-            graphql: "token-bounded",
           },
         );
         assert.equal(
           route,
           undefined,
-          `classifyRoute unexpectedly allowed ${JSON.stringify(rawTarget)} for ${repo.repository}`,
+          `classifyGitRoute unexpectedly allowed ${JSON.stringify(rawTarget)} for ${repo.repository}`,
         );
       }
     } else {
@@ -334,112 +328,10 @@ test("default-deny property fuzz: selectGitHubRequest and classifyRoute refuse 1
   assert.equal(checked, 1200);
 });
 
-test("strict monotonicity property fuzz: downgrading profiles, GraphQL modes, repo sets, or ACLs never grants previously denied access", () => {
+test("strict monotonicity property fuzz: narrowing repository sets or ACLs never grants previously denied access", () => {
   const rng = createRng(0x1f2e3d4c);
-  const repository = "Fixture/Repository.git";
 
-  // 1. classifyRoute monotonicity along profile downgrade chain and GraphQL downgrade chain (500 requests).
-  const profileChains: readonly (readonly GitHubTokenProfile[])[] = [
-    ["git-full", "git-write", "git-read", "metadata-read"],
-    ["git-ref-draft-pr", "git-ref-write"],
-  ];
-  const graphqlChain: readonly GitHubGraphqlMode[] = ["token-bounded", "read-only", "deny"];
-  const candidateTargets = [
-    `/${repository}/info/refs?service=git-upload-pack`,
-    `/${repository}/info/refs?service=git-receive-pack`,
-    `/${repository}.git/git-upload-pack`,
-    `/${repository}.git/git-receive-pack`,
-    `/repos/${repository}`,
-    `/repos/${repository}/readme`,
-    `/repos/${repository}/pulls`,
-    `/repos/${repository}/pulls?state=open&per_page=10`,
-    `/repos/${repository}/pulls/42`,
-    `/repos/${repository}/issues`,
-    `/repos/${repository}/issues/7`,
-    `/repos/${repository}/issues/7/comments`,
-    `/repos/${repository}/issues/comments/99`,
-    `/meta`,
-    `/graphql`,
-    `/repos/other/repo`,
-    `/repos/${repository}/keys`,
-  ];
-  const candidateMethods = ["GET", "POST", "PATCH", "DELETE", "PUT"] as const;
-  const candidateContentTypes = [
-    undefined,
-    "application/json",
-    "application/vnd.github+json",
-    "application/x-git-upload-pack-request",
-    "application/x-git-receive-pack-request",
-    "text/plain",
-  ];
-  const candidateAccepts = [
-    undefined,
-    "*/*",
-    "application/json",
-    "application/vnd.github+json",
-    "application/vnd.github.v3.diff",
-    "application/vnd.github.raw",
-  ];
-
-  for (let i = 0; i < 500; i += 1) {
-    const headers: Record<string, string> = {};
-    const ct = rng.pick(candidateContentTypes);
-    if (ct !== undefined) {
-      headers["content-type"] = ct;
-    }
-    const accept = rng.pick(candidateAccepts);
-    if (accept !== undefined) {
-      headers.accept = accept;
-    }
-    if (rng.bool(0.2)) {
-      headers["git-protocol"] = rng.pick(["version=2", "version=1"]);
-    }
-    const head = makeRequestHead({
-      method: rng.pick(candidateMethods),
-      rawTarget: rng.pick(candidateTargets),
-      headers,
-      contentEncoding: rng.bool(0.85) ? "identity" : "gzip",
-    });
-
-    for (const chain of profileChains) {
-      const graphql = rng.pick(graphqlChain);
-      let previouslyDenied = false;
-      for (const profile of chain) {
-        const allowed =
-          classifyRoute(head, { repository, profile, targetBytes: 8192, graphql }) !== undefined;
-        if (previouslyDenied) {
-          assert.equal(
-            allowed,
-            false,
-            `monotonicity violation: profile ${profile} allowed request denied by broader profile`,
-          );
-        }
-        if (!allowed) {
-          previouslyDenied = true;
-        }
-      }
-    }
-
-    // GraphQL mode downgrade: token-bounded -> read-only -> deny.
-    const profile = rng.pick(profileChains[0]!);
-    let previouslyDenied = false;
-    for (const graphql of graphqlChain) {
-      const allowed =
-        classifyRoute(head, { repository, profile, targetBytes: 8192, graphql }) !== undefined;
-      if (previouslyDenied) {
-        assert.equal(
-          allowed,
-          false,
-          `monotonicity violation: graphql=${graphql} allowed request denied by broader mode`,
-        );
-      }
-      if (!allowed) {
-        previouslyDenied = true;
-      }
-    }
-  }
-
-  // 2. selectGitHubRequest monotonicity when narrowing admitted repository set (300 requests).
+  // 1. Narrow the admitted repository set (300 requests).
   const fullSet = [
     { repository: "Fixture/Repository.git" },
     { repository: "Org-One/Alpha_Repo" },
@@ -481,7 +373,7 @@ test("strict monotonicity property fuzz: downgrading profiles, GraphQL modes, re
     }
   }
 
-  // 3. Repository network policy and API limits monotonicity (400 cases).
+  // 2. Repository network policy and API limits monotonicity (400 cases).
   const apiRank: Readonly<Record<RepositoryApiLevel, number>> = { none: 0, read: 1, write: 2 };
   const effectiveLimitRank = (level: RepositoryApiLevel | undefined, def: "none" | undefined) => {
     const eff = level ?? def;
@@ -613,7 +505,7 @@ test("strict monotonicity property fuzz: downgrading profiles, GraphQL modes, re
     assert.equal(restricted[0]!.createPullRequests, undefined);
   }
 
-  // 4. Registry network-grant monotonicity: downgrading contents write -> read never grants write.
+  // 3. Registry network-grant monotonicity: downgrading contents write -> read never grants write.
   const makeRegistry = (contents: "read" | "write") =>
     validateGitHubRepositoryRegistry(
       {
@@ -690,16 +582,16 @@ test("idempotent canonicalization and round-trip consistency on valid owner/repo
     const casedWithTransportGit = `${randomizeCase(rng, repository)}.${randomizeCase(rng, "git")}`;
 
     const service = rng.pick(["git-upload-pack", "git-receive-pack"]);
-    const bareRoute = classifyRoute(
+    const bareRoute = classifyGitRoute(
       makeRequestHead({ method: "GET", rawTarget: `/${casedBare}/info/refs?service=${service}` }),
-      { repository, profile: "git-write", targetBytes: 8192, graphql: "deny" },
+      { repository, targetBytes: 8192 },
     );
-    const suffixedRoute = classifyRoute(
+    const suffixedRoute = classifyGitRoute(
       makeRequestHead({
         method: "GET",
         rawTarget: `/${casedWithTransportGit}/info/refs?service=${service}`,
       }),
-      { repository, profile: "git-write", targetBytes: 8192, graphql: "deny" },
+      { repository, targetBytes: 8192 },
     );
     assert.ok(bareRoute, `expected bare spelling ${casedBare} to classify`);
     assert.ok(suffixedRoute, `expected .git spelling ${casedWithTransportGit} to classify`);
@@ -707,28 +599,28 @@ test("idempotent canonicalization and round-trip consistency on valid owner/repo
     assert.equal(bareRoute.target, `/${repository}.git/info/refs?service=${service}`);
 
     // Re-classifying the canonical target is strictly idempotent.
-    const roundTripped = classifyRoute(
+    const roundTripped = classifyGitRoute(
       makeRequestHead({ method: "GET", rawTarget: bareRoute.target }),
-      { repository, profile: "git-write", targetBytes: 8192, graphql: "deny" },
+      { repository, targetBytes: 8192 },
     );
     assert.deepEqual(roundTripped, bareRoute);
 
     // Extra `.git` transport suffix beyond one is always denied.
-    const doubleSuffixed = classifyRoute(
+    const doubleSuffixed = classifyGitRoute(
       makeRequestHead({
         method: "GET",
         rawTarget: `/${repository}.git.git/info/refs?service=${service}`,
       }),
-      { repository, profile: "git-write", targetBytes: 8192, graphql: "deny" },
+      { repository, targetBytes: 8192 },
     );
     assert.equal(doubleSuffixed, undefined);
 
     // For literal `.git` repo names, stripping `.git` must NOT match.
     if (name.toLowerCase().endsWith(".git")) {
       const stripped = repository.slice(0, -4);
-      const strippedRoute = classifyRoute(
+      const strippedRoute = classifyGitRoute(
         makeRequestHead({ method: "GET", rawTarget: `/${stripped}/info/refs?service=${service}` }),
-        { repository, profile: "git-write", targetBytes: 8192, graphql: "deny" },
+        { repository, targetBytes: 8192 },
       );
       assert.equal(strippedRoute, undefined);
 

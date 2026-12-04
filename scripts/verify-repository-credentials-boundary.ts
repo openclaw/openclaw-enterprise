@@ -220,7 +220,6 @@ const reviewedImports: ReviewedModules = {
     "node:http": ["request"],
   },
   // Standalone grants hash only nonsecret configuration/profile policy, never key material.
-  "drivers/repo/github/access/grants.ts": { "node:crypto": ["createHash"] },
   // Hash the canonical public CA bundle for issuer trust identity.
   "drivers/repo/github/access/origin.ts": { "node:crypto": ["createHash"] },
   // The exchange ID of each possible use the shared GitHub request decision records.

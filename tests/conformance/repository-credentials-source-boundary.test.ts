@@ -642,7 +642,7 @@ test("credential source boundary rejects new raw capabilities in the real source
       "credential owners cannot delegate to the anonymous listener",
       'import "../public-read/server.js";',
       /public GitHub reader and repository credential owners cannot load one another/,
-      "drivers/repo/github/access/static-token.ts",
+      "drivers/repo/github/access/material.ts",
     ],
     [
       "the anonymous reader cannot read credential files",
