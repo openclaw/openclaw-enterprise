@@ -1,8 +1,8 @@
 import { registerManagedOpenShellStartupCases } from "./sandbox-driver-managed-startup-cases.ts";
 import {
   stagedManagedMcpPolicy,
-  verifyNativeStagedGooglePolicy,
   verifyStagedHarnessActivation,
+  verifyManagedGoogleWithdrawal,
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
   verifyStagedModelPolicyObservation,
@@ -59,10 +59,6 @@ test("OpenShell observes canonical staged model and exact Repository policies", 
   );
 });
 
-test("OpenShell applies a staged Google account policy for a natively owned Source", async () => {
-  await verifyNativeStagedGooglePolicy();
-});
-
 test("OpenShell qualifies and stages the managed MCP session and selected tool policy", async (t) => {
   await t.test("bundled release", async () => {
     await stagedManagedMcpPolicy();
@@ -72,10 +68,11 @@ test("OpenShell qualifies and stages the managed MCP session and selected tool p
   });
 });
 
-test(
-  "OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders",
-  verifyStagedHarnessActivation,
-);
+test("OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders", async (t) => {
+  await t.test("managed withdrawal of an earlier list grant", verifyManagedGoogleWithdrawal);
+  await t.test("OCC TokenService", (t) => verifyStagedHarnessActivation(t, false));
+  await t.test("OpenShell TokenService", (t) => verifyStagedHarnessActivation(t, true));
+});
 
 test(
   "OpenShell staged Codex launch carries a placeholder and trusted account context",

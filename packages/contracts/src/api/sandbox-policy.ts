@@ -136,7 +136,7 @@ export const SandboxPolicyViewResponse = Type.Object(
         ),
         repositoryNetworkPolicySaveSupported: Type.Boolean({
           description:
-            "Whether the editor can request withdrawal or submit a repository list for legacy protected Git. PUT validates the complete list against the Agent selections and policy ceiling.",
+            "Whether an authorized editor can withdraw or reset a saved legacy Repository network policy.",
         }),
         defaults: Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())]),
         defaultsRevisionId: Type.Optional(RevisionId),
@@ -177,8 +177,14 @@ export const SandboxPolicyUpdateBody = Type.Object(
     repositoryNetworkPolicy: Type.Optional(
       Type.Array(RepositoryNetworkGrantSchema, {
         description:
-          "Omit to preserve the saved grants. An empty list requires SandboxPolicy read permission and requests denial of all repository access. Save the first list before the first deployment unless TokenService Git qualifies an earlier dedicated standalone model-only history. A qualified TokenService Git policy can retain model network additions. Send empty arrays for both fields to withdraw an existing list even if the current Driver pair is unsupported.",
+          "Omit to preserve the saved legacy grants. Send empty arrays for both fields to withdraw all saved grants. Withdrawal requires SandboxPolicy read permission and records deny-all.",
         maxItems: maxRepositoryNetworkGrants,
+      }),
+    ),
+    resetLegacyRepositoryPolicy: Type.Optional(
+      Type.Literal(true, {
+        description:
+          "With an empty repositoryNetworkPolicy list and unchanged network additions, remove a saved deny-all record. The Agent must be stopped, with no unfinished deployment or Stop and no saved Repository selections.",
       }),
     ),
   },

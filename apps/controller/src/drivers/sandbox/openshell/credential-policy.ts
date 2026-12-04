@@ -52,13 +52,14 @@ type McpCredentialRoute = OpenShellCredentialRouteBase & {
 
 export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
 
-/** OpenShell treats HEAD as GET. Deny it on hosted reads and direct credential source routes without changing retained model policies. */
-export function openShellHostedPluginMethodLimits(route: OpenShellCredentialRoute) {
+/** OpenShell also matches HEAD on GET. Keep it out of read grants unless explicitly admitted. */
+export function openShellCredentialMethodLimits(route: OpenShellCredentialRoute) {
   const denyHeadWhenGetOnly =
     (route.binding.consumer.kind === "model" &&
       route.host === CODEX_HOSTED_PLUGIN_API.host &&
       route.port === CODEX_HOSTED_PLUGIN_API.port &&
       route.path.startsWith(CODEX_HOSTED_PLUGIN_API.pathPrefix)) ||
+    route.binding.consumer.kind === "plugin" ||
     route.binding.consumer.kind === "credential_source";
   if (
     denyHeadWhenGetOnly &&

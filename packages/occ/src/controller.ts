@@ -1,9 +1,6 @@
 import type { GitHubAssignment, RepositoryPicker } from "./live-repository-policy.ts";
 import type { GitHubRepositoryUpdate } from "./github-administration.ts";
-import type {
-  CredentialSourceManagementMetadata,
-  LegacyCredentialSourceMetadata,
-} from "./credential-source-metadata.ts";
+import type { CredentialSourceManagementMetadata } from "./credential-source-metadata.ts";
 import { ScopeViolationError } from "./errors.ts";
 import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
@@ -52,13 +49,8 @@ import {
   type RemoveStandingApprovalInput,
 } from "./repository-policy.ts";
 
-import {
-  type CreateCredentialSourceInput,
-  type RotateCredentialSourceInput,
-} from "./credential-source-operations.ts";
+import { type RotateCredentialSourceInput } from "./credential-source-operations.ts";
 
-import { CredentialProxy } from "./credential-proxy.ts";
-import type { EgressExchangeOwner } from "@openclaw-enterprise/contracts";
 import { runtimeCredentialsInput } from "./agent-runtime-credentials.ts";
 import type { InstalledDriver } from "./installed-driver.ts";
 import {
@@ -1300,14 +1292,6 @@ export class OpenClawController {
     return this.composition.secretOperations.deleteSecret(principalId, namespaceId, secretId);
   }
 
-  /** Trusted composition only: public workloads never supply an identity verifier. */
-  createCredentialProxy(exchangeOwner: EgressExchangeOwner): CredentialProxy {
-    return new CredentialProxy(
-      this.composition.credentials.createProxyAuthority(exchangeOwner),
-      this.composition.credentialProxyCapacity,
-    );
-  }
-
   /** Bind the configured adapter to the actual durable credential store before use. */
   async activateTokenServiceInstance(driverId: string, storeIdentity: string): Promise<string> {
     return this.composition.credentials.managedCredentialSources.activateTokenServiceInstance(
@@ -1347,20 +1331,6 @@ export class OpenClawController {
       input,
       audit,
       failureAudit,
-    );
-  }
-
-  async createCredentialSource(
-    principalId: string,
-    input: CreateCredentialSourceInput,
-    audit?: (source: Readonly<LegacyCredentialSourceMetadata>) => AuditEvent,
-    registrationAudit?: (source: Readonly<LegacyCredentialSourceMetadata>) => AuditEvent,
-  ): Promise<Readonly<LegacyCredentialSourceMetadata>> {
-    return this.composition.credentials.credentialSourceOperations.createCredentialSource(
-      principalId,
-      input,
-      audit,
-      registrationAudit,
     );
   }
 
@@ -1728,14 +1698,13 @@ export class OpenClawController {
     namespaceId: string,
     agentId: string,
     facet: SandboxFacet,
-    resolveHarness?: HarnessResolver,
+    _resolveHarness?: HarnessResolver,
   ) {
     return this.composition.sandboxPolicyOperations.getAgentSandboxPolicy(
       principalId,
       namespaceId,
       agentId,
       facet,
-      resolveHarness,
     );
   }
 
@@ -1764,7 +1733,8 @@ export class OpenClawController {
     expectedVersion: number,
     additions: readonly SandboxNetworkGrant[],
     repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[],
-    resolveHarness?: HarnessResolver,
+    _resolveHarness?: HarnessResolver,
+    resetLegacyRepositoryPolicy = false,
   ): Promise<Readonly<SandboxPolicy>> {
     return this.composition.sandboxPolicyOperations.updateAgentSandboxPolicy(
       principalId,
@@ -1774,7 +1744,7 @@ export class OpenClawController {
       expectedVersion,
       additions,
       repositoryNetworkPolicy,
-      resolveHarness,
+      resetLegacyRepositoryPolicy,
     );
   }
 

@@ -1696,7 +1696,7 @@ export function createAgentDetailScenarios({
         name: "No eligible OAuth Client for a Plugin Template",
         rules: [{ suffix: "/connections/oauth-clients", method: "GET", data: [] }],
         description:
-          "The selected Template has no compatible Client. An Installation administrator can open the Template to copy its callback URL and register a Client.",
+          "The selected Template has no compatible Client. An Installation administrator can choose Register client on the Template row and copy its callback URL.",
         gap: "Client eligibility is simulated; this does not prove Namespace authorization or TokenService custody.",
       },
       pluginAccountConsentClientsLoading: {
