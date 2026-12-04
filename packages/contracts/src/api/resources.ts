@@ -643,10 +643,6 @@ export const SecretConsumersSchema = Type.Object(
       description:
         "Agents that you can read. Each Agent has a Secret reference in its saved settings, selected Agent revision, or pending deployment. Deploy each Agent again to use a rotated value.",
     }),
-    configurations: Type.Array(ConfigurationId, {
-      maxItems: SECRET_CONSUMER_LIMIT,
-      description: "Readable Configurations whose `secretBindings` reference the Secret.",
-    }),
     credentialSources: Type.Array(CredentialSourceId, {
       maxItems: SECRET_CONSUMER_LIMIT,
       description: "Readable credential sources that hold the Secret.",
@@ -971,16 +967,16 @@ export const AgentCallerPermissionsResponse = Type.Object(
         }),
         configurationSecretsOperate: Type.Boolean({
           description:
-            "Whether the selected IAM Driver allows Secret operate now on every Secret that the Agent's Configuration binds. Each Configuration save needs it for the Secrets it binds: the Secrets in its `secretBindings`, or every bound Secret when it omits them. `true` when the Configuration binds no Secret. Reported only to a caller with Configuration read and update; otherwise `false`. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+            "True when the caller can read and update the Configuration and operate every bound Credential Source. OCC checks the submitted bindings again on save.",
         }),
         configurationSecretsOperateDeniedBindings: Type.Array(Type.String({ minLength: 1 }), {
           maxItems: 64,
           description:
-            "The names of the Agent's Configuration Secret bindings whose bound Secret the selected IAM Driver does not allow Secret operate on now, sorted. A Configuration save that submits `secretBindings` needs Secret operate only on the Secrets it submits, so a save that binds each listed name to another Secret does not need it on the Secrets they bind now. A save that omits `secretBindings` keeps every binding. Empty when `configurationSecretsOperate` is `true`, and when it is not reported: reported only to a caller with Configuration read and update. Advisory only: other required permissions, lifecycle state, the Secrets a save binds, or a later authorization decision can still prevent the operation.",
+            "Sorted binding names whose Credential Sources the caller cannot operate. Only Configuration readers with update permission see these names. A save can replace or remove a denied binding.",
         }),
         agentSourcesOperate: Type.Boolean({
           description:
-            "Whether the selected IAM Driver allows, now, the source grants that each Agent update checks: Secret operate on every Secret that the Agent's Configuration binds and on a Secret Harness authentication source, credential source operate on every credential source the Agent lists or uses for Harness authentication, and ServiceAccount read on a ServiceAccount Harness authentication source. `true` when the Agent and its Configuration bind no source. Reported only to a caller with Agent update and Configuration read whose Agent settings are readable; otherwise `false`. Advisory only: other required permissions, lifecycle state, sources that an update adds, or a later authorization decision can still prevent the operation.",
+            "Whether the caller can use all current Configuration and Agent Sources and any Harness credential or ServiceAccount. Requires Agent update, Configuration read and readable Agent settings. OCC checks the submitted choices again on save.",
         }),
         sandboxPolicyRead: Type.Boolean({
           description:
@@ -1006,12 +1002,12 @@ export const AgentSecretPermissionsResponse = Type.Object(
       {
         operateDenied: Type.Array(Type.String({ minLength: 1 }), {
           description:
-            "The IDs of the Namespace's Secrets that the caller may read but the selected IAM Driver does not allow Secret operate on now, sorted. Binding a Secret to this Agent's Configuration or as its Harness authentication source needs Secret operate on it, and so does deploying a draft that binds it. Empty when it is not reported: reported only to a caller with read on the Namespace and on the Agent's Configuration, and update on the Agent or its Configuration or deploy on the Agent. A caller with deploy but neither update gets only the Secrets the draft binds: its Configuration's Secret bindings and a Secret Harness authentication source. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+            "Readable Namespace Secrets the caller cannot operate, sorted by ID. Requires Namespace and Configuration read. Agent editors can choose any Harness Secret. A caller who can only deploy sees denials for the current Harness Secret. Other callers receive an empty list.",
         }),
         unreadableOperateDenied: Type.Integer({
           minimum: 0,
           description:
-            "How many of the Secrets the draft binds the caller may neither read nor Secret operate now: its Configuration's Secret bindings and a Secret Harness authentication source. Deploying the draft needs Secret operate on each. A count only: the caller may not read them, so their IDs are never reported. 0 when it is not reported, under the same conditions as `operateDenied`. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+            "Number of bound Harness Secrets the caller can neither read nor operate. Only callers who can update or deploy the Agent and read the Namespace and Configuration receive this count.",
         }),
       },
       { additionalProperties: false },
@@ -1029,7 +1025,7 @@ export const NamespaceSecretPermissionsResponse = Type.Object(
       {
         operateDenied: Type.Array(Type.String({ minLength: 1 }), {
           description:
-            "The IDs of the Namespace's Secrets that the caller may read but the selected IAM Driver does not allow Secret operate on now, sorted. Agent creation needs Secret operate on each Secret it binds or uses: its Harness authentication source, its Configuration's Secret bindings, and a directory search Secret. Empty when it is not reported: reported only to a caller who may create an Agent in this Namespace. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+            "Readable Namespace Secrets the caller cannot operate, sorted by ID. Direct Harness authentication requires permission to operate the selected Secret. Only callers with Agent create permission receive this advice.",
         }),
       },
       { additionalProperties: false },
@@ -1634,7 +1630,6 @@ export const AgentRevisionSchema = Type.Object(
           "The Sandbox Driver that provisions this version. Absent when the version runs without a Sandbox, so it has no Sandbox log source and records no policy denials.",
       }),
     ),
-    secretDriverId: Type.Optional(Type.String({ minLength: 1 })),
     secretBindings: Type.Optional(SecretBindings),
     plugins: Type.Optional(
       Type.Object(

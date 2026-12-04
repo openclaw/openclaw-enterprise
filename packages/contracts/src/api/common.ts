@@ -472,13 +472,13 @@ export const SecretDelivery = Type.Object(
 
 export const SecretBinding = Type.Object(
   {
-    source: Type.Union([SecretReference, CredentialSourceReference]),
+    source: CredentialSourceReference,
     delivery: Type.Optional(SecretDelivery),
   },
   {
     additionalProperties: false,
     description:
-      'Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ "type": "env" }` during admission.',
+      'Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `"credential_source"`. Delivery defaults to `"env"`.',
   },
 );
 
@@ -492,7 +492,7 @@ export const SecretBindings = Type.Record(
   {
     maxProperties: 64,
     description:
-      'Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: "env"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.',
+      "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
   },
 );
 
@@ -923,7 +923,7 @@ export const ValidateAgentCreateBody = Type.Object(
       {
         additionalProperties: false,
         description:
-          "The Agent Configuration the caller will save, not yet saved. With `secretBindings`, a channel credential reference without a binding is refused where Configuration create refuses it (the bundled Kubernetes Compute); the bound Secrets are not read. Without them, that check is skipped.",
+          "The Agent Configuration the caller will save, not yet saved. With `secretBindings`, a channel credential reference without a binding is refused where Configuration create refuses it (the bundled Kubernetes Compute); OCC does not read the bound Sources. Without them, that check is skipped.",
       },
     ),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
@@ -1417,7 +1417,7 @@ export const PresetTemplateSchema = Type.Object(
               {
                 additionalProperties: Type.Ref("SafeJsonValue"),
                 description:
-                  "Namespace-owned Secret bindings. Reference fields may use {{ vars.name }}.",
+                  "Same-Namespace Credential Source bindings. Reference fields may use {{ vars.name }}.",
               },
             ),
           ),
