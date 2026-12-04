@@ -720,7 +720,7 @@ async function runtimeAuditSinkFixture(
   respond: (
     path: string | undefined,
     body: Record<string, unknown>,
-  ) => number | { status: number; headers?: Record<string, string> },
+  ) => number | { status: number; headers?: Record<string, string>; dropResponse?: boolean },
   capturePolicy: { version: string; enabled: boolean; maxItemBytes?: number } = {
     version: "off",
     enabled: false,
@@ -757,6 +757,8 @@ async function runtimeAuditSinkFixture(
         const reply = respond(request.url, body);
         if (typeof reply === "number") {
           response.writeHead(reply).end();
+        } else if (reply.dropResponse) {
+          response.destroy();
         } else {
           response.writeHead(reply.status, reply.headers).end();
         }
@@ -1234,8 +1236,9 @@ test("transcript capture fences reopened runs and excludes ambiguous linked inpu
   );
   assert.equal(held.size, 0);
   const beforeEviction = drops;
-  for (let i = 0; i < 65; i++)
+  for (let i = 0; i < 65; i++) {
     capture.input(sessionId, randomUUID(), `question-${i}`, { content: "bounded" });
+  }
   assert.equal(held.size, 64);
   assert.equal(drops, beforeEviction + 1, "forced eviction reports the lost question");
   capture.close();
@@ -1281,6 +1284,64 @@ test("an actively owned encrypted question survives a long turn under the runtim
   t.mock.timers.reset();
   transcript.close();
   await sink.close();
+});
+
+test("runtime shutdown retries the same gap batch after its HTTPS acknowledgement is lost", async (t) => {
+  const batches: Record<string, unknown>[] = [];
+  const { openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, body) => {
+      if (path === "/internal/runtime-audit/content-gap") {
+        batches.push(body);
+        return batches.length === 1 ? { status: 204, dropResponse: true } : 204;
+      }
+      return 204;
+    },
+    { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+  );
+  const sink = await openRevisionSink("rev_shutdown_gap", randomBytes(32).toString("base64url"));
+  await waitUntil("initial runtime policy", () => sink.captureStatus()?.enabled === true);
+  assert.ok(sink.prepareCapture([{ kind: "message_input", value: "never leave in a gap" }], true));
+  const began = performance.now();
+  await sink.close();
+  assert.ok(performance.now() - began < 2000);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[0], batches[1]);
+  assert.equal(batches[0]?.count, 1);
+  assert.match(String(batches[0]?.batchId), /^[a-f0-9-]{36}$/u);
+  assert.doesNotMatch(JSON.stringify(batches), /never leave in a gap/u);
+});
+
+test("a singleton runtime-side content outage reports only its scoped event identity", async (t) => {
+  const batches: Record<string, unknown>[] = [];
+  let contentRequests = 0;
+  const { openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, body) => {
+      if (path === "/internal/runtime-audit/content") {
+        contentRequests++;
+        return 503;
+      }
+      if (path === "/internal/runtime-audit/content-gap") {
+        batches.push(body);
+      }
+      return 204;
+    },
+    { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+  );
+  const sink = await openRevisionSink("rev_content_outage", randomBytes(32).toString("base64url"));
+  await waitUntil("initial runtime policy", () => sink.captureStatus()?.enabled === true);
+  const eventId = randomUUID();
+  sink.capture({ action: "openclaw.runtime.tool_call.requested", eventId }, [
+    { kind: "tool_arguments", value: { path: "/tmp/sensitive" } },
+  ]);
+  await waitUntil("first failed content request", () => contentRequests === 1);
+  await sink.close();
+  assert.equal(contentRequests, 3);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0]?.eventId, eventId);
+  assert.equal(batches[0]?.count, 1);
+  assert.doesNotMatch(JSON.stringify(batches), /sensitive/u);
 });
 
 test("runtime preparation keeps a short prompt when model history exceeds the serialized budget", () => {

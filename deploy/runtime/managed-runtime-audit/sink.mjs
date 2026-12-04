@@ -472,7 +472,6 @@ export function createAuditDelivery(destination, ca, token, directory) {
   function finishClose() {
     closed = true;
     shutdown.abort();
-    capture.close();
     try {
       agent.destroy();
     } finally {
@@ -543,7 +542,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
     capture(event, items) {
       try {
         const body = encode(event);
-        const held = capture.prepareHeld(items);
+        const held = capture.prepareHeld(items, false, JSON.parse(body).eventId);
         if (held && !deferCapture(() => capture.submitHeld(JSON.parse(body), held)))
           capture.discardHeld(held);
       } catch {
@@ -578,7 +577,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
       try {
         const body = encode(event);
         queueEncoded(body);
-        const held = capture.prepareHeld(items);
+        const held = capture.prepareHeld(items, false, JSON.parse(body).eventId);
         if (held && !deferCapture(() => capture.submitHeld(JSON.parse(body), held)))
           capture.discardHeld(held);
       } catch {
@@ -595,11 +594,6 @@ export function createAuditDelivery(destination, ca, token, directory) {
       clearTimeout(retryTimer);
       retryTimer = undefined;
       const pending = activeDrain;
-      if (!pending) {
-        finishClose();
-        closePromise = Promise.resolve();
-        return closePromise;
-      }
       closePromise = (async () => {
         const timeout = setTimeout(() => {
           closed = true;
@@ -607,7 +601,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
         }, closeFlushMs);
         timeout.unref();
         try {
-          await pending;
+          await Promise.allSettled([pending ?? Promise.resolve(), capture.close(closeFlushMs)]);
         } finally {
           clearTimeout(timeout);
           finishClose();

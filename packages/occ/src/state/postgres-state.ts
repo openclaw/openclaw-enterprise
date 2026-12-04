@@ -1,4 +1,5 @@
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
+import { createHash } from "node:crypto";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
 import {
   AuditEventFactory,
@@ -3331,16 +3332,78 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async reportGatewayRuntimeCaptureGap(
     tokenDigest: string,
-    validate: (grant: GatewayRuntimeAuditGrant) => number,
+    validate: (
+      grant: GatewayRuntimeAuditGrant,
+      installationId: string,
+    ) => {
+      batchId: string;
+      occurredAt: string;
+      count: number;
+      affectedEventId?: string;
+    },
   ): Promise<boolean> {
-    const count = await this.withGatewayRuntimeAuditGrant(
+    const accepted = await this.withGatewayRuntimeAuditGrant(
       tokenDigest,
-      async (_unit, _installationId, grant) => validate(grant),
+      async (unit, installationId, grant) => {
+        const batch = validate(grant, installationId);
+        const digest = createHash("sha256")
+          .update(
+            JSON.stringify([
+              "runtime-content-gap",
+              installationId,
+              grant.agentRevisionId,
+              grant.runtimeSource,
+              batch.batchId,
+            ]),
+          )
+          .digest("hex");
+        const variant = ((Number.parseInt(digest[16]!, 16) & 3) | 8).toString(16);
+        const id = `aud_${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-${variant}${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+        await this.queryInTransaction(
+          unit,
+          "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+          [id],
+        );
+        const prior = await this.queryInTransaction(
+          unit,
+          "SELECT id FROM occ.audit_events WHERE id=$1",
+          [id],
+        );
+        const event = new AuditEventFactory({
+          clock: () => batch.occurredAt,
+          idGenerator: () => id,
+        }).create({
+          installationId,
+          actor: { unresolved: true },
+          kind: "runtime_activity",
+          source: grant.runtimeSource,
+          schemaVersion: 2,
+          resource: { kind: "installation", id: installationId },
+          action: "audit.collection_gap.observed",
+          outcome: "failure",
+          details: {
+            affectedSource: grant.runtimeSource,
+            agentRevisionId: grant.agentRevisionId,
+            batchId: batch.batchId,
+            lostContentItemCount: batch.count,
+            ...(batch.affectedEventId ? { affectedEventId: batch.affectedEventId } : {}),
+            countAccuracy: "exact",
+            coverage: "partial",
+            firstObservedAt: batch.occurredAt,
+            lastObservedAt: batch.occurredAt,
+            reasonCode: "AUDIT_RUNTIME_CONTENT_GAP",
+          },
+        });
+        await this.appendRuntimeAuditRowInTransaction(unit, event);
+        return { count: batch.count, inserted: decodeQueryRows(prior).length === 0 };
+      },
     );
-    if (count === undefined) {
+    if (accepted === undefined) {
       return false;
     }
-    this.auditDelivery.recordContentLoss("RUNTIME_CONTENT_DELIVERY_GAP", count);
+    if (accepted.inserted) {
+      this.auditDelivery.recordPersistedContentLoss("AUDIT_RUNTIME_CONTENT_GAP", accepted.count);
+    }
     return true;
   }
 

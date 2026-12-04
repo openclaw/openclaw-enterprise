@@ -285,6 +285,29 @@ export class BackgroundAuditDelivery {
     }
   }
 
+  /** The exact loss already has a durable gap row; update independent health without emitting another gap. */
+  recordPersistedContentLoss(code: string, count: number): void {
+    if (!Number.isSafeInteger(count) || count < 1) {
+      return;
+    }
+    this.lostContentItems += count;
+    this.reasonCode = /^AUDIT_[A-Z0-9_]{1,58}$/.test(code) ? code : "AUDIT_WRITER_UNAVAILABLE";
+    this.reportHealth(this.reasonCode);
+  }
+
+  private reportHealth(reason: string): void {
+    const health = this.health();
+    const reportKey = `${health.state}:${reason}`;
+    if (reportKey !== this.reportedState) {
+      this.reportedState = reportKey;
+      try {
+        this.options.report?.(health);
+      } catch {
+        /* Reporting cannot affect work. */
+      }
+    }
+  }
+
   private failure(
     code: string,
     disposition: "failed" | "lost" | "unconfirmed" | "contentLost",
@@ -331,16 +354,7 @@ export class BackgroundAuditDelivery {
       this.lostContentItems += count;
       this.incident.contentLost += count;
     }
-    const health = this.health();
-    const reportKey = `${health.state}:${reason}`;
-    if (reportKey !== this.reportedState) {
-      this.reportedState = reportKey;
-      try {
-        this.options.report?.(health);
-      } catch {
-        /* Reporting cannot affect work. */
-      }
-    }
+    this.reportHealth(reason);
   }
 
   private schedule(delay: number): void {

@@ -199,8 +199,7 @@ original signed identity; a result hook does not identify an attempt. Their vola
 are encrypted, the SQLite spool contains metadata only, and delivery uses the private
 registered HTTPS endpoint. v6 projects those same records as generic activity while
 v5 remains unchanged. A synthetic public-hook workflow through real HTTPS and
-PostgreSQL proves the outage, scope, filtering, and replay path; installed runtime
-proof remains required before enablement. Permitted Gateway `llm_input` and
+PostgreSQL proves the outage, scope, filtering, and replay path. Exact runtime resends count partial or unavailable content only on the first committed disposition. Revision-scoped gap batches are idempotent and participate in bounded shutdown. Installed runtime proof remains required before enablement. Permitted Gateway `llm_input` and
 `llm_output` hooks now report partial, turn-scoped input and response for embedded
 OpenClaw and Codex; the hook payload is not a physical request or retry. Public
 channel receive/send hooks report content, available attachment details, explicit
@@ -229,6 +228,8 @@ and does not measure live model or channel load.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04: Record confirmed runtime loss accounting, idempotent gap batches and bounded shutdown.
 
 - 2026-12-03: Add Milestone 4 asynchronous evidence and protected-content delivery scope.
 

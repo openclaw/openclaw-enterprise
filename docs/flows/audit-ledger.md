@@ -129,6 +129,7 @@ the public hooks. Telegram `edited_message` and `edited_channel_post` updates
 produce an edit observation; an explicit `success: false` produces a failed
 send observation. Neither outcome establishes downstream delivery. Protected
 content uses the effective capture policy and separate encrypted delivery.
+`capture-delivery.mjs:createRuntimeCaptureDelivery` retries each content-loss report with an immutable revision-scoped batch ID. `PostgresPlatformState.reportGatewayRuntimeCaptureGap` commits one idempotent gap row before updating independent delivery health; retries cannot count the same batch twice. Partial or unavailable runtime content counts as a loss only on the first committed descriptor. Shutdown drains protected and metadata delivery concurrently within a deadline, then reports discarded content without placing text in the gap report.
 
 `transcript-observations.mjs:createTranscriptCapture` observes linked committed
 user rows only with conversation access. It projects visible text blocks and
@@ -176,6 +177,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 14:35: Trace idempotent runtime gap batches and bounded shutdown reporting. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 1f687265)
 
 - 2026-12-04 14:24: Retain actively owned questions for long turns under fixed queue bounds. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 186fd069)
 

@@ -494,7 +494,7 @@ export function registerGatewayRuntimeAudit(
     async (request, reply) => {
       const digest = credentialDigest(request.headers.authorization);
       const saved = await withIngestGuard(digest, reply, () =>
-        writer.reportGatewayRuntimeCaptureGap(digest, (grant) => {
+        writer.reportGatewayRuntimeCaptureGap(digest, (grant, installationId) => {
           if (request.headers["x-openclaw-runtime-audit-source"] !== grant.runtimeSource) {
             throw failure(
               403,
@@ -502,17 +502,44 @@ export function registerGatewayRuntimeAudit(
               "The runtime audit credential does not match the source.",
             );
           }
-          const body = request.body as { count?: unknown } | null;
+          const body = request.body as {
+            batchId?: unknown;
+            occurredAt?: unknown;
+            count?: unknown;
+            eventId?: unknown;
+          } | null;
           if (
             !body ||
-            Object.keys(body).length !== 1 ||
+            Object.keys(body).length !== (body.eventId === undefined ? 3 : 4) ||
+            (body.eventId !== undefined &&
+              (body.count !== 1 ||
+                typeof body.eventId !== "string" ||
+                !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
+                  body.eventId,
+                ))) ||
+            typeof body.batchId !== "string" ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
+              body.batchId,
+            ) ||
+            typeof body.occurredAt !== "string" ||
+            !Number.isFinite(Date.parse(body.occurredAt)) ||
+            new Date(body.occurredAt).toISOString() !== body.occurredAt ||
+            Date.parse(body.occurredAt) < MIN_OCCURRED_AT_MS ||
+            Date.parse(body.occurredAt) > Date.now() + 60_000 ||
             !Number.isSafeInteger(body.count) ||
             Number(body.count) < 1 ||
             Number(body.count) > 1_000_000
           ) {
             throw failure(400, "INVALID_REQUEST", "The runtime content gap is invalid.");
           }
-          return Number(body.count);
+          return {
+            batchId: body.batchId,
+            occurredAt: body.occurredAt,
+            count: Number(body.count),
+            ...(typeof body.eventId === "string"
+              ? { affectedEventId: auditId(installationId, grant, body.eventId) }
+              : {}),
+          };
         }),
       );
       if (!saved) {

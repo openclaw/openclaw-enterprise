@@ -233,11 +233,15 @@ export class AuditCaptureObserver {
     const content: SealedAuditContent[] = [];
     const descriptors = items.map(({ kind, value, available, partial, redacted }, ordinal) => {
       if (!policy) {
-        this.options.loss("AUDIT_CONTENT_POLICY_UNAVAILABLE");
+        if (!stableRuntime) {
+          this.options.loss("AUDIT_CONTENT_POLICY_UNAVAILABLE");
+        }
         return { kind, status: "unavailable" as const, capturePolicyVersion: "unknown" };
       }
       if (policy.enabled && available === false) {
-        this.options.loss("AUDIT_CONTENT_UNAVAILABLE");
+        if (!stableRuntime) {
+          this.options.loss("AUDIT_CONTENT_UNAVAILABLE");
+        }
         return { kind, status: "unavailable" as const, capturePolicyVersion: policy.version };
       }
       const item = auditContentCipher(secret).protect(
@@ -269,7 +273,9 @@ export class AuditCaptureObserver {
           ref: item.descriptor.ref,
         };
         content.push({ ...item.payload, descriptor });
-        this.options.loss("AUDIT_CONTENT_PARTIAL");
+        if (!stableRuntime) {
+          this.options.loss("AUDIT_CONTENT_PARTIAL");
+        }
         return descriptor;
       }
       if (
@@ -284,7 +290,7 @@ export class AuditCaptureObserver {
       }
       if (item.payload) {
         content.push(item.payload);
-      } else if (item.descriptor.status === "unavailable") {
+      } else if (item.descriptor.status === "unavailable" && !stableRuntime) {
         this.options.loss("AUDIT_CONTENT_UNAVAILABLE");
       }
       return item.descriptor;

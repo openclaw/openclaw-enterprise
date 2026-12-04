@@ -190,7 +190,10 @@ export async function appendProtectedAuditContent(
             (row.original_status === "unavailable" ||
               (expected === null && row.original_status === "disabled"));
           if (matchingCapture || matchingTerminal) {
-            if (recoverCommittedLoss && row.original_status === "unavailable") {
+            if (
+              recoverCommittedLoss &&
+              ["unavailable", "truncated"].includes(row.original_status)
+            ) {
               lost++;
             }
             await client.query("RELEASE SAVEPOINT audit_content_item");
@@ -230,12 +233,6 @@ export async function appendProtectedAuditContent(
           continue;
         }
       }
-      if (inserted.rowCount && staleDisabled) {
-        lost++;
-      }
-      if (inserted.rowCount && replayRefs) {
-        lost++;
-      }
       if (payload && ref) {
         const sealed = Buffer.from(payload.sealed, "base64");
         await client.query(
@@ -258,6 +255,21 @@ export async function appendProtectedAuditContent(
           );
         }
       }
+      if (
+        inserted.rowCount &&
+        (staleDisabled ||
+          replayRefs ||
+          ((event.source === "openclaw" || event.source === "codex") &&
+            (descriptor.status === "unavailable" || descriptor.status === "truncated")))
+      ) {
+        lost++;
+      } else if (
+        recoverCommittedLoss &&
+        !inserted.rowCount &&
+        (descriptor.status === "unavailable" || descriptor.status === "truncated")
+      ) {
+        lost++;
+      }
       await client.query("RELEASE SAVEPOINT audit_content_item");
     } catch (error) {
       await client.query("ROLLBACK TO SAVEPOINT audit_content_item");
@@ -275,9 +287,7 @@ export async function appendProtectedAuditContent(
         await client.query("RELEASE SAVEPOINT audit_content_item");
         continue;
       }
-      if (!staleDisabled) {
-        lost++;
-      }
+      lost++;
       try {
         await client.query(
           `INSERT INTO occ.audit_content_descriptors(event_id,ordinal,namespace_id,agent_id,kind,original_status,policy_version)

@@ -8,6 +8,20 @@ const MAX_QUEUE_ITEMS = 64;
 const MAX_ENVELOPE_BYTES = 8 * 1024 * 1024;
 const POLICY_REFRESH_MS = 5000;
 const POLICY_MAX_AGE_MS = 15000;
+async function within(promise, ms) {
+  if (!promise || ms <= 0) return;
+  let timer;
+  try {
+    await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function send(url, headers, agent, body, signal) {
   return new Promise((resolve, reject) => {
@@ -30,6 +44,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
   const contentUrl = new URL(endpoint.href + "/content");
   const gapUrl = new URL(endpoint.href + "/content-gap");
   const stop = new AbortController();
+  const deliveryStop = new AbortController();
   const pending = [];
   const held = new Map();
   const key = randomBytes(32);
@@ -42,6 +57,12 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
   let retry;
   let warned = false;
   let gapCount = 0;
+  let gapEventId;
+  let gapBatch;
+  let reporting;
+  let activeDrain;
+  let closing = false;
+  let closePromise;
   function seal(text) {
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, nonce);
@@ -54,12 +75,48 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
     return Buffer.concat([decipher.update(value.subarray(28)), decipher.final()]).toString("utf8");
   }
 
-  function gap(report = false, count = 1) {
-    if (report) gapCount = Math.min(1_000_000, gapCount + count);
+  function gap(report = false, count = 1, eventId) {
+    if (report && Number.isSafeInteger(count) && count > 0) {
+      gapEventId =
+        gapCount === 0 &&
+        count === 1 &&
+        typeof eventId === "string" &&
+        /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(eventId)
+          ? eventId
+          : undefined;
+      gapCount = Math.min(Number.MAX_SAFE_INTEGER, gapCount + count);
+    }
     if (!warned) {
       warned = true;
       process.emitWarning("Protected runtime audit content is unavailable or was dropped.");
     }
+  }
+  function reportGap(signal = stop.signal) {
+    if (reporting) return reporting;
+    if (!gapBatch && gapCount) {
+      const count = Math.min(1_000_000, gapCount);
+      gapCount -= count;
+      gapBatch = {
+        batchId: randomUUID(),
+        occurredAt: new Date().toISOString(),
+        count,
+        ...(count === 1 && gapEventId ? { eventId: gapEventId } : {}),
+      };
+      gapEventId = undefined;
+    }
+    if (!gapBatch) return Promise.resolve();
+    const batch = gapBatch;
+    reporting = (async () => {
+      try {
+        const response = await send(gapUrl, headers, agent, JSON.stringify(batch), signal);
+        if (response.status === 204 && gapBatch === batch) gapBatch = undefined;
+      } catch {
+        /* Keep the exact batch identity and count for retry. */
+      }
+    })().finally(() => {
+      reporting = undefined;
+    });
+    return reporting;
   }
   async function refresh() {
     if (refreshing || stop.signal.aborted) return;
@@ -69,7 +126,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
         if (!item.owned && Date.now() - item.at > 30_000) {
           held.delete(id);
           heldBytes -= item.value.length;
-          gap(true);
+          gap(true, item.count, item.eventId);
         }
       const response = await send(
         policyUrl,
@@ -91,21 +148,11 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
         throw new Error("invalid policy");
       policy = value;
       policyAt = Date.now();
-      if (gapCount) {
-        const count = gapCount;
-        const reported = await send(
-          gapUrl,
-          headers,
-          agent,
-          JSON.stringify({ count }),
-          AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]),
-        );
-        if (reported.status === 204) gapCount -= count;
-      }
     } catch {
       // An expired snapshot cannot authorize content transmission.
     } finally {
       refreshing = false;
+      if (!closing) await reportGap(AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]));
     }
   }
   function prepare(items, budget = MAX_ENVELOPE_BYTES - 8192) {
@@ -144,10 +191,10 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
     return { policyVersion: current?.version ?? "unknown", items: selected };
   }
   async function drain() {
-    if (sending || stop.signal.aborted) return;
+    if (sending || stop.signal.aborted || deliveryStop.signal.aborted) return;
     sending = true;
     try {
-      while (pending.length && !stop.signal.aborted) {
+      while (pending.length && !stop.signal.aborted && !deliveryStop.signal.aborted) {
         const item = pending[0];
         let status = 0;
         try {
@@ -158,13 +205,13 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
                 headers,
                 agent,
                 open(item.sealed),
-                AbortSignal.any([stop.signal, AbortSignal.timeout(2000)]),
+                AbortSignal.any([stop.signal, deliveryStop.signal, AbortSignal.timeout(2000)]),
               )
             ).status ?? 0;
         } catch {
           /* Retry this observation only. */
         }
-        if (stop.signal.aborted) break;
+        if (stop.signal.aborted || deliveryStop.signal.aborted) break;
         if (status === 202) {
           pending.shift();
           bytes -= item.bytes;
@@ -175,12 +222,13 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
         ) {
           pending.shift();
           bytes -= item.bytes;
-          gap(true);
+          gap(true, item.count, item.eventId);
         } else {
+          if (closing) continue;
           retry = setTimeout(
             () => {
               retry = undefined;
-              void drain();
+              void kickDrain();
             },
             250 * 2 ** (item.attempts - 1),
           );
@@ -192,8 +240,22 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
       sending = false;
     }
   }
+  function kickDrain() {
+    if (activeDrain) return activeDrain;
+    activeDrain = drain().finally(() => {
+      activeDrain = undefined;
+      if (pending.length && !retry && !deliveryStop.signal.aborted && !stop.signal.aborted) {
+        queueMicrotask(() => void kickDrain());
+      }
+    });
+    return activeDrain;
+  }
   function submit(event, prepared) {
-    if (stop.signal.aborted || !prepared.items.length) return;
+    if (!prepared.items.length) return;
+    if (closing || stop.signal.aborted) {
+      gap(true, prepared.items.length, event?.eventId);
+      return;
+    }
     const body = JSON.stringify({ event, ...prepared });
     const size = Buffer.byteLength(body);
     if (
@@ -201,13 +263,19 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
       pending.length + held.size >= MAX_QUEUE_ITEMS ||
       size + 28 > MAX_QUEUE_BYTES - bytes - heldBytes
     ) {
-      gap(true);
+      gap(true, prepared.items.length, event?.eventId);
       return;
     }
     const sealed = seal(body);
-    pending.push({ sealed, bytes: sealed.length, attempts: 0 });
+    pending.push({
+      sealed,
+      bytes: sealed.length,
+      attempts: 0,
+      count: prepared.items.length,
+      eventId: event?.eventId,
+    });
     bytes += sealed.length;
-    if (!retry) void drain();
+    if (!retry) void kickDrain();
   }
   const timer = setInterval(() => void refresh(), POLICY_REFRESH_MS);
   timer.unref();
@@ -220,10 +288,15 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
       return Date.now() - policyAt <= POLICY_MAX_AGE_MS ? policy : undefined;
     },
     prepare,
-    prepareHeld(items, owned = false) {
+    prepareHeld(items, owned = false, eventId) {
       const free = MAX_QUEUE_BYTES - bytes - heldBytes;
-      if (stop.signal.aborted || pending.length + held.size >= MAX_QUEUE_ITEMS || free < 8192) {
-        gap(true, Math.max(1, Math.min(items.length, 16)));
+      if (
+        closing ||
+        stop.signal.aborted ||
+        pending.length + held.size >= MAX_QUEUE_ITEMS ||
+        free < 8192
+      ) {
+        gap(true, Math.max(1, Math.min(items.length, 16)), eventId);
         return undefined;
       }
       const prepared = prepare(items, free - 8192);
@@ -232,12 +305,12 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
         pending.length + held.size >= MAX_QUEUE_ITEMS ||
         Buffer.byteLength(text) + 28 > MAX_QUEUE_BYTES - bytes - heldBytes
       ) {
-        gap(true, Math.max(1, Math.min(items.length, 16)));
+        gap(true, Math.max(1, Math.min(items.length, 16)), eventId);
         return undefined;
       }
       const value = seal(text);
       const id = randomUUID();
-      held.set(id, { value, at: Date.now(), owned });
+      held.set(id, { value, at: Date.now(), owned, count: prepared.items.length, eventId });
       heldBytes += value.length;
       return { id };
     },
@@ -253,7 +326,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
       if (!item) return;
       held.delete(handle.id);
       heldBytes -= item.value.length;
-      gap(true);
+      gap(true, item.count, item.eventId);
     },
     abandonHeld(handle) {
       const item = held.get(handle?.id);
@@ -265,17 +338,47 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
     observe(event, items) {
       submit(event, prepare(items));
     },
-    close() {
+    close(deadlineMs = 1500) {
+      if (closePromise) return closePromise;
+      closing = true;
       clearInterval(timer);
       clearTimeout(retry);
-      stop.abort();
-      if (pending.length) gap(true, pending.length);
-      if (held.size) gap(true, held.size);
-      pending.length = 0;
-      held.clear();
-      bytes = 0;
-      heldBytes = 0;
-      key.fill(0);
+      retry = undefined;
+      closePromise = (async () => {
+        const deadline = performance.now() + Math.max(0, deadlineMs);
+        const reserve = Math.min(500, Math.max(0, deadlineMs / 3));
+        if (pending.length) void kickDrain();
+        await within(activeDrain, Math.max(0, deadline - performance.now() - reserve));
+        deliveryStop.abort();
+        await within(
+          activeDrain,
+          Math.min(50, Math.max(0, deadline - performance.now() - reserve)),
+        );
+        for (const item of pending) gap(true, item.count, item.eventId);
+        for (const item of held.values()) gap(true, item.count, item.eventId);
+        pending.length = 0;
+        held.clear();
+        bytes = 0;
+        heldBytes = 0;
+        for (
+          let tries = 0;
+          tries < 3 && (gapBatch || gapCount) && performance.now() < deadline;
+          tries++
+        ) {
+          const remaining = Math.max(1, Math.floor(deadline - performance.now()));
+          await within(
+            reportGap(AbortSignal.any([stop.signal, AbortSignal.timeout(remaining)])),
+            remaining,
+          );
+        }
+        if (gapBatch || gapCount)
+          process.emitWarning(
+            "Protected runtime audit gap reporting did not complete before shutdown.",
+          );
+        stop.abort();
+        key.fill(0);
+      })();
+      return closePromise;
     },
   };
 }

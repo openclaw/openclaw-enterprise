@@ -338,6 +338,59 @@ export async function checkRuntimeProtectedContent(
     assert.deepEqual(resultRow.rows, [{ original_status: "captured" }]);
     // The first 202 may be lost after protected content has committed. A policy
     // change before the same HTTPS envelope is reposted must not fabricate loss.
+    for (const item of [
+      { kind: "tool_arguments", value: "partial arguments", partial: true },
+      { kind: "tool_arguments", available: false },
+    ]) {
+      const resend = {
+        ...envelope,
+        event: { ...event, eventId: randomUUID(), toolCallId: randomUUID() },
+        items: [item],
+      };
+      const before = fixture.state.auditDelivery.health().lostContentItems;
+      assert.equal(await post(resend, token, "openclaw", "/internal/runtime-audit/content"), 202);
+      await waitUntil(
+        "the first incomplete disposition",
+        () => fixture.state.auditDelivery.health().lostContentItems === before + 1,
+      );
+      assert.equal(await post(resend, token, "openclaw", "/internal/runtime-audit/content"), 202);
+      await waitUntil(
+        "the incomplete exact replay",
+        () => fixture.state.auditDelivery.health().queuedEvents === 0,
+      );
+      assert.equal(fixture.state.auditDelivery.health().lostContentItems, before + 1);
+    }
+    const runtimeGap = {
+      batchId: randomUUID(),
+      occurredAt: new Date().toISOString(),
+      count: 1,
+      eventId: event.eventId,
+    };
+    const beforeGap = fixture.state.auditDelivery.health().lostContentItems;
+    assert.equal(
+      await post(runtimeGap, "invalid", "openclaw", "/internal/runtime-audit/content-gap"),
+      401,
+    );
+    assert.equal(
+      await post(runtimeGap, token, "openclaw", "/internal/runtime-audit/content-gap"),
+      204,
+    );
+    assert.equal(
+      await post(runtimeGap, token, "openclaw", "/internal/runtime-audit/content-gap"),
+      204,
+    );
+    assert.equal(fixture.state.auditDelivery.health().lostContentItems, beforeGap + 1);
+    const gapReceipts = await fixture.pool.query(
+      "SELECT details->>'lostContentItemCount' AS count, details->>'agentRevisionId' AS revision, details->>'affectedEventId' AS affected FROM occ.audit_events WHERE action='audit.collection_gap.observed' AND details->>'batchId'=$1",
+      [runtimeGap.batchId],
+    );
+    const exactOriginal = await fixture.pool.query(
+      "SELECT id FROM occ.audit_events WHERE details->>'toolCallId'=$1 AND action='openclaw.runtime.tool_call.requested'",
+      [replayCall],
+    );
+    assert.deepEqual(gapReceipts.rows, [
+      { count: "1", revision: revision.id, affected: exactOriginal.rows[0].id },
+    ]);
     const beforeReplay = fixture.state.auditDelivery.health();
     const disabled = await fixture.inject("PUT", "/installation/audit-capture-policy", {
       enabled: false,
