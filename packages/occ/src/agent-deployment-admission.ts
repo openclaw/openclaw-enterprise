@@ -1913,15 +1913,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       const policyScope = {
         repositoryCredentials: repositoryCredentials !== undefined,
-        // Model routes use ANY_EXECUTABLE, so a hosted plugin qualifies and keeps the
-        // Installation's credential-free artifact rules for each declared Codex executable.
+        // Hosted plugin requests share the model route, which every process may use, so the
+        // Installation's credential-free artifact rules stay for each declared Codex executable.
         ...(dedicatedCodex &&
           (fixedPat || !hasEnabledPlugin) && {
-            pluginArtifactConsumer: hostedAccountRequests?.length
-              ? (credentialDeployment?.injectionPolicies.find(
-                  ({ bindingRef }) => bindingRef === "model",
-                )?.allowedRequests[0]?.binary ?? null)
-              : null,
+            pluginArtifactConsumer: hostedAccountRequests?.length ? ANY_EXECUTABLE : null,
           }),
       };
       const sandboxSnapshot = await dependencies.sandboxPolicy.admitDeploymentSnapshot(
