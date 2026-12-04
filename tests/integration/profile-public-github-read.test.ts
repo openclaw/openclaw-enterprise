@@ -7,6 +7,7 @@ import { chartTooling } from "../helpers/production-chart.ts";
 import {
   arrayAt,
   computeConfiguration,
+  profileDriverConfiguration,
   helmSkip,
   helmTemplate,
   loadYaml,
@@ -79,7 +80,7 @@ function renderPublicReaderProfile() {
   );
   const compute = requireConfiguration(
     KubernetesComputeDriver,
-    computeConfiguration(output.installation),
+    profileDriverConfiguration(computeConfiguration(output.installation)),
   );
   const peer = compute.network?.publicGithubRead;
   assert.ok(peer);

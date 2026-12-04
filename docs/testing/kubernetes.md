@@ -452,11 +452,12 @@ executionCluster:
     <public DP certificate authority PEM, if privately issued>
 ```
 
-Existing `authentication`, `network`, and `gatewayRouting` settings select CP.
+Keep CP `authentication` and `network` in Compute. In Helm, set
+`gatewayRouting.private.hostname` to the explicit CP name.
 Supply public CA certificates only. Enable the CP chart's
 `executionCluster`, set `apiKubeconfigSecretName`,
 `workerKubeconfigSecretName`, `apiCidrs`, and `apiPort`, and set
-`gatewayRouting.remoteNodeCidrs` to the observed DP sources. Workloads do not
+`gatewayRouting.private.remoteNodeCidrs` to the observed DP sources. Workloads do not
 receive kubeconfigs. Canonical model, channel, and transport Secrets stay in CP;
 selected model and transport material is delivered to data-plane Secrets for each Agent revision.
 

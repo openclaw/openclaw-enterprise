@@ -57,7 +57,7 @@ const themeValues = { "api.consoleTheme.configMapName": "console-theme-v2" };
 const gatewayValues = {
   "gatewayRouting.enabled": "true",
   "gatewayRouting.gatewayClassName": "eg",
-  "gatewayRouting.apiKeySecretName": "private-gateway-key",
+  "gatewayRouting.private.apiKeySecretName": "private-gateway-key",
 };
 const egressAuthorityValues = {
   "egressAuthority.enabled": "true",
@@ -180,9 +180,7 @@ test(
         environment(server, "OCC_EGRESS_AUTHORITY_PORT"),
         environment(server, "OCC_OPENSHELL_GIT_PORT"),
         environment(server, "OCC_CHART_STRANDS_BOX_WORKER_READINESS"),
-        ...("gatewayRouting.enabled" in values
-          ? [environment(server, "OCC_CHART_GATEWAY_ROUTING")]
-          : []),
+        environment(server, "OCC_CHART_GATEWAY_ROUTING"),
         ...(theme ? [environment(server, "OCC_CONSOLE_THEME_DIR")] : []),
       ]);
       // The check compares the Installation's listeners with the ports the chart routes.
@@ -231,11 +229,6 @@ test(
     delete compute.network.gatewayClients;
     compute.network.gatewayTrustedProxyCidrs = ["192.0.2.11/32"];
     compute.network.providerHarness = { mode: "namespace", port: 18790 };
-    compute.gatewayRouting = {
-      gatewayName: "oce-agent-gateways",
-      gatewayNamespace: "openclaw-system",
-      envoyNamespace: "envoy-gateway-system",
-    };
     configuration.drivers.sandbox = {
       id: "strands-box-sandbox",
       configuration: {
@@ -291,7 +284,14 @@ test(
             .filter(({ name }) => name !== "OCC_CONFIG_PATH")
             .map(({ name, value }) => [name, value]),
         );
-      const result = await runCheck(t, configuration, {}, environment);
+      // Direct access still requires exact clients. Supply one so disabled routing
+      // reaches the independent Box requirement for a private Gateway.
+      const candidate = structuredClone(configuration);
+      if (!values["gatewayRouting.enabled"]) {
+        candidate.drivers.compute.configuration.network.gatewayClients =
+          installation().drivers.compute.configuration.network.gatewayClients;
+      }
+      const result = await runCheck(t, candidate, {}, environment);
       if (replicaSet && egress) {
         assert.equal(result.status, 0, result.stderr);
         assert.equal(result.stdout, "installation-startup-ready\n");
@@ -300,7 +300,9 @@ test(
         assert.equal(result.stdout, "");
         assert.match(
           result.stderr,
-          /CHART_LISTENER_MISMATCH.*strandsBox\.workerReadiness.*gatewayRouting\.enabled/,
+          replicaSet
+            ? /Strands Box requires a single cluster with Gateway routing/
+            : /CHART_LISTENER_MISMATCH.*strandsBox\.workerReadiness.*gatewayRouting\.enabled/,
         );
       }
     }
@@ -377,7 +379,7 @@ test("the upgrade hook check passes an Installation API startup accepts", async 
 });
 
 test(
-  "the upgrade hook refuses private Gateway routing that differs from the chart",
+  "the upgrade check, API and worker derive the same Gateway routes for every chart mode",
   tooling,
   async (t) => {
     await gatewayRoutingCase(t, runCheck, gatewayValues);

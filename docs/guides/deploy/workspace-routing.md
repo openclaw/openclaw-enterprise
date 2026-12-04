@@ -10,8 +10,7 @@ OCC API/worker Pods must share the private Envoy Service's cluster; OCC in
 Compose needs [hybrid routing](local-compose-kubernetes.md). Enabling a Helm
 value alone does not connect a Compose API to the private Service.
 The chart defaults to `gatewayRouting.enabled: true`. Prepare the
-[requirements](#requirements), service-key Secret, matching Helm and Installation
-settings, and [proxy trust](#configure-native-gateway-authentication) before deploying.
+[requirements](#requirements), service-key Secret, Helm values, and [proxy trust](#configure-native-gateway-authentication) before deploying.
 Helm validates required names, not controller readiness. Console starters omit
 Driver-owned authentication.
 
@@ -49,7 +48,7 @@ are Established, both controllers are ready, and the GatewayClass is Accepted.
 Operate these controllers separately. The chart defaults create
 a namespaced SelfSigned Issuer, root CA Certificate, CA Issuer, shared Gateway,
 ClusterIP EnvoyProxy and API-key SecurityPolicy; cert-manager generates certificates.
-There is no public listener. Chart operators need infrastructure permissions;
+The default has no public listener. Chart operators need infrastructure permissions;
 the OCC API does not.
 
 The chart gives Envoy a stable Service name; Pod DNS search resolves its `.svc`
@@ -59,7 +58,7 @@ hostname, which the certificate and Compute routes share
 ### Explicit opt-out
 
 For embedded Harnesses with direct access, set `gatewayRouting.enabled: false`,
-`agentNativeAdmin.enabled: false`, and `gatewayRouting.sandbox.enabled: false`
+`agentNativeAdmin.enabled: false`, and `gatewayRouting.public.domains: []`
 in manual Helm values. Omit the Installation Compute `gatewayRouting` settings
 and configure [direct `network.gatewayClients` peers](../../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
 
@@ -99,39 +98,26 @@ Add the following to the existing Helm values. This example uses release
 gatewayRouting:
   enabled: true
   gatewayClassName: eg
-  apiKeySecretName: occ-private-gateway-key
+  private:
+    apiKeySecretName: occ-private-gateway-key
 ```
 
-The default Gateway name is `<release>-agent-gateways`, in the Helm release
-namespace. Add matching routing settings to `drivers.compute.configuration`
-in the Installation startup YAML:
+Helm owns routing. **Omit `drivers.compute.configuration.gatewayRouting`
+from the Installation**, even when routing is disabled. If your current files
+repeat the Gateway settings, [convert both files](gateway-routing-upgrade.md)
+before upgrading.
 
-```yaml
-gatewayRouting:
-  gatewayName: oce-agent-gateways
-  gatewayNamespace: openclaw-system
-  envoyNamespace: envoy-gateway-system
-network:
-  gatewayPort: 8080
-  # Preserve the existing DNS namespace and Pod labels here.
-```
-
-Helm and Compute derive the hostname independently from these same settings;
-Helm does not rewrite the Installation Secret. The
-[Compute reference](../../reference/drivers/kubernetes-compute/networking-and-isolation.md#private-agent-gateway-routes)
-defines the naming rule. It does not require an existing Agent gateway.
-If you override `gatewayRouting.envoyHttpsTargetPort` (default `10443`),
-set the same value in Helm and the Installation Compute configuration.
-If the external load balancer exposes HTTPS on a port other than `443`, set
-`gatewayRouting.endpointPort` in the Installation Compute configuration and
-forward that port to the Gateway HTTPS listener. Helm does not create this
-external port mapping.
+By default, Helm creates `<release>-agent-gateways` in the release namespace.
+OCC derives its [Service hostname](../../reference/gateway-routing.md#endpoint-and-route).
+Verify the Service forwards `private.listenerPort` (443) to the Envoy Pod port
+in `private.targetPort` (10443). For a different client port, set
+`private.endpointPort` and arrange private forwarding to the listener.
 
 To use an existing issuer instead of creating a CA, set
-`gatewayRouting.issuerRef.name`, with `kind` (default `ClusterIssuer`) and
+`gatewayRouting.private.issuerRef.name`, with `kind` (default `ClusterIssuer`) and
 `group` (default `cert-manager.io`). If OCC needs additional trust for that
 issuer, create a Secret containing only the public CA bundle and set both
-`gatewayRouting.caSecretName` and `caSecretKey`. Leave both empty when Node
+`gatewayRouting.private.caSecretName` and `gatewayRouting.private.caSecretKey`. Leave both empty when Node
 already trusts the issuing CA. Explicit CA trust requires an explicit issuer;
 it cannot replace the chart's generated CA bundle in automatic mode.
 Root and leaf certificate outputs must use different Secrets, separate from
@@ -139,12 +125,9 @@ Installation, database, auth, provider, and service-key Secrets. An external
 CA trust bundle must also remain separate from those credentials and the leaf
 TLS Secret; it may share a Secret with the database and repository CA settings.
 
-For custom DNS, set the same `gatewayRouting.hostname` in Helm and Compute and
-make it resolve to Envoy for both OCC and Harness workloads. Use a lowercase DNS hostname without a port
-or path, at most 253 characters with labels at most 63; both inputs refuse other
-spellings before startup. Shorthand IPv4 is refused. The selected issuer must be able to issue
-for that name. A custom hostname can use either the automatic CA or an existing
-issuer; it does not change CA ownership.
+For custom DNS or two clusters, set `gatewayRouting.private.hostname`.
+Use a lowercase DNS name that resolves to Envoy for OCC and Harness workloads.
+The issuer must cover that name.
 
 The chart's `tenantGatewayPort` must match Compute's `network.gatewayPort`.
 Remove `network.gatewayClients` when enabling routing. Compute derives the
@@ -316,7 +299,7 @@ The policy replaces the old direct OCC API peer with the driver's Envoy peer;
 it does not add a second ingress path. Require the target selector to remain
 `openclaw.dev/workload-role: gateway`. If either patch conflicts, reread and
 review both live resources before regenerating it. Keep the backup for recovery;
-restore native authentication, Installation routing, and Namespace policy as a
+restore native authentication, Helm routing, and Namespace policy as a
 coordinated change rather than mixing old and new authentication paths.
 
 ### Verify routing and file access
@@ -362,7 +345,7 @@ It replaces the listener issuer and removes the chart’s generated issuers
 and root Certificate. Stage trust first or plan downtime.
 
 1. Serve the old chain through an independent issuer. Select both roots with
-   `gatewayRouting.caSecretName` and `gatewayRouting.caSecretKey`.
+   `gatewayRouting.private.caSecretName` and `gatewayRouting.private.caSecretKey`.
 2. Replace API and worker Pods. API replacement rebuilds [IdP trust](oidc-sign-in.md#trust-a-private-idp-ca).
    Once they load the bundle, [deploy new versions](../topics/agent-revisions.md#update-and-deploy)
    of affected Agents through OCC. Confirm each new workspace node trusts the intended roots.

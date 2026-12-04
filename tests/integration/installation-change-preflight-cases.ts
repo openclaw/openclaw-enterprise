@@ -6,10 +6,14 @@ import { pathToFileURL } from "node:url";
 import Type from "typebox";
 import { Check } from "typebox/value";
 
-import type {
-  KubernetesComputeDriverOptions,
-  KubernetesGatewayRoutingOptions,
-} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import {
+  loadInstallationConfiguration,
+  loadStartupConfigurationSnapshot,
+} from "../../apps/controller/src/composition/installation-config.ts";
+import { captureChild } from "../helpers/child-processes.ts";
+import { compileCacheEnvironment } from "../helpers/compile-cache.ts";
+import { startupDiagnostic } from "./configuration-startup-resolution-cases.ts";
+import type { KubernetesComputeDriverOptions } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import { createInstallationDriverConfiguration as installation } from "../helpers/installation-driver-configuration.ts";
@@ -26,7 +30,7 @@ type RunCheck = (
   configuration: object,
   files?: Record<string, string>,
   environment?: CheckEnvironment,
-) => Promise<CheckResult>;
+) => Promise<CheckResult & { directory: string }>;
 type RunHook = (
   t: TestContext,
   configuration: object,
@@ -64,12 +68,10 @@ const migrationContainer = Type.Object({
   name: Type.Literal("migration"),
   args: Type.Array(Type.String()),
 });
-const gatewayResource = Type.Object({
-  kind: Type.Literal("Gateway"),
+const controllerDeployment = Type.Object({
+  kind: Type.Literal("Deployment"),
   spec: Type.Object({
-    listeners: Type.Array(
-      Type.Object({ name: Type.String(), hostname: Type.Optional(Type.String()) }),
-    ),
+    template: Type.Object({ spec: Type.Object({ containers: Type.Array(namedContainer) }) }),
   }),
 });
 
@@ -196,107 +198,161 @@ export async function acceptedStartupCase(t: TestContext, runCheck: RunCheck) {
   assert.equal(result.stderr, "");
 }
 
-type MutableRouting = {
-  gatewayName: KubernetesGatewayRoutingOptions["gatewayName"];
-  gatewayNamespace: KubernetesGatewayRoutingOptions["gatewayNamespace"];
-  envoyNamespace: KubernetesGatewayRoutingOptions["envoyNamespace"];
-  hostname?: KubernetesGatewayRoutingOptions["hostname"];
-};
-type Mismatch =
-  | ["gatewayName" | "gatewayNamespace" | "envoyNamespace", string]
-  | ["hostname", string | undefined];
+function routingEnvironment(objects: readonly unknown[], component: "api" | "worker") {
+  const container = objects
+    .filter((entry) => Check(controllerDeployment, entry))
+    .flatMap((deployment) => deployment.spec.template.spec.containers)
+    .find(({ name }) => name === component);
+  assert.ok(container?.env);
+  const settings = new Set([
+    "OCC_CHART_GATEWAY_ROUTING",
+    "OCC_AUTH_BASE_URL",
+    "OCC_AGENT_NATIVE_ADMIN_DOMAIN",
+    "OCC_AGENT_NATIVE_ADMIN_SESSION_MODE",
+  ]);
+  const environment: Record<string, string> = {};
+  for (const { name, value } of container.env) {
+    if (settings.has(name)) {
+      assert.ok(value);
+      assert.ok(!Object.hasOwn(environment, name), `Duplicate ${name} on ${component}`);
+      environment[name] = value;
+    }
+  }
+  return environment;
+}
 
 export async function gatewayRoutingCase(
   t: TestContext,
   runCheck: RunCheck,
   gatewayValues: ChartValues,
 ) {
-  for (const variant of ["default", "custom-automatic", "custom-hostname"]) {
-    const custom = variant !== "default";
-    const hostname = variant === "custom-hostname" ? "agents.internal.example" : undefined;
+  const sandbox = { hostname: "*.public.example.test", purpose: "sandbox" };
+  const channels = { hostname: "channels.public.example.test", purpose: "channels" };
+  for (const domains of [undefined, [], [sandbox], [channels], [channels, sandbox]]) {
+    const enabled = domains !== undefined;
+    const custom = domains?.length === 2;
+    const values: Record<string, string | number | boolean | null> = enabled
+      ? { ...gatewayValues }
+      : {};
+    if (domains?.length) {
+      values["gatewayRouting.public.tlsSecretName"] = "public-tls";
+      values["gatewayRouting.public.ingressPeers[0].ipBlock.cidr"] = "192.0.2.12/32";
+      domains.forEach(({ hostname, purpose }, index) => {
+        values[`gatewayRouting.public.domains[${index}].hostname`] = hostname;
+        values[`gatewayRouting.public.domains[${index}].purpose`] = purpose;
+      });
+    }
+    if (custom) {
+      Object.assign(values, {
+        "gatewayRouting.gatewayName": "private-agents",
+        "gatewayRouting.envoyNamespace": "private-proxy",
+        "gatewayRouting.private.hostname": "agents.internal.example",
+        "gatewayRouting.private.endpointPort": 9443,
+        "gatewayRouting.private.listenerPort": 444,
+        "gatewayRouting.private.targetPort": 10444,
+        "gatewayRouting.public.externalPort": 7443,
+        "gatewayRouting.tenantGatewayPort": 9080,
+      });
+    }
     const namespace = custom ? "team-control" : "openclaw-system";
-    const gatewayName = custom ? "private-agents" : "oce-agent-gateways";
-    const envoyNamespace = custom ? "private-proxy" : "envoy-gateway-system";
     const objects = await parseProductionChart(
-      (
-        await renderProductionChart(
-          {
-            ...gatewayValues,
-            ...(custom
-              ? {
-                  "gatewayRouting.gatewayName": gatewayName,
-                  "gatewayRouting.envoyNamespace": envoyNamespace,
-                }
-              : {}),
-            ...(hostname === undefined ? {} : { "gatewayRouting.hostname": hostname }),
-          },
-          { isUpgrade: true, namespace },
-        )
-      ).stdout,
+      (await renderProductionChart(values, { isUpgrade: true, namespace })).stdout,
     );
-    const gateway = objects.find((object) => asRecord(object)?.kind === "Gateway");
-    assert.ok(Check(gatewayResource, gateway), "Expected the chart's Gateway listeners");
     const check = findCheck(findInitializationJob(objects));
-    const environment = Object.fromEntries(
+    const hookEnvironment = Object.fromEntries(
       check.env
-        .filter(({ name }) => name === "OCC_CHART_GATEWAY_ROUTING")
+        .filter(({ name }) => name !== "OCC_CONFIG_PATH")
         .map(({ name, value }) => [name, value]),
     );
-    const base = installation();
-    const network: Omit<typeof base.drivers.compute.configuration.network, "gatewayClients"> & {
-      gatewayClients?: typeof base.drivers.compute.configuration.network.gatewayClients;
-    } = { ...base.drivers.compute.configuration.network };
-    delete network.gatewayClients;
-    const routing: MutableRouting = {
-      gatewayName,
-      gatewayNamespace: namespace,
-      envoyNamespace,
-      ...(hostname === undefined ? {} : { hostname }),
-    };
-    const compute = { ...base.drivers.compute.configuration, network, gatewayRouting: routing };
-    const configuration = {
-      ...base,
-      drivers: { ...base.drivers, compute: { ...base.drivers.compute, configuration: compute } },
-    };
+    const configuration = installation();
+    const compute = configuration.drivers.compute.configuration;
+    if (enabled) {
+      Reflect.deleteProperty(compute.network, "gatewayClients");
+      compute.network.gatewayPort = custom ? 9080 : 8080;
+    }
+    const expected = enabled
+      ? {
+          gatewayName: custom ? "private-agents" : "oce-agent-gateways",
+          gatewayNamespace: namespace,
+          envoyNamespace: custom ? "private-proxy" : "envoy-gateway-system",
+          ...(custom && { hostname: "agents.internal.example" }),
+          endpointPort: custom ? 9443 : 443,
+          envoyHttpsTargetPort: custom ? 10444 : 10443,
+          public: { domains, externalPort: custom ? 7443 : 443 },
+        }
+      : undefined;
 
-    // Both automatic Service DNS and custom routing must pass the actual chart hook.
-    // An explicit spelling of the automatic hostname is equivalent to omitting it.
-    const https = gateway.spec.listeners.find(({ name }) => name === "https");
-    assert.ok(https, "Expected the chart's HTTPS Gateway listener");
-    const hostnames = hostname === undefined ? [undefined, "", https.hostname] : [hostname];
-    for (const selectedHostname of hostnames) {
-      if (selectedHostname === undefined) {
-        delete compute.gatewayRouting.hostname;
-      } else {
-        compute.gatewayRouting.hostname = selectedHostname;
+    const accepted = await runCheck(t, configuration, {}, () => hookEnvironment);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(accepted.stdout, "installation-startup-ready\n");
+    const mounted = join(accepted.directory, "installation.yaml");
+    const startupConfiguration = await loadStartupConfigurationSnapshot({
+      mode: "production",
+      environment: { OCC_CONFIG_PATH: mounted },
+    });
+    for (const component of ["installation-check", "api", "worker"] as const) {
+      const environment =
+        component === "installation-check"
+          ? hookEnvironment
+          : routingEnvironment(objects, component);
+      const runtime = await loadInstallationConfiguration({
+        mode: "production",
+        environment,
+        startupConfiguration,
+      });
+      const selected = runtime?.installation.drivers.compute;
+      assert.ok(selected?.startupConfiguration, "Driver inspection must include effective routing");
+      assert.deepEqual(selected.configuration.gatewayRouting, expected);
+      assert.deepEqual(selected.startupConfiguration.gatewayRouting, expected);
+      assert.deepEqual(
+        startupConfiguration.configuration,
+        configuration,
+        "Keep the mounted Installation unchanged",
+      );
+
+      if (component === "installation-check") {
+        continue;
       }
-      const accepted = await runCheck(t, configuration, {}, () => environment);
-      assert.equal(accepted.status, 0, accepted.stderr);
-      assert.equal(accepted.stdout, "installation-startup-ready\n");
+      // Boot each process through composition. The closed database port stops startup
+      // before any live state is needed and distinguishes success from a settings refusal.
+      const api = component === "api";
+      const child = await captureChild(
+        process.execPath,
+        [`apps/controller/src/${api ? "server" : "worker"}.mjs`],
+        {
+          env: {
+            PATH: process.env.PATH,
+            ...compileCacheEnvironment,
+            NODE_ENV: "production",
+            OCC_DATABASE_URL: "postgresql://127.0.0.1:1/occ",
+            OCC_CONFIG_PATH: mounted,
+            ...(api && {
+              OCC_HOST: "192.0.2.10",
+              OCC_PORT: "8080",
+              OCC_AUTH_SECRET: "production-auth-secret-with-at-least-32-characters",
+            }),
+            ...environment,
+          },
+          timeout: 30_000,
+        },
+      );
+      assert.equal(child.status, 1, child.stderr);
+      assert.equal(
+        startupDiagnostic(child.stderr, api ? "startup-error" : "worker.startup-error").code,
+        "PERSISTENCE_UNAVAILABLE",
+        child.stderr,
+      );
     }
 
-    // Each mismatch previously passed startup, then sent Agent routes or clients to a
-    // different Gateway. Refuse it before the upgrade replaces the serving API Pod.
-    const mismatches: Mismatch[] = [
-      ["gatewayName", "other-gateway"],
-      ["gatewayNamespace", "other-namespace"],
-      ["envoyNamespace", "other-namespace"],
-      ["hostname", "other.example"],
-      ...(hostname === undefined ? [] : [["hostname", undefined] satisfies Mismatch]),
-    ];
-    for (const [field, value] of mismatches) {
-      const different = structuredClone(configuration);
-      if (field === "hostname") {
-        different.drivers.compute.configuration.gatewayRouting.hostname = value;
-      } else {
-        different.drivers.compute.configuration.gatewayRouting[field] = value;
-      }
-      const refused = await runCheck(t, different, {}, () => environment);
-      assert.equal(refused.status, 1, `${field}: ${refused.stderr}`);
-      assert.equal(refused.stdout, "");
-      assert.match(refused.stderr, /\(CHART_LISTENER_MISMATCH\)/);
-      assert.ok(refused.stderr.includes(`drivers.compute.configuration.gatewayRouting.${field}`));
-      assert.doesNotMatch(refused.stderr, /other\.example|other-namespace|other-gateway/);
+    // Reject duplicate ownership even when both sources match or the chart disables routing.
+    if (!enabled || domains.length === 0) {
+      Object.assign(compute, { gatewayRouting: expected ?? null });
+      const refused = await runCheck(t, configuration, {}, () => hookEnvironment);
+      assert.equal(refused.status, 1);
+      assert.match(
+        refused.stderr,
+        /CHART_LISTENER_MISMATCH.*Remove the entire drivers.compute.configuration.gatewayRouting/,
+      );
     }
   }
 }

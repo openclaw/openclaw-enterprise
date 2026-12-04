@@ -163,7 +163,13 @@ export function registerEnrollmentCases() {
           { "agentNativeAdmin.sharedCookieDomain": "example.com" },
           /sharedCookieDomain is no longer supported/,
         ],
-        [{ "gatewayRouting.sandbox.enabled": "true" }, /does not support sandbox preview/],
+        [
+          {
+            "gatewayRouting.public.domains[0].purpose": "sandbox",
+            "gatewayRouting.public.domains[0].hostname": "*.preview.example.test",
+          },
+          /does not support sandbox preview/,
+        ],
         [{ "gatewayRouting.enabled": "false" }, /requires gatewayRouting.enabled/],
       ];
       for (const [overrides, message] of refusals) {

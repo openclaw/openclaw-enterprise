@@ -32,7 +32,7 @@ OIDC supports native Agent access.
 CA bundle from a Secret in the release namespace. Both default to empty; set both
 or neither, and only while OIDC is enabled. The CA Secret must not be a credential
 Secret the chart reads or `database.caSecretName`; it may share a public trust bundle
-Secret with `gatewayRouting.caSecretName` or `repositoryCredentials.publicCaSecretName`.
+Secret with `gatewayRouting.private.caSecretName` or `repositoryCredentials.publicCaSecretName`.
 Helm rejects invalid names, keys, shared credential Secrets and partial
 configuration. Required Secret projection and the `assemble-api-ca` init container
 gate API startup. Each input must contain only parseable PEM CA certificates, at

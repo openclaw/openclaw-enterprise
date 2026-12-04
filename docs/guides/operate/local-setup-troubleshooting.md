@@ -89,8 +89,8 @@ a replacement can fall outside the configured range while the Gateway,
 certificate and control plane still report ready. Startup preflight does not establish that
 the configured trust admits the current proxy.
 
-List the proxy Pods for the selected Gateway. Set these names from the installed
-Compute `gatewayRouting` configuration. In the [saved quickstart
+List the proxy Pods for the selected Gateway. Use the release namespace and the Gateway and Envoy names from
+[Helm routing](../../reference/gateway-routing.md#routing-configuration). In the [saved quickstart
 operator session](../deploy/quickstart-session.md), use its kubeconfig and context:
 
 ```bash

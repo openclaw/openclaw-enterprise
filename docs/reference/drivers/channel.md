@@ -163,6 +163,9 @@ Each list entry has two fields.
 Each enabled provider must resolve to exactly one installed Driver. The API
 rejects provisioning and deployment on every Compute if the Driver is missing.
 Kubernetes Compute also rejects the Configuration at save.
+For deployment, Kubernetes Compute currently admits only
+[Slack Socket Mode](slack-channel.md#agent-accounts). Outbound destination
+rules grant no [public callback](../gateway-routing.md#public-domains).
 
 ## Limits
 

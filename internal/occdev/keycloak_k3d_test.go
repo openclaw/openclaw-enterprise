@@ -486,7 +486,7 @@ func firstPassValues(t *testing.T) []byte {
 		"images":                map[string]string{"controller": "controller:dev"},
 		"auth":                  map[string]string{"baseUrl": "https://console.occ-dev-test.oce.localhost:8443"},
 		"agentNativeAdmin":      map[string]any{"enabled": true, "domain": "agents.occ-dev-test.oce.localhost"},
-		"gatewayRouting":        map[string]any{"enabled": true, "gatewayClassName": "eg", "apiKeySecretName": "occ-private-gateway-key"},
+		"gatewayRouting":        map[string]any{"enabled": true, "gatewayClassName": "eg", "private": map[string]any{"apiKeySecretName": "occ-private-gateway-key"}},
 		"repositoryCredentials": map[string]any{"enabled": true},
 	})
 	if err != nil {

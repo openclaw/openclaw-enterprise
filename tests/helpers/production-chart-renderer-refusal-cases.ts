@@ -199,7 +199,7 @@ export function productionChartRendererRefusalCases({
       "private Envoy Gateway without an existing GatewayClass",
       {
         "gatewayRouting.enabled": "true",
-        "gatewayRouting.apiKeySecretName": "occ-gateway-api-key",
+        "gatewayRouting.private.apiKeySecretName": "occ-gateway-api-key",
       },
     ],
     [
@@ -208,63 +208,66 @@ export function productionChartRendererRefusalCases({
     ],
     [
       "private Envoy Gateway without an operator-created API-key Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.apiKeySecretName": "" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.apiKeySecretName": "" },
     ],
     [
       "private Envoy Gateway sharing the Better Auth Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.apiKeySecretName": "occ-auth" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.apiKeySecretName": "occ-auth" },
     ],
     [
       "private Envoy Gateway with manual CA trust but generated issuer",
       {
         ...gatewayRoutingValues,
-        "gatewayRouting.caSecretName": "occ-private-ca",
-        "gatewayRouting.caSecretKey": "ca.crt",
+        "gatewayRouting.private.caSecretName": "occ-private-ca",
+        "gatewayRouting.private.caSecretKey": "ca.crt",
       },
     ],
     [
       "private Envoy Gateway with an incomplete private CA Secret",
-      { ...externalGatewayRoutingValues, "gatewayRouting.caSecretName": "occ-private-ca" },
+      { ...externalGatewayRoutingValues, "gatewayRouting.private.caSecretName": "occ-private-ca" },
     ],
     secretKeyCase(
       "private Envoy Gateway with an invalid external CA Secret key",
-      "gatewayRouting.caSecretKey",
+      "gatewayRouting.private.caSecretKey",
       "bad/key",
-      { ...externalGatewayRoutingValues, "gatewayRouting.caSecretName": "occ-private-ca" },
+      { ...externalGatewayRoutingValues, "gatewayRouting.private.caSecretName": "occ-private-ca" },
     ),
     [
       "private Envoy Gateway with leaf TLS colliding with installation Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.tlsSecretName": "occ-installation-startup" },
+      {
+        ...gatewayRoutingValues,
+        "gatewayRouting.private.tlsSecretName": "occ-installation-startup",
+      },
     ],
     [
       "private Envoy Gateway with leaf TLS colliding with database Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.tlsSecretName": "occ-database" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.tlsSecretName": "occ-database" },
     ],
     [
       "private Envoy Gateway with leaf TLS colliding with Better Auth Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.tlsSecretName": "occ-auth" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.tlsSecretName": "occ-auth" },
     ],
     [
       "private Envoy Gateway with leaf TLS colliding with ChatGPT provider Secret",
       {
         ...gatewayRoutingValues,
         ...chatgptValues,
-        "gatewayRouting.tlsSecretName": "occ-chatgpt-admin",
+        "gatewayRouting.private.tlsSecretName": "occ-chatgpt-admin",
       },
     ],
     [
       "private Envoy Gateway with external CA trust colliding with leaf TLS Secret",
       {
         ...externalGatewayRoutingValues,
-        "gatewayRouting.caSecretName": "oce-agent-gateways-tls",
-        "gatewayRouting.caSecretKey": "ca.crt",
+        "gatewayRouting.private.caSecretName": "oce-agent-gateways-tls",
+        "gatewayRouting.private.caSecretKey": "ca.crt",
       },
     ],
     [
       "private Envoy Gateway with generated root CA colliding with leaf TLS Secret",
       {
         ...gatewayRoutingValues,
-        "gatewayRouting.tlsSecretName": gatewayRootSecret,
+        "gatewayRouting.private.tlsSecretName": gatewayRootSecret,
       },
     ],
     [
@@ -273,7 +276,7 @@ export function productionChartRendererRefusalCases({
     ],
     [
       "private Envoy Gateway with an invalid Envoy HTTPS target port",
-      { ...gatewayRoutingValues, "gatewayRouting.envoyHttpsTargetPort": "0" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.targetPort": "0" },
     ],
   ];
 }

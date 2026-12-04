@@ -50,7 +50,7 @@ route_host="occ-gateway-362888b35fce.envoy-gateway-system.svc.${CLUSTER_DOMAIN:?
 # Bootstrap has no Agents. Replace the loopback placeholder with the exact Envoy peers before deployment.
 # API_CIDRS includes the API Service and endpoint /32s.
 jq -n --arg cluster "$CLUSTER_NAME" --arg runtime "${RUNTIME_IMAGE:?}" --arg storageClass "${STORAGE_CLASS:?}" \
-  --arg hostname "$route_host" --arg openshellIP "$os_ip" \
+  --arg openshellIP "$os_ip" \
   --argjson proxyCidrs '["127.0.0.1/32"]' -f "$assets/installation.jq" \
   > "$RUN_DIR/installation.json"
 jq -n --arg cluster "$CLUSTER_NAME" --arg controller "${CONTROLLER_IMAGE:?}" --arg email "${ADMIN_EMAIL:?}" \

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -191,6 +192,12 @@ def remainder(values, installation):
 
 def validate(before_values, before_installation, values, installation, namespace, release):
     enabled = source(before_values, before_installation, namespace, release)
+    # TODO RFC-20261203-gateway-routing-domains. Remove this conversion and its
+    # callers when no supported upgrade or recovery starts from flat Gateway settings.
+    check = runpy.run_path(str(ROOT / "scripts/upgrade-gateway-routing.py"))["validated_baseline"]
+    before_values, before_installation = check(
+        before_values, before_installation, values, installation, namespace, release
+    )
     require(json.dumps(remainder(before_values, before_installation), sort_keys=True, allow_nan=False) ==
             json.dumps(remainder(values, installation), sort_keys=True, allow_nan=False),
             "one-off candidate changes unrelated settings; only named channel fields may change")
@@ -222,7 +229,11 @@ def validate(before_values, before_installation, values, installation, namespace
 
 def prepare(args):
     values, installation = helm_values(args.values, "--values"), yaml(args.installation)
-    before_values, before_installation = copy.deepcopy(values), copy.deepcopy(installation)
+    before_values, before_installation = values, installation
+    # TODO RFC-20261203-gateway-routing-domains. Remove this conversion and its
+    # callers when no supported upgrade or recovery starts from flat Gateway settings.
+    convert = runpy.run_path(str(ROOT / "scripts/upgrade-gateway-routing.py"))["convert"]
+    values, installation = convert(values, installation, args.namespace, args.release)
     enabled = source(values, installation, args.namespace, args.release)
     values.pop("slackProxy", None)
     values.get("api", {}).pop("channelDirectoryProxyUrl", None)
@@ -419,7 +430,7 @@ def main():
         os.execv(str(ROOT / "scripts/upgrade-production-images"), ["upgrade-production-images", "--channel-egress-one-off", *sys.argv[2:]])
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    prep = sub.add_parser("prepare", help="prepare channel-only candidate files without cluster mutations")
+    prep = sub.add_parser("prepare", help="prepare channel and equivalent Gateway candidate files without cluster mutations")
     for key in ("values", "installation", "namespace", "release", "out-dir"):
         prep.add_argument("--" + key, required=True)
     prep.add_argument("--excluded-cidr", action="append", default=[])

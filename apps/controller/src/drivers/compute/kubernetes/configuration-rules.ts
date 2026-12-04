@@ -19,6 +19,7 @@ import {
   refusePluginEntryKeyVariants,
   type SecretInputReference,
   shownSecretName,
+  slackAccountTargets,
   trustedProxyIdentitiesProblem,
   unreadablePluginSecretInput,
   waitsOnVariable,
@@ -235,6 +236,38 @@ export function requireChannelTopology(
       `channels.${provider}`,
       "is enabled, but this Installation has no channel runtime: enabled channels require isolated credentials and managed per-Agent routing",
     );
+  }
+}
+
+// A channels domain only reserves a hostname. Outbound Driver declarations cannot
+// authorize ingress. TODO: Admit a callback transport when its provider enforces
+// authentication and exclusive dispatch across reloads, replacement and withdrawal.
+export function requireSupportedChannelTransports(
+  configuration: Readonly<OpenClawConfigurationDocument>,
+  providers: readonly string[],
+  createError: SettingError,
+): void {
+  for (const provider of providers) {
+    if (provider !== "slack") {
+      throw createError(
+        keyedSettingPath("channels", provider),
+        "has no supported Kubernetes Gateway transport",
+      );
+    }
+    const slack = asRecord(asRecord(configuration.channels)?.slack) ?? {};
+    for (const { account, own, config } of slackAccountTargets(slack)) {
+      if (config.enabled === false || config.mode === undefined || config.mode === "socket") {
+        continue;
+      }
+      const path =
+        account !== undefined && own.mode !== undefined
+          ? keyedSettingPath("channels.slack.accounts", account)
+          : "channels.slack";
+      throw createError(
+        `${path}.mode`,
+        "must use Slack Socket Mode (socket) because Kubernetes Compute has no authenticated Slack callback route",
+      );
+    }
   }
 }
 

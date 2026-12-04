@@ -487,7 +487,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	if routing != nil {
-		if err := configureDevelopmentRouting(state, routing.trustedProxyCIDRs, routing.endpoint); err != nil {
+		if err := configureDevelopmentRouting(state, routing.trustedProxyCIDRs, routing); err != nil {
 			return err
 		}
 	}

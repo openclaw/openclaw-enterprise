@@ -86,7 +86,7 @@ auth:
     # API-only process-wide Node trust, combined with Gateway roots. Replace API Pods on rotation.
     # Requires a separate database.caSecretName and an application URL with a DNS host
     # (not an IP), sslmode=verify-full and sslrootcert=database.caMountPath/database.caKey.
-    # May share a public CA bundle Secret with gatewayRouting.caSecretName.
+    # May share a public CA bundle Secret with gatewayRouting.private.caSecretName.
     caSecretName: ""
     caSecretKey: ""
     # client_secret_post (default) or client_secret_basic.
@@ -174,7 +174,7 @@ repositoryCredentials:
   preparedProviderCaConfigMapName: ""
   tlsSecretName: ""
   # Public trust only. May share a Secret with database.caSecretName and
-  # gatewayRouting.caSecretName, never with a credential Secret.
+  # gatewayRouting.private.caSecretName, never with a credential Secret.
   publicCaSecretName: ""
   publicCaKey: ca.crt
 
@@ -195,37 +195,41 @@ gatewayRouting:
   # Requires operator-installed routing controllers/CRDs, an existing GatewayClass,
   # and the service-key Secret below. Helm does not install those prerequisites.
   enabled: true
-  # Empty derives the private Envoy Service DNS name:
-  # occ-gateway-<route-hash>.<envoyNamespace>.svc.
-  hostname: ""
   gatewayClassName: ""
   gatewayName: ""
   envoyNamespace: envoy-gateway-system
-  apiKeySecretName: ""
-  # Set caSecretName/caSecretKey only with an external issuerRef.name to mount
-  # public CA trust into the API. Empty issuerRef.name generates a private CA.
-  caSecretName: ""
-  caSecretKey: ""
-  tlsSecretName: ""
   serviceType: ClusterIP
-  remoteNodeCidrs: []
   tenantGatewayPort: 8080
-  envoyHttpsTargetPort: 10443
-  sandbox:
-    enabled: false
-    # A dedicated wildcard domain outside the OCE session cookie domain, at most
-    # 214 characters so agent-<32 hex>.<domain> fits the 253-character limit.
-    domain: ""
-    # Existing wildcard HTTPS certificate in the release namespace.
+  private:
+    # Empty derives occ-gateway-<route-hash>.<envoyNamespace>.svc.
+    hostname: ""
+    apiKeySecretName: ""
     tlsSecretName: ""
-    # Separate listener: public ingress must not admit the private admin port.
+    listenerPort: 443
+    # Envoy adds 10000 to listener ports below 1024. Otherwise use listenerPort.
+    targetPort: 10443
+    # For external forwarding, override the client port (defaults to listenerPort).
+    # endpointPort: 443
+    remoteNodeCidrs: []
+    issuerRef:
+      # Empty bootstraps a namespaced SelfSigned root and CA Issuer for the leaf.
+      name: ""
+      kind: ClusterIssuer
+      group: cert-manager.io
+    # Only with an external issuer. Mount public CA trust into the API and worker.
+    caSecretName: ""
+    caSecretKey: ""
+  public:
+    # An empty list omits the public listener. List each purpose at most once.
+    # - { hostname: "*.previews.example.com", purpose: sandbox }
+    # - { hostname: channels.example.com, purpose: channels }
+    domains: []
     listenerPort: 8443
+    externalPort: 443
+    # Existing release Secret covering every public name. Keep it separate from private TLS.
+    tlsSecretName: ""
+    # Require a restricted CIDR or a positive selector. Every peer can reach both purposes.
     ingressPeers: []
-  issuerRef:
-    # Empty bootstraps a namespaced SelfSigned root and CA Issuer for the leaf.
-    name: ""
-    kind: ClusterIssuer
-    group: cert-manager.io
   envoyGatewayPodLabels:
     control-plane: envoy-gateway
     app.kubernetes.io/name: gateway-helm

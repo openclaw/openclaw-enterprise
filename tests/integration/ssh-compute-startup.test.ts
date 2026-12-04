@@ -9,6 +9,7 @@ import {
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { testPool } from "../helpers/postgres-database.mjs";
 
@@ -52,6 +53,32 @@ test("SSH startup selects occ/ssh in production without Kubernetes Compute field
   );
   const development = await loadInstallationFile(t, installation(), { mode: "development" });
   assert.ok(development?.computeDriver instanceof SshComputeDriver);
+});
+
+test("a private Helm Gateway leaves SSH unchanged and public domains require Kubernetes Compute", async (t) => {
+  const config = installation();
+  const load = (domains: { purpose: string; hostname: string }[]) =>
+    loadInstallationFile(t, config, {
+      environment: {
+        OCC_CHART_GATEWAY_ROUTING: JSON.stringify({
+          enabled: true,
+          ...gatewayRouting,
+          tenantGatewayPort: 8080,
+          endpointPort: 443,
+          envoyHttpsTargetPort: 10443,
+          public: { domains, externalPort: 443 },
+        }),
+      },
+    });
+  const selected = await load([]);
+  assert.deepEqual(
+    selected?.installation.drivers.compute.configuration,
+    config.drivers.compute.configuration,
+  );
+  await assert.rejects(
+    load([{ purpose: "channels", hostname: "channels.public.example" }]),
+    /requires the bundled Kubernetes Compute Driver/,
+  );
 });
 
 test("SSH startup rejects Sandbox composition, missing Secret selection and invalid SSH configuration", async (t) => {

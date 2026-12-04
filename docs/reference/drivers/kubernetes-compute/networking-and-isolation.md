@@ -195,7 +195,8 @@ error before changing workloads. A dedicated Codex Gateway started through the
 managed entry point refuses file reads and saves until its workspace node connects.
 Embedded Harnesses can use direct access.
 
-Installation Compute settings enable stable Agent routes:
+Helm supplies routing at startup. Only outside Helm, select your external
+Gateway in the Installation under `drivers.compute.configuration`.
 
 ```yaml
 gatewayRouting:
@@ -204,19 +205,13 @@ gatewayRouting:
   envoyNamespace: envoy-gateway-system
 ```
 
-Routing requires these three settings. Gateway name/namespace must match Helm's
-Gateway in its release namespace; `envoyNamespace` selects its data-plane Pods.
-`envoyHttpsTargetPort` defaults to `10443` and must match Helm. Compute grants
-Harness egress only to these Envoy Pods/port, including before enrollment.
-`endpointPort` defaults to `443`; it changes only generated WSS URLs. When set,
-configure the external load balancer to forward that port to the HTTPS listener.
-
-When `hostname` is omitted or empty, Compute and Helm derive the same Envoy
-Service hostname without a lookup; see
-[endpoint and route](../../gateway-routing.md#endpoint-and-route). Set the same
-explicit `hostname` in Compute and Helm for custom DNS or clients outside that
-cluster DNS context. Install Envoy Gateway and cert-manager and configure
-[private gateway infrastructure](../../../guides/deploy/workspace-routing.md#agent-workspace-files).
+Use the Gateway's actual name and namespace. `envoyNamespace` selects its
+proxy Pods. Compute permits Harness egress to those Pods on
+`envoyHttpsTargetPort` (default `10443`) before enrollment. Set `endpointPort`
+to the client port (default `443`) and arrange forwarding if necessary.
+Omit `hostname` for [Service DNS](../../gateway-routing.md#endpoint-and-route).
+Two clusters require an explicit name. For Helm, see
+[private routing setup](../../../guides/deploy/workspace-routing.md#agent-workspace-files).
 Do not put an Agent endpoint, service key, certificate, or file contents into
 native Configuration or an AgentRevision.
 
@@ -231,7 +226,7 @@ hostname and same-namespace Service:
   the suffix for native UI assets, deep links, and WebSocket paths.
 
 OCC bounds proxy requests to the selected Agent base. Public native UI browser
-traffic enters through OCC; Envoy and gateway Services remain private. See
+traffic enters through OCC. Keep the Envoy administrative listener and Agent Services private. See
 [Agent native admin UI](../../agent-native-admin.md#agent-host-identity).
 Namespaces receive the Gateway membership label used by `allowedRoutes`.
 Runtime-enabled dedicated versions receive a `/node` route and a

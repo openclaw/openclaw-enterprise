@@ -264,7 +264,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
   const sourceCidrs = process.env.OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS;
   assert.ok(sourceCidrs, "the real API-to-Pod proxy source must be explicitly prepared");
   Object.assign(configuration.drivers.compute.configuration, {
-    gatewayRouting: routing,
+    ...(upgrade ? { gatewayRouting: routing } : {}),
     network: {
       ...network,
       gatewayTrustedProxyCidrs: podCidrs,
@@ -326,7 +326,9 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       gatewayName,
       gatewayClassName: gatewayClass,
       envoyNamespace,
-      apiKeySecretName: "private-gateway-key",
+      ...(upgrade
+        ? { apiKeySecretName: "private-gateway-key" }
+        : { private: { apiKeySecretName: "private-gateway-key" } }),
     },
     run,
     kubernetes: kube,

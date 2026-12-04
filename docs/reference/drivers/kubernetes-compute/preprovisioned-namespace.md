@@ -33,7 +33,7 @@ refuses the value unless all of these are set:
 Helm passes the binding to the API and worker as the JSON environment variable
 `OCC_PREPROVISIONED_NAMESPACE`. At startup, the controller requires the bundled
 Kubernetes Compute, Configuration and OpenShell Sandbox Drivers, an OpenShell
-Backend, Compute `gatewayRouting` without `executionCluster`, and a Credential
+Backend, Helm-derived Compute routing without `executionCluster`, and a Credential
 Proxy or OpenShell Git transport. Otherwise startup stops with
 `A preprovisioned Namespace requires single-cluster bundled Kubernetes and
 OpenShell Drivers with Credential Proxy and gateway routing.`

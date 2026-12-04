@@ -1,7 +1,7 @@
 ---
 created: "2026-09-19"
 updated: 2026-12-03
-last_updated_session: authoring-run/0b30b8b1-2f8e-424c-9447-f2de351b9854
+last_updated_session: authoring-run/bade3596-b567-40b2-8c73-884e186a2a89
 ---
 
 # Agent Native Admin UI Flow
@@ -72,9 +72,10 @@ graph TD
   U --> NP["Gateway verifies delegation<br/>and resolves native profile"]
   T -->|WebSocket client reset| VB["Stop before gateway connection"]
   T -->|WebSocket client connected with matching owner and exact Origin| VC["Proxy 101 upgrade with version lease"]
-  U -->|shared-cookie mode and sandbox routing enabled| W["Load separate preview origin"]
-  W --> Z["Route to sandbox listener"]
-  Z --> AA["Deliver HTML in isolated iframe"]
+  NP -->|Authenticated HTML| AA["Render in isolated iframe"]
+  NP -->|Dedicated preview| W["Browser loads separate origin"]
+  W -->|GET or HEAD| Z["Public listener routes exact host<br/>to preview server"]
+  Z -->|Shell and renderer assets| AA
 ```
 
 ## Execution Trace
@@ -100,11 +101,10 @@ keep its plan fingerprint and identity. The worker creates and deploys.
 `scripts/first-agent.ts:nativeConfiguration`
 `scripts/first-agent.ts:ensureManagedConfiguration`
 
-Using Local Setup browser state, the helper saves disabled Configuration generation 1,
-creates the Agent, and derives its origin. Generation 2 enables `controlUi`, pins
-origins, requires `x-openclaw-scopes`, and grants `occ-workspace-files` trusted-proxy
-`operator.admin` for machine access before deployment. Delegated browser access
-does not enroll devices or issue reusable device tokens. Existing helper-owned names keep this selection.
+Local Setup saves disabled generation 1, creates the Agent and derives its
+origin. Generation 2 enables `controlUi`, pins origins, requires
+`x-openclaw-scopes` and grants `occ-workspace-files` machine `operator.admin`.
+Delegation neither enrolls devices nor issues reusable device tokens. Existing helper names retain this choice.
 
 ### 0b. Compute prepares delegated browser transport
 
@@ -286,17 +286,18 @@ durable delivery; process exit can interrupt attempts.
 ### 8. Runtime renders HTML on a separate origin
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewaySandboxConfiguration`
-`apps/controller/src/drivers/compute/kubernetes/index.ts:reconcileGatewayRoute`
+`apps/controller/src/drivers/compute/kubernetes/index.ts:publishGatewayPreview`
 
-In shared-cookie mode with sandbox routing configured, preparation and activation render the
-Agent's stable preview origin and adjacent sandbox port in its native document.
-The worker reconciles GET/HEAD routing and SecurityPolicy under the serving
-version. The Helm listener admits configured ingress peers to the sandbox port.
-The preview domain remains outside session-cookie scope. Native UI still
-reads private file content through its authenticated connection, then delivers
-it to the runtime's isolated iframe. The sandbox listener serves public shell
-and registered renderer assets; runtime CSP and nested frame isolation remain
-responsible for executing generated content. See the [routing contract](../reference/gateway-routing.md#public-preview-routing).
+For Dedicated previews, Compute sets the origin and port. After rollout,
+it checks Deployment and Service ownership, grants ingress and applies the
+route policy before the exact-host HTTPRoute. `withdrawGatewayException`
+checks revision and UID, removing the route before its grants. Helm retains
+shared Envoy egress while `sandbox` remains configured.
+
+In shared-cookie mode, the authenticated UI delivers private HTML to the
+isolated iframe. The [public listener](../reference/gateway-routing.md#public-preview-routing)
+serves shell and renderer assets outside cookie scope. Runtime CSP and
+nested frames isolate generated content.
 
 `KubernetesComputeDriver.privateStateInitContainer` copies
 `/etc/openclaw-managed/openclaw.json` to
@@ -313,13 +314,13 @@ admin Configuration remains Pod-local.
 
 - For startup failures, check the [configuration error codes](../reference/agent-native-admin.md#failure-behavior) against the selected session mode.
 - Use the [availability definitions](../reference/agent-native-admin.md#authorization-and-availability). A failed replacement can leave the previous version selected without a workload.
-- Unknown Agent hosts fail before proxying. Check host derivation, Agent state, and `agentNativeAdmin.domain`.
+- For unknown hosts check Agent state and `agentNativeAdmin.domain`.
 - Shared-cookie mode opens the Agent directly. Host-only exchange uses launch, challenge and redemption requests; verify the Console cookie is absent from Agent-host requests and both cookies are absent upstream.
 - IAM denial audits should appear for attributable denied status checks, proxy admission, and WebSocket lease renewal, with the human principal and exact Agent target preserved.
 - A TCP reset during WebSocket admission leaves the API running and preserves a later authorization-denial audit without opening an upstream connection.
 - WebSocket connect and close audits share `connectionId`; close audits add a `closeReason` category from step 7.
 - Service-worker registration failure is expected: the HTTP proxy rejects `Service-Worker: script` requests and adds `worker-src 'none'` to proxied responses.
-- [Native browser tests](../testing/native-agent-browser.md) check distinct profiles, creator/sender attribution, reconnect/regrant, retained-storage restart, and delegated scope limits through the real browser workflow. Source and passing unit checks do not establish runtime qualification.
+- [Native browser tests](../testing/native-agent-browser.md) check profiles, attribution, reconnect, regrant, restart and delegated scopes. Verify [preview rendering](../guides/deploy/native-admin.md#enable-html-previews) separately.
 
 ## Related docs
 
@@ -335,6 +336,7 @@ admin Configuration remains Pod-local.
 
 ## Changelog
 
+- 2026-12-03 16:46: Trace public preview publication and withdrawal. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-12-03 13:59: Header Refresh recovery. (authoring-run/0b30b8b1-2f8e-424c-9447-f2de351b9854 - b93ecdfeef719f29eda4a4228518322c907a74b2)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
 - 2026-11-20 16:54: Point to Agent draft operations. (authoring-run/1d1eaa12-f12f-4086-bf6e-c99b882c7f39 - 193c5644e642321ea5c5f626cdf1d49729637cab)

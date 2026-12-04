@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: "2026-12-03"
-last_updated_session: "authoring-run/9d63c001-36f9-4304-b0bd-120b039b25a1"
+updated: 2026-12-03
+last_updated_session: authoring-run/bade3596-b567-40b2-8c73-884e186a2a89
 ---
 
 # Production Startup Flow
@@ -39,7 +39,7 @@ graph TD
     end
     subgraph Helm["Helm-owned startup"]
         RD --> E["Run Helm install once with attempt marker"]
-        E --> F["Initialization Job validates mounted Installation"]
+        E --> F["Check Installation with Helm routing"]
         F -->|Startup checks pass| V{"PostgreSQL before 17?"}
         V -->|Yes| P["Refuse initialization before migration DDL"]
         V -->|No| O{"Canonical migration history?"}
@@ -82,27 +82,21 @@ Queries reconnect.
 
 `scripts/diagnose-kubernetes-prerequisites.ts:diagnose`
 [checks prerequisites](../guides/deploy/prerequisite-diagnosis.md).
-It pins kubeconfig and any selected `KUBERC` policy. Without a policy,
-`--require-kuberc` fails and exec needs explicit opt-out. Only `ENOENT` or
-`ECONNREFUSED` triggers a reconnect during proxy startup. On exit or timeout
-before connection, the tool reports no GET sent. It rechecks policy before
-each GET and never follows redirects or replays requests.
-Service checks compare NetworkPolicy egress grants.
+It pins kubeconfig and selected `KUBERC` policy. Without policy,
+`--require-kuberc` fails and exec needs explicit opt-out. It retries proxy startup only for `ENOENT` or `ECONNREFUSED`,
+reports unsent requests, rechecks policy per GET and never follows redirects
+or replays requests. It compares Service egress grants.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
-verifies account, ARN, endpoint and CA before reading Service and EndpointSlice
-addresses. It compares TLS hostnames case-insensitively for ASCII and preserves kubectl's SNI.
+verifies account, ARN, endpoint and CA before reading Service and EndpointSlice addresses. It preserves
+kubectl SNI and compares TLS names case-insensitively in ASCII.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
-Keep values, Installation YAML and credentials outside the checkout. Helm
-selects images, endpoint, Secret names, placement and egress.
-`openclaw.validate` limits DNS-1123 release Namespace labels to 63 characters.
-Installation YAML selects Drivers, Backends, runtime images, projected identity,
-networking and storage.
-
-File-backed Secrets supply Installation startup, database URLs/optional CA, Better Auth
-signing, and optional ChatGPT administrator credentials. Helm neither synchronizes
-inputs, rewrites Driver configuration, nor infers runtime images.
+Keep files outside the checkout. Helm selects images, endpoints, placement,
+egress and Secret names. Release Namespace labels must fit 63 characters.
+Installation YAML selects Drivers, Backends, runtime images, projected identity, network
+and storage. Secrets supply startup YAML, database credentials and optional CA,
+Better Auth signing and optional ChatGPT administrator credentials.
 
 ### 2. Precreate the bootstrap credential Secret
 
@@ -151,12 +145,17 @@ up to 32 fields without values. When `OCC_EGRESS_AUTHORITY_PORT` or
 `OCC_OPENSHELL_GIT_PORT` is set, `requireChartListener` reports refused
 ports, hosts or paths as `CHART_LISTENER_MISMATCH`.
 
-`openclaw.listenerEnv` passes routing settings to the hook, API and worker.
-`requireChartGatewayRouting` reports mismatched fields without values.
-For bundled Strands Box, startup checks the chart settings for worker ReplicaSet
-reads and TCP 18791 egress. Live access needs separate verification.
+`openclaw.gatewayRouting.controllerInput` supplies `OCC_CHART_GATEWAY_ROUTING`
+to the Job, API and worker, including disabled mode. In
+`apps/controller/src/composition/gateway-routing.ts:effectiveComputeSelection`,
+startup rejects Installation routing. For enabled bundled Kubernetes, it checks
+the Agent port and copies routing into Compute before validation and inspection.
+`requirePublicOriginIsolation` checks cookie and admin boundaries.
+Outside Helm, Installation routing remains explicit. See
+[Gateway routing](../reference/gateway-routing.md#routing-configuration).
+Strands Box still checks worker ReplicaSet reads and TCP 18791 egress.
 
-The hook validates its name and distinct database Secret keys; both database containers can mount the CA ([production settings](../reference/settings/production.md)).
+The hook checks its name and distinct [database keys](../reference/settings/production.md). Both containers support CA mounts.
 
 For [handoff](../guides/deploy/production-handoff.md#resume-an-installation-in-progress),
 `internal/occcli/installation_doctor.go:installationHandoffCommand` verifies the receipt
@@ -322,7 +321,7 @@ The shell initializes the missing annotation, patches with UID and
 - Check credential Secret names and keys only. Missing Secrets prevent mounts.
   `BOOTSTRAP_INPUT_INVALID` indicates rejected contents.
 - Upgrade Jobs omit bootstrap projections. Rendering proves neither mounts nor authentication.
-- For initialization, [verify Job completion](../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
+- [Verify Job completion](../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
   before checking API and worker rollouts.
 - `pnpm db:migrate:production --check` checks history without applying migrations.
   On `MIGRATION_HISTORY_UNSUPPORTED`, inspect the database. Initialization never repairs the ledger.
@@ -367,6 +366,7 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Changelog
 
+- 2026-12-03 16:46: Trace Helm routing before Driver validation. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-12-03 19:54: Document EKS hostname matching. (authoring-run/9d63c001-36f9-4304-b0bd-120b039b25a1 - 629bfb87f3d5e074f16d4abbd0794229ea32131c)
 
 - 2026-12-01 05:25: Trace the chart check for Strands Box worker readiness. (authoring-run/166f600f-d99f-485e-b9c4-45cb0daee394 - a62dad329e7458148b6ccd280f1a8688b5eef0bc)

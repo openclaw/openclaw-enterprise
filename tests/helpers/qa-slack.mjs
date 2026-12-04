@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { installedQaGatewayRouting } from "./qa-installation.mjs";
 import { waitFor } from "./qa-wait.ts";
 import { protectedText, grantQaSecret } from "./qa-secrets.ts";
 import { slackApi } from "./slack-web-api.ts";
@@ -32,7 +33,7 @@ export async function prepareQaSlack(f, proxy) {
     controllerImage: values.images.controller,
     workspaceGateway: {
       apiPodLabels: { "app.kubernetes.io/instance": "openclaw-enterprise" },
-      routing: configuration.gatewayRouting,
+      routing: await installedQaGatewayRouting(f),
     },
     controller: { account: "openclaw-enterprise-worker", apiAccount: "openclaw-enterprise-api" },
     resource: async (kind, name, namespace) =>

@@ -56,6 +56,18 @@ export function launcherEnvironment() {
   return env;
 }
 
+// The Helm Installation file omits routing. Inspect what the running API accepted.
+export async function installedQaGatewayRouting(f) {
+  if (f.controlPlane === "compose") {
+    return f.configuration.drivers.compute.configuration.gatewayRouting;
+  }
+  const { configurations } = await f.api("GET", "/installation/driver-configurations");
+  const routing = configurations.find(({ capability }) => capability === "compute")
+    ?.startupConfiguration?.gatewayRouting;
+  assert.ok(routing, "QA requires the installed Compute Gateway routing configuration");
+  return routing;
+}
+
 export async function createQaInstallation(
   context,
   controlPlane,

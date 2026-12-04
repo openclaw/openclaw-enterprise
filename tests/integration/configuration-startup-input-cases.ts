@@ -6,6 +6,7 @@ import type {
   ConfigurationValidationError,
   ErrorDetail,
 } from "../../packages/contracts/src/index.ts";
+import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { createInstallationDriverConfiguration as installation } from "../helpers/installation-driver-configuration.ts";
 
@@ -263,6 +264,140 @@ export function registerStartupInstallationInputCases({
   loadInstallationConfiguration,
   ConfigurationValidationError,
 }: StartupInputs): void {
+  test("chart routing rejects stale inputs and requires compatible Kubernetes endpoints", async (t) => {
+    const config = installation();
+    const compute = config.drivers.compute.configuration;
+    Reflect.deleteProperty(compute.network, "gatewayClients");
+    const { hostname, ...identity } = gatewayRouting;
+    const chart = {
+      enabled: true,
+      ...identity,
+      tenantGatewayPort: 8080,
+      endpointPort: 443,
+      envoyHttpsTargetPort: 10443,
+      public: { domains: [], externalPort: 443 },
+    };
+    const load = async (input: unknown) =>
+      loadInstallationConfiguration({
+        mode: "production",
+        environment: {
+          OCC_CONFIG_PATH: await fixture(t, config),
+          OCC_CHART_GATEWAY_ROUTING: typeof input === "string" ? input : JSON.stringify(input),
+        },
+      });
+    for (const stale of [
+      "{invalid private value",
+      { ...gatewayRouting, defaultHostname: hostname },
+      { ...chart, public: undefined },
+      { ...chart, public: { domains: [] } },
+      { enabled: false, public: chart.public },
+    ]) {
+      await assert.rejects(load(stale), (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /OCC_CHART_GATEWAY_ROUTING/);
+        assert.doesNotMatch(error.message, /invalid private value/);
+        return true;
+      });
+    }
+    await assert.rejects(load({ ...chart, hostname: "192.0.2.1" }), /DNS name/);
+    await assert.rejects(
+      load({ ...chart, tenantGatewayPort: 9090 }),
+      /network.gatewayPort must match/,
+    );
+    // Disabling routing cannot leave Kubernetes without an explicit direct peer.
+    await assert.rejects(
+      load({ enabled: false }),
+      (error: unknown) =>
+        error instanceof ConfigurationValidationError &&
+        error.error.details.some(({ path }) => path === "/network/gatewayClients"),
+    );
+    await assert.rejects(
+      loadInstallationConfiguration({
+        mode: "development",
+        environment: { OCC_CHART_GATEWAY_ROUTING: JSON.stringify(chart) },
+      }),
+      /requires an Installation with a Compute Driver selection/,
+    );
+
+    // Automatic DNS is local to one cluster. Preserve the independent execution Gateway.
+    const harnessRouting = { ...identity, hostname: "harness.example.test" };
+    const executionCluster = {
+      authentication: {
+        mode: "kubeconfig",
+        kubeconfigPath: "/etc/openclaw/execution.yaml",
+        context: "execution",
+      },
+      harnessRouting,
+      network: {
+        dns: compute.network.dns,
+        harnessEndpointCidrs: ["192.0.2.2/32"],
+        gatewayEndpointCidrs: ["192.0.2.1/32"],
+        pluginStatusProxySourceCidrs: ["192.0.2.2/32"],
+      },
+    };
+    Object.assign(compute, { executionCluster });
+    await assert.rejects(
+      load(chart),
+      (error: unknown) =>
+        error instanceof ConfigurationValidationError &&
+        error.error.details.some(({ message }) =>
+          message?.includes("explicit CP routing hostname"),
+        ),
+    );
+    const selected = (await load({ ...chart, hostname }))?.installation.drivers.compute;
+    assert.deepEqual(selected?.configuration.executionCluster, executionCluster);
+  });
+
+  test("external public Gateway routing enforces browser isolation without Helm", async (t) => {
+    const config = installation();
+    const compute = config.drivers.compute.configuration;
+    Reflect.deleteProperty(compute.network, "gatewayClients");
+    const load = async (routing: object, sessionMode = "shared-cookie") => {
+      Object.assign(compute, { gatewayRouting: routing });
+      return loadInstallationConfiguration({
+        mode: "production",
+        environment: {
+          OCC_CONFIG_PATH: await fixture(t, config),
+          OCC_AUTH_BASE_URL: "https://console.oce.example.test",
+          OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.oce.example.test",
+          OCC_AGENT_NATIVE_ADMIN_SESSION_MODE: sessionMode,
+        },
+      });
+    };
+    const external = { ...gatewayRouting, hostname: "192.0.2.1" };
+    const withDomain = (purpose: string, hostname: string) => ({
+      ...external,
+      public: { domains: [{ purpose, hostname }] },
+    });
+    assert.deepEqual(
+      (await load(external))?.installation.drivers.compute.configuration.gatewayRouting,
+      external,
+    );
+    await assert.rejects(
+      load({ ...external, sandbox: { domain: "preview.example.test" } }),
+      /public.domains.*public.externalPort/,
+    );
+    const preview = withDomain("sandbox", "*.preview.example.test");
+    assert.deepEqual(
+      (await load(preview))?.installation.drivers.compute.startupConfiguration?.gatewayRouting,
+      preview,
+    );
+    for (const overlap of [
+      withDomain("sandbox", "*.example.test"),
+      withDomain("sandbox", "*.preview.oce.example.test"),
+      withDomain("channels", "callback.oce.example.test"),
+    ]) {
+      await assert.rejects(load(overlap), /shared session cookie domain/);
+    }
+    await assert.rejects(load(preview, "host-only-exchange"), /host-only-exchange/);
+    for (const hostname of ["console.oce.example.test", "agent-x.agents.oce.example.test"]) {
+      await assert.rejects(
+        load(withDomain("channels", hostname), "host-only-exchange"),
+        /Console and native admin hosts/,
+      );
+    }
+  });
+
   test("startup rejects caller-selected Installation IDs and obsolete Driver selectors", async (t) => {
     const path = await fixture(t);
     const retiredSelectors: [name: string, value: string][] = [

@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { effectiveComputeSelection } from "../../apps/controller/src/composition/gateway-routing.ts";
 import {
   RenderRefusal,
   renderInstallationProfile,
@@ -77,6 +78,45 @@ export const loadYaml = yamlLoader;
 
 export function computeConfiguration(installation: string): DataRecord {
   return objectAt(loadYaml(installation), "drivers", "compute", "configuration");
+}
+
+// Driver field cases run without Helm. Use the private release in baseInput.
+// The long-release case loads this setting from the actual rendered Deployment.
+export const profileChartRouting = JSON.stringify({
+  enabled: true,
+  tenantGatewayPort: 8080,
+  gatewayName: "oce-agent-gateways",
+  gatewayNamespace: "openclaw-system",
+  envoyNamespace: "envoy-gateway-system",
+  endpointPort: 443,
+  envoyHttpsTargetPort: 10443,
+  public: { domains: [], externalPort: 443 },
+});
+
+export function profileDriverConfiguration(configuration: DataRecord): DataRecord {
+  return objectAt(
+    effectiveComputeSelection({ configuration }, true, profileChartRouting),
+    "configuration",
+  );
+}
+
+export function renderedProfileRouting(manifests: string): string {
+  const api = manifests
+    .split(/\n---\n/)
+    .map((document) => loadYaml(document))
+    .find(
+      (resource) =>
+        isRecord(resource) &&
+        resource.kind === "Deployment" &&
+        propertyAt(resource, "metadata", "name") === "openclaw-enterprise-api",
+    );
+  const container = arrayAt(api, "spec", "template", "spec", "containers").find(
+    (entry) => propertyAt(entry, "name") === "api",
+  );
+  const env = arrayAt(container, "env").find(
+    (entry) => propertyAt(entry, "name") === "OCC_CHART_GATEWAY_ROUTING",
+  );
+  return textAt(env, "value");
 }
 
 interface CredentialUrlOptions {

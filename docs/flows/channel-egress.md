@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
-updated: 2026-11-21
-last_updated_session: authoring-run/b9e0b8fc-0057-44bd-b184-c3de7be3267b
+updated: 2026-12-03
+last_updated_session: authoring-run/bade3596-b567-40b2-8c73-884e186a2a89
 ---
 
 # Channel egress flow
@@ -106,7 +106,10 @@ GatewayClass. Its probe verifies actual patch delivery and deletes only its
 acknowledged resources with UID preconditions. Existing dependencies retain
 ownership; incompatible configuration requires the owner's repair.
 
-`scripts/upgrade-channel-egress:prepare` patches actual legacy input files.
+`scripts/upgrade-channel-egress:prepare` builds candidates from the installed
+files. For flat Gateway routing it also runs
+`scripts/upgrade-gateway-routing.py:convert`. See
+[Gateway conversion](../guides/deploy/gateway-routing-upgrade.md).
 Before `prepare` writes candidates or `validate` compares inputs, `helm_values`
 reads a private regular file once and checks the first physical line for
 `USER-SUPPLIED VALUES:` or `COMPUTED VALUES:` with optional trailing whitespace.
@@ -176,6 +179,11 @@ Disabled channels skip Agent transitions. Follow [One Off
 Upgrades](../guides/deploy/one-off-upgrades.md) for commands and recovery.
 
 ### 1. Resolve one coherent set of requirements
+
+`apps/controller/src/drivers/compute/kubernetes/configuration-rules.ts:requireSupportedChannelTransports`
+checks enabled Slack accounts at deployment. Only Socket Mode is supported.
+An outbound declaration cannot authorize an inbound callback. Compute
+publishes no HTTPRoute for the `channels` purpose.
 
 `apps/controller/src/drivers/channel/routing.ts:resolveChannelRouting`
 
@@ -300,6 +308,7 @@ and remaining acceptance evidence.
 
 ## Changelog
 
+- 2026-12-03 16:49: Record transport admission and Gateway conversion. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-11-23 16:55: Check the original revision again before recording each one-off Deploy as sending.
 
 - 2026-11-21 14:07: Enforce exact CIDR authority membership and excluded final-IP literals before proxy forwarding (authoring-run/01a1fbf1-03d5-7d21-af95-cdba37f77298 - 376a3e044ded0b3f5317e1f899bbbbeb3483d1fd)

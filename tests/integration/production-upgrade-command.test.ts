@@ -149,6 +149,103 @@ function run(action: string, f: Fixture, extra: string[] = [], options: RunOptio
   );
 }
 
+test("upgrade plans accept only equivalent Gateway conversions across both protected files", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const values = join(f.rendered, "candidate-values.yaml");
+  const installation = join(f.rendered, "candidate-installation.yaml");
+  const peers = [{ namespaceSelector: { matchLabels: { team: "edge" } } }];
+  const old = {
+    gatewayClassName: "eg",
+    apiKeySecretName: "private-key",
+    envoyHttpsTargetPort: 10443,
+    remoteNodeCidrs: ["192.0.2.0/28"],
+    sandbox: {
+      enabled: true,
+      domain: "preview.example.net",
+      tlsSecretName: "public-tls",
+      ingressPeers: peers,
+    },
+  };
+  const routing = {
+    gatewayName: "oce-agent-gateways",
+    gatewayNamespace: f.input.namespace,
+    envoyNamespace: "envoy-gateway-system",
+    endpointPort: 9443,
+    sandbox: { domain: "preview.example.net", publicPort: 7443 },
+  };
+  const network = { gatewayPort: 8080 };
+  const drivers = (configuration: object) => ({
+    compute: { id: "compute-kubernetes", configuration },
+  });
+  const proposed = {
+    gatewayClassName: "eg",
+    private: {
+      apiKeySecretName: old.apiKeySecretName,
+      endpointPort: 9443,
+      remoteNodeCidrs: old.remoteNodeCidrs,
+    },
+    public: {
+      domains: [{ purpose: "sandbox", hostname: "*.preview.example.net" }],
+      tlsSecretName: "public-tls",
+      ingressPeers: peers,
+      externalPort: 7443,
+    },
+  };
+  const save = (path: string, value: unknown) =>
+    writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  const originalValues = join(f.rendered, "values.yaml");
+  const originalInstallation = join(f.rendered, "installation.yaml");
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  await save(installation, { drivers: drivers({ network }) });
+  const plan = () =>
+    run("plan", f, ["--", "--candidate-values", values, "--candidate-installation", installation]);
+  await save(values, { gatewayRouting: proposed });
+  const accepted = plan();
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /remove Compute Gateway routing/);
+  // A conversion cannot grant a second purpose, change a peer or silently move
+  // either client endpoint. Check this before the profile asks for approval.
+  for (const change of [
+    {
+      public: {
+        ...proposed.public,
+        domains: [
+          ...proposed.public.domains,
+          { purpose: "channels", hostname: "channels.example.net" },
+        ],
+      },
+    },
+    { public: { ...proposed.public, ingressPeers: [{ namespaceSelector: {} }] } },
+    { public: { ...proposed.public, externalPort: 443 } },
+    { public: { ...proposed.public, tlsSecretName: "other-tls" } },
+    { private: { ...proposed.private, endpointPort: 443 } },
+    { private: { ...proposed.private, remoteNodeCidrs: ["192.0.2.0/24"] } },
+  ]) {
+    await save(values, { gatewayRouting: { ...proposed, ...change } });
+    assert.match(plan().stderr, /protected setting/);
+  }
+  await save(values, { gatewayRouting: proposed });
+  await save(installation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  assert.match(
+    plan().stderr,
+    /delete the entire drivers.compute.configuration.gatewayRouting block/,
+  );
+  await save(installation, { drivers: drivers({ network, extra: true }) });
+  assert.match(plan().stderr, /Installation changes a protected setting/);
+  await save(installation, { drivers: drivers({ network }) });
+  await save(originalInstallation, {
+    drivers: drivers({ network, gatewayRouting: { ...routing, gatewayNamespace: "other" } }),
+  });
+  assert.match(plan().stderr, /old Gateway identity/);
+  await save(originalValues, { gatewayRouting: { enabled: false } });
+  assert.match(plan().stderr, /disagree on Gateway ownership/);
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, { drivers: drivers({ network }) });
+  assert.match(plan().stderr, /disagree on Gateway ownership/);
+});
+
 test("operations hand off the selected profile and mode without changing the canonical options", async (t) => {
   const f = await fixture(t);
   const checkout = join(f.directory, "checkout");
@@ -170,6 +267,10 @@ test("operations hand off the selected profile and mode without changing the can
     "kubeconfig server CA": createHash("sha256").update(ca).digest("hex"),
   };
   await copyFile(command, adapter);
+  await copyFile(
+    join(repository, "scripts/upgrade-gateway-routing.py"),
+    join(scripts, "upgrade-gateway-routing.py"),
+  );
   const canonical = join(scripts, "upgrade-production-images");
   // This executable records the adapter's dependency contract; the next test invokes the real owner.
   await writeFile(

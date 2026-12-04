@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
-updated: 2026-11-29
-last_updated_session: authoring-run/df0338fb-82b4-4046-bb41-db73b1341680
+updated: 2026-12-04
+last_updated_session: authoring-run/26c46b6d-817a-4661-b9d5-1b263cdbcbf0
 ---
 
 # Agent Workspace Files Flow
@@ -149,13 +149,12 @@ live edits after activation do not update it.
 PostgreSQL development composition bind the selected Compute Driver to
 `createWorkspaceFilesAccess`. The worker uses that key for node enrollment.
 
-API and worker Pods wait for the root Secret and load only public CA trust through `NODE_EXTRA_CA_CERTS` at
-startup, never the CA signing key; the
-[TLS lifecycle](../reference/gateway-routing.md#tls-and-certificate-lifecycle)
-covers the automatic CA and explicit issuers.
+API and worker Pods load [public CA trust](../reference/gateway-routing.md#tls-and-certificate-lifecycle)
+through `NODE_EXTRA_CA_CERTS` at startup. They never receive the CA signing key.
 
-Kubernetes derives endpoints from admitted IDs and Installation routing; Drivers
-without endpoint support cannot serve workspace files.
+Kubernetes derives endpoints from admitted IDs and
+[effective routing](production-startup.md). Drivers without endpoint support
+cannot serve workspace files.
 
 ### 5. OCC admits one exact-Agent file operation
 
@@ -364,6 +363,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-12-04 00:48: Use effective Gateway routing. (authoring-run/26c46b6d-817a-4661-b9d5-1b263cdbcbf0 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-11-29 00:48: Document Codex workspace startup. (authoring-run/df0338fb-82b4-4046-bb41-db73b1341680 - 838bb8d67c3dd765727a1a47a0f68a9458e7ebd5)
 - 2026-11-23 00:59: Clarify browser checks. (authoring-run/49bec6dd-1c1d-4c16-932a-ea8c0ccfdae0 - fc352442c5ac75f023ec877deeb93636e238dd33)
 - 2026-11-22 09:27: Explain bounded reply policy selection. (authoring-run/50df6805-135e-42e6-a549-2a24c9b17fb8 - 1a8d9d9f46da702b830d50cc53215317d602ab4c)

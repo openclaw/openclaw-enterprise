@@ -1,5 +1,7 @@
 {{- if .Values.gatewayRouting.enabled }}
 {{- $routing := .Values.gatewayRouting }}
+{{- $public := default dict $routing.public }}
+{{- $purposes := include "openclaw.gatewayRouting.purposes" . | fromJson }}
 {{- $gatewayName := include "openclaw.gatewayRouting.gatewayName" . }}
 {{- $serviceName := include "openclaw.gatewayRouting.serviceName" . }}
 {{- $hostname := include "openclaw.gatewayRouting.hostname" . }}
@@ -8,7 +10,7 @@
 {{- $rootSecretName := include "openclaw.gatewayRouting.rootSecretName" . }}
 {{- $bootstrapIssuerName := printf "%s-bootstrap" $serviceName }}
 {{- $caIssuerName := printf "%s-ca" $serviceName }}
-{{- if not $routing.issuerRef.name }}
+{{- if not $routing.private.issuerRef.name }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Issuer
@@ -92,7 +94,7 @@ spec:
   listeners:
     - name: https
       hostname: {{ $hostname | quote }}
-      port: 443
+      port: {{ $routing.private.listenerPort }}
       protocol: HTTPS
       tls:
         mode: Terminate
@@ -109,17 +111,16 @@ spec:
         kinds:
           - group: gateway.networking.k8s.io
             kind: HTTPRoute
-    {{- if $routing.sandbox.enabled }}
-    - name: sandbox
-      hostname: {{ printf "*.%s" $routing.sandbox.domain | quote }}
-      port: {{ $routing.sandbox.listenerPort }}
+    {{- if $purposes }}
+    - name: public
+      port: {{ $public.listenerPort }}
       protocol: HTTPS
       tls:
         mode: Terminate
         certificateRefs:
           - group: ""
             kind: Secret
-            name: {{ $routing.sandbox.tlsSecretName | quote }}
+            name: {{ $public.tlsSecretName | quote }}
       allowedRoutes:
         namespaces:
           from: Selector
@@ -145,10 +146,10 @@ spec:
   dnsNames:
     - {{ $hostname | quote }}
   issuerRef:
-    {{- if $routing.issuerRef.name }}
-    name: {{ $routing.issuerRef.name | quote }}
-    kind: {{ $routing.issuerRef.kind | quote }}
-    group: {{ $routing.issuerRef.group | quote }}
+    {{- if $routing.private.issuerRef.name }}
+    name: {{ $routing.private.issuerRef.name | quote }}
+    kind: {{ $routing.private.issuerRef.kind | quote }}
+    group: {{ $routing.private.issuerRef.group | quote }}
     {{- else }}
     name: {{ $caIssuerName | quote }}
     kind: Issuer
@@ -171,7 +172,7 @@ spec:
     credentialRefs:
       - group: ""
         kind: Secret
-        name: {{ $routing.apiKeySecretName | quote }}
+        name: {{ $routing.private.apiKeySecretName | quote }}
     extractFrom:
       - headers:
           - x-api-key
@@ -192,15 +193,12 @@ spec:
       gateway.envoyproxy.io/owning-gateway-name: {{ $gatewayName | quote }}
   policyTypes: [Ingress, Egress]
   ingress:
-    {{- if $routing.sandbox.enabled }}
+    {{- if $purposes }}
     - from:
-        {{- range $index, $peer := $routing.sandbox.ingressPeers -}}
-        {{- include "openclaw.networkPolicy.peer" (dict "name" (printf "gatewayRouting.sandbox.ingressPeers[%d]" $index) "value" $peer) -}}
-        {{- end -}}
-        {{- toYaml $routing.sandbox.ingressPeers | nindent 8 }}
+        {{- toYaml $public.ingressPeers | nindent 8 }}
       ports:
         - protocol: TCP
-          port: {{ $routing.sandbox.listenerPort }}
+          port: {{ $public.listenerPort }}
     {{- end }}
     - from:
         - namespaceSelector:
@@ -220,7 +218,7 @@ spec:
           podSelector:
             matchLabels:
               openclaw.dev/workload-role: agent
-        {{- range $routing.remoteNodeCidrs }}
+        {{- range $routing.private.remoteNodeCidrs }}
         - ipBlock:
             cidr: {{ . | quote }}
         {{- end }}
@@ -233,7 +231,7 @@ spec:
               openshell.ai/boundary-role: supervisor
       ports:
         - protocol: TCP
-          port: {{ $routing.envoyHttpsTargetPort }}
+          port: {{ $routing.private.targetPort }}
   egress:
     {{- include "openclaw.networkPolicy.dnsEgress" . | nindent 4 }}
     - to:
@@ -246,7 +244,7 @@ spec:
       ports:
         - protocol: TCP
           port: {{ $routing.tenantGatewayPort }}
-        {{- if $routing.sandbox.enabled }}
+        {{- if $purposes.sandbox }}
         - protocol: TCP
           port: {{ add1 (int $routing.tenantGatewayPort) }}
         {{- end }}

@@ -193,6 +193,7 @@ import {
   checkPeerAndNodeSelectors,
   checkPodFacingGatewayListeners,
   checkRenderedGatewaySettingsAdmission,
+  checkPublicRoutingDomains,
   checkSandboxPreviewRouting,
   checkSandboxRoutingDomainLimits,
   checkTrustedProxyIdentities,
@@ -4803,6 +4804,11 @@ test(
 test("two-cluster Compute rejects invalid harness routing settings", checkHarnessRoutingSettings);
 
 test(
+  "public Gateway domains reserve preview hosts and reject ambiguous routes",
+  checkPublicRoutingDomains,
+);
+
+test(
   "sandbox routing caps the domain length and requires two labels",
   checkSandboxRoutingDomainLimits,
 );
@@ -8058,6 +8064,7 @@ for (const stopped of [false, true]) {
     if (!stopped) {
       const gateway = driver.manifest("apps/v1", "Deployment", gatewayName, ownership, target);
       gateway.metadata.annotations["openclaw.dev/agent-revision-id"] = revision.id;
+      gateway.metadata.resourceVersion = "1";
       save(gateway);
     }
     const policies = [
@@ -8215,6 +8222,160 @@ test(
   "activation trims unwritten Agent policies only in its Gateway namespace",
   checkActivationPolicyNamespace,
 );
+
+test("preview publication follows activation and withdrawal survives a partial stop", async () => {
+  const routing = {
+    ...gatewayRouting,
+    public: { domains: [{ hostname: "*.previews.example.test", purpose: "sandbox" }] },
+  };
+  const { driver, revision, namespace, objects, state, context, clients } = workspaceSetupFixture(
+    false,
+    true,
+    undefined,
+    { gatewayRouting: routing },
+  );
+  const name = `gateway-${digest(revision.agentId)}`;
+  const get = (kind, suffix = "") => objects.get(`${kind}:${namespace}:${name}${suffix}`);
+  const preview = (kind) => get(kind, "-sandbox");
+  state.ready = true;
+  assert.equal((await driver.prepareRevision(revision, context)).ready, true);
+  assert.equal(preview("HTTPRoute"), undefined, "a prepared revision is not yet serving");
+  await driver.activateRevision(revision, context);
+
+  // Re-preparing a serving revision keeps its working preview. An installation
+  // upgraded from the old listener must withdraw that obsolete attachment,
+  // even when the revision and Service UID have not changed.
+  const serving = structuredClone(preview("HTTPRoute"));
+  await driver.prepareRevision(revision, context);
+  assert.deepEqual(preview("HTTPRoute"), serving);
+  preview("HTTPRoute").spec.parentRefs[0].sectionName = "sandbox";
+  await driver.prepareRevision(revision, context);
+  for (const kind of ["HTTPRoute", "SecurityPolicy", "NetworkPolicy"]) {
+    assert.equal(preview(kind), undefined, kind);
+  }
+  await driver.activateRevision(revision, context);
+  const active = preview("HTTPRoute");
+  assert.ok(active);
+  assert.equal(active.spec.parentRefs[0].sectionName, "public");
+  assert.equal(
+    preview("NetworkPolicy").spec.podSelector.matchLabels["openclaw.dev/revision"],
+    revision.id,
+  );
+  assert.ok(preview("SecurityPolicy"));
+
+  // A candidate with an origin for another Agent fails during preparation.
+  // The serving Deployment and all its public and private routes remain intact.
+  const candidate = admitRevisionHarness(driver, {
+    ...revision,
+    id: "revision-routed-2",
+    revision: 2,
+    configuration: {
+      ...revision.configuration,
+      mcp: { apps: { sandboxOrigin: `https://agent-${"0".repeat(32)}.previews.example.test` } },
+    },
+  });
+  const operator = get("HTTPRoute");
+  const service = get("Service");
+  await assert.rejects(driver.prepareRevision(candidate, context), /Compute-owned sandbox route/);
+  assert.deepEqual(preview("HTTPRoute"), active);
+  assert.deepEqual(get("HTTPRoute"), operator);
+  assert.deepEqual(get("Service"), service);
+
+  // Simulate a finalizer retaining the route after DELETE, then a retry once
+  // Kubernetes has removed it. The policy and ingress grant must outlive it.
+  const remove = clients.objects.delete;
+  clients.objects.delete = async (...args) => {
+    const [object] = args;
+    if (object.kind === "HTTPRoute" && object.metadata.name === active.metadata.name) {
+      assert.deepEqual(args[6].preconditions, {
+        uid: active.metadata.uid,
+        resourceVersion: active.metadata.resourceVersion,
+      });
+      return;
+    }
+    return remove(...args);
+  };
+  await assert.rejects(driver.stopRevision(revision), /still being withdrawn/);
+  assert.ok(preview("SecurityPolicy"));
+  assert.ok(preview("NetworkPolicy"));
+  assert.ok(get("Service"));
+  clients.objects.delete = remove;
+  objects.delete(`HTTPRoute:${namespace}:${name}-sandbox`);
+  await driver.stopRevision(revision);
+  assert.equal(preview("SecurityPolicy"), undefined);
+  assert.equal(preview("NetworkPolicy"), undefined);
+  assert.equal(get("Service"), undefined);
+});
+
+test("removing previews preserves the serving revision until cutover and fences stale stops", async () => {
+  const before = workspaceSetupFixture(false, true, undefined, {
+    gatewayRouting: {
+      ...gatewayRouting,
+      public: { domains: [{ hostname: "*.previews.example.test", purpose: "sandbox" }] },
+    },
+  });
+  const { revision, namespace, objects, context } = before;
+  const name = `gateway-${digest(revision.agentId)}`;
+  const get = (kind, suffix = "") => objects.get(`${kind}:${namespace}:${name}${suffix}`);
+  before.state.ready = true;
+  assert.equal((await before.driver.prepareRevision(revision, context)).ready, true);
+  await before.driver.activateRevision(revision, context);
+  const preview = get("HTTPRoute", "-sandbox");
+  const service = get("Service");
+  assert.ok(preview);
+  assert.ok(service.spec.ports.some(({ name }) => name === "sandbox"));
+
+  // Restart the controller against the same cluster without the preview domain.
+  // Preparation must leave the serving predecessor's routes and Service alone.
+  const after = workspaceSetupFixture(false);
+  after.driver.apiClients = before.driver.apiClients;
+  after.state.ready = true;
+  const successor = admitRevisionHarness(after.driver, {
+    ...revision,
+    id: "revision-routed-2",
+    revision: 2,
+  });
+  const operator = get("HTTPRoute");
+  await after.driver.prepareRevision(successor, context);
+  assert.deepEqual(get("HTTPRoute", "-sandbox"), preview);
+  assert.deepEqual(get("HTTPRoute"), operator);
+  assert.deepEqual(get("Service"), service);
+  // Server-side apply can retain a port that another manager also owns.
+  // Keep the preview withdrawn and refuse cutover until the conflict is resolved.
+  const applyService = before.clients.core.patchNamespacedService;
+  before.clients.core.patchNamespacedService = async (request) => {
+    if (request.name !== name) {
+      return applyService(request);
+    }
+    const body = structuredClone(request.body);
+    body.spec.ports.push(service.spec.ports.find((port) => port.name === "sandbox"));
+    return applyService({ ...request, body });
+  };
+  await assert.rejects(after.driver.activateRevision(successor, context), /Gateway Service ports/);
+  assert.equal(get("HTTPRoute", "-sandbox"), undefined);
+  before.clients.core.patchNamespacedService = applyService;
+  await after.driver.activateRevision(successor, context);
+  for (const kind of ["HTTPRoute", "SecurityPolicy", "NetworkPolicy"]) {
+    assert.equal(get(kind, "-sandbox"), undefined, kind);
+  }
+  const current = get("Service");
+  assert.equal(current.metadata.uid, service.metadata.uid);
+  assert.equal(
+    current.spec.ports.some(({ name }) => name === "sandbox"),
+    false,
+  );
+  assert.equal(
+    get("HTTPRoute").metadata.annotations["openclaw.dev/agent-revision-id"],
+    successor.id,
+  );
+
+  // The successor's Deployment can disappear before a delayed stop of the
+  // predecessor retries. Its shared Service still belongs to the successor.
+  objects.delete(`Deployment:${namespace}:${name}`);
+  await after.driver.stopRevision(revision);
+  assert.deepEqual(get("Service"), current);
+  assert.ok(get("HTTPRoute"));
+});
 
 test(
   "retirement preserves active storage and node routing and deletes exact owned UIDs",
@@ -8610,7 +8771,7 @@ test("every allow policy requires an explicit approved network profile", () => {
 });
 
 test(
-  "the sandbox preview ingress grant requires the profile once the serving Gateway carries it",
+  "the sandbox preview ingress grant selects only the serving revision and ordinary profile",
   checkSandboxPreviewIngressProfile,
 );
 

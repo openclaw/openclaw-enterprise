@@ -195,6 +195,8 @@ function retirementFixture(
           const { kind } = spec;
           assert.ok(kind === "HTTPRoute" || kind === "SecurityPolicy" || kind === "NetworkPolicy");
           deletions.push([kind, { spec, body }]);
+          assert.ok(spec.metadata?.name);
+          resources.delete(resourceKey(kind, spec.metadata.namespace, spec.metadata.name));
         },
       },
     }),
@@ -240,6 +242,7 @@ export async function checkGatewayRetirement() {
 
   const gateway = driver["manifest"]("apps/v1", "Deployment", gatewayName, ownership, target);
   gateway.metadata.uid = "gateway-uid";
+  gateway.metadata.resourceVersion = "gateway-version";
   assert.ok(gateway.metadata.annotations);
   gateway.metadata.annotations["openclaw.dev/agent-revision-id"] = "revision-2";
   const gatewayService = driver["service"](gatewayName, ownership, target, {
@@ -334,10 +337,14 @@ export async function checkGatewayRetirement() {
   fixture.setServiceDeleteFailure(false);
   await driver["removeRetiredGateway"](active, target);
   assert.deepEqual(deletions, [
-    ...gatewayDeletes,
+    ...gatewayDeletes.slice(1),
     [
       "Deployment",
-      { name: gatewayName, namespace, body: { preconditions: { uid: "gateway-uid" } } },
+      {
+        name: gatewayName,
+        namespace,
+        body: { preconditions: { uid: "gateway-uid", resourceVersion: "gateway-version" } },
+      },
     ],
     ...harnessDeletes,
   ]);
@@ -364,6 +371,9 @@ export async function checkGatewayRetirement() {
     },
   });
   await driver["removeRetiredGateway"](active, target);
+  // A pre-migration Service has no revision annotation. The surviving
+  // route must also protect it when an older stop retries without a Deployment.
+  await driver["removeStoppedGateway"](active, target);
   assert.equal(deletions.length, 0);
 
   function observeGateway(revision: Pick<typeof active, "id" | "revision">) {
@@ -535,6 +545,7 @@ export async function checkEmbeddedGatewayRetirement() {
   );
   assert.ok(gateway.metadata.annotations);
   gateway.metadata.annotations["openclaw.dev/agent-revision-id"] = revision.id;
+  gateway.metadata.resourceVersion = "1";
   save(gateway);
   save(
     driver["service"](gatewayName, gatewayOwnership, target, {

@@ -118,6 +118,9 @@ spec:
             - name: OCC_CONFIG_PATH
               value: /etc/openclaw/installation/installation.yaml
             {{- include "openclaw.listenerEnv" . | trim | nindent 12 }}
+            {{- if (default dict .Values.gatewayRouting.public).domains }}
+            {{- include "openclaw.browserOriginEnv" . | trim | nindent 12 }}
+            {{- end }}
             {{- if $openShellAudit }}
             - name: OCC_CHART_OPENSHELL_AUDIT
               value: "true"

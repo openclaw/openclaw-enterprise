@@ -26,9 +26,9 @@ import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 const sandboxPeerValidationValues = {
   ...gatewayRoutingValues,
-  "gatewayRouting.sandbox.enabled": "true",
-  "gatewayRouting.sandbox.domain": "sandbox.example.test",
-  "gatewayRouting.sandbox.tlsSecretName": "sandbox-tls",
+  "gatewayRouting.public.domains[0].purpose": "sandbox",
+  "gatewayRouting.public.domains[0].hostname": "*.sandbox.example.test",
+  "gatewayRouting.public.tlsSecretName": "sandbox-tls",
 };
 
 const labelMap = Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]));
@@ -56,6 +56,8 @@ const gatewaySpec = Type.Object({
     Type.Object({
       name: Type.String(),
       port: Type.Number(),
+      hostname: Type.Optional(Type.String()),
+      allowedRoutes: Type.Optional(Type.Unknown()),
       tls: Type.Optional(
         Type.Object({ certificateRefs: Type.Array(Type.Object({ name: Type.String() })) }),
       ),
@@ -283,13 +285,15 @@ test(
     // Values files preserve numeric scalars; --set passes a fractional value as a string.
     for (const [key, value] of [
       ["tenantGatewayPort", 8080.5],
-      ["envoyHttpsTargetPort", 10443.5],
-      ["sandbox.listenerPort", 8443.5],
+      ["private.listenerPort", 443.5],
+      ["private.targetPort", 10443.5],
+      ["private.endpointPort", 443.5],
+      ["public.listenerPort", 8443.5],
+      ["public.externalPort", 443.5],
     ] as const) {
-      const field = key.startsWith("sandbox.")
-        ? `  sandbox:\n    listenerPort: ${value}\n`
-        : `  ${key}: ${value}\n`;
-      await writeFile(valuesFile, `gatewayRouting:\n${field}`);
+      const [group, name] = key.split(".");
+      const field = name ? { [group!]: { [name]: value } } : { [key]: value };
+      await writeFile(valuesFile, JSON.stringify({ gatewayRouting: field }));
       await assert.rejects(
         render(gatewaySandboxValues, { valuesFiles: [valuesFile] }),
         (error) =>
@@ -299,14 +303,14 @@ test(
     }
     await writeFile(
       valuesFile,
-      "gatewayRouting:\n  tenantGatewayPort: 8081\n  envoyHttpsTargetPort: 10444\n  sandbox:\n    listenerPort: 8444\n",
+      "gatewayRouting:\n  tenantGatewayPort: 8081\n  private:\n    listenerPort: 444\n    targetPort: 10444\n  public:\n    listenerPort: 8444\n",
     );
     const rendered = await renderObjects(gatewaySandboxValues, { valuesFiles: [valuesFile] });
     const gateway = spec(
       rendered.find((item) => item.kind === "Gateway"),
       gatewaySpec,
     );
-    assert.equal(gateway.listeners.find((item) => item.name === "sandbox")?.port, 8444);
+    assert.equal(gateway.listeners.find((item) => item.name === "public")?.port, 8444);
     const policies = rendered.filter((item) => item.kind === "NetworkPolicy");
     for (const expected of [8081, 10444, 8444]) {
       assert.ok(
@@ -319,6 +323,159 @@ test(
         `NetworkPolicy port ${expected}`,
       );
     }
+  },
+);
+
+test(
+  "the public listener and peer grant follow domains, and only previews open shared egress",
+  tooling,
+  async () => {
+    const sandbox = { hostname: "*.previews.example.test", purpose: "sandbox" };
+    const channels = { hostname: "channels.previews.example.test", purpose: "channels" };
+    for (const domains of [[channels, sandbox], [channels], [sandbox], []]) {
+      const values: Record<string, string> = { ...gatewayRoutingValues };
+      if (domains.length) {
+        values["gatewayRouting.public.tlsSecretName"] = "public-tls";
+        values["gatewayRouting.public.ingressPeers[0].namespaceSelector.matchLabels.team"] =
+          "ingress";
+        values["gatewayRouting.public.ingressPeers[0].podSelector.matchLabels.app"] = "edge";
+      }
+      for (const [i, { hostname, purpose }] of domains.entries()) {
+        values[`gatewayRouting.public.domains[${i}].hostname`] = hostname;
+        values[`gatewayRouting.public.domains[${i}].purpose`] = purpose;
+      }
+      const objects = await renderObjects(values, { isUpgrade: true });
+      const gateway = findResource(objects, "Gateway", "oce-agent-gateways");
+      const policy = objects.find(
+        ({ kind, metadata }) =>
+          kind === "NetworkPolicy" && metadata.name.endsWith("-envoy-dataplane"),
+      );
+      const { listeners } = spec(gateway, gatewaySpec);
+      assert.deepEqual(
+        listeners.map(({ name }) => name),
+        domains.length ? ["https", "public"] : ["https"],
+      );
+      const { ingress = [], egress = [] } = spec(policy, policySpec);
+      assert.deepEqual(
+        ingress.map(({ ports }) => ports?.[0]?.port),
+        domains.length ? [8443, 10443] : [10443],
+      );
+      if (domains.length) {
+        // The public listener takes exact hostnames only from attached Agent routes.
+        assert.equal(listeners[1]?.hostname, undefined);
+        assert.deepEqual(listeners[1]?.allowedRoutes, listeners[0]?.allowedRoutes);
+        assert.deepEqual(ingress[0]?.from, [
+          {
+            namespaceSelector: { matchLabels: { team: "ingress" } },
+            podSelector: { matchLabels: { app: "edge" } },
+          },
+        ]);
+      }
+      const tenant = egress.find(({ to }) =>
+        to?.some(
+          ({ podSelector }) =>
+            podSelector?.matchLabels?.["openclaw.dev/workload-role"] === "gateway",
+        ),
+      );
+      assert.deepEqual(
+        tenant?.ports?.map(({ port }) => port),
+        domains.includes(sandbox) ? [8080, 8081] : [8080],
+      );
+      assert.ok(
+        !objects.some(({ kind }) => kind === "HTTPRoute"),
+        "Compute owns individual routes",
+      );
+    }
+  },
+);
+
+test(
+  "Helm refuses ambiguous public names, obsolete settings, and mismatched Envoy ports",
+  tooling,
+  async () => {
+    const first = "gatewayRouting.public.domains[0]";
+    const second = "gatewayRouting.public.domains[1]";
+    const channels = {
+      [`${second}.purpose`]: "channels",
+      [`${second}.hostname`]: "channels.public.example.test",
+    };
+    const reserved = `agent-${"a".repeat(32)}.previews.example.test`;
+    for (const [overrides, message] of [
+      [{ [`${first}.purpose`]: "unknown" }, /requires only hostname and purpose/],
+      [{ [`${first}.path`]: "/api" }, /requires only hostname and purpose/],
+      [{ [`${first}.hostname`]: "previews.example.test" }, /leading/],
+      [{ [`${first}.hostname`]: "*.*.example.test" }, /DNS hostname/],
+      [{ ...channels, [`${second}.purpose`]: "sandbox" }, /repeats purpose/],
+      [{ ...channels, [`${second}.hostname`]: "*.example.test" }, /DNS hostname/],
+      [{ ...channels, [`${second}.hostname`]: reserved }, /reserves Agent preview/],
+      [
+        {
+          [`${first}.purpose`]: "channels",
+          [`${first}.hostname`]: reserved,
+          [`${second}.purpose`]: "sandbox",
+          [`${second}.hostname`]: "*.previews.example.test",
+        },
+        /reserves Agent preview/,
+      ],
+      [{ ...channels, [`${second}.hostname`]: "channels.example.invalid" }, /cookie domain/],
+      [
+        { ...channels, "gatewayRouting.private.hostname": "channels.public.example.test" },
+        /private Gateway hostname/,
+      ],
+      [
+        { "gatewayRouting.private.hostname": "private.previews.example.test" },
+        /private Gateway hostname/,
+      ],
+      [
+        {
+          "auth.baseUrl": "https://console.sub.example.invalid",
+          "agentNativeAdmin.domain": "agents.sub.example.invalid",
+          [`${first}.hostname`]: "*.example.invalid",
+        },
+        /cookie domain/,
+      ],
+      [{ "gatewayRouting.public.tlsSecretName": "" }, /must reference a certificate Secret/],
+      [{ "gatewayRouting.public.ingressPeers": null }, /must explicitly select/],
+      [
+        { "gatewayRouting.private.listenerPort": 8443, "gatewayRouting.private.targetPort": 8443 },
+        /distinct from private/,
+      ],
+      [{ "gatewayRouting.private.targetPort": 10444 }, /must be 10443/],
+      // A policy on the shutdown manager port would let ingress peers reach its HTTP server.
+      [{ "gatewayRouting.public.listenerPort": 19002 }, /Envoy management/],
+      [
+        {
+          "gatewayRouting.private.listenerPort": 19001,
+          "gatewayRouting.private.targetPort": 19001,
+        },
+        /Envoy management/,
+      ],
+    ] as const) {
+      await assert.rejects(render({ ...gatewaySandboxValues, ...overrides }), message);
+    }
+    // A disabled Gateway still rejects obsolete keys so re-enabling cannot discard policy.
+    for (const [key, replacement] of [
+      ["apiKeySecretName", /gatewayRouting\.private\.apiKeySecretName/],
+      ["envoyHttpsTargetPort", /gatewayRouting\.private\.targetPort/],
+      ["sandbox.enabled", /gatewayRouting\.public\.domains/],
+    ] as const) {
+      await assert.rejects(render({ [`gatewayRouting.${key}`]: true }), replacement);
+    }
+    // Nonprivileged Envoy listeners keep their Service port. With no explicit
+    // endpointPort, clients follow the listener, even when public is omitted.
+    const objects = await renderObjects({
+      ...gatewayRoutingValues,
+      "gatewayRouting.private.listenerPort": 9443,
+      "gatewayRouting.private.targetPort": 9443,
+      "gatewayRouting.public": null,
+    });
+    const api = firstContainer(findResource(objects, "Deployment", "openclaw-enterprise-api"));
+    const encoded = api.env?.find(({ name }) => name === "OCC_CHART_GATEWAY_ROUTING")?.value;
+    assert.ok(encoded);
+    const input: unknown = JSON.parse(encoded);
+    assert.ok(Check(Type.Object({ endpointPort: Type.Integer(), public: Type.Unknown() }), input));
+    assert.equal(input.endpointPort, 9443);
+    assert.deepEqual(input.public, { domains: [], externalPort: 443 });
   },
 );
 
@@ -473,7 +630,7 @@ test("the chart refuses an API port the server does not bind", tooling, async ()
 // of the upgrade have changed, so the chart refuses a peer the API server would (finding 2336).
 test("NetworkPolicy peers from values are refused before install", tooling, async (t) => {
   const sandbox = sandboxPeerValidationValues;
-  const peer = "gatewayRouting.sandbox.ingressPeers[0]";
+  const peer = "gatewayRouting.public.ingressPeers[0]";
   const selectorPeer = {
     [`${peer}.namespaceSelector.matchLabels.team`]: "public",
     [`${peer}.podSelector.matchLabels.app`]: "edge",
@@ -494,6 +651,25 @@ test("NetworkPolicy peers from values are refused before install", tooling, asyn
     );
   type PeerRefusal = [values: ChartValues, message: string];
   const invalidPeers: PeerRefusal[] = [
+    // Every namespace has this label, and negative expressions admit unlabeled peers.
+    [
+      expression("namespaceSelector", { key: "kubernetes.io/metadata.name", operator: "Exists" }),
+      `${peer} requires a positive`,
+    ],
+    [
+      expression("podSelector", { key: "blocked", operator: "DoesNotExist" }),
+      `${peer} requires a positive`,
+    ],
+    [
+      { [`${peer}.ipBlock.cidr`]: "0.0.0.0/00" },
+      `${peer}.ipBlock.cidr requires an IPv4 or IPv6 CIDR`,
+    ],
+    [{ [`${peer}.ipBlock.cidr`]: "::ffff:192.0.2.0/96" }, `${peer} must not allow every address`],
+    [
+      { [`${peer}.ipBlock.cidr`]: "0.0.0.0/0", [`${peer}.ipBlock.except[0]`]: "10.0.0.0/8" },
+      `${peer} must not allow every address`,
+    ],
+    [{ [`${peer}.ipBlock.cidr`]: "::/0" }, `${peer} must not allow every address`],
     [
       { [`${peer}.ipBlock.cidr`]: "10.0.0.0/33" },
       `${peer}.ipBlock.cidr requires an IPv4 or IPv6 CIDR`,
@@ -618,11 +794,16 @@ test("NetworkPolicy peers from values are refused before install", tooling, asyn
   const directory = await temporaryDirectory(t, "occ-peer-shapes-");
   const peersFile = async (name: string, ingressPeers: readonly Static<typeof policyPeer>[]) => {
     const path = join(directory, `${name}.json`);
-    await writeFile(path, JSON.stringify({ gatewayRouting: { sandbox: { ingressPeers } } }));
+    await writeFile(path, JSON.stringify({ gatewayRouting: { public: { ingressPeers } } }));
     return path;
   };
   await refuses({}, `${peer} must set either ipBlock or selectors`, {
     valuesFiles: [await peersFile("empty", [{ ipBlock: null }])],
+  });
+  await refuses({}, `${peer} requires a positive namespace or Pod selector`, {
+    valuesFiles: [
+      await peersFile("open", [{ namespaceSelector: {}, podSelector: { matchLabels: {} } }]),
+    ],
   });
   const policyPeers = async (values: ChartValues, options: ChartRenderOptions = {}) => {
     const objects = await resources((await render({ ...sandbox, ...values }, options)).stdout);
@@ -642,18 +823,12 @@ test("NetworkPolicy peers from values are refused before install", tooling, asyn
 
   // Control: each valid peer shape still renders as written.
   const acceptedPeers: [ChartValues, unknown][] = [
-    [
-      { [`${peer}.ipBlock.cidr`]: "0.0.0.0/0", [`${peer}.ipBlock.except[0]`]: "10.0.0.0/8" },
-      [{ ipBlock: { cidr: "0.0.0.0/0", except: ["10.0.0.0/8"] } }],
-    ],
-    [{ [`${peer}.ipBlock.cidr`]: "::/0" }, [{ ipBlock: { cidr: "::/0" } }]],
     ...(
       [
         ["10.0.0.0/8", ["10.1.0.0/16", "10.255.255.255/32"]],
         ["10.1.2.3/8", ["10.200.0.0/16"]],
         ["2001:db8::/31", ["2001:db9:ffff::/48"]],
         ["2001:DB8::/32", ["2001:db8:1::/48"]],
-        ["::/0", ["2001:db8::/32"]],
         ["::ffff:10.0.0.0/104", ["::ffff:10.1.0.0/112"]],
       ] as const
     ).map(([cidr, except]): [ChartValues, unknown] => [
@@ -772,8 +947,8 @@ test("production peer matchLabels keep the native Kubernetes map contract", tool
   };
   const sandbox = {
     ...sandboxPeerValidationValues,
-    "gatewayRouting.sandbox.ingressPeers[0].namespaceSelector.matchLabels.team": "public",
-    "gatewayRouting.sandbox.ingressPeers[0].podSelector.matchLabels.app": "edge",
+    "gatewayRouting.public.ingressPeers[0].namespaceSelector.matchLabels.team": "public",
+    "gatewayRouting.public.ingressPeers[0].podSelector.matchLabels.app": "edge",
   };
   const callers: [string, ChartValues][] = [
     ["api.clients[0].podLabels", {}],
@@ -785,8 +960,8 @@ test("production peer matchLabels keep the native Kubernetes map contract", tool
     ["logging.collector.exporter.podLabels", exporter],
     ["logging.collector.metrics.scraperNamespaceLabels", collectorScrapers],
     ["logging.collector.metrics.scraperPodLabels", collectorScrapers],
-    ["gatewayRouting.sandbox.ingressPeers[0].namespaceSelector.matchLabels", sandbox],
-    ["gatewayRouting.sandbox.ingressPeers[0].podSelector.matchLabels", sandbox],
+    ["gatewayRouting.public.ingressPeers[0].namespaceSelector.matchLabels", sandbox],
+    ["gatewayRouting.public.ingressPeers[0].podSelector.matchLabels", sandbox],
   ];
   for (const [field, configuration] of callers) {
     await assert.rejects(
@@ -849,7 +1024,7 @@ test("production peer matchLabels keep the native Kubernetes map contract", tool
       path,
       JSON.stringify({
         gatewayRouting: {
-          sandbox: {
+          public: {
             ingressPeers: [
               {
                 namespaceSelector: { matchLabels: shape },

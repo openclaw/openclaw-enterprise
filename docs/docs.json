@@ -822,6 +822,10 @@
                     "label": "Credential Upgrade"
                   },
                   {
+                    "page": "guides/deploy/gateway-routing-upgrade",
+                    "label": "Gateway Routing Changes"
+                  },
+                  {
                     "page": "guides/deploy/one-off-upgrades",
                     "label": "One Off Upgrades"
                   },

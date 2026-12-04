@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-03
-last_updated_session: authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c
+last_updated_session: authoring-run/bade3596-b567-40b2-8c73-884e186a2a89
 ---
 
 # Production image upgrade flow
@@ -9,7 +9,7 @@ last_updated_session: authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c
 ## Overview
 
 Upgrades OpenClaw Control Plane (OCC) and Agent runtimes.
-See [one-off channel transitions](channel-egress.md#0-install-or-upgrade-channel-routing).
+See [channel transitions](channel-egress.md#0-install-or-upgrade-channel-routing) and [Gateway conversion](../guides/deploy/gateway-routing-upgrade.md).
 
 ## Entry Points
 
@@ -104,12 +104,12 @@ the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings. Invalid inputs or unwritable evidence yield `Cannot compare upgrade YAML`.
-For plan, new apply and preflight, `validate_candidate_inputs` rejects `slackProxy`
-and `api.channelDirectoryProxyUrl` in baseline or candidate values before dispatch.
-Installation projections allow curated Codex PluginDriver selection
-and one registration wrapper. Baseline excludes absent `agentNativeAdmin.sharedCookieDomain`. Immutable
-switches require string keys.
+and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
+`validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
+before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
+checks both files for equivalent routing before protected comparisons.
+Other exceptions cover curated Codex plugins, registration wrapping and
+retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
 (explicit or published) on the local baseline. `check_stock_box_images` checks before
@@ -118,18 +118,17 @@ and prepared recovery continue.
 
 Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
 
-`read_restart_inventory` requires complete authorized inventory without nonterminal deployments. Running revisions require saved Harness objects and an accepted
+`read_restart_inventory` requires full authorized inventory without nonterminal deployments.
+Running revisions need saved Harness settings and an accepted
 [restart assessment](../reference/repository-credentials/worker-replacement.md).
-Standalone preflight records original-worker requirements. Unknown assessments block rehearsal.
-Runtime upgrades record replacements and check draft images, sizes, baseline versions
-and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
+Standalone preflight records original-worker requirements. Unknown assessments block rehearsal. Runtime upgrades record replacements
+and check draft images, sizes, baseline versions and Namespace readiness. They exclude
+stopped or deleting Agents and allow pending repository cleanup.
 
-`deploymentInventorySnapshot` reads work in one State snapshot and refuses
-missing or mismatched work. Credential withdrawal is separate.
-`findRevisionForBrowsing` returns `unknown` for unreadable snapshots and
-propagates database or identity errors. `readDeploymentInventory` gives Compute
-ten seconds outside State transactions, then checks fleet authorization and
-Driver selections for drift. Owner failures return `unknown`.
+`deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot. `findRevisionForBrowsing`
+reports unreadable snapshots as unknown and propagates database or identity errors.
+`readDeploymentInventory` gives Compute ten seconds outside transactions, then
+rechecks fleet authorization and Driver selections. Owner failures return unknown.
 
 `scripts/upgrade-evidence.py:validate_compatibility` checks [PostgreSQL results](../guides/deploy/production-upgrade.md#upgrade-the-control-plane)
 and image digests. With reports, preview and preflight warn unless the sole history
@@ -170,8 +169,8 @@ and CA Secret identities.
 before shutdown. Cleanup advice needs a failed Job whose sole migration event
 confirms refusal. Apply rechecks.
 
-The API Job tests themes. Both Jobs load startup and Installation configuration
-without database access and check token readability, not contents.
+The API Job tests themes. Both Jobs check candidate startup with Helm routing
+and token readability without database access.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
 `OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
@@ -357,8 +356,7 @@ requires no Agents or Secrets.
   `native-command-failures.tsv`, migration journals and dispatch results.
 - Compare `before-workloads.json` and `after-workloads.json` for controller-only
   rollouts. Check broker-affected repository versions separately.
-- Command fixtures prove control flow. End-to-end proof requires credentialed
-  production Kubernetes and distinct images.
+- End-to-end proof requires credentials, production Kubernetes and distinct images.
 
 ## Related docs
 
@@ -376,6 +374,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-03 16:46: Check routing equivalence before stopping writers. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-12-03 14:51: Guard separate stock Box images during fresh runtime upgrades. (authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c - 58eee5100453fd08fa8879f56a15c659f60a80d4)
 
 - 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)

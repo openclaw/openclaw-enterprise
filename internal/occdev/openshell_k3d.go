@@ -517,7 +517,7 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 		return err
 	}
 	if inputs.routingPodCIDR != "" {
-		if err := configureDevelopmentRouting(state, []string{inputs.routingPodCIDR}, developmentRoutingEndpoint{gatewayNamespace: state.PlatformNamespace, hostname: developmentRoutingHostname(state)}); err != nil {
+		if err := configureDevelopmentRouting(state, []string{inputs.routingPodCIDR}, nil); err != nil {
 			return err
 		}
 	}
@@ -900,9 +900,10 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 			return err
 		}
 
-		values["gatewayRouting"] = map[string]any{"enabled": true, "gatewayClassName": "eg", "apiKeySecretName": "occ-private-gateway-key"}
+		private := map[string]any{"apiKeySecretName": "occ-private-gateway-key"}
+		values["gatewayRouting"] = map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
 		if hostname := developmentRoutingHostname(state); hostname != "" {
-			values["gatewayRouting"].(map[string]any)["hostname"] = hostname
+			private["hostname"] = hostname
 		}
 	}
 	valuesData, err := json.Marshal(values)

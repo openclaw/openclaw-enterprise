@@ -37,6 +37,7 @@ import {
 } from "../helpers/refusal-credential-diagnostics.ts";
 import {
   tenant,
+  gatewayRouting,
   apiKeyAuth as routedApiKeyAuth,
   options,
   routedOptions,
@@ -428,6 +429,10 @@ function checkChannelAdmission(unrouted: KubernetesComputeDriver) {
   );
   const withChannels = new KubernetesComputeDriver(
     routedOptions({
+      gatewayRouting: {
+        ...gatewayRouting,
+        public: { domains: [{ purpose: "channels", hostname: "channels.example.net" }] },
+      },
       runtime: { ...gatewayRuntime, channelEgress: channelEgressOptions },
     }),
     { nodeEnrollment: unexpectedNodeEnrollment(), channelDrivers: slackChannelDrivers },
@@ -437,6 +442,23 @@ function checkChannelAdmission(unrouted: KubernetesComputeDriver) {
     embeddedChannelsRefusal,
   );
   withChannels.validateHarnessAuth(codex, apiKeyAuth, { ...codexBase, ...slack });
+  // A public hostname does not authorize callback dispatch, even if a native
+  // hook could handle the request. Check the effective mode of each live account.
+  assert.throws(
+    () =>
+      withChannels.validateHarnessAuth(codex, apiKeyAuth, {
+        ...codexBase,
+        hooks: { enabled: true, path: "/api" },
+        channels: { slack: { mode: "http", accounts: { team: {} } } },
+      }),
+    /channels\.slack\.mode .*Socket Mode/,
+  );
+  withChannels.validateHarnessAuth(codex, apiKeyAuth, {
+    ...codexBase,
+    channels: {
+      slack: { mode: "http", accounts: { default: { mode: "socket" }, old: { enabled: false } } },
+    },
+  });
   // Agent save (null bindings) leaves the Installation's channel runtime to deployment, and
   // still refuses channels on an embedded Agent, which the Agent's own mode decides.
   unrouted.validateHarnessAuth(codex, apiKeyAuth, { ...codexBase, ...slack }, null);

@@ -24,8 +24,7 @@ Private routing and managed channel egress are enabled by default. Prepare the
 and matching Installation settings before installing the chart. Set
 `channelEgress.enabled: false` explicitly when channels are disabled. The chart does not install Envoy Gateway,
 Gateway API or Envoy CRDs, cert-manager, or the GatewayClass. Prepare those
-controllers first; create the service-key Secret and match Helm and Installation
-settings in [Prepare workspace access](#prepare-workspace-access) before Helm installation.
+controllers first; create the service-key Secret and configure routing in [Prepare workspace access](#prepare-workspace-access) before Helm installation.
 Start with the password profile and
 [native Agent administration](native-admin.md#requirements); optional
 [Google](google-sign-in.md) sign-in requires disabling native administration.

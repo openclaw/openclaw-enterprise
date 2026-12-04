@@ -837,10 +837,17 @@ test("closed Installation observes only its operator-bound Namespace, including 
   const id = "ns_closed_binding_test";
   const name = kubernetesNamespaceName(id);
   const uid = "19fc773a-b474-499e-9406-ba18ee701689";
-  compute.gatewayRouting = gatewayRouting;
   delete compute.network.gatewayClients;
   const environment = {
     OCC_CONFIG_PATH: await fixture(t, configuration),
+    OCC_CHART_GATEWAY_ROUTING: JSON.stringify({
+      enabled: true,
+      ...gatewayRouting,
+      tenantGatewayPort: compute.network.gatewayPort,
+      endpointPort: 443,
+      envoyHttpsTargetPort: 10443,
+      public: { domains: [], externalPort: 443 },
+    }),
     OCC_PREPROVISIONED_NAMESPACE: JSON.stringify({ namespaceId: id, uid }),
   };
   const drivers = await loadInstallationConfiguration({

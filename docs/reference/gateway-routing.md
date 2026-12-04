@@ -1,26 +1,23 @@
 # Gateway routing with Envoy
 
-The OpenClaw Control Plane (OCC) uses Envoy Gateway to read and write Agent
-workspace files on Kubernetes. A private HTTPS listener routes each Agent URL
-to that Agent's native OpenClaw gateway:
+The OpenClaw Control Plane (OCC) reaches Agent Gateways through a private
+Envoy HTTPS listener on Kubernetes. An optional [public listener](#public-domains)
+serves isolated preview assets. Keep administration private.
 
-```text
-OCC API -- WSS + service key --> Envoy -- WebSocket --> Agent gateway Service
-```
-
-For installation commands, use [Configure private Agent workspace routing](../guides/deploy/workspace-routing.md#configure-private-routing).
-For caller permissions and file operations, see the
-[workspace-files API](agents.md#workspace-files).
+See [private setup](../guides/deploy/workspace-routing.md#configure-private-routing),
+[HTML previews](../guides/deploy/native-admin.md#enable-html-previews),
+[routing changes](../guides/deploy/gateway-routing-upgrade.md) and
+[workspace permissions](agents.md#workspace-files).
 
 ## Resources and ownership
 
-| Owner                     | Resources or responsibility                                                                                                                                     |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Installation operator     | Envoy Gateway and cert-manager controllers, Gateway API CRDs, an existing GatewayClass, enforced NetworkPolicies, and the service-key Secret.                   |
-| Helm chart                | Shared Gateway, ClusterIP EnvoyProxy, SecurityPolicy, certificates and optional CA issuers, API/worker credential mounts, and controller/Envoy NetworkPolicies. |
-| Kubernetes Compute Driver | Tenant attachment labels, Agent HTTPRoutes and node-route SecurityPolicies, gateway Services, and tenant NetworkPolicies through worker reconciliation.         |
-| OCC API                   | Caller authorization, endpoint derivation through Compute, and native file RPCs using the mounted service key.                                                  |
-| OCC worker                | Compute enrolls native nodes with the mounted service key and that Agent revision's enrollment Secrets.                                                         |
+| Owner                     | Resources or responsibility                                                                                                                                          |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Installation operator     | Envoy Gateway and cert-manager controllers, Gateway API CRDs, an existing GatewayClass, enforced NetworkPolicies, the service-key Secret, public DNS and public TLS. |
+| Helm chart                | Shared Gateway, EnvoyProxy, SecurityPolicy, certificates and optional CA issuers, API/worker credential mounts, and controller/Envoy NetworkPolicies.                |
+| Kubernetes Compute Driver | Tenant attachment labels, Agent HTTPRoutes and route-specific SecurityPolicies, gateway Services, and tenant NetworkPolicies through worker reconciliation.          |
+| OCC API                   | Caller authorization, endpoint derivation through Compute, and native file RPCs using the mounted service key.                                                       |
+| OCC worker                | Compute enrolls native nodes with the mounted service key and that Agent revision's enrollment Secrets.                                                              |
 
 The proxy Pods inherit `controlPlane.nodeSelector` from Helm values, keeping
 credential verification on the trusted OCC pool. Install the separately managed
@@ -50,10 +47,10 @@ serviceName = occ-gateway-<first 12 hex characters of SHA-256(gatewayNamespace/g
 hostname    = <serviceName>.<envoyNamespace>.svc
 ```
 
-Helm sets that Envoy Service name. Linux Pod DNS search resolves it without
-separate records or a fixed `cluster.local` suffix. Custom hostnames must match
-Helm/Compute and resolve to Envoy. The chart requests DNS SANs, not IP SANs;
-use a certificate-covered DNS name.
+Pod DNS search resolves the Service without a fixed cluster suffix.
+For Helm, use lowercase DNS names covered by the certificate that resolve
+to Envoy. The chart requests DNS subject alternative names (SANs) and
+refuses addresses, including shorthand IPv4.
 
 `getGatewayEndpoint(revision)` computes the URL without a Kubernetes lookup;
 it does not check whether the gateway is ready, reads no per-Agent endpoint
@@ -66,9 +63,9 @@ to the Agent Service in the same namespace. The exact Agent path rewrites to
 TLS ends at Envoy. From there, plaintext HTTP and WebSocket traffic to the
 gateway is restricted by NetworkPolicy.
 
-The route and Service survive activation, Pod replacement and retirement of an
-older version. Compute repairs the route during reconciliation and removes it
-at final cleanup. Runtime audit adds a private path per revision for
+The endpoint stays stable across Pod changes. Compute reconciles the private
+route and Service under the serving revision. A Dedicated replacement can
+interrupt access at the [stop boundary](agents/planned-replacement.md). Runtime audit adds a private path per revision for
 [message lookup](../flows/audit-ledger.md#8-an-analyst-opens-the-user-message-for-a-turn).
 
 ### Native node endpoint
@@ -80,12 +77,11 @@ exact `/node/__openclaw__/worker` route under the same Agent URL, hostname and
 `https` listener, plus `/node/__openclaw__/worker-bundle/v1/` and
 `/node/__openclaw__/worker-transfer/v1/` prefix routes. All use the same backend
 Service; the worker routes rewrite to OpenClaw's `/__openclaw__/` ingress paths.
-The route removes `x-occ-identity`, `x-api-key`, `authorization`, `cookie`,
-forwarded identity and scope headers, and Tailscale identity headers while
-setting `x-real-ip` from Envoy's downstream socket. This preserves trusted
-proxy attribution without granting the OCC administrative identity. The bundle
-and transfer routes keep `authorization`, because those worker requests carry
-their own one-time bearer tokens.
+Envoy strips OCC identity, API keys, browser delegation, cookies,
+forwarded identity, scopes and Tailscale identity. It sets `x-real-ip`
+from the downstream socket. It strips `Authorization` on the exact node
+and worker routes. The bundle and transfer prefixes retain `Authorization`
+for their own one-time bearer tokens. None grants OCC identity.
 
 Compute attaches a tenant-local SecurityPolicy with no authentication fields
 to this node HTTPRoute. Envoy Gateway v1.6.7 replaces the entire inherited
@@ -115,9 +111,8 @@ capability to this Agent's live provider/relay and exact generation; it grants
 neither another Agent's callbacks nor node or operator access. Native hooks use the installation's public CA bundle
 (the node's CA) with normal HTTPS certificate verification.
 
-Preparation creates or repairs these resources under the serving Gateway's
-version. Preparing a replacement preserves that ownership until activation
-replaces the Deployment.
+While the predecessor serves, its revision owns the routes. After a Dedicated
+stop, failed preparation leaves them withdrawn. Deploy a valid revision to recover.
 Stop and retirement remove that Agent revision's node route before
 its policy, checking ownership and deletion UIDs; newer versions remain.
 The Compute enrollment path also admits Harness egress to this installation's
@@ -130,11 +125,9 @@ and [routing tests](../testing/kubernetes.md#private-gateway-routing).
 
 ## Service key and native identity
 
-The Installation operator must create the service key, even when the certificate
-authority (CA) is created automatically. Generate 32 random bytes encoded as
-hex without a trailing newline and store the result in a dedicated Opaque
-Secret under the key `occ`. Set `gatewayRouting.apiKeySecretName` to its name.
-The Secret belongs in the Helm release namespace; see the [setup commands](../guides/deploy/workspace-routing.md#configure-private-routing).
+Create a dedicated Opaque Secret in the release namespace. Store 32 random
+bytes as hex without a trailing newline under `occ`. See
+[setup commands](../guides/deploy/workspace-routing.md#configure-private-routing).
 
 Helm mounts that Secret into the OCC API and worker at
 `/etc/openclaw/gateway-api-key/key` and sets `OCC_GATEWAY_API_KEY_PATH`.
@@ -168,7 +161,8 @@ Gateway and Harness Pods never receive it.
 
 ## TLS and certificate lifecycle
 
-When `issuerRef.name` is empty, Helm creates a namespaced SelfSigned Issuer,
+With an empty `gatewayRouting.private.issuerRef.name`, Helm creates a
+namespaced SelfSigned Issuer,
 a root CA Certificate, and a CA Issuer for the listener certificate.
 cert-manager generates and stores the key material.
 
@@ -198,63 +192,82 @@ Listener renewal under the existing CA does not require changing OCC trust.
 
 ## Routing configuration
 
-Helm's `gatewayRouting` settings configure shared infrastructure:
+When Helm runs OCC, configure routing **only in Helm values**. Startup rejects
+`drivers.compute.configuration.gatewayRouting` in the Installation, even when
+routing is disabled. The check Job, API and worker derive the same Kubernetes
+Compute settings. Restart consumers after changes. Startup leaves the
+Installation Secret intact. Outside Helm, use the
+[Compute fields](drivers/kubernetes-compute/configuration.md#private-routing)
+for external routing, or omit them for direct access.
 
-| Setting                        | Default or requirement                                                                                                                                    |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                      | `true`; renders routing resources and API mounts. Explicit `false` omits them.                                                                            |
-| `gatewayClassName`             | Required existing Envoy GatewayClass.                                                                                                                     |
-| `gatewayName`                  | `<release>-agent-gateways`. An explicit name must be a DNS-safe Kubernetes resource name of at most 63 characters, the same rule Compute uses at startup. |
-| `envoyNamespace`               | `envoy-gateway-system`. Must be a Kubernetes namespace name: a DNS label of at most 63 characters.                                                        |
-| `hostname`                     | Empty derives Service DNS; custom lowercase DNS hostnames fit 253 characters total, 63 per label, without a port or path. Shorthand IPv4 is refused.      |
-| `apiKeySecretName`             | Required operator-created Secret with entry `occ`.                                                                                                        |
-| `issuerRef.name`               | Empty creates the private CA and issuers.                                                                                                                 |
-| `issuerRef.kind` / `group`     | `ClusterIssuer` / `cert-manager.io` for an explicit issuer.                                                                                               |
-| `caSecretName` / `caSecretKey` | Empty; optional public trust bundle with an explicit issuer.                                                                                              |
-| `tlsSecretName`                | `<gatewayName>-tls`, truncated to 63 characters with trailing hyphens removed.                                                                            |
-| `tenantGatewayPort`            | `8080`; must equal Compute's `network.gatewayPort`.                                                                                                       |
-| `envoyHttpsTargetPort`         | `10443`; NetworkPolicy port for the Envoy listener Pod.                                                                                                   |
-| `envoyGatewayPodLabels`        | Chart defaults select the Envoy Gateway controller for control-plane egress.                                                                              |
-| `remoteNodeCidrs`              | Empty; IPv4 or IPv6 CIDRs of remote node sources that Envoy ingress admits; `/0` is refused.                                                              |
+Under Helm `gatewayRouting`, `enabled` defaults to `true`. Disabling it omits
+the Gateway, requires empty public domains and retains direct client checks.
+With routing enabled, omit Compute `network.gatewayClients`.
 
-Routing ports must be decimal integers from `1` to `65535`, without leading
-zeros. With the sandbox enabled, `tenantGatewayPort` stops at `65534`, because
-the sandbox backend takes the next port. It is never `18791`, the private
-runtime status port, nor `18790` with the sandbox. The sandbox listener must
-also be at least `1024` and differ from
-`envoyHttpsTargetPort`. Helm refuses fractional YAML numbers before rendering
-Gateway and NetworkPolicy resources.
+| Setting                                       | Default or requirement                                                                            |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `gatewayClassName`                            | Required existing Envoy GatewayClass.                                                             |
+| `gatewayName`                                 | `<release>-agent-gateways`. Use a DNS-safe Kubernetes name up to 63 characters.                   |
+| `envoyNamespace`                              | `envoy-gateway-system`. One DNS label.                                                            |
+| `envoyGatewayPodLabels`                       | Select the Envoy Gateway controller for egress.                                                   |
+| `serviceType`                                 | `ClusterIP` by default. With `NodePort` or `LoadBalancer`, isolate the private listener.          |
+| `tenantGatewayPort`                           | `8080`. Must match Compute `network.gatewayPort`.                                                 |
+| `private.hostname`                            | Service DNS. Two clusters require an explicit DNS name.                                           |
+| `private.apiKeySecretName`                    | Required service-key Secret.                                                                      |
+| `private.tlsSecretName`                       | `<gatewayName>-tls`, truncated to 63 characters without trailing hyphens.                         |
+| `private.issuerRef`                           | Empty name generates the CA. External defaults are `ClusterIssuer` and `cert-manager.io`.         |
+| `private.caSecretName`, `private.caSecretKey` | Optional pair for external issuer trust.                                                          |
+| `private.remoteNodeCidrs`                     | No remote nodes. Use IPv4 or IPv6 CIDRs. No `/0`.                                                 |
+| `private.listenerPort`, `private.targetPort`  | Service port `443`, Pod port `10443` for NetworkPolicy. Verify forwarding.                        |
+| `private.endpointPort`                        | Client port defaults to the listener port. Arrange external forwarding yourself.                  |
+| `public.listenerPort`                         | Service and Pod port `8443`. Use at least `1024`, distinct from both private listener and target. |
+| `public.externalPort`                         | Advertised HTTPS port `443`.                                                                      |
 
-The Installation's `drivers.compute.configuration.gatewayRouting` separately
-requires `gatewayName`, `gatewayNamespace`, and `envoyNamespace`; `hostname` is
-optional. Both namespaces must be DNS labels of at most 63 characters.
-`endpointPort` defaults to `443`. Set it only when the external load
-balancer exposes the Gateway listener on another port; Helm does not configure
-that external mapping. `envoyHttpsTargetPort` defaults to `10443` and must match Helm's value,
-so the Harness egress rule permits the listener's actual Pod port.
-Match the Helm values and use the release namespace for
-`gatewayNamespace`. Helm does not rewrite the Installation Secret. Remove
-`network.gatewayClients` when enabling routing: Compute derives the Envoy peer
-and rejects explicit clients in this mode. Restart API and worker after changing
-their Installation startup configuration. Adding an Agent requires no endpoint
-map or controller restart.
+Use decimal TCP ports from 1 to 65535 without leading zeros.
+For Envoy Gateway v1.6.7, set `private.targetPort` to the listener port plus
+10000 for ports below 1024. Otherwise use the listener port itself. The
+chart checks this mapping and rejects Envoy management ports 19000–19003
+for both listeners' Pod traffic. Keep Agent port 18791 for runtime status.
+With previews, `tenantGatewayPort` cannot be 18790 or 65535 either.
+
+### Public domains
+
+Omit `public.domains` or use `[]` for private access alone. Otherwise Helm adds
+one `public` HTTPS listener without a hostname. It needs a separate
+`public.tlsSecretName` in the release namespace covering every public name,
+and nonempty `public.ingressPeers` restricted to trusted ingress.
+For example, `*.public.example.com` covers generated preview names and
+`channels.public.example.com`. Include other names on the same certificate.
+
+Use a scoped `ipBlock` or selectors. Both remote nodes and public peers
+exclude `/0` and its IPv4-mapped `/96` equivalent. Selector peers need a
+namespace or Pod `matchLabels`, `In` or `Exists` constraint. Checking only
+that the namespace name label exists admits every namespace. Both selectors
+in one peer must match. Each peer can reach both purposes. Enforce finer
+restrictions at ingress.
+
+Each entry takes only `hostname` and `purpose`. Use each purpose at most once.
+
+- `sandbox` requires `*.` and a suffix with at least two labels and at most 214 characters. Keep it disjoint
+  from the session cookie domain in both directions. Host-only exchange refuses previews.
+- `channels` requires an exact name. It can share the wildcard suffix except
+  for reserved `agent-<32 lowercase hex digits>` names. **No bundled transport
+  publishes an inbound callback.** A domain alone cannot guarantee provider
+  authentication or prevent another handler from claiming a rewritten path.
+  [Slack Socket Mode](drivers/slack-channel.md) needs no public listener.
+
+Use distinct lowercase DNS names (253 characters total, 63 per label) outside
+private, admin and cookie scope. Exclude addresses, numeric or `0x` address
+suffixes, trailing dots, ports, paths and schemes.
 
 ## Network enforcement and failures
 
-Envoy ingress permits the selected OCC API/worker Pods and Harness Pods in
-attached tenant namespaces. It also permits OpenShell supervisor Pods from those
-namespaces because the supervisor opens policy-enforced Harness connections.
-The namespace attachment label limits both sources to this Gateway. Envoy egress
-permits tenant gateway traffic, configured DNS, and the Envoy Gateway
-control-plane connection. Tenant gateway ingress permits the selected Envoy
-Pods. The Gateway accepts HTTPRoutes only from namespaces bearing its attachment
-label.
-
-These restrictions require a Kubernetes network plugin that enforces
-NetworkPolicy. Only trusted actors can be allowed to change routes, policies,
-attachment labels, or native Configuration. For proxied connections, the
-native real-IP fallback requires OCC to connect from a nonloopback address;
-a loopback port-forward alone cannot supply the caller's address.
+On the private target port, Envoy admits selected OCC Pods, Harnesses and
+OpenShell supervisors in attached namespaces, and configured remote nodes.
+The attachment label also limits HTTPRoutes. Envoy egress permits tenant
+Gateways, configured DNS and its control plane. Require enforcing NetworkPolicies
+and restrict writes to labels, routes, policies and native Configuration.
+Real-IP fallback requires a nonloopback OCC source.
 
 | Symptom                                            | Check                                                                                                   |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -271,14 +284,10 @@ not enable workspace-file access through OCC.
 
 ## Native admin UI routing
 
-Agent native admin UI access reuses the same private Envoy routing primitive as
-workspace files. The public browser hosts are operator-owned wildcard names
-served by the OCC API process, using `agentNativeAdmin.domain`; Envoy and Agent
-gateway Services remain private ClusterIP resources. The Agent hosts share the
-ordinary OCE session cookie through the automatically derived common Console and Agent DNS suffix,
-so every matching console and Agent subdomain must be a trusted OCE ingress
-endpoint. OCC authenticates and authorizes the human session before proxying,
-then strips browser cookies and credentials before forwarding to Envoy.
+Route browser hosts under `agentNativeAdmin.domain` to OCC. OCC authenticates
+the session, checks Agent access and strips browser credentials. In shared-cookie
+mode, trust every host under the common Console and Agent suffix. See
+[session modes](agent-native-admin.md).
 
 Both browser modes use the private Compute browser endpoint:
 
@@ -294,37 +303,29 @@ delegation credential. Native-host admission resolves the exact Agent and select
 
 ## Public preview routing
 
-Optional `gatewayRouting.sandbox` in Kubernetes Compute adds a stable per-Agent
-HTTPS origin for dedicated execution under the operator's preview domain.
-Sandbox DNS suffixes refuse numeric or `0x` final labels, including canonical IPv4.
-Embedded OpenClaw retains its native preview configuration. Compute owns the native
-`sandboxOrigin` and `sandboxPort` values and rejects conflicting Agent settings.
-The sandbox backend port is `network.gatewayPort + 1` (see the
-[port rules](#routing-configuration)). The selected runtime must support
-the dedicated sandbox listener.
+For Dedicated Agents with a compatible runtime, Compute replaces `*` with
+`agent-` and the first 32 lowercase hex digits of SHA-256 over
+`namespaceId/agentId`. The origin survives revision changes. Compute sets
+`mcp.apps.sandboxOrigin` and `sandboxPort` (`network.gatewayPort + 1`) and rejects
+conflicting values. Embedded Agents retain native settings.
 
-The Agent's `-sandbox` HTTPRoute attaches only to the shared Gateway's separate
-`sandbox` listener. It accepts GET and HEAD and forwards to the sandbox port,
-never the administrative Gateway port. Cookies, authorization, API keys and
-native identity headers are removed. A route-specific SecurityPolicy permits
-public shell and renderer assets without granting the OCC administrative identity.
-The runtime owns shell CSP, resource allowlisting and iframe isolation; private
-HTML content still arrives through the authenticated native UI.
+Only GET and HEAD for that exact host attach to `public`. The route strips cookies,
+Authorization, API keys, delegation, identity, scope, Tailscale and forwarding
+headers. It sets `x-real-ip` from the direct peer. Its SecurityPolicy overrides the service key
+for the preview server alone. OpenClaw serves shell and renderer assets,
+enforces iframe isolation and delivers private content through authenticated
+native UI access.
 
-The serving Agent revision owns Sandbox routes and policies. Replacing a Pod
-keeps the origin stable; stopping or deleting its serving version removes the
-route before its policy. Retiring an older version preserves newer resources.
-An Agent-owned ingress policy and the Envoy egress policy admit the additional
-backend port only when configured. Agent deployment reconciles preview ingress
-even when the tenant namespace already exists. Helm requires explicit ingress peers on the separate listener,
-a wildcard certificate, and a domain outside the shared session cookie scope.
-See [HTML preview setup](../guides/deploy/native-admin.md#enable-html-previews).
+Helm grants shared Envoy egress to the preview port only for `sandbox`.
+Compute manages each Agent's Service and ingress. Stop removes its route
+before its policy and preserves other Agents' access. See
+[replacement and withdrawal](../guides/deploy/gateway-routing-upgrade.md#reconcile-and-verify).
 
 ## Source and verification
 
 - [Helm values](../../deploy/helm/openclaw-enterprise/values.yaml),
   [routing resources](../../deploy/helm/openclaw-enterprise/templates/gateway-routing.yaml),
-  [naming and validation](../../deploy/helm/openclaw-enterprise/templates/_helpers.tpl),
+  [routing validation](../../deploy/helm/openclaw-enterprise/templates/_gateway-routing.tpl),
   and [API mounts](../../deploy/helm/openclaw-enterprise/templates/deployments.yaml).
 - [Kubernetes route contract](drivers/kubernetes-compute/networking-and-isolation.md#private-agent-gateway-routes)
   and [workspace-file execution flow](../flows/workspace-files.md).

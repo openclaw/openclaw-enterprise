@@ -208,7 +208,7 @@ settings inside `drivers.compute.configuration`:
 | `network`                     | object | Required    | DNS, gateway port, proxy trust, and permitted peers.               |
 | `servicePrincipalCredentials` | object | Required    | Explicit workload-identity projection policy.                      |
 | `runtime`                     | object | Optional    | Required in production; omission selects the verification runtime. |
-| `gatewayRouting`              | object | Conditional | Dedicated Harnesses with `runtime` need this and node enrollment.  |
+| `gatewayRouting`              | object | Conditional | Omit under Helm. Dedicated runtime needs routing and enrollment.   |
 | `executionCluster`            | object | Optional    | Experimental second cluster; omitted by default.                   |
 
 <a id="authentication"></a>

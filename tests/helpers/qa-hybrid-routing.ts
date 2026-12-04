@@ -41,10 +41,12 @@ export function qaHybridRoutingValues({
       enabled: true,
       gatewayClassName: "eg",
       gatewayName: "openclaw-enterprise-agent-gateways",
-      hostname: nodeName,
       serviceType: "NodePort",
-      apiKeySecretName: "occ-private-gateway-key",
-      remoteNodeCidrs,
+      private: {
+        hostname: nodeName,
+        apiKeySecretName: "occ-private-gateway-key",
+        remoteNodeCidrs,
+      },
     },
   };
 }

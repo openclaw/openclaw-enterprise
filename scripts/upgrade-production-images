@@ -1308,6 +1308,7 @@ original = json.loads(original_parameters) if original_parameters else None
 kubeconfig_sha = sys.argv[21] or digest(sys.argv[1])
 evidence = os.stat(sys.argv[16])
 parameters = {"evidenceDirectory": {"path": os.path.realpath(sys.argv[16]), "st_dev": evidence.st_dev, "st_ino": evidence.st_ino}, "arguments": sys.argv[1:16], "agentContinuity": sys.argv[18:20], "controllerCompatibilityResults": sys.argv[20], "kubeconfigSha256": kubeconfig_sha, "caSha256": digest(sys.argv[12]) if sys.argv[12] else None, "chartSha256": sys.argv[17], "scriptSha256": digest("scripts/upgrade-production-images"), "pairProbeSha256": digest("scripts/upgrade-repository-image-probe.ts"), "imageIdentitySha256": digest("scripts/upgrade-image-identity.py"), "nodePlatformSha256": digest("scripts/upgrade-node-platform.py"), "deploymentIdentitySha256": digest("scripts/upgrade-deployment-identity.py"), "startupPreflightSha256": digest("scripts/upgrade-startup-preflight.ts"), "selectedImageMigrationSha256": digest("scripts/lib/selected-image-migration.ts"), "selectedImageMigrationProgramSha256": digest("deploy/helm/openclaw-enterprise/files/migrate-selected-image.cjs"), "preflightStateSha256": digest("scripts/upgrade-preflight-state.py"), "preflightCleanupSha256": digest("scripts/lib/upgrade-preflight-cleanup.sh"), "imageReferenceSha256": digest("packages/occ/src/image-reference.ts"), "imageReferenceHelperSha256": digest("scripts/lib/image-reference-problem.ts"), "preparedEvidenceSha256": digest("scripts/upgrade-evidence.py"), "helmStateSha256": digest("scripts/upgrade-helm-state.py"), "resourceQuantitiesSha256": digest("apps/controller/src/drivers/compute/kubernetes/resource-quantities.ts"), "dispatchStateSha256": digest("scripts/upgrade-dispatch-state.py"), "upgradeFlowSha256": digest("docs/flows/coordinated-production-upgrade.md")}
+parameters["gatewayRoutingUpgradeSha256"] = digest("scripts/upgrade-gateway-routing.py")
 parameters["channelEgressOneOff"] = sys.argv[22] == "1"
 if parameters["channelEgressOneOff"]:
     parameters["channelEgressScriptSha256"] = digest("scripts/upgrade-channel-egress")
@@ -2813,13 +2814,25 @@ if jq -e --slurpfile candidate "$evidence_dir/candidate-values-guard.json" '
 ' "$evidence_dir/values-guard.json" >/dev/null; then
   project_yaml "$evidence_dir/before-values.yaml" "$values_guard | del(.agentNativeAdmin.sharedCookieDomain)" "$evidence_dir/values-guard.json"
 fi
+project_yaml "$evidence_dir/before-installation.yaml" '.' "$evidence_dir/installation-guard.json"
+project_yaml "${candidate_installation}.requested" '.' "$evidence_dir/candidate-installation-guard.json"
+# TODO RFC-20261203-gateway-routing-domains. Remove this conversion and its
+# callers when no supported upgrade or recovery starts from flat Gateway settings.
+routing_change=$(python3 scripts/upgrade-gateway-routing.py "$evidence_dir" "$namespace" "$release") ||
+  die "Gateway conversion refused before stopping any writer."
+if [[ "$routing_change" == converted ]]; then
+  # Project only the validated pair in the comparison copies. The regular
+  # guards below must still see every unrelated change in either file.
+  jq -S --slurpfile candidate "$evidence_dir/candidate-values-guard.json" \
+    '.gatewayRouting = $candidate[0].gatewayRouting' "$evidence_dir/values-guard.json" >"$evidence_dir/converted-values.json"
+  mv "$evidence_dir/converted-values.json" "$evidence_dir/values-guard.json"
+  project_yaml "$evidence_dir/before-installation.yaml" 'del(.drivers.compute.configuration.gatewayRouting)' "$evidence_dir/installation-guard.json"
+fi
 cmp -s "$evidence_dir/values-guard.json" "$evidence_dir/candidate-values-guard.json" ||
-  die "candidate values change a protected setting; only database.upgradeMigration or a validated immutable Installation Secret reference may change; the retired agentNativeAdmin.sharedCookieDomain may be removed."
+  die "candidate values change a protected setting; only an equivalent Gateway conversion, database.upgradeMigration or a validated immutable Installation Secret reference may change; the retired agentNativeAdmin.sharedCookieDomain may be removed."
 jq -e '.agentNativeAdmin | type == "object" and has("sharedCookieDomain") | not' \
   "$evidence_dir/candidate-values-guard.json" >/dev/null ||
   die "the chart no longer accepts agentNativeAdmin.sharedCookieDomain; it derives the session cookie scope from auth.baseUrl and agentNativeAdmin.domain. Pass --candidate-values with a private copy of the values that omits only that key. No cluster changes were made."
-project_yaml "$evidence_dir/before-installation.yaml" '.' "$evidence_dir/installation-guard.json"
-project_yaml "${candidate_installation}.requested" '.' "$evidence_dir/candidate-installation-guard.json"
 if ! cmp -s "$evidence_dir/installation-guard.json" "$evidence_dir/candidate-installation-guard.json"; then
   # Compare the explicit candidate with the existing registration in canonical
   # form. Do not rewrite the baseline or silently convert an installed object.
@@ -2843,7 +2856,7 @@ if ! cmp -s "$evidence_dir/installation-guard.json" "$evidence_dir/candidate-ins
       (.drivers.plugin |= sort_by(.id)) == ($candidate[0] | .drivers.plugin |= sort_by(.id))
     end
   ' "$evidence_dir/installation-guard.json" >/dev/null ||
-    die "candidate Installation changes a protected setting; only an unchanged Plugin Driver registration wrapped in an array or the curated Plugin Driver selection may change."
+    die "candidate Installation changes a protected setting; only an equivalent Gateway conversion, an unchanged Plugin Driver registration wrapped in an array or the curated Plugin Driver selection may change."
 fi
 fi
 mv "${candidate_values}.requested" "$candidate_values"
@@ -3016,13 +3029,14 @@ Stop and settle these Agents under an authorized interruption, or plan a normal 
 fi
 # Inspect the effective candidate after any staged Installation has been adopted.
 if [[ -n "$runtime_image" ]] && yaml_json "$candidate_installation" 2>/dev/null &&
-  jq -e '
-    .drivers.compute |
-    .id == "compute-kubernetes" and
+  jq -e --slurpfile job "$evidence_dir/preflight-api-job.json" '
+    any($job[0].spec.template.spec.containers[].env[]?;
+      .name == "OCC_CHART_GATEWAY_ROUTING" and (.value | fromjson | .enabled == true)) and
+    (.drivers.compute |
+    .id == "compute-kubernetes" and (has("package") | not) and
     (.configuration |
       (.runtime | type == "object") and
-      (.gatewayRouting | type == "object") and
-      (.network.pluginStatusProxySourceCidrs | . == null or . == []))
+      (.network.pluginStatusProxySourceCidrs | . == null or . == [])))
   ' >/dev/null 2>&1 <<<"$yaml_text"; then
   progress "No API server proxy sources are configured for private status (network.pluginStatusProxySourceCidrs). A dedicated Codex Gateway may start twice on first deploy. To check access, see docs/guides/operate/network-isolation.md#check-the-status-port."
 fi

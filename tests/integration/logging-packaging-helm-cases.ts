@@ -403,7 +403,7 @@ export async function productionHelmLoggingRefusals() {
   const gatewayRouting = {
     "gatewayRouting.enabled": "true",
     "gatewayRouting.gatewayClassName": "private-envoy-gateway",
-    "gatewayRouting.apiKeySecretName": "occ-gateway-api-key",
+    "gatewayRouting.private.apiKeySecretName": "occ-gateway-api-key",
   };
   const repositoryCredentials = {
     "repositoryCredentials.enabled": "true",

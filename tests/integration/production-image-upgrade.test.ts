@@ -418,7 +418,7 @@ if (($# == 4)) && [[ "$1" == - && "$2" == */worker-stop-confirmed.json &&
   exit $?
 fi
 if [[ "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
-      "$1" == scripts/upgrade-preflight-state.py ||
+      "$1" == scripts/upgrade-preflight-state.py || "$1" == scripts/upgrade-gateway-routing.py ||
       ( "$1" == - && "$4" == */oce-upgrade-preflight-* ) ||
       ( "$1" == - && ( "$2" == deploy/helm/openclaw-enterprise ||
         "$2" == "$UPGRADE_TEST_KUBECONFIG" || "$2" == */parameters.json ) ) ||

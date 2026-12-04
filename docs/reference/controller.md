@@ -271,7 +271,7 @@ A prepared repository App key that cannot sign stops the worker with
   `OCC_GATEWAY_API_KEY_PATH` that is blank or not absolute, and a key file that
   is missing, not a regular file, over 4 KiB, or not printable ASCII without
   spaces (a trailing newline counts). Native admin without the path reports
-  this code too. Helm mounts the file from `gatewayRouting.apiKeySecretName`;
+  this code too. Helm mounts the file from `gatewayRouting.private.apiKeySecretName`;
   see [gateway routing](gateway-routing.md#service-key-and-native-identity).
 - **`WORKER_READINESS_PATH_INVALID` or `WORKER_LIVENESS_PATH_INVALID` at startup:**
   The worker refuses an `OCC_WORKER_READINESS_PATH` or `OCC_WORKER_LIVENESS_PATH`

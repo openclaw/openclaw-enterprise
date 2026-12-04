@@ -2288,12 +2288,13 @@ async function enrollChannelSource(
   return { owner, source: checkedResponse(fixture, response, CredentialSourceResponse, 201).data };
 }
 
-test("deployment delivers a Channel Source only through the captured validator", async (t) => {
+async function channelDeploymentFixture(t: TestContext, channelRuntime: boolean) {
   const secretDriver = createTestSecretDriver();
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     secretDriver,
     stateOwnedIAM: true,
+    channelRuntime,
     gatewayStartupSourceDelivery: (compute: { id: string }, owner: unknown) =>
       compute.id === "console-compute" && owner instanceof OCCTokenServiceDriver,
     wrapState(current: PlatformStateStore) {
@@ -2302,11 +2303,61 @@ test("deployment delivers a Channel Source only through the captured validator",
     },
   });
   await fixture.bootstrap();
+  assert.ok(state);
+  return { fixture, state, secretDriver };
+}
+
+test("Kubernetes refuses a callback transport before creating a deployment", async (t) => {
+  const { fixture, state, secretDriver } = await channelDeploymentFixture(t, true);
+  const namespace = await fixture.createNamespace("Callback admission", { ready: true });
+  const { source } = await enrollChannelSource(
+    fixture,
+    state,
+    secretDriver,
+    namespace.id,
+    "xoxb-test",
+  );
+  // This account overrides Socket Mode. A valid outbound credential cannot establish
+  // exclusive ownership or authentication of the inbound HTTP handler.
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Callback Agent",
+    {
+      ...createHarnessConfiguration("codex", "gpt-4.1"),
+      channels: {
+        slack: {
+          mode: "socket",
+          accounts: { team: { mode: "http", botToken: "${SLACK_BOT_TOKEN}" } },
+        },
+      },
+    },
+    {
+      executionMode: "dedicated",
+      secretBindings: { SLACK_BOT_TOKEN: { source: source.ref, delivery: { type: "env" } } },
+    },
+  );
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const refused = await fixture.request("POST", `${path}/deploy-first`, {
+    body: {
+      key: "callback",
+      expectedConfigurationId: agent.configurationId,
+      expectedGeneration: 1,
+    },
+  });
+  assert.equal(refused.status, 400, JSON.stringify(refused.body));
+  assert.match(refused.body.error.message, /channels\.slack\.accounts\.team\.mode .*Socket Mode/);
+  assert.deepEqual(
+    await state.read((view) => view.revisions.listRevisions(namespace.id, agent.id)),
+    [],
+  );
+});
+
+test("deployment delivers a Channel Source only through the captured validator", async (t) => {
+  const { fixture, state, secretDriver } = await channelDeploymentFixture(t, false);
   const controller = fixture.controller;
   assert.ok(controller);
   const namespace = await fixture.createNamespace("Channel validator identity", { ready: true });
   const marker = `synthetic-channel-${randomUUID()}`;
-  assert.ok(state);
   const { source } = await enrollChannelSource(fixture, state, secretDriver, namespace.id, marker);
   const agent = await fixture.createAgent(
     namespace.id,

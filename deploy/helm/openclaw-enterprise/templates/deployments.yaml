@@ -5,7 +5,7 @@
 {{- $oidcCa := and (eq $component "api") $.Values.auth.oidc $.Values.auth.oidc.enabled $.Values.auth.oidc.caSecretName }}
 {{- $privateRuntimeAudit := and $.Values.controlPlaneAudit.enabled $.Values.gatewayRouting.enabled }}
 {{- $openShellAudit := and $privateRuntimeAudit $.Values.controlPlaneAudit.openShellExporterSecret }}
-{{- $gatewayCa := and $.Values.gatewayRouting.enabled (or (not $.Values.gatewayRouting.issuerRef.name) $.Values.gatewayRouting.caSecretName) }}
+{{- $gatewayCa := and $.Values.gatewayRouting.enabled (or (not $.Values.gatewayRouting.private.issuerRef.name) $.Values.gatewayRouting.private.caSecretName) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -262,16 +262,16 @@ spec:
         {{- if $.Values.gatewayRouting.enabled }}
         - name: gateway-api-key
           secret:
-            secretName: {{ $.Values.gatewayRouting.apiKeySecretName | quote }}
+            secretName: {{ $.Values.gatewayRouting.private.apiKeySecretName | quote }}
             items:
               - key: occ
                 path: key
-        {{- if or (not $.Values.gatewayRouting.issuerRef.name) $.Values.gatewayRouting.caSecretName }}
+        {{- if or (not $.Values.gatewayRouting.private.issuerRef.name) $.Values.gatewayRouting.private.caSecretName }}
         - name: gateway-ca
           secret:
-            secretName: {{ ternary (include "openclaw.gatewayRouting.rootSecretName" $) $.Values.gatewayRouting.caSecretName (not $.Values.gatewayRouting.issuerRef.name) | quote }}
+            secretName: {{ ternary (include "openclaw.gatewayRouting.rootSecretName" $) $.Values.gatewayRouting.private.caSecretName (not $.Values.gatewayRouting.private.issuerRef.name) | quote }}
             items:
-              - key: {{ ternary "tls.crt" $.Values.gatewayRouting.caSecretKey (not $.Values.gatewayRouting.issuerRef.name) | quote }}
+              - key: {{ ternary "tls.crt" $.Values.gatewayRouting.private.caSecretKey (not $.Values.gatewayRouting.private.issuerRef.name) | quote }}
                 path: ca.crt
         {{- end }}
         {{- end }}
@@ -311,8 +311,8 @@ spec:
             # Errors name the operator's Secret and key, not the fixed mount paths.
             {{- $caSources := dict "/etc/openclaw/oidc-ca/ca.crt" (printf "auth.oidc.caSecretName Secret %q key %q" $.Values.auth.oidc.caSecretName $.Values.auth.oidc.caSecretKey) }}
             {{- if $gatewayCa }}
-            {{- if $.Values.gatewayRouting.issuerRef.name }}
-            {{- $_ := set $caSources "/etc/openclaw/gateway-ca/ca.crt" (printf "gatewayRouting.caSecretName Secret %q key %q" $.Values.gatewayRouting.caSecretName $.Values.gatewayRouting.caSecretKey) }}
+            {{- if $.Values.gatewayRouting.private.issuerRef.name }}
+            {{- $_ := set $caSources "/etc/openclaw/gateway-ca/ca.crt" (printf "gatewayRouting.private.caSecretName Secret %q key %q" $.Values.gatewayRouting.private.caSecretName $.Values.gatewayRouting.private.caSecretKey) }}
             {{- else }}
             {{- $_ := set $caSources "/etc/openclaw/gateway-ca/ca.crt" (printf "chart-managed Gateway root Secret %q key \"tls.crt\"" (include "openclaw.gatewayRouting.rootSecretName" $)) }}
             {{- end }}
@@ -426,8 +426,6 @@ spec:
             - name: OCC_PORT
               value: {{ $.Values.api.port | quote }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_SECRET" "secretName" $.Values.auth.secretName "key" $.Values.auth.secretKey) | nindent 12 }}
-            - name: OCC_AUTH_BASE_URL
-              value: {{ $.Values.auth.baseUrl | quote }}
             {{- if and $.Values.auth.google $.Values.auth.google.enabled }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_GOOGLE_CLIENT_ID" "secretName" $.Values.auth.google.secretName "key" $.Values.auth.google.clientIdKey) | nindent 12 }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_GOOGLE_CLIENT_SECRET" "secretName" $.Values.auth.google.secretName "key" $.Values.auth.google.clientSecretKey) | nindent 12 }}
@@ -483,13 +481,11 @@ spec:
               value: {{ ternary "true" "false" $.Values.agentNativeAdmin.enabled | quote }}
             - name: OCC_AGENT_RUNTIME_LOGS_ENABLED
               value: {{ ternary "true" "false" $.Values.agentRuntimeLogs.enabled | quote }}
-            - name: OCC_AGENT_NATIVE_ADMIN_DOMAIN
-              value: {{ $.Values.agentNativeAdmin.domain | quote }}
-            {{- if eq $.Values.agentNativeAdmin.sessionMode "host-only-exchange" }}
-            - name: OCC_AGENT_NATIVE_ADMIN_SESSION_MODE
-              value: "host-only-exchange"
-            {{- end }}
+            {{- include "openclaw.browserOriginEnv" $ | trim | nindent 12 }}
             {{- else }}
+            {{- if (default dict $.Values.gatewayRouting.public).domains }}
+            {{- include "openclaw.browserOriginEnv" $ | trim | nindent 12 }}
+            {{- end }}
             - name: OCC_WORKER_READINESS_PATH
               value: /run/openclaw-worker/ready
             - name: OCC_WORKER_LIVENESS_PATH
@@ -596,7 +592,7 @@ spec:
             - name: gateway-api-key
               mountPath: /etc/openclaw/gateway-api-key
               readOnly: true
-            {{- if or (not $.Values.gatewayRouting.issuerRef.name) $.Values.gatewayRouting.caSecretName }}
+            {{- if or (not $.Values.gatewayRouting.private.issuerRef.name) $.Values.gatewayRouting.private.caSecretName }}
             - name: gateway-ca
               mountPath: /etc/openclaw/gateway-ca
               readOnly: true

@@ -22,7 +22,7 @@ browser onboarding and reopening the same conversation.
 ## Production requirements
 
 - Use password or OIDC sign-in. Native access remains unavailable with Google; see [authentication limits](../../reference/agent-native-admin.md#who-can-open-it).
-- Private workspace routing already works for the target Agents. Private routing is enabled by default, but its controllers, GatewayClass, service-key Secret, and matching Installation settings must be ready. Helm rejects an explicit routing opt-out while native admin is enabled.
+- Private workspace routing already works for the target Agents. Private routing is enabled by default, but its controllers, GatewayClass, service-key Secret, and Helm values must be ready. Helm rejects an explicit routing opt-out while native admin is enabled.
 - A public wildcard DNS name and HTTPS certificate route traffic to the OCC API Service, not to Envoy. Use a previously unused `agentNativeAdmin.domain` for the first pilot rollout; do not reuse a domain from prior native UI experiments because OCC does not evict already registered browser service workers.
 - The configured Agent domain is separate from the console host and does not include a wildcard, scheme, port, or path.
 - In shared-cookie mode, configure HTTPS Console and Agent DNS hosts under a common non-public suffix. OCC derives the shared session cookie domain; for `console.oce.example.com` and `agents.oce.example.com`, it is `oce.example.com`. Every host that receives this cookie must be a trusted OCE ingress endpoint. The Agent suffix is required even when native access is disabled.
@@ -204,24 +204,25 @@ for the exact opt-in conditions and storage lifecycle.
 
 ## Enable HTML previews
 
-HTML previews require shared-cookie mode; host-only exchange refuses sandbox preview enablement. Previews use the runtime's separate sandbox listener. Exposing the native
-admin UI alone does not expose this listener: without sandbox routing, the browser
-may try the Agent hostname on port 8081 and report a refused connection.
+Use shared-cookie mode and a Dedicated Agent with a compatible runtime.
+Host-only exchange refuses previews. Without routing, the browser may try
+the Agent hostname on port 8081 and fail.
 
-Provision a wildcard HTTPS certificate and DNS for a separate preview domain,
-for example `*.previews.example.net`. This domain must be outside
-the derived shared cookie domain; it must not receive OCE session cookies.
-Keep it to 214 characters or fewer so each `agent-<32 hex>.` hostname fits.
-Store the wildcard certificate in a TLS Secret in the Helm release namespace.
-Enable a separate Envoy listener with explicit public ingress peers:
+When changing existing domains, first
+[clear saved overrides](gateway-routing-upgrade.md#prepare-the-change).
+Provide wildcard DNS and a matching TLS Secret in the release namespace.
+Use a suffix outside the session cookie domain. Add this to the existing
+[Helm routing values](workspace-routing.md#configure-private-routing).
 
 ```yaml
 gatewayRouting:
-  sandbox:
-    enabled: true
-    domain: previews.example.net
+  public:
+    domains:
+      - hostname: "*.previews.example.net"
+        purpose: sandbox
     tlsSecretName: preview-wildcard
     listenerPort: 8443
+    externalPort: 443
     ingressPeers:
       - namespaceSelector:
           matchLabels:
@@ -231,31 +232,21 @@ gatewayRouting:
             app.kubernetes.io/name: ingress-nginx
 ```
 
-Each peer is an `ipBlock` or namespace and Pod selectors; Helm refuses a peer
-the Kubernetes API would refuse.
+Both selectors must match. Each peer can reach the entire
+[public listener](../../reference/gateway-routing.md#public-domains).
+Keep private ports closed to those peers. At ingress, limit request rates,
+body sizes and connections to protect shared capacity. Reject mismatches
+between HTTP authority and TLS server name. Preserve the authority, send
+the requested server name upstream and verify Envoy TLS. Forward HTTPS
+from the advertised port to the public Service port.
 
-Route the preview wildcard through your ingress to the Envoy Service's sandbox
-port, preserving the requested hostname and TLS server name. Keep the private
-administrative listener restricted. `listenerPort` is also the Envoy Pod port;
-it must be at least 1024 and differ from the private Envoy HTTPS target port.
-For local testing, a loopback port-forward to that Service port can provide the
-same TLS endpoint; normal certificate validation must succeed.
-
-In the Installation's `drivers.compute.configuration.gatewayRouting`, add:
-
-```yaml
-sandbox:
-  domain: previews.example.net
-  publicPort: 443
-```
-
-The domain must match Helm. `publicPort` is the browser-facing HTTPS port and
-may differ from Envoy's listener port; it defaults to 443. Restart the API and
-worker after changing startup configuration, then deploy the Agent normally.
-Compute derives each Agent's hostname, renders `mcp.apps.sandboxOrigin` and
-`sandboxPort`, and creates its Service and route. New Agents need no manual
-hostname mapping. Remove conflicting tenant overrides of those two native
-fields rather than redirecting the sandbox to the admin origin.
+Apply the Helm values. Check that both the API and worker restart with the
+new settings. Deploy the Agent. Compute sets the origin and port. Keep
+ingress closed to users until you
+[verify the chain, names, routes and policy overrides](gateway-routing-upgrade.md#reconcile-and-verify).
+For local TLS checks, a loopback forward to the public Service port can
+reach Envoy. Keep certificate verification enabled. Check the actual ingress
+and its denials separately.
 
 With or without preview routing, OpenClaw binds its MCP Apps sandbox listener on
 an Agent's `mcp.apps.sandboxPort`, else the Gateway port plus one. TCP/18791 is
@@ -266,8 +257,8 @@ previews too.
 
 Open a generated HTML file from the native chat. Verify it renders on the preview
 domain, the request carries no OCE session cookie, and the preview host cannot
-serve `/console/`, Gateway RPCs or workspace data. A successful shell request
-alone does not prove the file rendered. After replacing the Gateway Pod, reopen
+serve `/console/`, Gateway RPCs or workspace data. Check the content inside
+the iframe. After replacing the Gateway Pod, reopen
 the same file and verify its contents are retained.
 
 ## Tests

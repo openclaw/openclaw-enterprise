@@ -1626,6 +1626,110 @@ exec "$0.fixture" "$@"
     );
   });
 
+  test("a preview conversion survives a lost Helm response and preserves Installation identity", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const ingressPeers = [{ namespaceSelector: { matchLabels: { team: "edge" } } }];
+    const f = await fixture(t, {
+      controllerOnly: true,
+      chart: {
+        values: (values) => ({
+          ...values,
+          gatewayRouting: {
+            gatewayClassName: "eg",
+            apiKeySecretName: "occ-private-gateway-key",
+            sandbox: {
+              enabled: true,
+              domain: "preview.example.net",
+              listenerPort: 9443,
+              tlsSecretName: "preview-tls",
+              ingressPeers,
+            },
+          },
+        }),
+        installation: (installation) => {
+          installation.drivers.compute.configuration.gatewayRouting = {
+            gatewayNamespace: "system",
+            gatewayName: "oce-agent-gateways",
+            envoyNamespace: "envoy-gateway-system",
+            endpointPort: 4443,
+            sandbox: { domain: "preview.example.net", publicPort: 7443 },
+          };
+          return installation;
+        },
+      },
+    });
+    const values = evidenceObject(
+      await yamlFile(join(f.directory, "values.json")),
+      "legacy values",
+    );
+    const installation = evidenceObject(
+      await yamlFile(join(f.directory, "installation.json")),
+      "legacy Installation",
+    );
+    const compute = evidenceObject(field(installation.drivers, "compute"), "Compute");
+    delete evidenceObject(compute.configuration, "configuration").gatewayRouting;
+    const domains = [{ hostname: "*.preview.example.net", purpose: "sandbox" }];
+    values.gatewayRouting = {
+      gatewayClassName: "eg",
+      private: {
+        apiKeySecretName: "occ-private-gateway-key",
+        listenerPort: 443,
+        endpointPort: 4443,
+      },
+      public: {
+        listenerPort: 9443,
+        externalPort: 7443,
+        tlsSecretName: "preview-tls",
+        ingressPeers,
+        domains,
+      },
+    };
+    const proposed = join(f.directory, "converted-values.json");
+    const config = join(f.directory, "converted-installation.json");
+    await writeFile(proposed, JSON.stringify(values), { mode: 0o600 });
+    await writeFile(config, JSON.stringify(installation), { mode: 0o600 });
+    const args = ["--candidate-values", proposed, "--candidate-installation", config];
+    const before = evidenceObject((await f.state()).secret, "original Secret");
+    // Helm renders the release and both Jobs run the real candidate startup code.
+    // The fixture loses the Helm acknowledgement after accepting the submission.
+    await runWithInjectedFault(f, "lost-helm-response", ...args);
+    await f.run(...args, "--resume");
+    const state = await f.state();
+    assert.equal(state.helmSubmissions, 1);
+    const after = evidenceObject(state.secret, "updated Secret");
+    assert.equal(field(after.metadata, "uid"), field(before.metadata, "uid"));
+    assert.deepEqual(field(after.metadata, "annotations"), field(before.metadata, "annotations"));
+    const data = evidenceObject(after.data, "updated Secret data");
+    assert.equal(data.retained, field(before.data, "retained"));
+    assert.ok(typeof data["installation.yaml"] === "string");
+    const bytes = Buffer.from(data["installation.yaml"], "base64");
+    assert.deepEqual(JSON.parse(bytes.toString()), installation);
+    const submitted = evidenceObject(
+      await yamlFile(join(f.directory, "live-values")),
+      "submitted values",
+    );
+    assert.equal(
+      field(submitted.controlPlane, "installationChecksum"),
+      createHash("sha256").update(bytes).digest("hex"),
+    );
+    for (const component of ["api", "worker"]) {
+      const job = await readEvidenceObject(f, `preflight-${component}-job.json`);
+      const pod = jobTemplate(evidenceObject(job.spec, "Job spec"));
+      const env = containerEnvironment(podContainers(pod.spec)[0]!);
+      const input = env.find((entry) => entry.name === "OCC_CHART_GATEWAY_ROUTING");
+      assert.ok(typeof input?.value === "string");
+      const effective = JSON.parse(input.value);
+      assert.equal(effective.endpointPort, 4443);
+      assert.deepEqual(effective.public, { externalPort: 7443, domains });
+      assert.match(
+        await f.readEvidence(`preflight-${component}.log`),
+        /installation-startup-ready/,
+      );
+    }
+  });
+
   test("startup preflight runs before the chart creates runtime audit certificates", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;

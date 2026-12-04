@@ -1,0 +1,163 @@
+# Move Gateway routing to Helm or change public domains
+
+When Helm runs OCC, put [Gateway routing](../../reference/gateway-routing.md#routing-configuration)
+in Helm values. If the installed files use flat settings such as
+`gatewayRouting.apiKeySecretName`, convert **both** files during a controller
+upgrade. The helper checks an equivalent conversion. It refuses new access,
+changed peers and unrelated edits outside the
+[permitted upgrade changes](production-upgrade.md#include-reviewed-settings).
+
+For a later rename, removal or new purpose, follow the [preparation](#prepare-the-change) and
+[domain change](#change-domains-after-conversion) steps.
+If OCC runs outside Helm, follow [external routing](#outside-helm).
+
+## Prepare the change
+
+1. Follow the [upgrade checklist](upgrade-checklist.md). Save the installed
+   chart, images, values, Installation YAML and recovery evidence privately.
+   Record the serving Agent revisions, exact routes, ports and policy owners.
+2. Block affected public traffic at every ingress. Close the entire public
+   port if necessary. Keep it closed on failure. Before withdrawing a callback,
+   disable dependent transports or stop their Agents. Before disabling routing
+   entirely, stop routed Agents and verify cleanup while Compute still has
+   access to the old Gateway.
+3. **Before preflight**, inspect saved Configuration drafts, including shared
+   drafts and those of stopped Agents. Under `mcp.apps`, delete explicit copies
+   of retiring `sandboxOrigin` and `sandboxPort`. Check overrides that could
+   restore them. Save the draft. Keep independent settings and immutable
+   revisions intact. A stale value can block a rename or direct browsers to
+   an old origin after removal. Review other pending draft changes before deployment.
+4. Check [domain, certificate and peer requirements](../../reference/gateway-routing.md#public-domains).
+   Stage DNS and trust without admitting public traffic. Keep private access
+   available for verification.
+
+## Convert an installed Helm release
+
+Compare the installed files first. Stop if Helm and Compute disagree on
+routing enablement, Gateway name, namespaces, effective hostname, target or
+Agent port, or preview enablement or domain. This includes a disabled chart
+Gateway with Installation routing. Choose direct access, Helm routing or
+external management outside Helm. Resolve the disagreement separately before
+attempting conversion.
+
+Keep `--values` and `--installation` as the exact live baseline. Make
+[private candidate copies](production-upgrade.md#include-reviewed-settings).
+Edit only those copies. If the installed release still uses `slackProxy`,
+use the [channel upgrade](one-off-upgrades.md#envoy-channel-egress) instead.
+Its preparation step generates both conversions. Review them against the
+mapping below.
+
+1. In Helm `gatewayRouting`, move `hostname`, `tlsSecretName`, `apiKeySecretName`,
+   `remoteNodeCidrs`, `issuerRef`, `caSecretName` and `caSecretKey` under
+   `private` when present. Rename `envoyHttpsTargetPort` to `private.targetPort`.
+   Keep `private.listenerPort` at 443. Preserve shared settings, including
+   `enabled`, Gateway identity, selectors, Service type and `tenantGatewayPort`.
+2. Delete the old Helm `sandbox` block. If enabled, move its `listenerPort`,
+   `tlsSecretName` and `ingressPeers` to `public`. Convert its bare domain to
+   one quoted wildcard. For example, `previews.example.net` becomes
+
+   ```yaml
+   public:
+     domains:
+       - hostname: "*.previews.example.net"
+         purpose: sandbox
+   ```
+
+   Keep the transferred port, Secret and peers beside `domains`. Omit disabled
+   preview settings. Do not add `channels` during conversion.
+
+3. For routed installations, read `drivers.compute.configuration.gatewayRouting`.
+   Transfer `endpointPort` to Helm `private.endpointPort`. If previews are
+   enabled, transfer `sandbox.publicPort` to `public.externalPort`. Both default
+   to 443. **Delete the entire
+   `drivers.compute.configuration.gatewayRouting` block** from the candidate
+   Installation, including matching or empty values. Preserve Installation
+   identity, network settings and independent fields such as
+   `executionCluster.harnessRouting`. Keep direct client settings when both
+   files already select direct access.
+4. Use the [production controller upgrade](production-upgrade.md#upgrade-the-control-plane)
+   with the matching chart and image. Include both flags in preflight and apply.
+
+   ```text
+   --candidate-values /secure/occ/candidate-values.yaml
+   --candidate-installation /secure/occ/candidate-installation.yaml
+   ```
+
+   Follow the [immutable Secret procedure](immutable-installation-upgrade.md)
+   if applicable. Leave checksum updates to the helper. Resolve refusals
+   before stopping writers. Freeze other writers and keep old API and worker
+   instances from restarting during the switch. Let the helper replace this
+   release's inputs together. Retain the candidates for recovery.
+
+## Change domains after conversion
+
+For a domain-only change, edit `gatewayRouting.public` in the installed
+release's protected Helm values. Keep the Installation Secret, checksum,
+images and other settings unchanged. Use the installed chart and your normal
+Helm upgrade procedure with the reviewed context, namespace and complete
+values file. Wait for both OCC Deployments to load the new settings.
+[Reconcile and verify](#reconcile-and-verify) before restoring traffic.
+
+Remove one entry to retain the other purpose. Removing the last entry
+withdraws public access. Verify stale routes are gone before re-enabling
+a domain or reusing its DNS name.
+
+## Outside Helm
+
+Keep the Installation's [external Gateway block](../../reference/drivers/kubernetes-compute/configuration.md#private-routing)
+when you manage that Gateway. Replace its `sandbox` object with `public.domains`
+using the same wildcard rule. Transfer `sandbox.publicPort` to
+`public.externalPort`. Keep the private `https` section. Configure the
+`public` section, certificate, peer restrictions, default service-key protection
+and preview egress on your external infrastructure. Restart both OCC processes
+with matching settings. Direct access omits the entire routing block.
+
+## Reconcile and verify
+
+1. Confirm the API and worker use the new settings. Deploy a new revision
+   for every affected serving Agent, even with unchanged files, unless the
+   upgrade already did so. Leave stopped Agents stopped. If Dedicated
+   replacement fails after stopping the predecessor, deploy a valid revision
+   to recover. See the [replacement boundary](../../reference/agents/planned-replacement.md).
+2. Inspect the Gateway, Envoy Service and each Agent's physical namespace.
+   Use the reviewed cluster context. Set `GATEWAY_NS`, `GATEWAY`,
+   `ENVOY_NS`, `SERVICE` and `AGENT_NS` from the selected deployment.
+
+   ```sh
+   kubectl -n "$GATEWAY_NS" get gateway "$GATEWAY" -o yaml
+   kubectl -n "$ENVOY_NS" get service "$SERVICE" -o yaml
+   kubectl -n "$ENVOY_NS" get networkpolicy
+   kubectl -n "$AGENT_NS" get httproute,securitypolicy,service,networkpolicy
+   kubectl -n "$AGENT_NS" get httproute,securitypolicy -o yaml
+   ```
+
+   Check Gateway ports, `Accepted=True` and `Programmed=True`. Repeat the Agent
+   checks in **every namespace allowed to attach routes**, including stopped
+   Agents' namespaces. Reserve label, route and policy writes for trusted
+   controllers. The worker cannot detect all competing writes across namespaces.
+   Reject wildcard or conflicting routes, unspecified listener sections and
+   unexpected paths, methods or backends.
+
+   For the current resource generations, require `Accepted=True` and
+   `ResolvedRefs=True` under the HTTPRoute's intended `status.parents` entry.
+   Check the route SecurityPolicy's `status.ancestors` for the same Gateway.
+   Require `Accepted=True` and no `Overridden=True` for that policy.
+
+   Remove stale attachments, including the former `sandbox` section. Confirm ownership, revision and UID before
+   cleanup. Remove obsolete routes before their policies. On conflict or
+   interruption, reread resources and reconcile again. Preserve newer routes.
+   With the last domain removed, verify the public listener and peer grant
+   are gone. Also check stale Service ports and Agent grants.
+
+3. From authorized test peers, verify DNS, Service forwarding and the served
+   TLS chain and names. Verify [private access](workspace-routing.md#verify-routing-and-file-access).
+   If previews remain, fetch an asset without the service key through the intended ingress.
+   Check denial from other peers, unknown hosts, wrong methods, retired URLs
+   and public requests for private routes. For surviving previews, inspect
+   the [browser destination and rendered content](native-admin.md#enable-html-previews).
+   Update external registrations. No bundled provider accepts public callbacks.
+4. Reopen only verified destinations. On failure keep ingress closed and use
+   [upgrade recovery](production-upgrade-recovery.md) to check the installed
+   state and database compatibility. For rollback, restore matching chart,
+   images, values and Installation, then reconcile and verify again. Never
+   reopen revoked access.

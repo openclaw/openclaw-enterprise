@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID, X509Certificate } from "node:crypto";
+import { createHash, randomBytes, randomUUID, X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { kubernetesHash as hash } from "./kubernetes-real.ts";
 import { withBoundedTeardown } from "./bounded-teardown.ts";
-import { request as requestHttps } from "node:https";
 import {
   registerRenderedExternalCleanup,
   renderGatewayRoutingManifests,
@@ -85,10 +84,13 @@ export async function createEnvoyWorkspaceGatewayPlan(
 
   await applyGatewayApiKeySecret(helpers, platformNamespace, apiKeySecretName, apiKey);
   await ensureCertificateAuthority(platformNamespace, helpers);
-  const sandbox = sandboxPreview
+  const previewDomain = `preview-${hash(platformNamespace)}.${envoyNamespace}.svc.cluster.local`;
+  const publicRouting = sandboxPreview
     ? {
-        enabled: true,
-        domain: `preview-${hash(platformNamespace)}.${envoyNamespace}.svc.cluster.local`,
+        domains: /** @type {const} */ ([
+          { purpose: "sandbox", hostname: `*.${previewDomain}` },
+          { purpose: "channels", hostname: `channels.${previewDomain}` },
+        ]),
         tlsSecretName: `${gatewayName}-sandbox-tls`,
         listenerPort: 8443,
         ingressPeers: [
@@ -101,15 +103,15 @@ export async function createEnvoyWorkspaceGatewayPlan(
         ],
       }
     : undefined;
-  if (sandbox !== undefined) {
+  if (publicRouting !== undefined) {
     await helpers.applyManifest(
       JSON.stringify({
         apiVersion: "cert-manager.io/v1",
         kind: "Certificate",
-        metadata: { name: sandbox.tlsSecretName, namespace: platformNamespace },
+        metadata: { name: publicRouting.tlsSecretName, namespace: platformNamespace },
         spec: {
-          secretName: sandbox.tlsSecretName,
-          dnsNames: [`*.${sandbox.domain}`],
+          secretName: publicRouting.tlsSecretName,
+          dnsNames: [`*.${previewDomain}`],
           issuerRef: { name: caIssuerName, kind: "Issuer" },
         },
       }),
@@ -117,7 +119,7 @@ export async function createEnvoyWorkspaceGatewayPlan(
     await helpers.waitFor("sandbox certificate readiness", async () => {
       const certificate = await helpers.resource(
         "certificate",
-        sandbox.tlsSecretName,
+        publicRouting.tlsSecretName,
         platformNamespace,
       );
       return certificate.status?.conditions?.some(
@@ -147,7 +149,7 @@ export async function createEnvoyWorkspaceGatewayPlan(
     apiKeySecretName,
     gatewayClassName,
     hostname: gatewayHostname(platformNamespace),
-    sandbox,
+    publicRouting,
   });
   registerRenderedExternalCleanup(context, gatewayRoutingManifests, platformNamespace, helpers);
   await helpers.applyManifest(gatewayRoutingManifests);
@@ -158,7 +160,7 @@ export async function createEnvoyWorkspaceGatewayPlan(
     gatewayNamespace: platformNamespace,
     envoyNamespace,
     hostname: gatewayHostname(platformNamespace),
-    ...(sandbox === undefined ? {} : { sandbox: { domain: sandbox.domain } }),
+    ...(publicRouting === undefined ? {} : { public: { domains: publicRouting.domains } }),
   };
 
   return {
@@ -185,6 +187,34 @@ export async function createEnvoyWorkspaceGatewayPlan(
         trustedProxies: await clusterPodCidrs(helpers),
       },
     },
+    async assertPublishedPreviews(origins) {
+      // Include every namespace allowed to attach routes to this Gateway. An
+      // extra wildcard, unscoped parent or duplicate host could shadow a preview.
+      const selector = `openclaw-enterprise.io/gateway=${hash(`${platformNamespace}/${gatewayName}`)}`;
+      const namespaces = JSON.parse(
+        await helpers.kubectl("get", "namespaces", "-l", selector, "-o", "json"),
+      );
+      const published = [];
+      for (const { metadata } of namespaces.items) {
+        for (const route of await helpers.resources("httproutes", metadata.name)) {
+          for (const parent of route.spec.parentRefs ?? []) {
+            if (
+              parent.name !== gatewayName ||
+              (parent.namespace ?? metadata.name) !== platformNamespace
+            ) {
+              continue;
+            }
+            if (parent.sectionName === "https") {
+              continue;
+            }
+            assert.equal(parent.sectionName, "public");
+            assert.equal(route.spec.hostnames?.length, 1);
+            published.push(route.spec.hostnames[0]);
+          }
+        }
+      }
+      assert.deepEqual(published.sort(), origins.map((origin) => new URL(origin).hostname).sort());
+    },
     async connect(topology) {
       await waitForComputeGatewayRoute(topology, helpers);
       const envoyService = await waitForEnvoyService(platformNamespace, helpers);
@@ -198,63 +228,128 @@ export async function createEnvoyWorkspaceGatewayPlan(
       return {
         url: gatewayUrl,
         async assertSandboxPreview() {
-          assert.ok(sandbox, "sandbox preview must be selected before provisioning");
-          // The same native RPC used by the file panel starts the real sandbox
-          // listener. Fetch through Envoy, retaining TLS and backend CNI checks.
-          const preview = await probe({ action: "sandbox-preview", url: gatewayUrl, apiKey });
-          const origin = new URL(preview.sandboxOrigin);
-          assert(origin.hostname.endsWith(`.${sandbox.domain}`));
-          assert.equal(origin.protocol, "https:");
-          const forwarding = await helpers.startPortForwardTarget(
-            envoyNamespace,
-            `service/${envoyService.metadata.name}`,
-            "0:8443",
+          assert.ok(publicRouting, "sandbox preview must be selected before provisioning");
+          // The private RPC starts the real preview server. Its document stays on
+          // the authenticated channel. Only the isolated renderer is public.
+          const marker = `preview-${randomUUID()}`;
+          const html = `<!doctype html><html><body><h1>${marker}</h1></body></html>`;
+          const preview = await probe({ action: "sandbox-preview", url: gatewayUrl, apiKey, html });
+          assert.ok(
+            preview.html === html,
+            "the authenticated preview must return its private document",
           );
-          try {
-            const ca = await readFile(
-              process.env.OCC_TEST_GATEWAY_CA_CERT_PATH ?? process.env.NODE_EXTRA_CA_CERTS,
+          const label = createHash("sha256")
+            .update(`${topology.agent.namespaceId}/${topology.agent.id}`)
+            .digest("hex")
+            .slice(0, 32);
+          const hostname = `agent-${label}.${previewDomain}`;
+          assert.equal(preview.sandboxOrigin, `https://${hostname}`);
+          const routeName = `${topology.gatewayServiceName}-sandbox`;
+          const route = await waitForRoute(topology, helpers, routeName, "public");
+          assert.deepEqual(route.spec.hostnames, [hostname]);
+          // The shell is common to both runtimes. Verify the resolved Service
+          // endpoints too, so a route serving the other Agent cannot pass.
+          const backends = route.spec.rules.flatMap(({ backendRefs }) => backendRefs);
+          assert.equal(backends.length, 1);
+          assert.equal(backends[0].name, topology.gatewayServiceName);
+          assert.equal(
+            backends[0].namespace ?? topology.gatewayPlacement,
+            topology.gatewayPlacement,
+          );
+          assert.equal(backends[0].port, preview.sandboxPort);
+          const slices = await helpers.resources(
+            "endpointslices",
+            topology.gatewayPlacement,
+            "-l",
+            `kubernetes.io/service-name=${topology.gatewayServiceName}`,
+          );
+          const ready = slices
+            .flatMap(({ endpoints }) => endpoints)
+            .filter(({ conditions }) => conditions.ready);
+          assert.deepEqual(
+            [...new Set(ready.map(({ targetRef }) => targetRef.uid))],
+            [topology.gatewayPod.metadata.uid],
+          );
+          const policy = await waitForRoutePolicy(topology, helpers, routeName, "public");
+          const ca = await readFile(
+            process.env.OCC_TEST_GATEWAY_CA_CERT_PATH ?? process.env.NODE_EXTRA_CA_CERTS,
+            "utf8",
+          );
+          // Use the selected ingress Pod, so both directions of NetworkPolicy
+          // and the actual Service mapping are on the request path.
+          const get = async (overrides = {}) =>
+            JSON.parse(
+              await helpers.kubectl(
+                "exec",
+                "--namespace",
+                platformNamespace,
+                topology.approvedClient,
+                "--",
+                "node",
+                "-e",
+                publicRequest,
+                JSON.stringify({
+                  service: `${envoyService.metadata.name}.${envoyNamespace}.svc`,
+                  port: publicRouting.listenerPort,
+                  hostname,
+                  path: preview.sandboxUrl,
+                  ca: new X509Certificate(ca).toString(),
+                  marker,
+                  ...overrides,
+                }),
+              ),
             );
-            const get = (path, method = "GET", hostname = origin.hostname) =>
-              new Promise((resolve, reject) => {
-                const req = requestHttps(
-                  {
-                    hostname: "127.0.0.1",
-                    port: new URL(forwarding.url).port,
-                    servername: origin.hostname,
-                    ca,
-                    method,
-                    path,
-                    headers: { host: hostname },
-                  },
-                  (res) => {
-                    let body = "";
-                    res.setEncoding("utf8");
-                    res.on("data", (chunk) => {
-                      body += chunk;
-                    });
-                    res.on("end", () =>
-                      resolve({ status: res.statusCode, headers: res.headers, body }),
-                    );
-                  },
-                );
-                req.on("error", reject);
-                req.setTimeout(10_000, () => req.destroy(new Error("sandbox ingress timeout")));
-                req.end();
-              });
-            const shell = await get(preview.sandboxUrl);
-            assert.equal(shell.status, 200, shell.body);
-            assert.match(shell.headers["content-type"], /text\/html/);
-            assert.match(shell.headers["content-security-policy"], /default-src 'none'/);
-            assert.equal((await get(preview.sandboxUrl, "HEAD")).status, 200);
-            assert.equal((await get(preview.sandboxUrl, "POST")).status, 404);
-            assert.equal((await get("/api/config")).status, 404);
-            assert.equal(
-              (await get(preview.sandboxUrl, "GET", `unknown.${sandbox.domain}`)).status,
-              404,
-            );
-          } finally {
-            await forwarding.stop();
-          }
+          const shell = await helpers.waitFor(
+            "public preview route and policy propagation",
+            async () => {
+              const response = await get();
+              return response.status === 200 ? response : undefined;
+            },
+          );
+          assert.match(shell.contentType, /text\/html/);
+          assert.match(shell.csp, /default-src 'none'/);
+          assert.equal(shell.setCookie, false);
+          assert.ok(shell.bytes > 0, "the public listener must serve the renderer");
+          assert.equal(
+            shell.containsDocument,
+            false,
+            "the public renderer must not contain the private document",
+          );
+          const head = await get({ method: "HEAD" });
+          assert.equal(head.status, 200);
+          assert.equal(head.bytes, 0);
+          assert.equal((await get({ method: "POST" })).status, 404);
+          assert.equal((await get({ path: "/api/config" })).status, 404);
+          assert.equal((await get({ hostname: `unknown.${previewDomain}` })).status, 404);
+          // No eligible callback transport is installed on either Agent.
+          const callback = await get({
+            hostname: `channels.${previewDomain}`,
+            method: "POST",
+            path: `${new URL(gatewayUrl).pathname}/channels/msteams`,
+          });
+          assert.equal(callback.status, 404);
+          const privatePath = await get({
+            authority: routing.hostname,
+            path: new URL(gatewayUrl).pathname,
+          });
+          assert.ok(
+            [404, 421].includes(privatePath.status),
+            "private authority reached the public listener",
+          );
+          assert.match(
+            (await get({ ca: [] })).error,
+            /CERT|ISSUER|UNABLE_TO_VERIFY_LEAF_SIGNATURE/,
+          );
+          await helpers.assertDeniedConnection(
+            platformNamespace,
+            topology.approvedClient,
+            envoyService.spec.clusterIP,
+            443,
+          );
+          testContext.diagnostic(
+            `Public preview route generation ${route.metadata.generation} Accepted and ResolvedRefs, policy generation ${policy.metadata.generation} Accepted. TLS GET without a key returned 200. Unmatched callback returned ${callback.status}, private authority returned ${privatePath.status}.`,
+          );
+          return { origin: preview.sandboxOrigin, get };
         },
         requestModelTurn: (expectedMarker) =>
           probe({
@@ -268,22 +363,17 @@ export async function createEnvoyWorkspaceGatewayPlan(
             url: gatewayUrl,
             validApiKey: apiKey,
           });
-          await assertDirectGatewayPeerDenied(context, topology, helpers, envoyService);
+          await assertDirectGatewayPeerDenied(
+            context,
+            topology,
+            helpers,
+            envoyService,
+            publicRouting,
+          );
         },
         async assertNodeAuthentication() {
           const name = `${topology.gatewayServiceName}-node`;
-          await helpers.waitFor("Compute-created native node route policy acceptance", async () => {
-            const policy = await helpers.resource(
-              "securitypolicy",
-              name,
-              topology.gatewayPlacement,
-            );
-            return policy.status?.ancestors?.some((ancestor) =>
-              ancestor.conditions?.some(
-                ({ type, status }) => type === "Accepted" && status === "True",
-              ),
-            );
-          });
+          await waitForRoutePolicy(topology, helpers, name, "https");
           await probe({
             action: "node-authentication",
             url: gatewayUrl,
@@ -502,26 +592,55 @@ async function waitForComputeGatewayRoute(topology, { resource, waitFor }) {
       ? namespace
       : undefined;
   });
-  return await waitFor(
-    "Compute-created Agent HTTPRoute accepted by workspace Gateway",
-    async () => {
-      const route = await resource(
-        "httproute",
-        topology.gatewayServiceName,
-        topology.gatewayPlacement,
-      );
-      const parent = route.status?.parents?.find(
-        (entry) =>
-          entry.parentRef?.name === gatewayName &&
-          entry.parentRef?.namespace === topology.platformNamespace,
-      );
-      return parent?.conditions?.some(
-        ({ type, status }) => type === "Accepted" && status === "True",
-      )
-        ? route
-        : undefined;
-    },
+  return waitForRoute(topology, { resource, waitFor }, topology.gatewayServiceName, "https");
+}
+
+function belongsToGateway(entry, ref, topology) {
+  return (
+    entry.controllerName === "gateway.envoyproxy.io/gatewayclass-controller" &&
+    ref?.name === gatewayName &&
+    ref.namespace === topology.platformNamespace
   );
+}
+
+function currentCondition(object, entry, type) {
+  return entry?.conditions?.some(
+    (condition) =>
+      condition.type === type &&
+      condition.status === "True" &&
+      condition.observedGeneration === object.metadata.generation,
+  );
+}
+
+async function waitForRoute(topology, { resource, waitFor }, name, section) {
+  return waitFor(`Envoy to attach ${name} to ${section} and resolve its backend`, async () => {
+    const route = await resource("httproute", name, topology.gatewayPlacement);
+    const parent = route.status?.parents?.find(
+      (entry) =>
+        belongsToGateway(entry, entry.parentRef, topology) &&
+        entry.parentRef.sectionName === section,
+    );
+    return currentCondition(route, parent, "Accepted") &&
+      currentCondition(route, parent, "ResolvedRefs")
+      ? route
+      : undefined;
+  });
+}
+
+async function waitForRoutePolicy(topology, { resource, waitFor }, name, section) {
+  return waitFor(`Envoy to accept the service-key override for ${name}`, async () => {
+    const policy = await resource("securitypolicy", name, topology.gatewayPlacement);
+    const ancestor = policy.status?.ancestors?.find(
+      (entry) =>
+        belongsToGateway(entry, entry.ancestorRef, topology) &&
+        entry.ancestorRef.sectionName === section,
+    );
+    assert.ok(
+      !currentCondition(policy, ancestor, "Overridden"),
+      `a more specific policy overrides ${name}`,
+    );
+    return currentCondition(policy, ancestor, "Accepted") ? policy : undefined;
+  });
 }
 
 async function waitForGatewayCertificate(platformNamespace, { resource, waitFor }) {
@@ -651,7 +770,39 @@ async function assertGatewayApiKeyDenied(probe, { url, apiKey, extraHeaders = {}
   );
 }
 
-async function assertDirectGatewayPeerDenied(context, topology, helpers, envoyService) {
+// Only the public CA is supplied to the ingress peer. Return response metadata
+// without echoing cookies, user content or credentials into test diagnostics.
+const publicRequest = `
+  const { service, port, hostname, path, ca, marker, method = "GET", authority = hostname } = JSON.parse(process.argv[1]);
+  const request = require("node:https").request({
+    hostname: service, port, servername: hostname, ca, method, path,
+    headers: { host: authority },
+  }, (response) => {
+    let body = "";
+    response.setEncoding("utf8");
+    response.on("data", chunk => { body += chunk; });
+    response.once("end", () => console.log(JSON.stringify({
+      status: response.statusCode,
+      bytes: Buffer.byteLength(body),
+      containsDocument: body.includes(marker),
+      contentType: response.headers["content-type"],
+      csp: response.headers["content-security-policy"],
+      setCookie: response.headers["set-cookie"] !== undefined,
+    })));
+  });
+  const timer = setTimeout(() => request.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })), 5000);
+  request.on("close", () => clearTimeout(timer));
+  request.on("error", (error) => console.log(JSON.stringify({error: error.code})));
+  request.end();
+`;
+
+async function assertDirectGatewayPeerDenied(
+  context,
+  topology,
+  helpers,
+  envoyService,
+  publicRouting,
+) {
   const name = `oce-envoy-denied-${hash(randomUUID())}`;
   const targetHost = nonempty(
     envoyService.spec?.clusterIP,
@@ -684,6 +835,7 @@ spec:
           (async () => {
             await denied(${yamlScalar(targetHost)}, 443);
             await denied(${yamlScalar(gatewayPodIp)}, 8080);
+            ${publicRouting === undefined ? "" : `await denied(${yamlScalar(targetHost)}, ${publicRouting.listenerPort});`}
           })().then(() => process.exit(0), (error) => { process.stderr.write(error.message); process.exit(2); });
 `);
   context.after(async () => {

@@ -33,16 +33,16 @@ export const caValues = {
 export const gatewayValues = {
   "gatewayRouting.enabled": "true",
   "gatewayRouting.gatewayClassName": "private-envoy-gateway",
-  "gatewayRouting.apiKeySecretName": "occ-gateway-api-key",
+  "gatewayRouting.private.apiKeySecretName": "occ-gateway-api-key",
 };
 export const externalGateway = {
   ...gatewayValues,
-  "gatewayRouting.issuerRef.name": "external-issuer",
+  "gatewayRouting.private.issuerRef.name": "external-issuer",
 };
 export const externalGatewayCa = {
   ...externalGateway,
-  "gatewayRouting.caSecretName": "gateway-ca",
-  "gatewayRouting.caSecretKey": "gateway.pem",
+  "gatewayRouting.private.caSecretName": "gateway-ca",
+  "gatewayRouting.private.caSecretKey": "gateway.pem",
 };
 
 const containerShape = Type.Object({

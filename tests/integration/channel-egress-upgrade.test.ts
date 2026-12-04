@@ -78,6 +78,26 @@ async function fixture(t: TestContext, enabled = true) {
 
 test("one-off preparation patches actual files and preserves unrelated settings", async (t) => {
   const f = await fixture(t);
+  // The source release still stores its private endpoint in Compute. Channel
+  // migration must produce one usable pair without losing the forwarded port.
+  await writeFile(
+    join(f.directory, "values.yaml"),
+    JSON.stringify({
+      ...f.values,
+      gatewayRouting: { ...f.values.gatewayRouting, apiKeySecretName: "private-key" },
+    }),
+  );
+  const original = structuredClone(f.installation);
+  Object.assign(original.drivers.compute.configuration, {
+    network: { gatewayPort: 8080 },
+    gatewayRouting: {
+      gatewayName: "oce-agent-gateways",
+      gatewayNamespace: "oce-system",
+      envoyNamespace: "existing-envoy",
+      endpointPort: 14443,
+    },
+  });
+  await writeFile(join(f.directory, "installation.yaml"), JSON.stringify(original));
   const output = join(f.directory, "prepared");
   const result = f.run("prepare", [
     "--out-dir",
@@ -93,6 +113,11 @@ test("one-off preparation patches actual files and preserves unrelated settings"
   const values = JSON.parse(await readFile(join(output, "values.yaml"), "utf8"));
   const installation = JSON.parse(await readFile(join(output, "installation.yaml"), "utf8"));
   assert.equal(values.slackProxy, undefined);
+  assert.deepEqual(values.gatewayRouting.private, {
+    apiKeySecretName: "private-key",
+    endpointPort: 14443,
+  });
+  assert.equal(installation.drivers.compute.configuration.gatewayRouting, undefined);
   assert.equal(values.channelEgress.enabled, true);
   assert.equal(values.channelEgress.gatewayClassName, "existing-class");
   assert.equal(values.channelEgress.envoyNamespace, "existing-envoy");
@@ -113,7 +138,14 @@ test("one-off preparation patches actual files and preserves unrelated settings"
     "192.0.2.3/32",
   ]);
   // Inputs remain the operator's original live baselines, including their old fields.
-  assert.deepEqual(JSON.parse(await readFile(join(f.directory, "values.yaml"), "utf8")), f.values);
+  assert.deepEqual(JSON.parse(await readFile(join(f.directory, "values.yaml"), "utf8")), {
+    ...f.values,
+    gatewayRouting: { ...f.values.gatewayRouting, apiKeySecretName: "private-key" },
+  });
+  assert.deepEqual(
+    JSON.parse(await readFile(join(f.directory, "installation.yaml"), "utf8")),
+    original,
+  );
   values.database.upgradeMigration = "hook";
   await writeFile(join(output, "values.yaml"), JSON.stringify(values));
   const validate = () =>

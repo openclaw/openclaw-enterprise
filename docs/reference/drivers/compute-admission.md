@@ -135,7 +135,7 @@ completion waiting, change new-message admission, or extend deployment timeouts.
   `validateAgentProvisioning` (`409`). Either way a dedicated Agent's running
   revision keeps serving. A Preset save leaves a setting that waits on a variable to the launch.
 - once the model policy selects Codex, a missing `gateway.auth.password` when
-  the Installation sets `runtime`, `gatewayRouting` and
+  Compute has effective `runtime`, `gatewayRouting` and
   `network.pluginStatusProxySourceCidrs`. The Gateway then applies the Agent's
   workspace node at runtime and confirms it through its own Gateway client,
   which signs in with the

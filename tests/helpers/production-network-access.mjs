@@ -227,7 +227,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     "gatewayRouting.envoyNamespace": envoyNamespace,
     "gatewayRouting.gatewayName": "access",
     "gatewayRouting.gatewayClassName": "fixture",
-    "gatewayRouting.apiKeySecretName": "fixture",
+    "gatewayRouting.private.apiKeySecretName": "fixture",
   };
   const chart = async (overrides = {}, release) =>
     parseProductionChart(
