@@ -1591,6 +1591,8 @@ test("Console refuses a stale initial GitHub assignment from an administrator ta
     (await refreshed.json()).data.repositoryAssignmentVersion,
     winner.repositoryAssignmentVersion,
   );
+  // The Agent GET can finish before the previous editor is replaced.
+  await first.getByRole("status").filter({ hasText: "Draft reloaded." }).waitFor();
   const site = repositoryCheckbox(first, "acme/site");
   await site.waitFor();
   assert.equal(await site.isChecked(), false);
