@@ -3,7 +3,6 @@
 from copy import deepcopy
 import hashlib
 import json
-from pathlib import Path
 import sys
 
 
@@ -144,11 +143,21 @@ def validated_baseline(before_values, before_installation, values, installation,
 
 if __name__ == "__main__":
     try:
-        directory, namespace, release = sys.argv[1:]
-        root = Path(directory)
-        files = [root / f"{name}-guard.json" for name in
-                 ("values", "installation", "candidate-values", "candidate-installation")]
-        inputs = [json.loads(path.read_text()) for path in files]
+        namespace, release = sys.argv[1:]
+        documents = json.load(sys.stdin)
+        # Ordinary upgrades compare ordered mapping streams. Never pair unrelated
+        # documents or discard a later mapping to grant the conversion exception.
+        if any(len(stream) != 1 for stream in documents):
+            values, installation, candidate_values, candidate_installation = documents
+            require(all(documents)
+                    and not any(FLAT_FIELDS.intersection(mapping(doc.get("gatewayRouting", {})))
+                                for doc in values + candidate_values)
+                    and not any("gatewayRouting" in mapping(compute_driver(doc).get("configuration", {}))
+                                for doc in installation + candidate_installation),
+                    "Gateway conversion requires one mapping in each values and Installation file")
+            print("unchanged")
+            sys.exit(0)
+        inputs = [stream[0] for stream in documents]
         # TODO RFC-20261203-gateway-routing-domains. Remove when no supported
         # upgrade or recovery starts from flat Gateway settings.
         baselines = validated_baseline(*inputs, namespace, release)

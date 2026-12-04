@@ -2818,7 +2818,14 @@ project_yaml "$evidence_dir/before-installation.yaml" '.' "$evidence_dir/install
 project_yaml "${candidate_installation}.requested" '.' "$evidence_dir/candidate-installation-guard.json"
 # TODO RFC-20261203-gateway-routing-domains. Remove this conversion and its
 # callers when no supported upgrade or recovery starts from flat Gateway settings.
-routing_change=$(python3 scripts/upgrade-gateway-routing.py "$evidence_dir" "$namespace" "$release") ||
+routing_change=$(
+  jq -n --slurpfile values "$evidence_dir/values-guard.json" \
+    --slurpfile installation "$evidence_dir/installation-guard.json" \
+    --slurpfile candidateValues "$evidence_dir/candidate-values-guard.json" \
+    --slurpfile candidateInstallation "$evidence_dir/candidate-installation-guard.json" \
+    '[$values, $installation, $candidateValues, $candidateInstallation]' |
+    python3 scripts/upgrade-gateway-routing.py "$namespace" "$release"
+) ||
   die "Gateway conversion refused before stopping any writer."
 if [[ "$routing_change" == converted ]]; then
   # Project only the validated pair in the comparison copies. The regular
