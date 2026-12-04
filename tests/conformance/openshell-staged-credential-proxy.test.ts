@@ -4502,9 +4502,11 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
   });
   assert.ok(twoRepoPrep);
   assert.equal(twoRepoPrep.resolveGrants(oneRepoSource), undefined);
-  assert.deepEqual(twoRepoPrep.resolveGrants(twoRepoSource), [
-    { repository: "fixture/second", access: "write" },
+  const writeGrants = twoRepoPrep.resolveGrants(twoRepoSource);
+  assert.ok(writeGrants);
+  assert.deepEqual(writeGrants, [
     { repository: "fixture/first", access: "read" },
+    { repository: "fixture/second", access: "write" },
   ]);
 
   assert.deepEqual(
@@ -4560,10 +4562,6 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
 
   // Active staged GitHub App Source authorization refuses Write->Read downgrades and Client changes,
   // while permitting Read->Write draft upgrades and matching mixed-case Source scopes.
-  const writeGrants = [
-    { repository: "fixture/first", access: "read" as const },
-    { repository: "fixture/second", access: "write" as const },
-  ];
   // The shared token still needs pull_requests:write for the first repository.
   // Removing publication from only the second must invalidate its frozen binding
   // even though the Source's aggregate permissions and Git access did not change.
