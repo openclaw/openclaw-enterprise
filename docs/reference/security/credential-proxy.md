@@ -75,11 +75,13 @@ Once the workload receives data, withdrawal cannot take it back. See
 [credential custody](../credential-sources.md) and
 [OpenShell administrative access](../drivers/openshell-sandbox.md#qualification-contract).
 
-OpenShell Workspace members can attach any Provider in that Workspace. Keep
-OCC's management principal as the only member of OCC Workspaces and limit
-OpenShell Platform Admins, who bypass membership. OCC does not validate either
-membership or the administrator list. Its management identity can manage
-Workspaces, Sandboxes, and Providers; keep it outside tenant workloads.
+OpenShell Workspace members can attach Providers to Sandboxes. With
+[OpenShell custody](../credential-sources/openshell.md),
+leave the member list empty. Do not add OCC itself as a member.
+Restrict Platform Admin and operator access separately. Both can manage a
+Workspace without appearing in its member list. Keep management credentials
+outside tenant workloads.
+
 The [metadata adapter](../../../apps/controller/src/drivers/egress-proxy/github-metadata.ts)
 defines the implemented read. [RFC-0023](../../../specs/rfcs/0023-egress-proxy-credential-lifecycle/index.md)
 describes the broader proposal. A controlled peer shows what reached that peer.

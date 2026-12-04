@@ -64,9 +64,11 @@ type downReason int
 const (
 	// downComputeSelected: OCC_DEVELOPMENT_COMPUTE_DRIVER was set.
 	downComputeSelected downReason = iota
-	// downKubernetesSelected: the Kubernetes control plane or a Sandbox
-	// Driver was selected, which only Kubernetes Compute serves.
+	// downKubernetesSelected: the Kubernetes control plane or a Sandbox Driver was selected.
 	downKubernetesSelected
+	// downStateDirectorySelected: an explicit state path selects Kubernetes,
+	// but does not select another checkout's stack.
+	downStateDirectorySelected
 	// downComposeOptions: Compose options after "--" keep the Docker stack.
 	downComposeOptions
 	// downRecordedState: nothing was selected and the state directory exists.
@@ -93,14 +95,14 @@ func (c downChoice) unselected() bool {
 
 // chooseDownStack chooses the stack occ dev down stops. An explicit
 // OCC_DEVELOPMENT_COMPUTE_DRIVER wins. Without one, a selection only
-// Kubernetes Compute serves (the Kubernetes control plane or a Sandbox
-// Driver) selects the Kubernetes path, Compose options keep the Docker path,
-// and otherwise the state directory decides: when it exists, down stops the
-// recorded Kubernetes stack; when it is absent, down stops the Docker stack.
-// Only the Kubernetes path records state, so the unrecorded fallback is
-// Docker even though occ dev up defaults to Kubernetes Compute. recorded
-// returns the resolved state directory and whether it exists; it is consulted
-// only in that last case.
+// Kubernetes Compute serves (the Kubernetes control plane, a Sandbox Driver,
+// or OCC_DEVELOPMENT_STATE_DIRECTORY) selects the Kubernetes path, Compose
+// options keep the Docker path, and otherwise the state directory decides:
+// when it exists, down stops the recorded Kubernetes stack; when it is
+// absent, down stops the Docker stack. Only the Kubernetes path records state,
+// so the unrecorded fallback is Docker even though occ dev up defaults to
+// Kubernetes Compute. recorded returns the resolved state directory and
+// whether it exists; it is consulted only in that last case.
 func chooseDownStack(env map[string]string, composeOptions bool, recorded func() (string, bool, error)) (downChoice, error) {
 	selected := resolveProfile(env)
 	docker := resolveProfileFor(func(key string) string { return env[key] }, "docker")
@@ -109,6 +111,8 @@ func chooseDownStack(env map[string]string, composeOptions bool, recorded func()
 		return downChoice{Profile: selected, Reason: downComputeSelected}, nil
 	case env["OCC_DEVELOPMENT_CONTROL_PLANE"] == "kubernetes" || selected.SandboxDriver != defaultDevelopmentSandboxDriver:
 		return downChoice{Profile: selected, Reason: downKubernetesSelected}, nil
+	case env["OCC_DEVELOPMENT_STATE_DIRECTORY"] != "":
+		return downChoice{Profile: selected, Reason: downStateDirectorySelected}, nil
 	case composeOptions:
 		return downChoice{Profile: docker, Reason: downComposeOptions}, nil
 	}

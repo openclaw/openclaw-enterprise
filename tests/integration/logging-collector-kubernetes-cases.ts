@@ -491,6 +491,12 @@ export function registerKubernetesProcessorCases() {
       const requestId = `req_${randomUUID()}`;
       const namespaceId = `ns_${randomUUID()}`;
       const credentialSourceId = `cs_${randomUUID()}`;
+      const credentialClientId = `ccr_${randomUUID()}`;
+      const batchRejected = "openshell_audit.batch_rejected";
+      const recordsDropped = "openshell_audit.records_dropped";
+      const sandboxUnbound = "openshell_audit.sandbox_unbound";
+      const sandboxId = randomUUID();
+      const cleanupWarning = "worker.credential-client-cleanup.warning";
       const agentId = `agt_${randomUUID()}`;
       const revisionId = `rev_${randomUUID()}`;
       await postLogs(receiverAddress, [
@@ -640,6 +646,63 @@ export function registerKubernetesProcessorCases() {
                   credentialSourceId: canary,
                 }),
                 line({ severity: "WARN", event: "credential.delivery_failed-unreviewed" }),
+                // Only the Worker reports Client cleanup, regardless of the JSON service field.
+                line({
+                  service: "worker",
+                  severity: "WARN",
+                  event: cleanupWarning,
+                  credentialClientId,
+                }),
+                // The remote log distinguishes storage headroom from parser failure.
+                line({
+                  severity: "WARN",
+                  event: batchRejected,
+                  status: 503,
+                  reason: "AUDIT_HEADROOM_EXCEEDED",
+                  records: 100,
+                  sandboxId,
+                  payload: canary,
+                }),
+                line({
+                  severity: "WARN",
+                  event: batchRejected,
+                  status: 415,
+                  reason: "UNSUPPORTED_MEDIA_TYPE",
+                }),
+                line({
+                  severity: "WARN",
+                  event: batchRejected,
+                  status: 429,
+                  reason: "RATE_LIMITED",
+                }),
+                line({
+                  severity: "WARN",
+                  event: batchRejected,
+                  status: 503,
+                  reason: "receiver_busy",
+                }),
+                line({
+                  severity: "WARN",
+                  event: batchRejected,
+                  status: 409,
+                  reason: "RESOURCE_CONFLICT",
+                }),
+                line({
+                  severity: "WARN",
+                  event: batchRejected,
+                  status: 503.5,
+                  reason: "UNREVIEWED_EXTRA",
+                  reasonCode: "UNREVIEWED_EXTRA",
+                  requestId,
+                }),
+                line({
+                  severity: "WARN",
+                  event: recordsDropped,
+                  sandboxId,
+                  dropped: 42,
+                  since: "2026-12-01T00:00:00.000Z",
+                }),
+                line({ severity: "WARN", event: sandboxUnbound, sandboxId, records: 7 }),
                 // A failed audit write keeps the Agent's IDs; the error stays local.
                 line({
                   severity: "WARN",
@@ -751,6 +814,41 @@ export function registerKubernetesProcessorCases() {
           scopeLogs: [
             {
               logRecords: [
+                // A Worker record cannot impersonate the API receiver.
+                line({
+                  severity: "WARN",
+                  event: batchRejected,
+                  status: 503,
+                  reason: "AUDIT_HEADROOM_EXCEEDED",
+                }),
+                // Private store and object references must stay out of the exported warning.
+                line({
+                  service: "worker",
+                  severity: "WARN",
+                  event: cleanupWarning,
+                  credentialClientId,
+                  namespaceId,
+                  reasonCode: "ownership_conflict",
+                  registrationRef: { storeId: canary },
+                  backendRef: { objectId: canary },
+                  requestId,
+                }),
+                // Installation Clients have no Namespace.
+                line({
+                  service: "worker",
+                  severity: "WARN",
+                  event: cleanupWarning,
+                  credentialClientId,
+                  reasonCode: "store_unavailable",
+                }),
+                line({
+                  severity: "WARN",
+                  event: cleanupWarning,
+                  credentialClientId: namespaceId,
+                  namespaceId: credentialClientId,
+                  reasonCode: canary,
+                }),
+                line({ severity: "WARN", event: `${cleanupWarning}.detail`, credentialClientId }),
                 line({
                   severity: "INFO",
                   event: "http.audit_drain_started",
@@ -898,6 +996,34 @@ export function registerKubernetesProcessorCases() {
             "occ.code": "CREDENTIAL_DELIVERY_FAILED",
           }),
           api("WARN", {
+            "event.name": batchRejected,
+            "occ.reason_code": "AUDIT_HEADROOM_EXCEEDED",
+            "http.response.status_code": "503",
+          }),
+          api("WARN", {
+            "event.name": batchRejected,
+            "occ.reason_code": "UNSUPPORTED_MEDIA_TYPE",
+            "http.response.status_code": "415",
+          }),
+          api("WARN", {
+            "event.name": batchRejected,
+            "occ.reason_code": "RATE_LIMITED",
+            "http.response.status_code": "429",
+          }),
+          api("WARN", {
+            "event.name": batchRejected,
+            "occ.reason_code": "receiver_busy",
+            "http.response.status_code": "503",
+          }),
+          api("WARN", {
+            "event.name": batchRejected,
+            "occ.reason_code": "RESOURCE_CONFLICT",
+            "http.response.status_code": "409",
+          }),
+          api("WARN", { "event.name": batchRejected }),
+          api("WARN", { "event.name": recordsDropped }),
+          api("WARN", { "event.name": sandboxUnbound }),
+          api("WARN", {
             "event.name": "native_admin.websocket_audit_failed",
             "occ.namespace.id": namespaceId,
             "occ.agent.id": agentId,
@@ -930,6 +1056,18 @@ export function registerKubernetesProcessorCases() {
             "occ.code": "TRUSTED_PROXY_NOT_CONFIGURED",
           }),
           api("WARN", { "event.name": "authentication.recovery-seed-warning" }),
+          summary("occ-worker", "WARN", "stdout", {
+            "event.name": cleanupWarning,
+            "occ.credential_client.id": credentialClientId,
+            "occ.namespace.id": namespaceId,
+            "occ.reason_code": "ownership_conflict",
+          }),
+          summary("occ-worker", "WARN", "stdout", {
+            "event.name": cleanupWarning,
+            "occ.credential_client.id": credentialClientId,
+            "occ.reason_code": "store_unavailable",
+          }),
+          summary("occ-worker", "WARN", "stdout", { "event.name": cleanupWarning }),
           summary("occ-worker", "WARN", "stderr", {
             "event.name": "database.idle-client-error",
             "occ.code": "57P01",

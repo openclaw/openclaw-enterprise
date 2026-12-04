@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { bindingUsesHeader } from "@openclaw-enterprise/contracts";
 import type {
   AgentRevision,
   ComputeAgentBinding,
@@ -29,7 +30,7 @@ import {
   type OpenShellSandboxDriverOptions,
   type OpenShellSandboxDriverSelection,
   type WorkspaceNodeBinding,
-} from "../openshell.ts";
+} from "./driver.ts";
 import {
   OpenShellSandboxAlreadyExistsError,
   OpenShellProviderAlreadyExistsError,
@@ -38,10 +39,10 @@ import {
   type OpenShellSandboxCreateRequest,
   type OpenShellSandboxResponse,
   type OpenShellPolicyRequest,
-} from "../openshell-gateway-client.ts";
-import type { openShellManagedMcpPolicies } from "../openshell-managed-mcp-policy.ts";
-import type { openShellPluginPolicy } from "../openshell-plugin-policy.ts";
-import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "../openshell-policy.ts";
+} from "../../../backends/openshell/gateway-client.ts";
+import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
+import type { openShellPluginPolicy } from "./plugin-policy.ts";
+import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
   deleteRetiredGitProviders,
@@ -802,26 +803,50 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       throw new Error("Managed Sandbox requires current policy observation.");
     }
     const { policy } = await client.getPolicyStatus(request, signal);
-    const stagedRepository =
+    const staged =
       revision.executionAdmission.mode === "standalone" &&
       revision.executionAdmission.version === 8 &&
       revision.sandboxDriverId === this.id &&
-      revision.credentialDeployment?.proxyDriverId === this.id &&
+      revision.credentialDeployment?.proxyDriverId === this.id;
+    const stagedRepository =
+      staged &&
       revision.credentialDeployment.bindings.some(
         (binding) =>
           binding.consumer.kind === "repository" &&
-          binding.projection.presentation === "github_repository" &&
+          bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
-    if (
-      sandbox.annotations[POLICY_BASELINE] !==
-      openShellPolicyBaselineDigest(policy, stagedRepository)
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "Live Sandbox policy differs from its admitted baseline.",
-      );
+    const digest = sandbox.annotations[POLICY_BASELINE];
+    if (openShellPolicyBaselineDigest(policy, stagedRepository) === digest) {
+      return policy;
     }
-    return policy;
+
+    // Attachment can add HTTP rules after creation. Exclude only exact additions
+    // to the idle policy. A fixed rule can have the same prefix as a generated one.
+    if (staged && !stagedRepository && revision.sandboxPolicy) {
+      const attached = this.stagedPolicyForAttachments(
+        revision,
+        sandbox,
+        policy,
+        revision.sandboxPolicy,
+      )!;
+      const fixed = { ...asRecord(policy.network_policies) };
+      for (const [name, rule] of Object.entries(attached.admitted.network_policies)) {
+        if (
+          !Object.hasOwn(attached.idle.network_policies, name) &&
+          sameOpenShellPolicy(fixed[name], rule)
+        ) {
+          delete fixed[name];
+        }
+      }
+      if (openShellPolicyBaselineDigest({ ...policy, network_policies: fixed }) === digest) {
+        // Activation and withdrawal still verify the full live policy.
+        return policy;
+      }
+    }
+    throw new SandboxNetworkPolicyConflictError(
+      "Live Sandbox policy differs from its admitted baseline.",
+    );
   }
 
   override async observeHarness(context: SandboxLogContext): Promise<SandboxHarnessObservation> {

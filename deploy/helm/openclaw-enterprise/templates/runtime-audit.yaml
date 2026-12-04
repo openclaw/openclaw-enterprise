@@ -1,0 +1,112 @@
+{{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: openclaw-enterprise-runtime-audit-bootstrap
+  labels:
+    {{- include "openclaw.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: openclaw-enterprise-runtime-audit-root
+  labels:
+    {{- include "openclaw.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  isCA: true
+  commonName: openclaw-enterprise-runtime-audit-root
+  secretName: openclaw-enterprise-runtime-audit-root
+  duration: 87600h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    name: openclaw-enterprise-runtime-audit-bootstrap
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: openclaw-enterprise-runtime-audit-ca
+  labels:
+    {{- include "openclaw.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  ca:
+    secretName: openclaw-enterprise-runtime-audit-root
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: openclaw-enterprise-runtime-audit-tls
+  labels:
+    {{- include "openclaw.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  secretName: openclaw-enterprise-runtime-audit-tls
+  dnsNames:
+    - {{ printf "openclaw-enterprise-runtime-audit.%s.svc" .Release.Namespace | quote }}
+  issuerRef:
+    name: openclaw-enterprise-runtime-audit-ca
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: openclaw-enterprise-runtime-audit
+  labels:
+    {{- include "openclaw.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: openclaw-enterprise
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: api
+  ports:
+    - name: runtime-audit
+      port: {{ include "openclaw.runtimeAuditServicePort" . }}
+      targetPort: runtime-audit
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openclaw-enterprise-runtime-audit-ingress
+  labels:
+    {{- include "openclaw.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: openclaw-enterprise
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              openclaw-enterprise.io/gateway: {{ include "openclaw.gatewayRouting.routeNamespaceLabel" . | quote }}
+            matchExpressions:
+              - key: openclaw.dev/gateway-namespace
+                operator: Exists
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: openclaw-enterprise
+              openclaw.dev/workload-role: gateway
+        {{- if .Values.controlPlaneAudit.openShellExporterSecret }}
+        - namespaceSelector:
+            matchLabels:
+              openshell.ai/openclaw-workspace: "true"
+          podSelector:
+            matchLabels:
+              openshell.ai/managed-by: openshell
+              openshell.ai/boundary-role: supervisor
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: runtime-audit
+{{- end }}

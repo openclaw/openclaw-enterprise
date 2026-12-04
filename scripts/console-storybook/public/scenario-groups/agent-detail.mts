@@ -17,8 +17,10 @@ import type { agentSaveGap } from "../../../../apps/controller/src/console/agent
 import type { StoryAction } from "../../story-action.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
+import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
+  calendarPlugin,
   pluginCapabilities,
   pluginDiscovery,
   pluginSelections,
@@ -132,6 +134,7 @@ type AgentDetailScenario = {
   unreadableAgentConfiguration?: "plugins";
   unreadableRevisionConfiguration?: "plugins";
   nativeAdmin?: "available";
+  nativeAdminMode?: "chat";
 };
 
 export function createAgentDetailScenarios({
@@ -334,6 +337,18 @@ export function createAgentDetailScenarios({
       pages: { initial: { plugins: [slackEntry], nextCursor: null } },
       details: { [slackPluginId]: { ...slackEntry, tools: [slackTool, slackSendTool] } },
     },
+  } satisfies Partial<AgentDetailScenario>;
+  const pluginsWhileLoading = {
+    ...slackMcpBase,
+    path: draft,
+    credentialSources: [],
+    pluginDiscovery: {
+      ...slackMcpBase.pluginDiscovery,
+      pages: {
+        initial: { plugins: [googleWorkspaceEntry, slackEntry], nextCursor: null },
+      },
+    },
+    rules: [{ suffix: "/plugins/capabilities", method: "GET", delayMs: 10_000, once: true }],
   } satisfies Partial<AgentDetailScenario>;
   const accountConsent = {
     ...slackMcpBase,
@@ -691,13 +706,39 @@ export function createAgentDetailScenarios({
         deployed: true,
         revisionHistory: 3,
         earlierFailedVersion: 2,
+        candidateCredentialRejected: true,
+        rules: [
+          {
+            suffix: "/agents/agt_00000000-0000-4000-8000-000000000001/permissions",
+            // Allow the draft and v2. Revoke deploy for the first recheck, then restore it.
+            skip: 2,
+            once: true,
+            data: {
+              update: true,
+              deploy: false,
+              operate: true,
+              delete: true,
+              administer: true,
+              configurationUpdate: true,
+              configurationRead: true,
+              configurationSecretsOperate: true,
+              configurationSecretsOperateDeniedBindings: [],
+              agentSourcesOperate: true,
+              sandboxPolicyRead: true,
+              readLogs: true,
+            } satisfies AgentPermissions,
+          },
+        ],
         description:
-          "v2's deployment failed and v3 now serves. The version picker marks v2 from the list's own outcome, so the mark shows on load, before v2 is opened.",
+          "v2 failed model authentication. v3 is selected for service. The advice on v2's deployment record changes with the operator's Agent deploy permission.",
         steps: [
           'Check Viewing version: v3 includes "Selected for service" and v2 includes "Failed" without opening it; v1 has no outcome label.',
-          "Reload the page: v2 keeps its Failed label.",
+          "Choose Reset story. After the preview reloads, v2 keeps its Failed label.",
+          "Choose Open preview in its own tab. Select v2 and open Deployment. The v2 record tells you to deploy a new version after fixing the credential.",
+          "Switch to another browser tab and return. The same record now asks you to request Agent deploy.",
+          "Switch tabs once more and return. The original deployment advice reappears. v3 remains selected for service.",
         ],
-        gap: "The deployment records are simulated; the API reports each listed version's outcome the same way.",
+        gap: "The preview simulates deployment records and permission answers. Reopen the preview in its own tab to repeat the permission changes.",
       },
       earlierSupersededVersion: {
         group: "Pages/Agent detail",
@@ -726,15 +767,19 @@ export function createAgentDetailScenarios({
         deployed: true,
         revisionHistory: 8,
         revisionPageSize: 3,
-        // Each older page takes 1.5 s, so its loading state can be seen.
-        rules: [{ suffix: "/revisions", queryParam: "cursor", delayMs: 1500 }],
+        // Leave time to return to the picker and highlight a version before the page arrives.
+        rules: [{ suffix: "/revisions", queryParam: "cursor", delayMs: 5000 }],
         description:
           "The version picker loads history one page at a time, newest first. Browsing does not deploy or roll back.",
         steps: [
           "Open Viewing version and check Draft, v8, v7, and v6. Selected for service identifies the service target.",
-          "Choose Load older versions. During the 1.5-second read the button keeps focus and ignores repeat activation.",
+          "Choose Load older versions. During the five-second read the button keeps focus and ignores repeat activation.",
           "When v5, v4, and v3 load, the button keeps focus. Load the final page; focus returns to Viewing version without changing the viewed version.",
           "Choose v6, then Open draft. Neither action changes the version selected for service.",
+          "Reload the story on Draft. Press Enter on Load older versions. During the five-second read, press Shift+Tab to return to Viewing version, then Alt+ArrowDown and ArrowDown to highlight v8.",
+          "Wait for v5, v4, and v3 to load. The menu stays open with v8 highlighted, and Configuration still shows Draft.",
+          "Press ArrowUp to highlight Draft, then Escape to close the menu without changing the viewed version.",
+          "Reset the story and highlight v8 again while the older versions load. Once they appear, press Enter to view v8.",
         ],
         gap: "The fixture uses three versions per page; the API default is 50.",
       },
@@ -1491,6 +1536,22 @@ export function createAgentDetailScenarios({
           "The Configuration denies every tool of the selected plugin, so the API refuses the save. The refusal shows as an error and takes focus; editing the selections clears it.",
         gap: "The refusal is simulated; the in-memory API's plugin check is covered by tests/browser/console-agent-plugin-refusals.test.mjs.",
       },
+      pluginsSetupFocus: {
+        group: "Pages/Agent detail",
+        name: "Keep keyboard focus in view as plugin setup loads",
+        path: draft,
+        deployed: true,
+        ...savedChatGPTPluginCatalog,
+        agentPlugins: structuredClone(pluginSelectionState),
+        rules: [{ suffix: "/plugins", method: "POST", delayMs: 10_000, once: true }],
+        description:
+          "The first catalog response adds setup guidance above the controls in the saved Agent’s Plugins tab.",
+        steps: [
+          "Use a short window. Select Plugins and tab to Save plugin selections before the catalog returns. When the setup guidance appears, the focused button stays in place.",
+          "Reset and repeat. This time, scroll to the top after focusing Save. The page stays where you scrolled when the guidance appears.",
+        ],
+        gap: "The Agent and catalog are simulated. No save is required.",
+      },
       pluginsPrefetchReturn: {
         group: "Pages/Agent detail",
         name: "Return before plugin prefetch starts",
@@ -1508,17 +1569,8 @@ export function createAgentDetailScenarios({
         gap: "The saved ChatGPT login, catalog responses, and Agent are simulated. This verifies Console recovery without installing a plugin or running an Agent.",
       },
       pluginsSearchWhileLoading: {
-        ...slackMcpBase,
+        ...pluginsWhileLoading,
         name: "Keep the plugin search while the catalog loads",
-        path: draft,
-        credentialSources: [],
-        pluginDiscovery: {
-          ...slackMcpBase.pluginDiscovery,
-          pages: {
-            initial: { plugins: [googleWorkspaceEntry, slackEntry], nextCursor: null },
-          },
-        },
-        rules: [{ suffix: "/plugins/capabilities", method: "GET", delayMs: 10_000, once: true }],
         description:
           "Type a search before the catalog is available, then close the picker. When you reopen it, the results match what you typed.",
         steps: [
@@ -1526,6 +1578,39 @@ export function createAgentDetailScenarios({
           "Wait about 10 seconds for the catalog check to finish, then reopen Configure plugins. Search plugins still shows Workspace, and the only result is Google Workspace.",
         ],
         gap: "The Agent, capabilities, and searchable catalog are simulated.",
+      },
+      pluginsConfiguredWhileLoading: {
+        ...pluginsWhileLoading,
+        name: "Keep configured plugins in view while the catalog loads",
+        agentPlugins: { [googleWorkspaceEntry.id]: { enabled: false } },
+        description:
+          "Filter or open a saved plugin while the catalog check is pending. The catalog can add its display name without moving you away from Configured.",
+        steps: [
+          "Select Plugins and open Configure plugins before the catalog check finishes. In Filter configured plugins, type goo. When Google Workspace appears, type gle. The field still contains google and Configured stays selected.",
+          "Reset the story and open the same picker. Open occ-plugin:google@1.0.0 without typing. Its details stay open when the heading changes to Google Workspace.",
+          "Reset and repeat either action, then choose Done and reopen the picker before the check finishes. The configured filter or details stay visible when the catalog arrives.",
+          "Reset, choose Configured, and open occ-plugin:google@1.0.0 before the check finishes. Tab to Enable plugin. When the heading changes to Google Workspace, the checkbox should still have focus. Press Space to check it.",
+          "Reset and open the picker without interacting. It switches to Available when the catalog arrives. Reset again and choose Available explicitly to confirm that choice still works.",
+        ],
+        gap: "The saved Agent, capabilities, and catalog are simulated. This story does not save plugin selections.",
+      },
+      pluginsAvailableWhileLoading: {
+        group: "Pages/Agent detail",
+        name: "Choose Available while the curated catalog loads",
+        path: draft,
+        auth: null,
+        pluginDiscoveryCredential: "none",
+        pluginCapabilities,
+        pluginDiscovery,
+        agentPlugins: { [calendarPlugin.id]: { enabled: false } },
+        rules: pluginsWhileLoading.rules,
+        description:
+          "The saved Codex Agent has Calendar disabled. Choosing Available during the catalog check still loads the first page.",
+        steps: [
+          "Select Plugins, open Configure plugins, and choose Available before the check finishes.",
+          "Wait about 10 seconds. Calendar appears without selecting Load plugins.",
+        ],
+        gap: "The saved Agent, capabilities, and catalog are simulated. This story does not contact a provider or verify access to Calendar.",
       },
       slackMcpTools: {
         ...slackMcpBase,
@@ -1594,7 +1679,8 @@ export function createAgentDetailScenarios({
         name: "Connect an account from a saved Plugin slot",
         description:
           "Review the compatible simulated MCP Template, the first eligible OAuth Client selected by default, and its preselected scopes in the same account consent dialog used by Create Agent.",
-        gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, or grant an Agent access.",
+        steps: ["Review the selected Template, eligible OAuth Client, and preselected scopes."],
+        gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, exercise a retry after sign-in, or verify an Agent attachment.",
       },
       pluginAccountConsentMultipleClients: {
         ...accountConsent,
@@ -1610,7 +1696,7 @@ export function createAgentDetailScenarios({
         name: "No eligible OAuth Client for a Plugin Template",
         rules: [{ suffix: "/connections/oauth-clients", method: "GET", data: [] }],
         description:
-          "The selected Template has no compatible Client. The dialog explains the missing registration and cannot start consent.",
+          "The selected Template has no compatible Client. An Installation administrator can open the Template to copy its callback URL and register a Client.",
         gap: "Client eligibility is simulated; this does not prove Namespace authorization or TokenService custody.",
       },
       pluginAccountConsentClientsLoading: {
@@ -1688,8 +1774,8 @@ export function createAgentDetailScenarios({
           click("Connect account"),
         ],
         description:
-          "An Installation administrator sees the unverified Google starter and can edit it instead of creating a duplicate. Consent remains unavailable until a verified version and eligible client exist.",
-        gap: "Template verification and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
+          "An Installation administrator can review and save the existing Google starter. Sign-in needs a saved template and an eligible client.",
+        gap: "Template and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
       },
       slackMcpSavedToolsUnavailable: {
         ...slackMcpBase,
@@ -3116,6 +3202,23 @@ export function createAgentDetailScenarios({
           "Refresh again and press Tab before the response arrives. Completion leaves focus on the control you moved to.",
         ],
       },
+      deploymentRetiredOnRefocus: {
+        group: "Pages/Agent detail",
+        name: "Completed deployment fails on return",
+        path: `${revision}&tab=deployment`,
+        deployed: true,
+        auth: "api-source",
+        scrollToTabs: false,
+        rules: retiredDeploymentRules(newerDeployment),
+        description:
+          "Maintenance retires v1 after it deployed successfully. Returning to the page reveals the failure without a new version or a manual refresh.",
+        steps: [
+          "Open the preview in its own tab. Wait for v1 · Completed in the summary and Recorded outcome: Completed in the deployment record.",
+          "Switch to another browser tab and return. As soon as Viewing version says v1 · Failed, check that Completed is gone from both places while the record loads.",
+          "When the record arrives, both show Failed. You are still viewing v1 and no version is selected for service.",
+        ],
+        gap: "The Agent, version list and delayed deployment record are simulated. The Console performs its normal foreground reads.",
+      },
       deploymentRecordRefused: {
         group: "Pages/Agent detail",
         name: "Selected record refusal clears shared evidence",
@@ -4213,6 +4316,38 @@ export function createAgentDetailScenarios({
           "Open the preview in its own tab. Use the keyboard to open Edit Slack, then Cancel. Check that focus returns to Edit Slack.",
           "Switch to another browser tab and return. Channels stays selected and receives focus. Read the access-check message and Refresh guidance. Edit Slack and Deploy new version are unavailable.",
           "Choose Refresh in the page header. Channels stays selected, the access-check message clears, and Edit Slack is available again.",
+        ],
+      },
+      nativeHeaderRefresh: {
+        group: "Pages/Agent detail",
+        name: "Restore chat with page Refresh",
+        path: revision,
+        deployed: true,
+        nativeAdmin: "available",
+        nativeAdminMode: "chat",
+        agentPermissionSummary: {
+          update: false,
+          deploy: false,
+          operate: true,
+          delete: false,
+          administer: false,
+          configurationRead: true,
+          configurationUpdate: false,
+          configurationSecretsOperate: false,
+          configurationSecretsOperateDeniedBindings: [],
+          agentSourcesOperate: false,
+          sandboxPolicyRead: false,
+          readLogs: false,
+        },
+        // The operator loses access between the initial check and Refresh access, then regains it.
+        rules: [{ suffix: "/native-admin", skip: 1, once: true, status: 403, code: "FORBIDDEN" }],
+        description:
+          "The operator can still read this Namespace and Agent when chat access is temporarily revoked. The preview simulates the permission and access responses.",
+        steps: [
+          "Find Open chat in the Agent header and the Agent browser access card.",
+          "Choose Refresh access in the card. The check is refused, so Open chat and the card disappear. The Agent stays open.",
+          "Access is restored. Click Refresh in the page header. Open chat and the card return without opening chat. Leave the pointer in place.",
+          "Click the same spot again. The same version should refresh. Then select Open draft to open its Configuration.",
         ],
       },
       agentDetailLayout: {

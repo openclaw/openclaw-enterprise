@@ -1700,6 +1700,31 @@ const authoredScenarios = {
     description:
       "File selection and role descriptions remain available during reads. Each file shows Loading and disables its editor until the read finishes.",
   } satisfies LocalScenario,
+  workspaceRetry: {
+    group: "Components/Workspace",
+    name: "Retry a failed read",
+    path: `${revision}&tab=workspace`,
+    deployed: true,
+    rules: [
+      { delayMs: 0, requestId: "req_52f40667-1b5c-4149-ae67-a5c2bdad905c" },
+      { delayMs: 2000, requestId: "req_72f1f1f5-745e-4565-af7c-4cce11c881d1" },
+    ].map(({ delayMs, requestId }) => ({
+      suffix: "/workspace/files/AGENTS.md",
+      method: "GET",
+      status: 503,
+      code: "DEPENDENCY_UNAVAILABLE",
+      once: true,
+      delayMs,
+      requestId,
+    })),
+    description:
+      "AGENTS.md fails to load. Retry takes two seconds and fails with a different request ID. The next retry succeeds.",
+    steps: [
+      "Tab to Retry and press Enter. Press Enter again while the read is pending. Retry keeps focus and does not start another read.",
+      "While the reply is pending, scroll to the bottom. When the error returns, check that the full request ID is readable and the editor and actions stay in place.",
+      "Press Enter once more. The file loads and focus moves to its tab, or to the Workspace file picker on a phone.",
+    ],
+  } satisfies LocalScenario,
   workspaceNavigation: {
     group: "Components/Workspace",
     name: "Keep unsaved files",
@@ -1724,7 +1749,7 @@ const authoredScenarios = {
     ],
     description: "File edits, including empty text, survive tabs and pages until Save or Reload.",
     steps: [
-      "Choose User context and clear its text. Switch between Instructions and User context; check the Unsaved indicators and role descriptions. On a phone use Workspace file.",
+      "Choose User context and clear its text. Switch between Instructions and User context. Check the role descriptions and Unsaved indicators. On a phone, switch with Workspace file and look for Unsaved beside the filename above the editor.",
       "Switch to Configuration and back to Workspace files; the selected file and unsaved contents remain.",
       "Open Namespaces and return with Back. Instructions still contains the unsaved guidance, and AGENTS.md warns that it changed since editing started.",
       "Type Previous guidance in Instructions. Open Namespaces and return with Back again. Check that the warning stays visible and Save is enabled.",
@@ -1739,6 +1764,9 @@ const authoredScenarios = {
     deployed: true,
     description:
       "Choose Instructions (AGENTS.md), Personality (SOUL.md), Identity (IDENTITY.md), or User context (USER.md). Each file has a role description and its own Save and Reload. Changes apply to the live workspace.",
+    steps: [
+      "On desktop, wait for all four files to load. Type one character in Instructions and undo it. Unsaved appears and clears without moving the tabs or the editor.",
+    ],
   } satisfies LocalScenario,
   workspaceCleanCRLF: {
     group: "Components/Workspace",
@@ -1799,7 +1827,9 @@ const authoredScenarios = {
     agentPermissionSummary: { update: true, deploy: true, operate: false, delete: true },
     description:
       "The Agent permission answer denies operate: the files load read-only, and each Save stays in the Tab order, looks disabled and is described by the note naming Agent operate.",
-    steps: ["Tab to Save AGENTS.md and press Enter. Nothing is sent and the file is unchanged."],
+    steps: [
+      "Tab from Reload AGENTS.md to Save AGENTS.md. Save looks unavailable, but its focus ring is as clear as Reload’s. Press Enter. Nothing is sent and the file is unchanged.",
+    ],
     gap: "Simulated files and the first permission answer only. Operate answer on return covers a later grant and revocation while this editor stays mounted. The API still refuses the write.",
   } satisfies LocalScenario,
   workspaceOperateRestored: {
@@ -1890,10 +1920,10 @@ const authoredScenarios = {
   } satisfies LocalScenario,
   workspaceUnreachable: {
     group: "Components/Workspace",
-    name: "Gateway unreachable",
+    name: "File reads fail",
     path: `${revision}&tab=workspace`,
     deployed: true,
-    // The gateway answers no file's first read. Each read after that succeeds.
+    // Each file's first read fails. Later reads succeed.
     rules: ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"].map((name) => ({
       suffix: `/workspace/files/${name}`,
       method: "GET",
@@ -1903,9 +1933,9 @@ const authoredScenarios = {
       once: true,
     })),
     description:
-      "The Agent's gateway answers none of the four file reads. One notice above the files names the four files, each file shows the reason under its editor, and no file is marked Needs attention.",
+      "The first read of each file fails. One notice lists the four files that Retry will read again.",
     steps: [
-      "Switch between the four files, or use Workspace file on a phone. Each editor is disabled with the reason and request ID under it, and no file has an indicator.",
+      "Switch between the four files, or use Workspace file on a phone. Each editor is disabled with the message and request ID under it, and no file has an indicator.",
       "Choose Retry. The notice goes, the four files load, and focus moves to the selected file.",
     ],
     gap: "Simulated files; no live Agent gateway. The browser test covers a Retry that fails again, a refusal for one file beside the notice, and a file with unsaved edits or an unknown save, which Retry does not read.",
@@ -2287,7 +2317,7 @@ const authoredScenarios = {
       "Choose Start with default Preset and enter an Agent name.",
       "Select the Agents link, then choose Create Agent again: the form returns with the name.",
       "Choose a listed model, create a model Secret, and select Create Agent: a simulated conflict refuses it once. Leave and return the same way: the name, model, and Secret return, ready to retry.",
-      "Select Cancel and confirm Discard this draft. Choose Create Agent: the initial choices are shown.",
+      "Select Cancel and confirm Discard this draft. Choose Create Agent: a new form opens.",
     ],
     gap: "The fixture demonstrates simulated console state; it does not verify a live backend or deployment.",
   } satisfies LocalScenario,
@@ -2301,7 +2331,7 @@ const authoredScenarios = {
       "Create a Dedicated Agent from the default Preset form after editing IDENTITY.md and clearing USER.md, then inspect the seeded workspace after simulated provisioning.",
     steps: [
       "Start with default Preset, enter a demo Agent name, keep OpenAI with the Codex harness, enter a dummy API key or service account token, and choose a listed model or enter a model ID manually.",
-      "Review AGENTS.md, SOUL.md, IDENTITY.md, and USER.md. Edit IDENTITY.md, leave USER.md empty, and create the Agent.",
+      "On the Workspace files tab, review AGENTS.md, SOUL.md, IDENTITY.md, and USER.md. Edit IDENTITY.md, leave USER.md empty, and create the Agent.",
       "Wait for automatic provisioning and deployment activation; the Console then opens Workspace files for the returned revision.",
       "Open Workspace files and inspect IDENTITY.md or USER.md to confirm the fixture carried the creation-time file contents into the deployed workspace.",
     ],
@@ -2332,7 +2362,7 @@ const authoredScenarios = {
       "Guided create-form state with an existing app Source and a newly enrolled bot Source staged into the Agent Configuration.",
     steps: [
       "Start with default Preset and enter the Agent name.",
-      "Open Configure Slack, select a saved app Source, and add a new bot credential. Confirm the bot token stays masked, create it, and allow everyone in the selected channel.",
+      "On the Channels tab, open Configure Slack, select a saved app Source, and add a new bot credential. Confirm the bot token stays masked, create it, and allow everyone in the selected channel.",
       "Apply channel settings. The form receives Channel JSON and Source references while credential values stay private.",
       "Create the Agent to persist the Configuration. Deployment admission handles the Agent principal’s Source grant.",
     ],

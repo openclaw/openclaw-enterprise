@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import test from "node:test";
 
-import { openShellLogDecisions } from "../../apps/controller/src/drivers/sandbox/openshell-log-decisions.ts";
+import { openShellLogDecisions } from "../../apps/controller/src/drivers/sandbox/openshell/log-decisions.ts";
 import {
   validSandboxPolicyDecision,
   type RuntimeLogRecord,

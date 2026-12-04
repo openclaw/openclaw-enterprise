@@ -15,8 +15,10 @@ import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type {
   AdmittedRepositoryBinding,
+  CredentialInjectionRule,
   DeploymentRequestMatch,
   GitHubAppInstallationCredentialSource,
+  GitHubAppRepositorySelection,
   githubInstallationProfile as installationProfile,
   RepositoryApiLevel,
   RepositoryApiLimits,
@@ -208,7 +210,8 @@ export function validateGitHubRepositoryRegistry(
     ? validateInstallationAccess(root.installationAccess)
     : undefined;
   let namespaceRows = installationAccess?.namespaces.length ?? 0;
-  const entries = array(root.repositories, 1000, installationAccess ? 0 : 1);
+  // Administrators can register the App before granting access to any repositories.
+  const entries = array(root.repositories, 1000, 0);
   const repositories = entries.map((candidate) => {
     const entry = object(candidate, ["repositoryRef", "repositoryId", "repository", "namespaces"]);
     const namespaces = array(entry.namespaces, 128).map((candidatePolicy) => {
@@ -542,6 +545,10 @@ function scopedRestPermissions(policy: GitHubRepositoryRegistration["namespaces"
     ...(pulls !== "none" && { readPullRequests: true as const }),
     ...(pulls === "write" && { createPullRequests: true as const }),
   };
+}
+
+export function githubCredentialRule(request: DeploymentRequestMatch): CredentialInjectionRule {
+  return { ...request, presentation: { header: "authorization" } };
 }
 
 /** The exact request used by stock gh for publication in an authorized repository. */
@@ -1010,29 +1017,36 @@ export function resolveSelectedRepositoryScope(
   });
 }
 
-/** Resolve prospective Source scope from approved refs before any Agent grant is issued. */
+/** Apply the same Namespace policy to the caller's refs and to the issuer's repository identities. */
 export function resolveGitHubRepositorySourceScope(
   registry: GitHubRepositoryRegistry,
   namespaceId: string,
-  repositoryRefs: readonly string[],
+  selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
 ) {
-  if (
-    !repositoryRefs.length ||
-    repositoryRefs.length > 16 ||
-    new Set(repositoryRefs).size !== repositoryRefs.length
-  ) {
+  if (!selection.length || selection.length > 16) {
     throw new Error("invalid-selected-repository-set");
   }
-  const selected = repositoryRefs.map((ref) => {
-    const resolved = resolveRepositoryNamespacePolicy(
-      registry.repositories.find(({ repositoryRef }) => repositoryRef === ref),
-      namespaceId,
-    );
+  const selected = selection.map((requested) => {
+    const registered = registry.repositories.find((entry) => {
+      if (typeof requested === "string") {
+        return entry.repositoryRef === requested;
+      }
+      if (!requested.repository.includes("/")) {
+        return entry.repository === requested.repository && requested.repositoryId === undefined;
+      }
+      return matchesConfiguredGitHubRepository(entry, requested);
+    });
+    const resolved = resolveRepositoryNamespacePolicy(registered, namespaceId);
     if (!resolved?.policy.profiles.includes("github-repository")) {
       throw new Error("repository-binding-not-authorized");
     }
     return resolved;
   });
+  if (
+    new Set(selected.map(({ repository }) => repository.repositoryRef)).size !== selected.length
+  ) {
+    throw new Error("invalid-selected-repository-set");
+  }
   const { repositories, permissions } = repositoryCredentialScope(selected);
   return {
     repositories,

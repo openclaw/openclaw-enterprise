@@ -1,7 +1,7 @@
-import { isDeepStrictEqual } from "node:util";
-
 import type {
   GitHubAppInstallationCredentialSource,
+  GitHubAppRepositorySelection,
+  GitHubAppSourceRegistrationInput,
   RepositoryNetworkPolicyCeiling,
   ResolvedCredential,
 } from "@openclaw-enterprise/contracts";
@@ -17,13 +17,23 @@ import {
   resolveGitHubRepositorySourceScope,
   type GitHubRepositoryRegistry,
 } from "../repo/github/access/registry.ts";
-import type { GitHubAppRepositorySelection } from "../repo/github/access/repository-grant.ts";
+
+export const minimumGitHubAppRenewalLeadMs = 45_000;
+export const maximumGitHubAppRenewalLeadMs = 120_000;
+
+export interface GitHubAppEnrollment {
+  readonly registry: GitHubRepositoryRegistry;
+  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
+}
 
 interface GitHubAppSourceReceipt extends Required<
   Pick<ResolvedCredential, "credential" | "version" | "expiresAt">
 > {
   readonly providerExpiresAt: string;
+  readonly providerRevoked?: true;
   readonly deliveryPending?: true;
+  readonly mintBeforeRedelivery?: true;
+  readonly renewalLeadMs?: number;
 }
 
 function parseJsonRecord(value: string): Record<string, unknown> | undefined {
@@ -35,30 +45,49 @@ function parseJsonRecord(value: string): Record<string, unknown> | undefined {
   }
 }
 
-export function admitGitHubAppSourceScope(
-  {
-    namespaceId,
-    repositoryRefs,
-  }: { readonly namespaceId: string; readonly repositoryRefs: readonly string[] },
-  registry: GitHubRepositoryRegistry,
-): GitHubAppRepositorySelection {
-  try {
-    const { repositories, permissions } = resolveGitHubRepositorySourceScope(
-      registry,
-      namespaceId,
-      repositoryRefs,
+/** Check the exact destination before a signing key can authorize issuance. */
+export function requireInstallationTokenUrl(allowed: readonly string[], endpoint: string) {
+  if (!allowed.includes(endpoint)) {
+    throw new ResourceStateConflictError(
+      "Register a GitHub App Client that allows this installation access token URL.",
     );
-    return {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
-      repositories,
-      permissions,
-    };
+  }
+}
+
+function withinPermissions(
+  requested: Readonly<Record<string, string>>,
+  approved: Readonly<Record<string, string>>,
+) {
+  return (
+    requested.metadata === "read" &&
+    (requested.contents === "read" || requested.contents === "write") &&
+    Object.entries(requested).every(
+      ([key, level]) => approved[key] === level || (level === "read" && approved[key] === "write"),
+    )
+  );
+}
+
+export function admitGitHubAppSourceScope(
+  { registry, repositoryNetworkPolicyCeiling }: GitHubAppEnrollment,
+  namespaceId: string,
+  selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
+): GitHubAppRepositorySelection {
+  let approved: ReturnType<typeof resolveGitHubRepositorySourceScope>;
+  try {
+    approved = resolveGitHubRepositorySourceScope(registry, namespaceId, selection);
   } catch {
     throw new TokenServiceSourceInputError(
       "The GitHub App repository selection is unavailable in this Namespace.",
     );
   }
+  return qualifyGitHubAppSourceScopeWithCeiling(
+    {
+      appId: registry.appId,
+      installationId: registry.githubInstallationId,
+      ...approved,
+    },
+    repositoryNetworkPolicyCeiling,
+  );
 }
 
 export function qualifyGitHubAppSourceScopeWithCeiling(
@@ -89,23 +118,42 @@ export function qualifyGitHubAppSourceScopeWithCeiling(
   return { ...scope, repositories };
 }
 
-export function isGitHubAppRepositoriesWithinCeiling(
-  repositories: readonly Readonly<{ repository: string; repositoryId?: string }>[],
-  registry: GitHubRepositoryRegistry,
-  ceiling: RepositoryNetworkPolicyCeiling,
-): boolean {
-  return (
-    repositories.length > 0 &&
-    repositories.every((verified) => {
-      const configured = registry.repositories.find((entry) =>
-        matchesConfiguredGitHubRepository(entry, verified),
-      );
-      if (configured === undefined) {
-        return false;
-      }
-      const limit = repositoryNetworkLimitForSelection(ceiling, configured.repository, true);
-      return limit !== undefined && matchesConfiguredGitHubRepository(limit, verified);
-    })
+function checkedConfiguredScope(
+  config: GitHubAppEnrollment,
+  namespaceId: string,
+  scope: GitHubAppRepositorySelection,
+  matchesRepository: typeof matchesConfiguredGitHubRepository,
+): GitHubAppRepositorySelection {
+  const approved = admitGitHubAppSourceScope(config, namespaceId, scope.repositories);
+  if (
+    approved.appId !== scope.appId ||
+    approved.installationId !== scope.installationId ||
+    !withinPermissions(scope.permissions, approved.permissions) ||
+    !scope.repositories.every((requested) =>
+      approved.repositories.some((entry) => matchesRepository(entry, requested)),
+    )
+  ) {
+    throw new TokenServiceSourceInputError(
+      "The GitHub App scope does not match the configured selection.",
+    );
+  }
+  return { ...approved, permissions: scope.permissions };
+}
+
+export function requireConfiguredGitHubScope(
+  input: GitHubAppSourceRegistrationInput,
+  config: GitHubAppEnrollment,
+): GitHubAppRepositorySelection {
+  if (input.policyVersion !== undefined) {
+    throw new ResourceStateConflictError("The Installation uses a configured repository registry.");
+  }
+  // A direct caller cannot supply an ID to skip GitHub's owner lookup for a name-only entry.
+  return checkedConfiguredScope(
+    config,
+    input.namespaceId,
+    input.scope,
+    (entry, requested) =>
+      entry.repository === requested.repository && entry.repositoryId === requested.repositoryId,
   );
 }
 
@@ -114,24 +162,15 @@ export function isGitHubAppSourceScopeCurrent(
   registry: GitHubRepositoryRegistry,
   ceiling: RepositoryNetworkPolicyCeiling,
 ): boolean {
-  const repositoryRefs = scope.repositories.map(
-    (verified) =>
-      registry.repositories.find((entry) => matchesConfiguredGitHubRepository(entry, verified))
-        ?.repositoryRef,
-  );
-  if (!repositoryRefs.every((ref) => ref !== undefined)) {
-    return false;
-  }
-  if (!isGitHubAppRepositoriesWithinCeiling(scope.repositories, registry, ceiling)) {
-    return false;
-  }
   try {
-    const current = admitGitHubAppSourceScope({ namespaceId, repositoryRefs }, registry);
-    return (
-      current.appId === scope.appId &&
-      current.installationId === scope.installationId &&
-      isDeepStrictEqual(current.permissions, scope.permissions)
+    // Only a verified Source can supply the ID and owner of a configured short name.
+    checkedConfiguredScope(
+      { registry, repositoryNetworkPolicyCeiling: ceiling },
+      namespaceId,
+      scope,
+      matchesConfiguredGitHubRepository,
     );
+    return true;
   } catch {
     return false;
   }
@@ -146,6 +185,14 @@ export function decodeGitHubAppSourceCredential(value: string): GitHubAppSourceR
     !Number.isFinite(Date.parse(record.expiresAt)) ||
     typeof record.providerExpiresAt !== "string" ||
     !Number.isFinite(Date.parse(record.providerExpiresAt)) ||
+    (record.providerRevoked !== undefined && record.providerRevoked !== true) ||
+    (record.renewalLeadMs !== undefined &&
+      (typeof record.renewalLeadMs !== "number" ||
+        !Number.isSafeInteger(record.renewalLeadMs) ||
+        record.renewalLeadMs < minimumGitHubAppRenewalLeadMs ||
+        record.renewalLeadMs > maximumGitHubAppRenewalLeadMs)) ||
+    (record.mintBeforeRedelivery !== undefined &&
+      (record.mintBeforeRedelivery !== true || record.deliveryPending !== true)) ||
     (record.deliveryPending !== undefined && record.deliveryPending !== true)
   ) {
     throw new ResourceStateConflictError("The stored GitHub App Source credential is invalid.");
@@ -156,6 +203,9 @@ export function decodeGitHubAppSourceCredential(value: string): GitHubAppSourceR
     version,
     expiresAt,
     providerExpiresAt,
+    ...(record.providerRevoked === true && { providerRevoked: true }),
+    ...(record.renewalLeadMs !== undefined && { renewalLeadMs: record.renewalLeadMs }),
+    ...(record.mintBeforeRedelivery === true && { mintBeforeRedelivery: true }),
     ...(record.deliveryPending === true && { deliveryPending: true }),
   };
 }

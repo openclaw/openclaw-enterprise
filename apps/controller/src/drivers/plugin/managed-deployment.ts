@@ -129,11 +129,19 @@ export function describeManagedDeployment(
   }
   tools.push(consumer);
 
+  // Managed CLI and MCP packages declare how their client formats the credential.
+  // Only Bearer is qualified today. Do not default future formats to Authorization.
+  if (slot.delivery.presentation !== "bearer") {
+    throw new ConfigurationHarnessError("Unsupported managed Plugin credential presentation.");
+  }
   const account = sourceRef && {
     sourceRef,
-    projection: { environment: slot.delivery.env, presentation: slot.delivery.presentation },
+    projection: { environment: slot.delivery.env },
     toolIds: [consumer.id],
-    networkRequirementIds: credentialRules.map(({ id }) => id),
+    requests: credentialRules.map(({ id }) => ({
+      networkRequirementId: id,
+      presentation: { header: "authorization" },
+    })),
   };
   return {
     releaseSha256: install.releaseSha256,
