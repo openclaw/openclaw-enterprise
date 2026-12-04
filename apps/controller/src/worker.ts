@@ -972,9 +972,14 @@ function revisionCredentialSourceIds(revision: Readonly<AgentRevision>): readonl
 
 function revisionGatewaySourceIds(
   revision: Readonly<AgentRevision>,
-  includeChannelProxy = true,
+  scope: "admitted" | "delivery" = "admitted",
 ): readonly string[] {
-  const proxySource = includeChannelProxy ? revision.networkProxy?.credentialSourceId : undefined;
+  // A saved proxy still needs authorization. Only a revision with an enabled channel
+  // can leave a credential copy in Envoy that requires retirement.
+  const proxySource =
+    scope === "admitted" || enabledChannelEntries(revision.configuration).length > 0
+      ? revision.networkProxy?.credentialSourceId
+      : undefined;
   return [
     ...new Set([
       ...Object.values(revision.secretBindings ?? {}).flatMap(({ source }) =>
@@ -4510,14 +4515,7 @@ export class ControllerWorker {
           });
         }
       }
-      // A saved proxy may be dormant. The immutable revision can stage an Envoy copy
-      // only when it enables a channel, even if its draft or Installation changes later.
-      const retirementSources = new Set(
-        revisionGatewaySourceIds(
-          revision,
-          enabledChannelEntries(revision.configuration).length > 0,
-        ),
-      );
+      const retirementSources = new Set(revisionGatewaySourceIds(revision, "delivery"));
       const executionSources = new Set(revisionCredentialSourceIds(revision));
       const detachable: typeof allowed = [];
       for (const entry of allowed) {
@@ -7363,9 +7361,8 @@ export class ControllerWorker {
       }
     }
     const outcome = this.outcomeWithAttemptLimit(claim, resolved.outcome);
-    // An abandoned Source-backed candidate may already own a Gateway delivery copy even when
-    // Deployment creation never succeeded. Stop it before publishing terminal failure; Compute
-    // confirms its Pods are gone before deleting that revision's staged Secret.
+    // An abandoned candidate may own a Gateway or Envoy copy even if its Deployment
+    // never started. Stop it before publishing terminal failure so Compute retires the copy.
     let abandonedGatewaySource = false;
     if (
       outcome === "permanent" &&
@@ -7380,7 +7377,9 @@ export class ControllerWorker {
             claim.agentId!,
             claim.revisionId!,
           );
-          return revision !== undefined && revisionGatewaySourceIds(revision).length > 0;
+          return (
+            revision !== undefined && revisionGatewaySourceIds(revision, "delivery").length > 0
+          );
         });
       } catch (error) {
         // An invalid stored revision cannot be handed to Compute yet. Transfer its retirement

@@ -3166,7 +3166,27 @@ cases.revisionTest(
     await grant("operate", "credential_source", source.id);
     const accepted = await deploy();
     assert.equal(accepted.statusCode, 202, accepted.body);
-    const revision = accepted.json<{ data: AgentRevision }>().data;
+    // Without an Envoy copy to retire, a timed-out first deployment stays for diagnosis.
+    const failed = accepted.json<{ data: AgentRevision }>().data;
+    scenario.placeholder.id = failed.id;
+    await fixture.start(compute, {
+      transformDrivers: () => scenario.runtime,
+      convergenceTimeoutMs: 1,
+    });
+    const candidate = { id: failed.id, idempotencyKey: `agent_revision:${failed.id}:reconcile` };
+    await fixture.work(candidate, "failed_permanent");
+    await fixture.stop();
+    assert.equal(
+      (await fixture.workResult(candidate)).rows[0]?.reason_code,
+      "CONVERGENCE_DEADLINE_EXCEEDED",
+    );
+    const gateway = transport.templates.find(({ name }) => name.startsWith("gateway-"));
+    assert.ok(gateway);
+    assert.ok(transport.objects.has(transport.key("Deployment", gateway.name, namespace)));
+
+    const retry = await deploy();
+    assert.equal(retry.statusCode, 202, retry.body);
+    const revision = retry.json<{ data: AgentRevision }>().data;
     assert.equal(revision.networkProxy?.credentialSourceId, source.id);
     await activateFixtureGateway(fixture, context, scenario, revision);
     assert.equal(prepare.mock.callCount(), 0, "the active revision must have no Envoy route");
