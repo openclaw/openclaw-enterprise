@@ -304,7 +304,7 @@ for available configurations. The decision records below explain the design in d
 
 ## Implementation limits and decision records
 
-**Client scope and consent.** We propose that both TokenService Drivers support public OAuth
+**Client scope and consent.** Both TokenService Drivers support public OAuth
 Clients at Installation and Namespace scope. [Registration scopes](oauth-client-associations.md#secret-scope-and-custody)
 for confidential Clients and GitHub Apps depend on where the Driver can store secrets.
 A Namespace can use an Installation Client or its own. A Source stays with its original TokenService instance. OAuth
