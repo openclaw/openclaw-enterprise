@@ -304,9 +304,10 @@ for available configurations. The decision records below explain the design in d
 
 ## Implementation limits and decision records
 
-**Client scope and consent.** Administrators can register an OAuth or GitHub App Client for the
-Installation or for one Namespace if TokenService supports that scope. A Namespace can use an
-Installation Client or its own. A Source stays with its original TokenService instance. OAuth
+**Client scope and consent.** We propose that both TokenService Drivers support public OAuth
+Clients at Installation and Namespace scope. [Registration scopes](oauth-client-associations.md#secret-scope-and-custody)
+for confidential Clients and GitHub Apps depend on where the Driver can store secrets.
+A Namespace can use an Installation Client or its own. A Source stays with its original TokenService instance. OAuth
 renewal can preserve or narrow the original grant. Changing issuers requires new consent.
 
 **Models and Plugins.** Codex supports device login and a
