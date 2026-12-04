@@ -6,17 +6,17 @@ import {
 } from "../helpers/kubernetes-openshell-network-policy.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.ts";
-import { openShellRepositoryAccess } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts";
 import {
   admitRepositoryNetworkPolicy,
   ConfigurationValidationError as SharedConfigurationValidationError,
 } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { inspect } from "node:util";
 import test from "node:test";
 import { inflateRawSync } from "node:zlib";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
@@ -519,6 +519,7 @@ function dedicatedFirstDeployFixture({
   executionClusterCa,
   gatewayRuntimeAudit,
   gatewayRuntimeAuditTarget,
+  gatewayAuditMode,
   revision: revisionOverrides = {},
 } = {}) {
   const { state, nodeEnrollment } = createDedicatedDeployEnrollmentFixture(clock);
@@ -570,6 +571,7 @@ function dedicatedFirstDeployFixture({
         : {
             gatewayRuntimeAudit: { exists: async () => false, ...gatewayRuntimeAudit },
             gatewayRuntimeAuditTarget,
+            gatewayAuditMode,
           }),
     },
   );
@@ -984,7 +986,7 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
   const proxy = {
     id: sandbox.id,
     implementation: sandbox.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       return {};
     },
@@ -1170,7 +1172,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       const proxy = {
         id: sandbox.id,
         implementation: sandbox.implementation,
-        capability: "credential_proxy_delivery",
+        capability: "credential_proxy",
         async deployProxy() {
           return {};
         },
@@ -1490,6 +1492,221 @@ function gatewayAuditTarget(caBundle) {
   };
 }
 
+// Like the API, admit without the worker's enrollment writer or CA mount.
+async function admitGatewayAudit(t, fixture, enabled, toolDelivery) {
+  const installation = createInstallationDriverConfiguration();
+  installation.drivers.compute.id = fixture.driver.id;
+  const path = join(await temporaryDirectory(t, "audit-admission-"), "installation.yaml");
+  await writeFile(path, JSON.stringify(installation));
+  const api = await loadInstallationConfiguration({
+    mode: "production",
+    environment: {
+      OCC_CONFIG_PATH: path,
+      OCC_CONTROL_PLANE_AUDIT_ENABLED: String(enabled),
+      OCC_CHART_RUNTIME_AUDIT: JSON.stringify({
+        namespace: "occ-system",
+        release: "oce",
+        servicePort: 10445,
+        listenerPort: 10445,
+        toolDelivery,
+      }),
+    },
+  });
+  return api.computeDriver.admitRevision(fixture.revision);
+}
+
+function supportGatewayStop(fixture, onDrained = () => {}) {
+  const { revision, clients, objects, key, read, save, gatewayName, agentName } = fixture;
+  // Model Kubernetes deletion and observe when the exact Gateway Pods are gone.
+  const deleteResource =
+    (kind) =>
+    async ({ name, namespace, body }) => {
+      const resource = read(kind, name, namespace);
+      assert.equal(body.preconditions.uid, resource.metadata.uid);
+      objects.delete(key(kind, name, namespace));
+    };
+  for (const kind of ["ConfigMap", "Secret", "Service", "ServiceAccount"]) {
+    clients.core[`deleteNamespaced${kind}`] = deleteResource(kind);
+  }
+  clients.apps.deleteNamespacedDeployment = deleteResource("Deployment");
+  clients.networking.deleteNamespacedNetworkPolicy = deleteResource("NetworkPolicy");
+  clients.objects.patch = async (resource) => {
+    resource.metadata.uid ??= `${resource.metadata.name}-uid`;
+    resource.metadata.resourceVersion ??= "1";
+    save(resource);
+    return resource;
+  };
+  clients.objects.delete = async (...args) => {
+    const [{ kind, metadata }, , , , , , body] = args;
+    return deleteResource(kind)({ ...metadata, body });
+  };
+  const listPods = clients.core.listNamespacedPod;
+  clients.core.listNamespacedPod = async (request) => {
+    const labels = labelSelectorLabels(request.labelSelector);
+    const gateway = labels["openclaw.dev/workload-role"] === "gateway";
+    if (objects.has(key("Deployment", gateway ? gatewayName : agentName))) {
+      return await listPods(request);
+    }
+    if (gateway) {
+      assert.equal(labels["openclaw.dev/revision"], revision.id);
+      onDrained();
+    }
+    return { items: [] };
+  };
+}
+
+test("omitted tool delivery binds collection at admission, including before first prepare and on recreation", async (t) => {
+  const target = gatewayAuditTarget((await harnessTlsFixture(t)).caBundle);
+  const create = (enabled, revision) => {
+    const grants = [];
+    const fixture = dedicatedFirstDeployFixture({
+      revision,
+      gatewayRuntimeAuditTarget: enabled ? target : undefined,
+      gatewayRuntimeAudit: {
+        async register(grant) {
+          grants.push(grant);
+        },
+        async remove() {},
+      },
+    });
+    return { ...fixture, grants };
+  };
+  const verify = async (fixture, enabled) => {
+    await fixture.prepare();
+    const { gateway, gatewayName, revision, grants } = fixture;
+    const name = gatewayAuditSecretName(revision);
+    const pod = gateway.read("Deployment", gatewayName).spec.template;
+    const volumes = pod.spec.volumes;
+    const configName = volumes.find((v) => v.name === "openclaw-configuration").configMap.name;
+    const document = gateway.read("ConfigMap", configName).data["openclaw.json"];
+    const plugin = JSON.parse(document).plugins?.entries?.["oce-runtime-audit"];
+    assert.equal(plugin?.enabled === true, enabled);
+    assert.equal(plugin?.config, undefined);
+    assert.equal(grants.length > 0, enabled);
+    const route = gateway.read("HTTPRoute", gatewayName);
+    assert.equal(
+      route.spec.rules.some((rule) =>
+        rule.matches?.some((match) => match.path?.value.startsWith("/audit-message/")),
+      ),
+      enabled,
+    );
+    assert.equal(gateway.objects.has(gateway.key("Secret", name)), enabled);
+    assert.equal(gateway.objects.has(gateway.key("NetworkPolicy", "allow-" + name)), enabled);
+    assert.equal(gateway.objects.has(gateway.key("ConfigMap", name + "-ca")), enabled);
+    assert.equal(
+      volumes.some((v) => v.name === "runtime-audit"),
+      enabled,
+    );
+    assert.equal(
+      volumes.some((v) => v.name === "runtime-audit-ca"),
+      enabled,
+    );
+    assert.equal(
+      pod.metadata.annotations["openclaw.dev/runtime-audit-credential"] !== undefined,
+      enabled,
+    );
+    if (enabled) {
+      assert.equal(gateway.read("ConfigMap", name + "-ca").data["tool-delivery.json"], undefined);
+    }
+    return document;
+  };
+  for (const enabled of [false, true]) {
+    await t.test(enabled ? "receiver removed" : "receiver added", async () => {
+      const original = create(enabled);
+      const saved = await admitGatewayAudit(t, original, enabled);
+      const changed = async (stopped) => {
+        const worker = create(!enabled);
+        worker.revision.compute.admission = saved;
+        if (stopped) {
+          worker.driver.apiClients = Promise.resolve(stopped.clients);
+          worker.gateway = stopped.gateway;
+        }
+        if (!enabled) {
+          return await verify(worker, false);
+        }
+        await assert.rejects(worker.prepare(), /Restore managed Gateway runtime audit/);
+        assert.equal(worker.grants.length, 0);
+        assert.ok(
+          !worker.gateway.objects.has(worker.gateway.key("Deployment", worker.gatewayName)),
+        );
+      };
+      const first = await changed();
+      original.revision.compute.admission = saved;
+      supportGatewayStop(original);
+      const document = await verify(original, enabled);
+      await original.driver.stopRevision(original.revision);
+      const recreated = await changed(original);
+      if (!enabled) {
+        assert.equal(first, document);
+        assert.equal(recreated, document);
+      }
+      // Strip only the new marker to reconstruct the legacy model-provider admission.
+      const legacy = create(enabled);
+      legacy.revision.compute.admission = saved.replace(/tool-delivery:v1:(off|default):/, "");
+      assert.notEqual(legacy.revision.compute.admission, saved);
+      assert.equal(await verify(legacy, enabled), document);
+      const fresh = create(!enabled, { id: "revision-routed-2", revision: 2 });
+      fresh.revision.compute.admission = await admitGatewayAudit(t, fresh, !enabled);
+      await verify(fresh, !enabled);
+    });
+  }
+});
+
+test("Gateway tool delivery follows saved Compute admission when the Installation changes", async (t) => {
+  const target = gatewayAuditTarget((await harnessTlsFixture(t)).caBundle);
+  const create = (toolDelivery) =>
+    dedicatedFirstDeployFixture({
+      gatewayRuntimeAuditTarget: target,
+      gatewayAuditMode: toolDelivery,
+      gatewayRuntimeAudit: { async register() {}, async remove() {} },
+    });
+  for (const [original, next] of [
+    [undefined, "async"],
+    ["require_ack", "none"],
+    ["async", "require_ack"],
+    ["none", "async"],
+  ]) {
+    const first = create(original);
+    first.revision.compute.admission = await admitGatewayAudit(t, first, true, original);
+    const retained = create(next);
+    // Recreate all Kubernetes objects from the saved revision, as on restart after stop.
+    retained.revision.compute = first.revision.compute;
+    const fresh = create(next);
+    fresh.revision.compute.admission = fresh.driver.admitRevision(fresh.revision);
+    for (const [fixture, expected] of [
+      [first, original],
+      [retained, original],
+      [fresh, next],
+    ]) {
+      await fixture.prepare();
+      const { revision, gateway, gatewayName } = fixture;
+      const key = "tool-delivery.json";
+      const binding = gateway.read("ConfigMap", gatewayAuditSecretName(revision) + "-ca").data[key];
+      const volumes = gateway.read("Deployment", gatewayName).spec.template.spec.volumes;
+      const items = volumes.find((volume) => volume.name === "runtime-audit-ca").configMap.items;
+      const configName = volumes.find((volume) => volume.name === "openclaw-configuration")
+        .configMap.name;
+      const config = JSON.parse(gateway.read("ConfigMap", configName).data["openclaw.json"]);
+      const plugin = config.plugins.entries["oce-runtime-audit"];
+      assert.equal(
+        items.some((item) => item.key === key && item.path === key),
+        expected !== undefined,
+      );
+      if (expected === undefined) {
+        assert.equal(binding, undefined);
+        assert.equal(plugin.config, undefined);
+      } else {
+        assert.deepEqual(JSON.parse(binding), {
+          toolDelivery: expected,
+          source: "codex",
+          revisionId: revision.id,
+        });
+        assert.equal(plugin.config.requireToolDeliverySupport, true);
+      }
+    }
+  }
+});
+
 test("dedicated Gateway refuses a revision audit Secret owned by another revision", async (t) => {
   const recorded = [];
   const fixture = dedicatedFirstDeployFixture({
@@ -1567,45 +1784,12 @@ test("dedicated Gateway suspends the audit grant on stop and retires the owned S
       },
     },
   });
-  const { driver, revision, clients, objects, key, read, save, gatewayName, agentName } = fixture;
+  const { driver, revision, objects, key, read } = fixture;
   const name = gatewayAuditSecretName(revision);
 
-  // Model Kubernetes deletion and observe when the exact Gateway Pods are gone.
-  const deleteResource =
-    (kind) =>
-    async ({ name, namespace, body }) => {
-      const resource = read(kind, name, namespace);
-      assert.equal(body.preconditions.uid, resource.metadata.uid);
-      objects.delete(key(kind, name, namespace));
-    };
-  for (const kind of ["ConfigMap", "Secret", "Service", "ServiceAccount"]) {
-    clients.core[`deleteNamespaced${kind}`] = deleteResource(kind);
-  }
-  clients.apps.deleteNamespacedDeployment = deleteResource("Deployment");
-  clients.networking.deleteNamespacedNetworkPolicy = deleteResource("NetworkPolicy");
-  clients.objects.patch = async (resource) => {
-    resource.metadata.uid ??= `${resource.metadata.name}-uid`;
-    resource.metadata.resourceVersion ??= "1";
-    save(resource);
-    return resource;
-  };
-  clients.objects.delete = async (...args) => {
-    const [{ kind, metadata }, , , , , , body] = args;
-    return deleteResource(kind)({ ...metadata, body });
-  };
-  const listPods = clients.core.listNamespacedPod;
-  clients.core.listNamespacedPod = async (request) => {
-    const labels = labelSelectorLabels(request.labelSelector);
-    const gateway = labels["openclaw.dev/workload-role"] === "gateway";
-    if (objects.has(key("Deployment", gateway ? gatewayName : agentName))) {
-      return await listPods(request);
-    }
-    if (gateway) {
-      assert.equal(labels["openclaw.dev/revision"], revision.id);
-      observedDrained = true;
-    }
-    return { items: [] };
-  };
+  supportGatewayStop(fixture, () => {
+    observedDrained = true;
+  });
 
   await fixture.prepare();
   const uid = read("Secret", name).metadata.uid;
@@ -1969,7 +2153,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
   const proxy = {
     id: sandbox.id,
     implementation: sandbox.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       return {};
     },
@@ -2124,7 +2308,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     withdrawn,
   );
   assert.deepEqual(
-    await driver.withdrawCredentialSource(revision, pluginSource, signal, { recheck: true }),
+    await driver.withdrawCredentialSource(revision, pluginSource, signal),
     withdrawn,
   );
   const removal = {
@@ -2264,7 +2448,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   const proxyDriver = {
     id: sandboxDriver.id,
     implementation: sandboxDriver.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       events.push("deploy-proxy");
       return {};
@@ -2669,7 +2853,7 @@ function stagedReconfigurationDrivers() {
   const proxyDriver = {
     id: sandboxDriver.id,
     implementation: sandboxDriver.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       events.push("deploy-proxy");
       return {};
@@ -4213,174 +4397,9 @@ test("activation waits for the Gateway to report the node preparation handed it"
 test("an unacknowledged workspace node binding costs at most one bounded wait across activations", () =>
   checkBoundedAcknowledgementAcrossActivations(dedicatedFirstDeployFixture));
 
-// The worker issues a version's first prepared Git token once the version is active, and
-// OpenShell resets every Sandbox connection when it installs it, the workspace node's
-// included (finding 2141). Activation names that wait, then the node's reconnection, so the
-// deployment does not report success a moment before the node drops.
-test("activation waits for the first repository Git credential install and the node's reconnection", async () => {
-  const clock = { now: 1_000_000 };
-  const provisions = [];
-  const sandboxDriver = {
-    ...nativeSandboxIdentity(),
-    async workspaceNodePeerLabels({ revision: target }) {
-      return provisions.some(({ revision: { id } }) => id === target.id)
-        ? supervisorPeerLabels(target.id)
-        : undefined;
-    },
-    repositoryAccess: openShellRepositoryAccess(
-      {
-        route: (id) => openShellGit.route(id),
-        materialInstalledAt: (id) => openShellGit.materialInstalledAt(id),
-      },
-      () => undefined,
-    ),
-    async provisionHarness(context) {
-      provisions.push(context);
-      return nativeHarnessResource(context);
-    },
-  };
-  const git = { route: { state: "pending", reason: "awaiting_material" }, installedAt: undefined };
-  const reads = { route: 0, installedAt: 0 };
-  const openShellGit = {
-    route(revisionId) {
-      assert.equal(revisionId, revision.id);
-      reads.route++;
-      return git.route;
-    },
-    materialInstalledAt(revisionId) {
-      assert.equal(revisionId, revision.id);
-      reads.installedAt++;
-      const value = git.installedAt;
-      if (git.moveOnRead) {
-        // A renewal lands while this pass reads the node.
-        git.moveOnRead = false;
-        git.installedAt = clock.now;
-      } else if (git.closeOnRead) {
-        // The route closes while this pass reads the node (a failed read, lost material).
-        git.closeOnRead = false;
-        git.installedAt = undefined;
-      }
-      return value;
-    },
-  };
-  const configuration = createHarnessConfiguration("codex", "gpt-5");
-  const { state, driver, revision, namespace, gatewayName, prepare, markReady, read } =
-    dedicatedFirstDeployFixture({
-      clock,
-      sandboxDriver,
-      openShellGit,
-      revision: {
-        sandboxDriverId: sandboxDriver.id,
-        configuration: {
-          ...configuration,
-          agents: {
-            ...configuration.agents,
-            defaults: { ...configuration.agents.defaults, skills: ["github", "slack"] },
-          },
-        },
-        repositoryCredentials: {
-          driver: { id: "repository", implementation: "github" },
-          bindings: [
-            {
-              repositoryRef: "project",
-              profile: "git-write",
-              backendId: "github-primary",
-              grant: { providerInstanceId: "github", repositoryId: "42", grantId: "write-project" },
-            },
-          ],
-          deadlineWallMs: Date.now() + 600_000,
-        },
-      },
-    });
-  assert.equal((await prepare()).ready, false);
-  // The protected revision keeps its explicit GitHub skill selection through the Gateway.
-  const gatewayPod = read("Deployment", gatewayName).spec.template.spec;
-  const configVolume = gatewayPod.volumes.find(({ name }) => name === "openclaw-configuration");
-  const gatewayConfig = JSON.parse(
-    read("ConfigMap", configVolume.configMap.name).data["openclaw.json"],
-  );
-  assert.deepEqual(gatewayConfig.skills.load.extraDirs, [
-    "/usr/local/lib/oce/skills/github-repository-rest",
-  ]);
-  assert.deepEqual(gatewayConfig.agents.defaults.skills, ["github-repository-rest", "slack"]);
-  markReady(gatewayName);
-  assert.equal((await prepare()).ready, false);
-  assert.equal(provisions.length, 1);
-  state.providerPod = readyNativeHarnessPod(namespace, provisions[0].requirements.labels);
-  assert.equal((await prepare()).pendingReason, "WORKSPACE_NODE_PENDING");
-  state.connected = true;
-  // A verified route still waiting for its first material is ready to activate (finding 2139).
-  const observation = await prepare();
-  assert.equal(observation.ready, true, inspect(observation));
-  assert.ok(reads.route > 0, "readiness consulted the route");
-  driver.now = () => clock.now;
-  const pending = (code, message) =>
-    assert.rejects(driver.activateRevision(revision, authContext(revision)), (error) => {
-      assert.ok(error instanceof ActivationPendingError);
-      assert.equal(error.code, code);
-      assert.match(error.message, message);
-      return true;
-    });
-  // Active, but the worker has not installed the token yet. The install is checked before
-  // the node is read: a node that is down meanwhile does not change the named wait.
-  state.connected = false;
-  await pending(
-    "REPOSITORY_GIT_MATERIAL_PENDING",
-    /has not installed its repository Git credential/,
-  );
-  assert.equal(reads.installedAt, 1);
-  state.connected = true;
-  // The route verified the install this instant: the Gateway may still show the connection
-  // the Sandbox is closing, so the node is not read inside the settle margin.
-  git.route = { state: "installed" };
-  git.installedAt = clock.now;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  clock.now += 1_999;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  assert.equal(reads.installedAt, 3);
-  // The margin passed and the node is still reconnecting: the node read holds the pass.
-  clock.now += 1;
-  state.connected = false;
-  await pending("WORKSPACE_NODE_PENDING", /is not ready/);
-  assert.equal(reads.installedAt, 4, "the install is read once before the node");
-  // The node is back, but a new install lands while it is read: that read may predate the
-  // new reset, so the pass waits again.
-  state.connected = true;
-  git.moveOnRead = true;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /installed .* while its node was read/);
-  assert.equal(reads.installedAt, 6, "the install is read again after the node");
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  // The route closes while the node is read (a failed read, lost material): the install is
-  // no longer verified, which is that wait, not a reconnection.
-  clock.now += 2_000;
-  git.closeOnRead = true;
-  await pending("REPOSITORY_GIT_MATERIAL_PENDING", /was not verified after its node was read/);
-  assert.equal(reads.installedAt, 9);
-  await pending(
-    "REPOSITORY_GIT_MATERIAL_PENDING",
-    /has not installed its repository Git credential/,
-  );
-  // Verified again, settled and reconnected after the newest install: the version activates.
-  git.installedAt = clock.now - 2_000;
-  await driver.activateRevision(revision, authContext(revision));
-  assert.equal(reads.installedAt, 12);
-  // A later pass (maintenance) with the same install does not wait again.
-  clock.now += 3_600_000;
-  await driver.activateRevision(revision, authContext(revision));
-});
-
-// The wait is for repository-bound versions only: the route is never consulted otherwise.
-test("activation of a version without repository credentials never consults the Git route", async () => {
-  const openShellGit = {
-    route() {
-      assert.fail("the route is consulted only for repository-bound versions");
-    },
-    materialInstalledAt() {
-      assert.fail("the install time is read only for repository-bound versions");
-    },
-  };
+test("Kubernetes Compute confirms repository-free Worker restart disposition only for owned revisions", async () => {
   const { state, driver, revision, objects, prepare, markWorkloadsReady } =
-    dedicatedFirstDeployFixture({ openShellGit });
+    dedicatedFirstDeployFixture();
   assert.equal(revision.repositoryCredentials, undefined);
   assert.equal((await prepare()).ready, false);
   markWorkloadsReady();

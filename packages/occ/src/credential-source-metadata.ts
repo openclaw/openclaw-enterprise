@@ -4,7 +4,6 @@ import type {
   CredentialSourceReference,
   CredentialSourceStatus,
   GitHubAppInstallationCredentialSource,
-  LegacyCredentialSource,
   OAuthCredentialSource,
   StaticCredentialSource,
   StoredCredentialSource,
@@ -34,29 +33,9 @@ export function isManagedTokenServiceSource(
   return source?.ownerCapability === "token_service";
 }
 
-export type LegacyCredentialSourceMetadata = Readonly<
-  LegacyCredentialSource & {
-    readonly ref: CredentialSourceReference;
-    readonly status?: CredentialSourceStatus;
-  }
->;
-
 export type CredentialSourceManagementMetadata = Readonly<
-  | (CredentialSourceMetadata & { readonly status?: CredentialSourceStatus })
-  | LegacyCredentialSourceMetadata
+  CredentialSourceMetadata & { readonly status?: CredentialSourceStatus }
 >;
-
-/** Internal legacy metadata. The HTTP projection selects wire fields and never spreads this record. */
-export function legacyCredentialSourceMetadata(
-  source: Readonly<LegacyCredentialSource>,
-  status?: CredentialSourceStatus,
-): LegacyCredentialSourceMetadata {
-  return Object.freeze({
-    ...source,
-    ref: Object.freeze(credentialSourceRef(source)),
-    ...(status === undefined ? {} : { status }),
-  });
-}
 
 export function credentialSourceMetadata(
   source: Readonly<StaticCredentialSource>,
@@ -94,7 +73,7 @@ export function githubAppCredentialSourceMetadata(
     state: source.state,
     createdAt: source.createdAt,
     ref: credentialSourceRef(source),
-    clientId: source.clientId,
+    clientId: source.credentialClientId,
     scope: {
       appId,
       installationId,
@@ -142,7 +121,7 @@ export async function oauthCredentialSourceMetadata(
     source.connectionTemplateId,
     source.consent.version,
   );
-  const client = await view.credentialClients.find(source.consent.oauthClientId);
+  const client = await view.credentialClients.find(source.credentialClientId);
   if (!version || !client || client.kind !== "oauth2" || client.issuer !== version.issuer) {
     throw new ResourceStateConflictError("The original OAuth consent registration is unavailable.");
   }
@@ -154,6 +133,7 @@ export async function oauthCredentialSourceMetadata(
       : {}),
     consent: Object.freeze({
       ...source.consent,
+      oauthClientId: source.credentialClientId,
       issuer: version.issuer,
       tokenUrl: version.tokenUrl,
       clientId: client.clientId,

@@ -985,11 +985,14 @@ test(
       }),
     );
     assert.equal(deniedEnrollment.statusCode, 403, deniedEnrollment.body);
-    const enrollmentDenial = await pool.query(
-      `SELECT kind,outcome FROM occ.audit_events
-       WHERE action='openclaw.credential_sources.create' AND resource_id=$1 AND actor_id=$2`,
-      [namespaceId, authorId],
-    );
+    const enrollmentDenial = await waitFor("the Source enrollment denial audit entry", async () => {
+      const result = await pool.query(
+        `SELECT kind,outcome FROM occ.audit_events
+         WHERE action='openclaw.credential_sources.create' AND resource_id=$1 AND actor_id=$2`,
+        [namespaceId, authorId],
+      );
+      return result.rows.length >= 1 ? result : undefined;
+    });
     assert.deepEqual(enrollmentDenial.rows, [{ kind: "authorization_denial", outcome: "denied" }]);
     const deniedMaterial = randomUUID();
     material.push(deniedMaterial);
@@ -1007,11 +1010,14 @@ test(
       { label: "unauthorized Source update" },
     );
     assert.equal(await resolve(), enrollmentMaterial);
-    const denialAudit = await pool.query(
-      `SELECT kind,outcome FROM occ.audit_events
-       WHERE action='openclaw.credential_sources.update' AND resource_id=$1 AND actor_id=$2`,
-      [sourceId, authorId],
-    );
+    const denialAudit = await waitFor("the Source update denial audit entry", async () => {
+      const result = await pool.query(
+        `SELECT kind,outcome FROM occ.audit_events
+         WHERE action='openclaw.credential_sources.update' AND resource_id=$1 AND actor_id=$2`,
+        [sourceId, authorId],
+      );
+      return result.rows.length >= 1 ? result : undefined;
+    });
     assert.deepEqual(denialAudit.rows, [{ kind: "authorization_denial", outcome: "denied" }]);
     const updateRole = await inject("POST", `${base}/iam/roles`, {
       name: "Exact source updater",
@@ -1087,16 +1093,22 @@ test(
       },
       { namespaceId, credentialSourceId: sourceId, code: "CREDENTIAL_DELIVERY_FAILED" },
     );
-    const deliveryAudit = await pool.query<{
-      actor_id: string;
-      outcome: string;
-      reason_code: string | null;
-    }>(
-      `SELECT actor_id,outcome,details->'__occAuditMetadata'->>'reasonCode' AS reason_code
-       FROM occ.audit_events AS a WHERE namespace_id=$1 AND resource_id=$2
-         AND action='openclaw.credential_sources.update'
-         AND details->'__occAuditMetadata'->>'requestId'=$3 ORDER BY outcome`,
-      [namespaceId, sourceId, failedDelivery.headers["x-request-id"]],
+    const deliveryAudit = await waitFor(
+      "both audit outcomes for the failed Source delivery",
+      async () => {
+        const result = await pool.query<{
+          actor_id: string;
+          outcome: string;
+          reason_code: string | null;
+        }>(
+          `SELECT actor_id,outcome,details->'__occAuditMetadata'->>'reasonCode' AS reason_code
+           FROM occ.audit_events AS a WHERE namespace_id=$1 AND resource_id=$2
+             AND action='openclaw.credential_sources.update'
+             AND details->'__occAuditMetadata'->>'requestId'=$3 ORDER BY outcome`,
+          [namespaceId, sourceId, failedDelivery.headers["x-request-id"]],
+        );
+        return result.rows.length >= 2 ? result : undefined;
+      },
     );
     assert.deepEqual(deliveryAudit.rows, [
       { actor_id: authorId, outcome: "failure", reason_code: "CREDENTIAL_DELIVERY_FAILED" },
@@ -1134,11 +1146,16 @@ test(
       const attemptLogs = logs.slice(logOffset);
       assert.ok(attemptLogs.length > 0, "the actual API logger must record the failed PATCH");
       assert.equal(JSON.stringify(attemptLogs).includes(submittedMaterial), false);
-      const attemptAudit = await pool.query(
-        `SELECT action,outcome,to_jsonb(a)::text AS event FROM occ.audit_events AS a
-         WHERE namespace_id=$1 AND details->'__occAuditMetadata'->>'requestId'=$2`,
-        [namespaceId, refused.headers["x-request-id"]],
-      );
+      const attemptAudit = await waitFor("the failed Source update audit entry", async () => {
+        const result = await pool.query(
+          `SELECT action,outcome,to_jsonb(a)::text AS event FROM occ.audit_events AS a
+           WHERE namespace_id=$1 AND details->'__occAuditMetadata'->>'requestId'=$2`,
+          [namespaceId, refused.headers["x-request-id"]],
+        );
+        return result.rows.some((row) => row.action === "openclaw.credential_sources.update")
+          ? result
+          : undefined;
+      });
       assert.ok(
         attemptAudit.rows.some(
           (row: { action: string; outcome: string }) =>
@@ -1445,12 +1462,13 @@ test(
     ).rows;
     const retired = remember(await inject("DELETE", sourcePath));
     assert.equal(retired.statusCode, 204, retired.body);
-    const deletionAudit = (
-      await pool.query(
+    const deletionAudit = await waitFor("the retired Source's deletion audit entry", async () => {
+      const result = await pool.query(
         "SELECT details->'removedAccessBindings' AS removed FROM occ.audit_events WHERE action='openclaw.credential_sources.delete' AND resource_id=$1 AND outcome='success'",
         [sourceId],
-      )
-    ).rows[0];
+      );
+      return result.rows[0];
+    });
     assert.deepEqual(
       deletionAudit.removed.map((binding: { id: string }) => binding.id).sort(),
       actualBindingsRemoved.map((binding) => binding.id),
@@ -1570,7 +1588,7 @@ test(
     const credentialDeliveryRegistration = runtime.credentialDeliveryRegistration;
     assert.ok(credentialDeliveryRegistration);
     const sandbox = credentialDeliveryRegistration.require("sandbox");
-    const proxy = credentialDeliveryRegistration.require("credential_proxy_delivery");
+    const proxy = credentialDeliveryRegistration.require("credential_proxy");
     assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
     assert.equal(sandbox, runtime.sandboxDriver);
     const credentialSourceDelivery = credentialSourceDeliveryBinding(runtime);
@@ -1616,7 +1634,7 @@ test(
       await nativeController.activateTokenServiceInstance(owner.id, storeIdentity),
       instanceId,
     );
-    assert.equal(nativeController.selectedDriver("credential_proxy_delivery"), proxy);
+    assert.equal(nativeController.selectedDriver("credential_proxy"), proxy);
     const pluginDriver = new OCCPluginDriver();
     nativeController.installPluginDrivers([pluginDriver]);
     const nativeApp = createApp(nativeController);
@@ -1993,12 +2011,18 @@ test(
       nativeApp,
     );
     assert.equal(deniedSelection.statusCode, 403, deniedSelection.body);
-    const selectionDenial = await pool.query(
-      `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-       FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
-         AND action='openclaw.agents.update' AND kind='authorization_denial' AND outcome='denied'
-         AND details->'__occAuditMetadata'->>'requestId'=$4`,
-      [namespaceId, dedicatedId, authorId, deniedSelection.json().meta.requestId],
+    const selectionDenial = await waitFor(
+      "the Plugin Source selection denial audit entry",
+      async () => {
+        const result = await pool.query(
+          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+           FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
+             AND action='openclaw.agents.update' AND kind='authorization_denial' AND outcome='denied'
+             AND details->'__occAuditMetadata'->>'requestId'=$4`,
+          [namespaceId, dedicatedId, authorId, deniedSelection.json().meta.requestId],
+        );
+        return result.rows.length >= 1 ? result : undefined;
+      },
     );
     assert.deepEqual(selectionDenial.rows, [
       {
@@ -3735,10 +3759,10 @@ test(
             namespaceId,
             name: "Box Linear Direct OAuth",
             connectionTemplateId: linearTemplateId,
+            credentialClientId: linearOAuthClient.id,
             consent: {
               kind: "connection_template",
               version: 1,
-              oauthClientId: linearOAuthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -3841,7 +3865,7 @@ test(
         );
         // Capture the API process's renewalAuthorizer before withWorker binds its ephemeral worker
         // pool onto the shared driver instance.
-        const boxProxy = box.controller.selectedDriver("credential_proxy_delivery");
+        const boxProxy = box.controller.selectedDriver("credential_proxy");
         const renewalAuthorizer = Reflect.get(boxProxy as object, "renewalAuthorizer") as
           | ((
               sourceRef: { kind: "credential_source"; namespaceId: string; id: string },
@@ -4452,14 +4476,8 @@ test(
         );
         const defaultOpenShellApp = createApp(defaultOpenShellController);
 
-        let lastAdmittedTemplates:
-          | ReadonlyMap<string, { readonly templateId: string; readonly version: number }>
-          | undefined;
         const admissionController = buildStagedController({
-          supportsCredentialDeployment: ({ templates }) => {
-            lastAdmittedTemplates = templates;
-            return true;
-          },
+          supportsCredentialDeployment: () => true,
         });
         assert.equal(
           await admissionController.activateTokenServiceInstance(owner.id, storeIdentity),
@@ -4577,10 +4595,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Billing OAuth Direct Source",
             connectionTemplateId: billingTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: billingTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4691,10 +4709,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Plugin-Only OAuth Source",
             connectionTemplateId: pluginOnlyOAuthTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: pluginOnlyOAuthTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4734,10 +4752,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Unverified OAuth Source",
             connectionTemplateId: unverifiedOAuthTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: unverifiedOAuthTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4814,10 +4832,10 @@ test(
             namespaceId: directNamespaceId,
             name: "MCP Discovery Source",
             connectionTemplateId: mcpTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: 1,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -5897,8 +5915,6 @@ test(
         const admittedOpenClaw = (
           await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202)
         ).data;
-        assert.equal(lastAdmittedTemplates?.get(crmSource.id)?.version, 2);
-        assert.equal(lastAdmittedTemplates?.get(billingSource.id)?.version, 2);
         const storedOpenClaw = await state.read((view) =>
           view.revisions.findRevision(directNamespaceId, openclawAgent.id, admittedOpenClaw.id),
         );
@@ -6207,17 +6223,23 @@ test(
           403,
           manualGrantApp,
         );
-        const spDenialAudit = await pool.query(
-          `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
-                  details->>'action' AS action,
-                  details->'resource' AS resource
-             FROM occ.audit_events
-            WHERE namespace_id = $1
-              AND resource_id = $2
-              AND kind = 'authorization_denial'
-              AND outcome = 'denied'
-              AND details->'__occAuditMetadata'->>'requestId' = $3`,
-          [directNamespaceId, revokedSpAgent.id, spDeniedDeploy.meta.requestId],
+        const spDenialAudit = await waitFor(
+          "the Agent Service Principal's deploy denial audit entry",
+          async () => {
+            const result = await pool.query(
+              `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
+                    details->>'action' AS action,
+                    details->'resource' AS resource
+               FROM occ.audit_events
+              WHERE namespace_id = $1
+                AND resource_id = $2
+                AND kind = 'authorization_denial'
+                AND outcome = 'denied'
+                AND details->'__occAuditMetadata'->>'requestId' = $3`,
+              [directNamespaceId, revokedSpAgent.id, spDeniedDeploy.meta.requestId],
+            );
+            return result.rows.length > 0 ? result : undefined;
+          },
         );
         assert.deepEqual(spDenialAudit.rows, [
           {
@@ -6379,10 +6401,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Ledger OAuth Direct Source",
             connectionTemplateId: ledgerTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: ledgerTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -6508,7 +6530,7 @@ test(
             destination: jsonLineDestination(deliveryLogs),
           }),
         });
-        const openShellProxy = openShellController.selectedDriver("credential_proxy_delivery");
+        const openShellProxy = openShellController.selectedDriver("credential_proxy");
         const sourceRevisionResolver = Reflect.get(
           openShellProxy as object,
           "sourceRevisionResolver",
@@ -7156,7 +7178,7 @@ test(
             };
             const config = stockBoxInstallation({ agentGrants: [agentGrant] });
             const other = await loadInstallationFile(race, config);
-            const capability = "credential_proxy_delivery";
+            const capability = "credential_proxy";
             const replacement = other?.credentialDeliveryRegistration?.require(capability);
             assert.ok(replacement);
             nativeController.registerDriver(replacement);
@@ -7207,7 +7229,7 @@ test(
           });
 
           // The same app admits the same request once the original delivery pair is restored.
-          assert.equal(nativeController.selectedDriver("credential_proxy_delivery"), proxy);
+          assert.equal(nativeController.selectedDriver("credential_proxy"), proxy);
           const revision = await deploy(agent.id, codexRoute);
           assert.equal((await deploymentEffects(source.id, agent)).work, 1);
           assert.deepEqual(revision.harness.configuration, {

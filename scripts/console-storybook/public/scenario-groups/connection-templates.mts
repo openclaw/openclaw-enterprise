@@ -3,6 +3,13 @@ import type { StoryAction } from "../../story-action.mts";
 
 const editGoogle = { selector: '[aria-label="Edit Google OAuth"]', click: true } as const;
 const editMcp = { selector: '[aria-label="Edit Support MCP"]', click: true } as const;
+const registerApp = [
+  click("Register client"),
+  { selector: "#credential-client-kind", value: "github-app" },
+];
+const manageApp: StoryAction[] = [
+  { selector: 'button[aria-label="Manage repositories for Release automation"]', click: true },
+];
 const openTemplate = [click("Create connection template")];
 const discoverMcp = [
   ...openTemplate,
@@ -31,7 +38,8 @@ export const connectionTemplateScenarios = {
     group: "Pages/Credentials",
     name: "Connection templates",
     steps: [
-      "Compare the setup method, availability and version. Google OAuth still needs setup. Edit Support MCP to copy its callback URL.",
+      "Choose Register client on the Support MCP row. Check the callback and issuer. Cancel to return to the same row.",
+      "Choose Register client on Google OAuth while it shows Setup required. The form explains how to get the callback. Save the template and open registration again to see the URL.",
       "Open Edit on Reporting API to inspect its HTTP method, host, port, and exact path or subtree. Static templates do not have OAuth clients.",
       "Switch the Namespace in the header. Installation-wide templates remain available in every Namespace.",
     ],
@@ -82,7 +90,7 @@ export const connectionTemplateScenarios = {
       { selector: 'button[aria-label="Delete Google OAuth (Installation-wide)"]', click: true },
     ],
     description:
-      "Review the name and availability before deleting the template. Its OAuth clients stay registered.",
+      "Review the name and availability before deleting the template. Registered OAuth clients stay available.",
   },
   credentialsReferencedClient: {
     group: "Pages/Credentials",
@@ -110,12 +118,12 @@ export const connectionTemplateScenarios = {
     name: "Register a Google OAuth client",
     path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
-    actions: [editGoogle, click("Save and register OAuth client")],
+    actions: [{ selector: '[aria-label="Register client using Google OAuth"]', click: true }],
     description:
-      "Saving the Google starter supplies the callback, issuer and token URL. The preview uses a sample callback and never contacts Google.",
+      "The Google starter supplies the issuer and token URL before setup. This preview never contacts Google.",
     steps: [
-      "Copy the callback URL. In a real setup, register it as an authorized redirect URI with Google.",
       "Check that the issuer and Template token URL are read-only. Add another allowed HTTPS URL. Use only sample values for the client ID and secret in this preview.",
+      "Cancel, edit Google OAuth and save the template. Open Register client again to copy the callback URL for Google.",
     ],
   },
   credentialsRegisterFromMcp: {
@@ -123,7 +131,7 @@ export const connectionTemplateScenarios = {
     name: "Register an MCP OAuth client",
     path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
-    actions: [editMcp, click("Register a new OAuth client")],
+    actions: [{ selector: '[aria-label="Register client using Support MCP"]', click: true }],
     description:
       "This server advertises issuer support. The saved template uses the shared callback. Review the token URL and choose one of the advertised authentication methods.",
   },
@@ -135,6 +143,74 @@ export const connectionTemplateScenarios = {
     actions: [editMcp],
     description:
       "The saved template has no callback URL. Configure the public origin before connecting accounts.",
+  },
+  credentialsDiscoverGitHubApp: {
+    group: "Pages/Credentials",
+    name: "Connect a GitHub App",
+    path: "/console/credentials/credential-clients?namespace=ns_00000000-0000-4000-8000-000000000001",
+    oauthCatalog: "discovery-register",
+    actions: registerApp,
+    description:
+      "Simulated discovery. Use an inert text file with a .pem extension. Never supply a real key.",
+    steps: [
+      "Enter 12345 and choose the sample file. Verify the App and select only acme. Check the suspended account and exact token URL.",
+      "Register the Client for Engineering. Open acme/site, choose Read and save. Leave payroll unassigned.",
+    ],
+  },
+  credentialsDiscoverEmpty: {
+    group: "Pages/Credentials",
+    name: "No GitHub installations",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-empty",
+    actions: registerApp,
+    description:
+      "Use 12345 and an inert .pem file. Verification succeeds but there is no installation to register.",
+  },
+  credentialsDiscoverFailed: {
+    group: "Pages/Credentials",
+    name: "GitHub preview failed",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-failed",
+    actions: registerApp,
+    description:
+      "Use 12345 and an inert .pem file. Check that the failed preview clears the file and permits another attempt.",
+  },
+  credentialsDiscoverLoading: {
+    group: "Pages/Credentials",
+    name: "Verifying a GitHub App",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-loading",
+    actions: registerApp,
+    description:
+      "Enter 12345, choose an inert .pem file and verify. This preview stays pending. Cancel and reopen the dialog to check that the file is gone.",
+  },
+  credentialsOpenShellGitHub: {
+    group: "Pages/Credentials",
+    name: "Register a configured GitHub App with OpenShell",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "configured-openshell",
+    actions: registerApp,
+    description:
+      "OpenShell supports Namespace GitHub App Clients. Check the available Namespaces, then switch to OAuth to see its separate availability choices.",
+  },
+  credentialsManageGitHub: {
+    group: "Pages/Credentials",
+    name: "Manage GitHub repositories",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-manage",
+    additionalNamespaceNames: ["Operations"],
+    actions: manageApp,
+    description:
+      "On this shared Client, add Operations to acme/site without changing Engineering. Installation policy allows only Read on handbook and blocks payroll. Review installations to approve another account.",
+  },
+  credentialsGitHubUnavailable: {
+    group: "Pages/Credentials",
+    name: "OpenShell discovery unavailable",
+    path: "/console/credentials/credential-clients",
+    oauthCatalog: "discovery-unavailable",
+    actions: manageApp,
+    description:
+      "The Gateway refuses to reveal the saved key. Remove Engineering’s saved access. Then open registration and verify the App with a sample file. The Console shows the Gateway warning and the limit of 16 installations.",
   },
   credentialsRegisterGitHubApp: {
     group: "Pages/Credentials",
@@ -315,6 +391,7 @@ export const connectionTemplateScenarios = {
       | `/console/credentials/credential-clients?${string}`;
     actions?: StoryAction[];
     emptyNamespaces?: true;
+    additionalNamespaceNames?: readonly string[];
     oauthCatalog?:
       | "ready"
       | "missing-origin"
@@ -322,6 +399,13 @@ export const connectionTemplateScenarios = {
       | "mcp-without-iss"
       | "error"
       | "unconfirmed-save"
+      | "discovery-register"
+      | "discovery-manage"
+      | "discovery-empty"
+      | "discovery-failed"
+      | "discovery-loading"
+      | "discovery-unavailable"
+      | "configured-openshell"
       | "github-app-verification-failed"
       | "github-app-namespaces";
     readOnlyPermissionSummary?: true;

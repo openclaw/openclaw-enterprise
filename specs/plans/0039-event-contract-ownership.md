@@ -130,18 +130,19 @@ approval verdict, attempt admission, start, and result under one `toolCallId`.
 
 ## Milestone 4
 
-For new operations, audit failure must not stop permitted work. The stronger
-transactional and durable-admission guarantees described above are historical
-M1–M3 behavior; they remain the meaning of existing records, not the guarantee
-for new evidence. Keep existing Installation defaults. The frontend ships separately.
+Most observations can be delayed or lost without stopping permitted work.
+Covered tools still require durable admission when the revision selects
+`require_ack`. Historical transactional records retain their original meaning.
+Keep existing Installation defaults. The frontend ships separately.
 
 1. Revise RFC-0039 and version the Agent event contract. Use generic `agent.*`
-   actions for new activity and retain legacy reader and producer support. Replace
-   durable tool admission with an authorization observation from the actual policy
-   owner. Metadata must never contain raw protected content.
+   actions for new activity and retain legacy reader and producer support. In
+   `async` and `require_ack`, distinguish the managed MCP policy's authorization
+   observation from strict admission and execution. With `none`, omit tool records.
+   Metadata must never contain raw protected content.
 2. Deliver OCC and runtime evidence through bounded background work with stable
    IDs, limited retries, independent health, and honest gap reporting. Remove
-   audit-only API, chat, mutation, worker, tool, and disclosure gates. Preserve
+   audit-only API, chat, mutation, worker, and disclosure gates. Preserve
    permission, approval, claim, receipt, and business-state checks. Move worker
    recovery facts out of the audit ledger into exact work-scoped State before
    removing transactional worker evidence. Never repeat an effect to reconstruct
@@ -158,8 +159,9 @@ for new evidence. Keep existing Installation defaults. The frontend ships separa
    and disposition. Default to retaining audit data. Add scoped lookup, content,
    health, policy, retention, and separately authorized deletion APIs for the later UI.
 6. Extend real Agent workflow integration tests through the API, worker, runtime,
-   and PostgreSQL. Prove permitted work proceeds with a full/unavailable audit
-   writer while denied work stays denied; prove scoped reads, capture on/off,
+   and PostgreSQL. With the writer unavailable, prove strict tools refuse dispatch,
+   async tools retain policy checks, and other permitted work continues. Prove
+   scoped reads, capture on/off,
    expiry/deletion, retry identity, and no repeated user effects. Measure storage
    contention before selecting quota and retention defaults. Unrun proofs keep M4
    incomplete.
@@ -173,6 +175,7 @@ review and workload evidence. No export service or customer infrastructure is re
 
 ## Changelog
 
+- 2026-12-04: Keep strict tool admission separate from managed MCP authorization in Milestone 4.
 - 2026-12-03: Add Milestone 4 asynchronous evidence and protected-content delivery scope.
 
 - 2026-12-03: Align Milestone 3 verification scope with seven linked MCP rows, embedded OpenClaw and dedicated Codex smoke coverage, local Helm `allow` vs integration `deny`/unbind proofs, and `repository_send` rollback evidence.

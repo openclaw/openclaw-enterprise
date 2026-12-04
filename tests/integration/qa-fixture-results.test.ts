@@ -176,6 +176,153 @@ test("Full QA exposes only fixed failure labels and keeps blocked work separate"
   await writeFile(path, marker);
   await check("unavailable");
 
+  await t.test("identify only a corroborated terminal Codex probe exit", async () => {
+    const { deployQaAgentAndWait } = await import("../helpers/qa-agent-deployment.ts");
+    const { createQaReport } = await import("../helpers/qa-report.mjs");
+    const cell = "compose/Codex";
+    const scenario = "http-chat";
+    const { selectQaMatrix } = await import("../helpers/qa-selection.mjs");
+    const { scope, cells } = selectQaMatrix({});
+    const metadata = { scope, selection: cells };
+    const held = {
+      component: "agent",
+      check: "model-probe",
+      code: "MODEL_PROBE_FAILED",
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      cause: { kind: "PROCESS_EXIT", detail: "exit-7-attempt2" },
+    };
+    const error = {
+      code: "RUNTIME_MODEL_PROBE_FAILED",
+      message: marker,
+      data: { runtimeFailure: held },
+    };
+    const fields = {
+      code: held.code,
+      attempt: 2,
+      elapsedMs: 1,
+      exitCode: 7,
+      causeKind: "PROCESS_EXIT",
+      causeDetail: "exit-7",
+      failureClass: "http_5xx",
+    };
+    const event = {
+      type: "line",
+      kind: "wrapper",
+      contentClass: "operational",
+      level: "error",
+      message: "codex.model_probe",
+      stream: { source: "agent", restartCount: 0 },
+      fields,
+    };
+    // Run the failing stage callback inline so we can check its saved outcome.
+    const parent = { test: (_name: string, _options: unknown, run: () => Promise<void>) => run() };
+    async function capture(work: () => Promise<unknown>) {
+      const { stage } = createQaReport(path, metadata);
+      await assert.rejects(
+        stage(parent, cell, deployment, work, scenario),
+        /Agent deployment failed:/,
+      );
+      const saved = JSON.parse(await readFile(path, "utf8")) as {
+        outcomes: { reason: string; outcome: string; codexModelProbeExitedNonzero?: boolean }[];
+      };
+      const [failure] = saved.outcomes;
+      assert.ok(failure);
+      assert.equal(failure.outcome, "failed");
+      return failure;
+    }
+    async function deploy(records: unknown[], preset = "Codex", page = {}) {
+      const agent = { id: "a", namespaceId: "ns", preset };
+      const root = "/namespaces/ns/agents/a/deployments/rev";
+      const fixture = {
+        async api(method: string, url: string) {
+          if (method === "POST") {
+            return { id: "rev" };
+          }
+          if (url === root) {
+            return { status: "failed", error };
+          }
+          assert.equal(url, root + "/runtime/logs?source=agent&minLevel=error");
+          return {
+            revisionId: "rev",
+            source: "agent",
+            stream: event.stream,
+            truncated: false,
+            records,
+            ...page,
+          };
+        },
+        async record() {
+          assert.fail("unexpected success");
+        },
+      };
+      return capture(() => deployQaAgentAndWait(fixture, agent));
+    }
+    const first = { ...event, fields: { ...fields, attempt: 1 } };
+    const confirmed = await deploy([first, event]);
+    const valid = await readFile(path, "utf8");
+    await check("failed deployment (Codex model probe exited nonzero)");
+    // Same exit from an earlier attempt, same attempt with a different exit,
+    // a non-wrapper suffix, malformed or absent evidence cannot confirm the exit.
+    for (const records of [
+      [first],
+      [event, event],
+      [event, first, event],
+      [{ ...event, fields: { ...fields, attempt: true } }, event],
+      [{ ...event, fields: { ...fields, exitCode: 8, causeDetail: "exit-8" } }],
+      [event, { ...event, kind: "openclaw" }],
+      [{ ...event, message: "other.model_probe" }],
+      [{ ...event, fields: { ...fields, signal: "SIGINT" } }],
+      [{ ...event, fields: { ...fields, failureClass: marker } }],
+      [],
+    ]) {
+      assert.equal((await deploy(records)).codexModelProbeExitedNonzero, undefined);
+    }
+    assert.equal((await deploy([event], "OpenClaw")).codexModelProbeExitedNonzero, undefined);
+    for (const page of [
+      { truncated: true },
+      { revisionId: "other" },
+      { stream: { source: "agent", restartCount: 1 } },
+    ]) {
+      assert.equal((await deploy([event], "Codex", page)).codexModelProbeExitedNonzero, undefined);
+    }
+    // Byte-identical text thrown outside the deployment path carries no evidence.
+    const imitation = await capture(async () => {
+      throw new Error(confirmed.reason);
+    });
+    assert.equal(imitation.codexModelProbeExitedNonzero, undefined);
+    await check("failed deployment");
+    await writeFile(
+      path,
+      JSON.stringify({
+        ...metadata,
+        outcomes: [confirmed, row("ordinary Agent cleanup", "failed"), row(deployment, "blocked")],
+      }),
+    );
+    await check(
+      "failed Agent cleanup, deployment (Codex model probe exited nonzero) / blocked rows present",
+    );
+    await writeFile(path, JSON.stringify({ ...metadata, outcomes: [confirmed, confirmed] }));
+    await check("failed deployment");
+    await writeFile(
+      path,
+      JSON.stringify({ ...metadata, outcomes: [{ ...confirmed, scenario: "not-selected" }] }),
+    );
+    await check("failed deployment");
+    const mixed = [confirmed, { ...imitation, scenario: "agent-audit" }];
+    await writeFile(path, JSON.stringify({ ...metadata, outcomes: mixed }));
+    await check("failed deployment");
+    await writeFile(
+      path,
+      valid.replace(
+        '"codexModelProbeExitedNonzero": true',
+        '"codexModelProbeExitedNonzero": false, "codexModelProbeExitedNonzero": true',
+      ),
+    );
+    await check("failed deployment");
+    await writeFile(path, valid + " ".repeat(1024 * 1024));
+    await check("unavailable");
+  });
+
   // A redirected evidence directory cannot supply even a plausible stage.
   await writeFile(path, report([row(deployment, "failed")]));
   const moved = join(directory, "moved");

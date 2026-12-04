@@ -191,9 +191,11 @@ SELECT pg_total_relation_size('occ.audit_events') AS used_bytes,
 
 `accepts_new_events` checks the 100 % limit (`max_bytes`), whereas Gateway
 runtime audit stops at 90 % of `max_bytes` (`gateway_runtime_audit_headroom`).
-Capacity limits apply to evidence writers. When a tier is full, the Gateway
-queue retries within its bounds and OCC reports delayed or missing records;
-permitted Agent work, send receipts, evidence reads, and worker claims continue.
+At 90 %, OCC cannot acknowledge the records required for `require_ack`, so
+covered tools refuse dispatch. In `async` and `none`, policy and approval
+still apply and tools do not wait for that receipt. The Gateway retries queued
+observations within its bounds. OCC reports delayed or missing records.
+Send receipts, evidence reads, and worker claims keep their own checks.
 OCC does not delete evidence before its retention deadline to make room. Preserve
 existing rows and monitor database free disk space separately. A database
 administrator can provision space, raise `occ.control_plane_audit_max_bytes`

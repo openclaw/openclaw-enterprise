@@ -2283,7 +2283,7 @@ async function prepareProductionInstallation(
       const registration = loaded.credentialDeliveryRegistration;
       assert.equal(loaded.installation.drivers.token_service?.id, "occ");
       assert.equal(registration?.require("sandbox"), loaded.sandboxDriver);
-      assert.equal(registration?.require("credential_proxy_delivery").id, loaded.sandboxDriver.id);
+      assert.equal(registration?.require("credential_proxy").id, loaded.sandboxDriver.id);
       createSandboxDriver.observeBundledSandbox(loaded.sandboxDriver);
     }
     return loaded;
@@ -4878,7 +4878,7 @@ async function readScratchAdmission(topology, revision) {
   );
   assert.equal(saved.rowCount, 1);
   const admission = saved.rows[0].admission;
-  const prefix = "http-chat:v1:";
+  const prefix = "http-chat:v1:tool-delivery:v1:off:";
   assert.ok(admission.startsWith(prefix));
   return admission.slice(prefix.length);
 }

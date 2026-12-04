@@ -136,7 +136,15 @@ export function createTokenAuthority({
     let repositoryIds: RepositoryId[] | "installation" = "installation";
     let permissions: Permissions = { metadata: "read", contents: "write" };
     let requestedNames: string[] | undefined;
-    if (!installation) {
+    // A discovery credential spans the installation but may read only metadata.
+    if (
+      Object.keys(body).length === 1 &&
+      isPermissions(body.permissions) &&
+      Object.keys(body.permissions).length === 1 &&
+      body.permissions.metadata === "read"
+    ) {
+      permissions = body.permissions;
+    } else if (!installation) {
       const { repository_ids: ids, repositories: names, permissions: selectedPermissions } = body;
       if (Array.isArray(names)) {
         assert.equal(ids, undefined, "choose one finite repository selector");

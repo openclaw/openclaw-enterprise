@@ -168,6 +168,14 @@ func developmentCommand() *cobra.Command {
 	}
 	analyze.Flags().StringVar(&profile, "profile", "docker", "Development Compute Driver")
 	command.AddCommand(analyze)
+	command.AddCommand(&cobra.Command{
+		Use:    "yaml-to-json",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return occdev.YAMLToJSON(cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	})
 	return command
 }
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
@@ -23,7 +24,15 @@ import {
   watchCluster,
 } from "../../scripts/ci/first-agent-smoke.ts";
 import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
-import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
+import {
+  AGENT_AUDIT_PROJECTION_VERSION,
+  type AgentAuditPage,
+} from "../../packages/contracts/src/index.ts";
+import {
+  assertAgentToolAudit,
+  readyGateway,
+  waitForDeployment,
+} from "../../scripts/ci/first-agent-smoke/agents.ts";
 import {
   channelProxyDeploymentStep,
   waitForChannelProxyReadiness,
@@ -43,6 +52,66 @@ import { registerWorkspaceReadCases } from "./first-agent-smoke-workspace-cases.
 const revision = "rev_00000000-0000-4000-8000-000000000001";
 const chatNonce = "OCE_SMOKE_00000000-0000-4000-8000-000000000001";
 const validChatReply = { status: 200, role: "assistant", content: chatNonce };
+
+test("async smoke requires one observed native attempt and its completion for the read", async () => {
+  const occurredAt = "2026-01-01T00:00:00.000000Z";
+  const common = () =>
+    ({
+      id: `aud_${randomUUID()}`,
+      event: "runtime_activity",
+      occurredAt,
+      outcome: "success",
+    }) as const;
+  const turn = {
+    runtimeSource: "openclaw",
+    agentRevisionId: revision,
+    sessionId: "session",
+    turnId: "turn",
+  } as const;
+  const tool = { ...turn, toolName: "read", toolCallId: "call" };
+  const attempt = (attemptId: string): AgentAuditPage["events"] => [
+    {
+      ...common(),
+      action: "openclaw.runtime.tool_attempt.started",
+      details: { ...tool, observedBy: "runtime", attemptId },
+    },
+    {
+      ...common(),
+      action: "openclaw.runtime.tool_attempt.completed",
+      details: { ...tool, observedBy: "runtime", attemptId, outcome: "succeeded" },
+    },
+  ];
+  const page: AgentAuditPage = {
+    projectionVersion: AGENT_AUDIT_PROJECTION_VERSION,
+    window: { start: "2025-12-31T00:00:00.001Z", end: "2026-01-01T00:00:00.001Z" },
+    nextCursor: null,
+    events: [
+      {
+        ...common(),
+        action: "openclaw.runtime.tool_call.requested",
+        details: { ...tool, observedBy: "gateway_hook" },
+      },
+      ...attempt("one"),
+      {
+        ...common(),
+        action: "openclaw.runtime.turn.completed",
+        details: { ...turn, outcome: "succeeded", messageLink: "unknown" },
+      },
+    ],
+  };
+  const check = () =>
+    assertAgentToolAudit(async () => page, {
+      label: "read",
+      revisionId: revision,
+      runtimeSource: "openclaw",
+      toolName: "read",
+      previousIds: new Set(),
+      expected: "async-success",
+    });
+  await check();
+  page.events.push(...attempt("two"));
+  await assert.rejects(check(), /one observed native attempt/);
+});
 
 test("smoke timing records overlapping admissions on one elapsed timeline", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "first-agent-timing-"));

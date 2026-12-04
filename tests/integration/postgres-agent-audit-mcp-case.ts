@@ -12,6 +12,7 @@ import { createRuntimeAuditHarness, readAllAuditEvents } from "../helpers/runtim
 import { waitUntil } from "../helpers/wait-for.ts";
 
 const prefix = "openclaw.runtime.";
+const admission = prefix + "tool_attempt.admitted";
 const authorization = "agent.tool_attempt.authorized";
 const completion = prefix + "tool_attempt.completed";
 
@@ -91,6 +92,8 @@ export async function checkManagedMcpAudit(
       },
       async invokeNode() {
         sends++;
+        // A separate PostgreSQL connection can see the strict admission before invocation.
+        assert.equal((await rows()).filter((row) => row.action === admission).length, sends);
         return { ok: false, message: "private lost response" };
       },
     });
@@ -101,7 +104,7 @@ export async function checkManagedMcpAudit(
     (await rows()).some((row) => row.action === completion),
   );
   const stored = await rows();
-  assert.equal(stored.length, 7);
+  assert.equal(stored.length, 8);
   const byAction = new Map(stored.map((row) => [row.action, row]));
   const { approvalId, attemptId, toolCallId } = byAction.get(authorization)!.details;
   assert.ok(typeof approvalId === "string" && typeof attemptId === "string");
@@ -122,6 +125,7 @@ export async function checkManagedMcpAudit(
       },
     ],
     ["agent.tool_attempt.authorized", { approvalId, attemptId }],
+    ["tool_attempt.admitted", { approvalId, attemptId }],
     ["tool_attempt.started", { attemptId }],
     ["tool_attempt.completed", { attemptId, outcome: "unknown" }],
   ] as const;
@@ -146,8 +150,20 @@ export async function checkManagedMcpAudit(
     );
   }
 
-  // An actual approval refusal still prevents execution. An unavailable audit writer cannot.
+  // Neither human refusal nor an unavailable admission may release the node.
   assert.equal((await callAsk("deny")).ok, false);
+  await withPool(migrationUrl, async (migrator) => {
+    await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_tool_admission
+      CHECK (action <> 'openclaw.runtime.tool_attempt.admitted') NOT VALID`);
+    try {
+      await assert.rejects(callAsk("allow-once"), /could not record/);
+    } finally {
+      await migrator.query("ALTER TABLE occ.audit_events DROP CONSTRAINT reject_tool_admission");
+    }
+  });
+  assert.equal(sends, 1);
+
+  // Losing the separate policy observation does not invalidate a durable admission.
   await withPool(migrationUrl, async (migrator) => {
     let delayed = false;
     const warning = (error: Error) => {

@@ -643,8 +643,8 @@ function requestAuditDrain(routes: FastifyInstance) {
     start(requestId: string, operationId: string) {
       if (closing !== undefined) {
         if (!closing.finished) {
-          // Fastify still runs onSend for this 503 response. Hold State open until
-          // its result audit settles so it cannot race State cleanup.
+          // Fastify still runs onSend for this 503. Include its queue handoff
+          // in the handler drain before the delivery queues close.
           pending.set(requestId, operationId);
         }
         throw dependencyUnavailable();
@@ -759,13 +759,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     }
     return { append: async (event) => delivery.enqueue(event) };
   };
-  options = {
-    ...options,
-    auditSink: backgroundSink(options.auditSink),
-    ...(options.durableRequestAuditSink === undefined
-      ? {}
-      : { durableRequestAuditSink: backgroundSink(options.durableRequestAuditSink) }),
-  };
+  const auditSink = backgroundSink(options.auditSink);
   const readManagedMcpToolNames = (
     endpoint: string,
     accessToken: string,
@@ -899,8 +893,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     openResponses.add(response);
     response.once("close", () => openResponses.delete(response));
   });
-  app.addHook("onClose", async () => {
-    await Promise.all([...deliveries.values()].map((delivery) => delivery.close()));
+  // Register before the route scopes so their handlers finish first. Fastify closes
+  // child scopes before the root hooks that release State and its audit writer.
+  void app.register(async (scope) => {
+    scope.addHook("onClose", async () => {
+      await Promise.all([...deliveries.values()].map((delivery) => delivery.close()));
+    });
   });
   app.addHook("preClose", async () => {
     for (const response of openResponses) {
@@ -1025,7 +1023,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       reasonCode?: "COMMIT_OUTCOME_UNKNOWN" | "PERMISSION_CHECK_UNAVAILABLE";
     }
   >();
-  const requestAuditSink = options.durableRequestAuditSink;
+  const requestAuditSink =
+    options.durableRequestAuditSink === undefined
+      ? undefined
+      : backgroundSink(options.durableRequestAuditSink);
   const drain = requestAuditSink === undefined ? undefined : requestAuditDrain(app);
   const chatDrain = agentChatDrain(app);
   if (options.gatewayRuntimeAuditWriter !== undefined) {
@@ -1321,7 +1322,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     try {
       // Chat has no Namespace path input, so it needs the stored Agent target.
       // Other operations keep the requested audit target, separate from enforcement.
-      await options.auditSink.append(
+      await auditSink.append(
         event(
           operation,
           request,
@@ -1347,7 +1348,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     reasonCode: string,
   ): Promise<void> {
     try {
-      await options.auditSink.append(
+      await auditSink.append(
         event(
           operation,
           request,
@@ -1519,7 +1520,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     nativeAdmin: options.nativeAdmin,
     nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey,
     webSocketLeaseIntervalMs: nativeAdminWebSocketLeaseIntervalMs,
-    auditSink: options.auditSink,
+    auditSink,
   });
 
   const connectionOrigin = publicOrigin ?? browserOrigin?.origin;
@@ -1537,7 +1538,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         rejectedMutation(context.operation, request, context, "NAMESPACE_NOT_READY"),
     }),
     ...createDeviceAuthorizationHandlers({
-      auditSink: options.auditSink,
+      auditSink,
       // Start phases belong in the factory input, before audit details are sanitized and frozen.
       transitionEvent: ({ context, request }, resource, details) =>
         event(context.operation, request, resource, "mutation", context, undefined, {
@@ -1548,7 +1549,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     ...createWorkspaceFileHandlers({
       access: options.workspaceFilesAccess,
       timeoutMs: workspaceFileRequestTimeoutMs,
-      auditSink: options.auditSink,
+      auditSink,
       requireCsrf: requireWorkspaceFileCsrf,
       isAuditManaged: (request) => requestAuditState.has(request),
       logAuditFailure: (request, operation, error) =>
@@ -1661,6 +1662,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       Object.keys(request.query as Record<string, unknown>).length > 0 &&
       operation.operationId !== "listRepositoryOptions" &&
       operation.operationId !== "listAgentRepositoryOptions" &&
+      operation.operationId !== "listGitHubAppInstallations" &&
+      operation.operationId !== "listGitHubAppRepositories" &&
       operation.operationId !== "getAgentDeploymentRuntimeLogs" &&
       operation.operationId !== "deleteServiceAccount" &&
       operation.operationId !== "stopAgent" &&
@@ -1951,7 +1954,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           context,
           admission,
           factory,
-          auditSink: options.auditSink,
+          auditSink,
           gatewayApiKey: options.nativeAdminGatewayApiKey,
           abort,
           permissionCheckUnavailable: () => markChatCheckUnavailable(request),
@@ -2482,7 +2485,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         reply,
         gatewayApiKey: options.nativeAdminGatewayApiKey,
         auditMutation: async (reason) => {
-          await options.auditSink.append(
+          await auditSink.append(
             event(
               operation,
               request,
@@ -2627,7 +2630,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 undefined,
                 { action: grant.action, resource: target },
               );
-              await options.auditSink.append({
+              await auditSink.append({
                 ...base,
                 details: { ...base.details, runtimeLogs: { ...admission } },
               });
@@ -2727,7 +2730,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               return;
             }
             try {
-              await options.auditSink.append(
+              await auditSink.append(
                 event(
                   operation,
                   request,
@@ -2798,7 +2801,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               };
               if (options.auth.serviceKeyMutations === undefined) {
                 key = await options.auth.createServiceKey(input);
-                await options.auditSink.append(audit(key));
+                await auditSink.append(audit(key));
               } else {
                 key = await options.auth.serviceKeyMutations.issue(input, audit);
               }
@@ -2839,7 +2842,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             try {
               if (options.auth.serviceKeyMutations === undefined) {
                 await options.auth.revokeServiceKey(key);
-                await options.auditSink.append(audit(key));
+                await auditSink.append(audit(key));
               } else {
                 removed = await options.auth.serviceKeyMutations.revoke(key, audit(key));
               }

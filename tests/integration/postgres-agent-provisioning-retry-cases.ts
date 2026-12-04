@@ -241,11 +241,17 @@ export function registerRetryCases() {
       assert.equal(retried.data.phase, "admitted");
 
       const workId = admitted.data.provisioning.workId;
-      const requeued = await fixture.pool.query<{ request_id: string | null }>(
-        `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id
-         FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
-           AND details->>'workId' = $1 ORDER BY occurred_at, id`,
-        [workId],
+      const requeued = await waitFor(
+        "the admission and retry audit entries for the provisioning job",
+        async () => {
+          const result = await fixture.pool.query<{ request_id: string | null }>(
+            `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id
+             FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
+               AND details->>'workId' = $1 ORDER BY occurred_at, id`,
+            [workId],
+          );
+          return result.rows.length >= 2 ? result : undefined;
+        },
       );
       assert.deepEqual(requeued.rows, [
         { request_id: admitted.body.meta.requestId },
@@ -267,18 +273,24 @@ export function registerRetryCases() {
       fixture.cancelProvisioningAtTeardown(namespace.id, succeeded.agentId);
 
       // Success names the persisted Agent and the worker claim that closed provisioning.
-      const evidence = await fixture.pool.query<{
-        resource_kind: string | null;
-        resource_id: string | null;
-        work_state: string | null;
-      }>(
-        `SELECT result.resource_kind, result.resource_id, result.details->>'workState' AS work_state
-         FROM occ.audit_events AS result
-         JOIN occ.audit_events AS claim ON claim.id = result.details->>'attemptId'
-         WHERE result.action = 'openclaw.controller_work.completed'
-           AND result.details->>'workId' = $1 AND claim.details->>'workId' = $1
-           AND claim.action = 'openclaw.controller_work.claimed'`,
-        [workId],
+      const evidence = await waitFor(
+        "the completed provisioning audit entry and its worker claim",
+        async () => {
+          const result = await fixture.pool.query<{
+            resource_kind: string | null;
+            resource_id: string | null;
+            work_state: string | null;
+          }>(
+            `SELECT result.resource_kind, result.resource_id, result.details->>'workState' AS work_state
+             FROM occ.audit_events AS result
+             JOIN occ.audit_events AS claim ON claim.id = result.details->>'attemptId'
+             WHERE result.action = 'openclaw.controller_work.completed'
+               AND result.details->>'workId' = $1 AND claim.details->>'workId' = $1
+               AND claim.action = 'openclaw.controller_work.claimed'`,
+            [workId],
+          );
+          return result.rows.length >= 1 ? result : undefined;
+        },
       );
       assert.deepEqual(evidence.rows, [
         { resource_kind: "agent", resource_id: succeeded.agentId, work_state: "succeeded" },

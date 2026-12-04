@@ -7,7 +7,6 @@ import {
   validateOpenShellAuditPool,
 } from "./control-plane-audit.ts";
 import { closeResources } from "./close-resources.ts";
-import { installEgressAuthority } from "./egress-authority.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
@@ -37,7 +36,7 @@ import {
 import { createFastifyApp } from "../index.ts";
 import type { ConsoleTheme } from "../console-theme.ts";
 import { createChannelProviders } from "../drivers/channel/index.ts";
-import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
+import type { GitHubAppIssuerOptions } from "../connections/github-app-issuer.ts";
 import type {
   InstallationRuntimeDrivers,
   ServiceAccountDriverFactory,
@@ -114,7 +113,6 @@ export async function composeProduction(
     configurationDriver,
     secretDriver,
     sandboxDriver,
-    protectedDriver,
     pluginDrivers,
     repositoryPolicy,
     createIAMDriver,
@@ -152,13 +150,8 @@ export async function composeProduction(
     ...controlPlaneAuditDatabaseOptions,
     max: 1,
   });
-  let exchange: Awaited<ReturnType<typeof installEgressAuthority>>;
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(
-      exchange,
-      protectedDriver ?? config.drivers.credentialDeliveryRegistration,
-      database,
-    );
+    closeResources(config.drivers.credentialDeliveryRegistration, database);
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);
@@ -170,7 +163,6 @@ export async function composeProduction(
         report: (health) => config.logger?.warn({ event: "audit.delivery_health", ...health }),
       },
       auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
-      preparedTokenProof: config.drivers.tokenService?.postgresCurrentProof,
     });
     const persistedInstallation = await state.loadInstallation();
     if (persistedInstallation === undefined) {
@@ -243,7 +235,6 @@ export async function composeProduction(
         namespaceLifecycleBindings: config.drivers.namespaceLifecycleBindings,
         state,
         ...(auditEnabled ? { agentAuditState: postgresAgentAuditState(state) } : {}),
-        ...(config.drivers.tokenService && { preparedTokens: config.drivers.tokenService }),
         recordOperations: true,
         backends: installation.backend,
         defaultPresets: config.drivers.defaultPresets ?? [],
@@ -409,8 +400,6 @@ export async function composeProduction(
       ...(config.clientAddress === undefined ? {} : { trustedProxies: config.clientAddress }),
       ...(workspaceFilesAccess === undefined ? {} : { workspaceFilesAccess }),
     });
-    config.drivers.repositoryTransport?.connectRestartObservation?.(pool);
-    exchange = protectedDriver && (await installEgressAuthority(controller, protectedDriver));
     app.get("/healthz", async () => ({ status: "ok" }));
     const checkDatabaseReadiness = createPostgresReadinessCheck(pool);
     app.get("/readyz", async () => {

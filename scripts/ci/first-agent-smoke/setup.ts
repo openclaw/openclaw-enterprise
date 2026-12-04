@@ -457,17 +457,23 @@ export async function setLocalSetupAudit(
   enabled: boolean,
   options?: RunOptions,
   openShellExporterSecret?: string,
+  toolDelivery?: "async",
 ) {
   // Later Helm upgrades read this file. A command-line override alone lets
   // channel setup reset the audit switch and restart serving Gateways.
   const valuesPath = join(stack.directory, "helm-values.json");
   const values = JSON.parse(await readFile(valuesPath, "utf8")) as {
-    controlPlaneAudit?: { enabled: boolean; openShellExporterSecret?: string };
+    controlPlaneAudit?: {
+      enabled: boolean;
+      openShellExporterSecret?: string;
+      toolDelivery?: "async";
+    };
   };
   values.controlPlaneAudit = {
     ...values.controlPlaneAudit,
     enabled,
     ...(openShellExporterSecret ? { openShellExporterSecret } : {}),
+    ...(toolDelivery && { toolDelivery }),
   };
   await writeFile(valuesPath, JSON.stringify(values), { mode: 0o600 });
   await run(
@@ -561,30 +567,38 @@ function queryRevision(
 const runtimeRows = `FROM occ.audit_events
   WHERE kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'`;
 
-export async function withRefusedToolAdmission<T>(
+export async function withRefusedToolWrite<T>(
   stack: InstalledAuditStack,
   revisionId: string,
+  action: "tool_attempt.admitted" | "tool_call.requested",
   send: () => Promise<T>,
 ) {
   const constraint = `smoke_tool_${randomUUID().replaceAll("-", "")}`;
   const query = (sql: string) => queryRevision(stack, revisionId, sql);
-  // Reject the admission for the real file read while allowing its request and turn records.
+  // Refuse only the selected write for the real file read. Turn and model records remain available.
   await query(`ALTER TABLE occ.audit_events ADD CONSTRAINT ${constraint} CHECK (NOT (
     kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'
-    AND action = 'openclaw.runtime.tool_attempt.admitted' AND details->>'toolName' = 'read'
+    AND action = 'openclaw.runtime.${action}' AND details->>'toolName' = 'read'
   )) NOT VALID;`);
   try {
     const reply = await send();
-    const { stdout } = await kubectl(stack, [
-      "logs",
-      "-n",
-      stack.state.platformNamespace,
-      "statefulset/postgres",
-      "-c",
-      "postgres",
-      "--since=5m",
-    ]);
-    assert.ok(stdout.includes(constraint), "PostgreSQL did not receive the refused tool admission");
+    // In async mode the tool can finish before the first delivery attempt.
+    await waitFor(
+      "PostgreSQL to refuse the selected tool write",
+      async () => {
+        const { stdout } = await kubectl(stack, [
+          "logs",
+          "-n",
+          stack.state.platformNamespace,
+          "statefulset/postgres",
+          "-c",
+          "postgres",
+          "--since=5m",
+        ]);
+        return { done: stdout.includes(constraint), state: "waiting for the rejected audit write" };
+      },
+      minute,
+    );
     return reply;
   } finally {
     await query(`ALTER TABLE occ.audit_events DROP CONSTRAINT ${constraint};`);

@@ -40,7 +40,7 @@ which require successful CI for their source.
 The [smoke script](../../../scripts/ci/first-agent-smoke.ts) owns these checks;
 it does not use a suite manifest.
 
-| Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Source                                                                              |
+| Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Test source                                                                         |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Build the checkout images and run Kubernetes-only Local Setup.                     | Installation becomes available with the selected images.                                                                                                                                  | Smoke script: `buildImages` and `startLocalSetup`.                                  |
 | Create an embedded OpenClaw Agent and a dedicated Codex Agent; send chat requests. | Both Agents return the expected simulated-provider response. The audit API shows runtime turn and model events and linked messages.                                                       | [First-Agent helper](../../../scripts/first-agent.ts) and smoke script: `chatTurn`. |
@@ -48,6 +48,7 @@ it does not use a suite manifest.
 | Withdraw public Git reader access and deploy a revision without that access.       | The old workload and policy are removed and open connections close. The retired revision and the successor without reader access make no further reads; the control Agent retains access. | Smoke script: `proveRetirement`.                                                    |
 | Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate, runtime audit grants are revoked, and new revisions start. Saved edits persist across restart, new edits read back, and new revisions record chat audit events.   | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
 | Move Agent A's channel proxy while sampling A and checking Agent B's workspace.    | B returns the expected marker before and after deployment. If timing permits, a new B-only edit saves and reads back exactly.                                                             | Smoke script: `observeChannelProxyWorkspaceReads`.                                  |
+| Set tool delivery to `async` and redeploy the embedded Agent.                      | The running revision still refuses a read when admission fails. The successor reads the file while PostgreSQL rejects its request record and delivers that record after recovery.         | `proveEmbeddedFileToolAudit` and `withRefusedToolWrite`.                            |
 
 <a id="run-it"></a>
 
@@ -250,9 +251,11 @@ ordinary API listener returns HTTP `404` for `/internal/runtime-audit`.
   checked in `embedded-audit` for turn messages and in
   `tests/integration/postgres-agent-audit-read.test.ts` for linked tool content).
   The event list omits the path and file contents. An admitted read of a missing
-  file reports failure. If PostgreSQL refuses admission, the tool cannot return
-  the file contents. Dedicated Codex reads a public repository. For both tools,
-  match the request, admission and result by turn, call and attempt ID.
+  file reports failure. With `require_ack`, a refused admission prevents the read.
+  Dedicated Codex reads a public repository. For both tools, match the request,
+  admission and result by turn, call and attempt ID. After the switch to `async`,
+  match the new embedded revision's read by its observed start and result.
+  It has no central admission.
 - **Stop and start.** Stopping both Agents revokes their runtime audit grants.
   Starting new revisions records fresh runtime audit events on the new
   revisions, and message lookup for the superseded Codex revision returns HTTP

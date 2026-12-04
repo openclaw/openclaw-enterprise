@@ -47,12 +47,12 @@ releases, manage Secrets, and configure workspace network policies.
 
 ## Configure the OpenShell exporter
 
-Allow DNS and TCP egress from supervisor Pods to the OCC API Pods on the API
-Pod `runtime-audit` target port (`10445`–`10448`, or named port `runtime-audit`).
-The Service exposes port `10445` for the exporter `endpoint`, while the API Pod
-target port can shift when `api.port`, `metrics.port`, or `egressAuthority.port`
-uses `10445`. The OCC
-chart accepts supervisor Pods with the labels
+Allow supervisor Pods to resolve DNS names and reach the OCC API Pods over
+TCP on the named port `runtime-audit`. The exporter connects to Service port
+`10445`. If your policy requires a numeric Pod port, use the first port from
+`10445` through `10447` that the API and enabled metrics listeners leave free.
+
+The OCC chart accepts supervisor Pods with the labels
 `openshell.ai/managed-by=openshell` and `openshell.ai/boundary-role=supervisor`
 in namespaces labeled `openshell.ai/openclaw-workspace=true`. Restrict who
 can assign these labels.
@@ -87,12 +87,11 @@ decision is one audit row, and nothing deletes audit rows. At 75 % of the limit
 OCC refuses new decisions with HTTP 503 and logs
 `openshell_audit.batch_rejected` with reason `AUDIT_HEADROOM_EXCEEDED`.
 OpenShell retries, then drops the batch and reports the loss. Gateway runtime
-events stop at 90 % (`gateway_runtime_audit_headroom`). Past 90 %, embedded
-OpenClaw and dedicated Codex Agents (as well as Gateway-hosted and managed MCP
-tools on dedicated OpenClaw) cannot run gated tools because synchronous tool
-admission fails. Between 90 % and 100 %, only control-plane events, OCC
-repository and egress send receipt issuance, and unobserved dedicated OpenClaw
-worker Sandbox tools continue. Increase the limit or free space to record
+events stop at 90 % (`gateway_runtime_audit_headroom`). Past 90 %, `require_ack` refuses covered Gateway
+and managed MCP tool calls because OCC cannot acknowledge admission. With
+`async` or `none`, tools can run if policy and any required approval permit
+them. Dedicated OpenClaw worker Sandbox tools never wait for that receipt.
+Increase the limit or free space to record
 decisions again.
 
 OpenShell gives the exporter credential to each supervisor at launch. The
