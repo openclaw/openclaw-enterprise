@@ -319,8 +319,31 @@ test("text typed in a setting is unsaved work before the setting loses focus", a
   await reaction.pressSequentially("!");
   assert.equal(await reaction.inputValue(), "eyes!");
 
-  // Emptying the box takes the setting out of the document again.
+  // An emptied box is an empty string, which this setting uses to turn the reaction off. The
+  // runtime's default comes back with Reset, which removes the setting.
   await reaction.fill("");
+  await reaction.press("Tab");
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), {
+    ...values,
+    messages: { ackReaction: "" },
+  });
+  // The rows are drawn again after the edit; the box then says that it is empty, not default.
+  await settingRow(page, "messages.ackReaction")
+    .getByPlaceholder("Empty", { exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "Reset Ack Reaction Emoji to default", exact: true })
+    .click();
+  await page.getByRole("status").filter({ hasText: "No Configuration changes to save." }).waitFor();
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), values);
+
+  // Text that the schema requires a character of has no empty value: an emptied box is unset.
+  await search.fill("node worker run container image");
+  await search.press("Enter");
+  const image = settingRow(page, "nodeHost.workerRuns.containerImage").getByRole("textbox");
+  await image.fill("example.test/worker:1");
+  await image.fill("");
+  await image.press("Tab");
   assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), values);
 });
 
