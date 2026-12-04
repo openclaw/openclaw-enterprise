@@ -63,7 +63,7 @@ async function installClientOwner(
 ) {
   const { core, driver } = useInstallationSecretDriver(controller);
   assert.ok(driver.privateSecrets);
-  const ownerId = "template-client-credential-service";
+  const ownerId = "template-client-token-service";
   const storeIdentity = clientStoreIdentity;
   if (worker) {
     // A separately composed Worker discovers the same selected private-store identity at startup.
