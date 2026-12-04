@@ -2470,27 +2470,37 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
 
 test("staged Box verifies a direct OAuth Source against its grant store through renewal and expiry", async (t) => {
   const grantedScopes = ["read"];
-  const deliver = async (seedExpiresAt?: string) => {
-    const box = await stagedDirectBox(t, 1);
-    const oauthRef = box.oauth[0]!.binding.sourceRef;
+  const deliver = async (seedExpiresAt?: string, oauthCount = 1) => {
+    const box = await stagedDirectBox(t, oauthCount);
+    const oauthRefs = box.oauth.map(({ binding }) => binding.sourceRef);
+    const oauthRef = oauthRefs[0]!;
     const store = new OAuthGrantStore(createTestSecretDriver().privateSecrets);
-    const { custody } = await store.create(
-      {
-        sourceId: oauthRef.id,
-        secret: {
-          installationId: "ins_test",
-          id: JSON.stringify(["token_service", "instance", "credential_source", oauthRef.id]),
+    const custodyBySource = new Map<
+      string,
+      Awaited<ReturnType<OAuthGrantStore["create"]>>["custody"]
+    >();
+    for (const ref of oauthRefs) {
+      const { custody } = await store.create(
+        {
+          sourceId: ref.id,
+          secret: {
+            installationId: "ins_test",
+            id: JSON.stringify(["token_service", "instance", "credential_source", ref.id]),
+          },
         },
-      },
-      {
-        accessToken: "lin-oauth-seed-" + randomUUID(),
-        refreshToken: randomUUID(),
-        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-        grantedScopes,
-      },
-      t.signal,
-    );
-    const token = async () => {
+        {
+          accessToken: "lin-oauth-seed-" + randomUUID(),
+          refreshToken: randomUUID(),
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          grantedScopes,
+        },
+        t.signal,
+      );
+      custodyBySource.set(ref.id, custody);
+    }
+    const token = async (sourceId = oauthRef.id) => {
+      const custody = custodyBySource.get(sourceId);
+      assert.ok(custody);
       const current = (await store.observe(custody, t.signal, 0)).token;
       assert.ok(current);
       return {
@@ -2509,7 +2519,8 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
       signal,
     ) => {
       const checkSelection = () => undefined;
-      if (source.sourceRef.id === oauthRef.id) {
+      const custody = custodyBySource.get(source.sourceRef.id);
+      if (custody) {
         const check = await store.verifyProjection(custody, projected, (a, b) => a === b, signal);
         return "version" in check ? { ...check, checkSelection } : check;
       }
@@ -2519,16 +2530,20 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     };
     box.proxy.bindProjectionVerifier(verify);
     box.proxy.bindRenewalAuthorizer(async () => true);
-    const seed = await token();
+    const seeds = new Map(
+      await Promise.all(oauthRefs.map(async (ref) => [ref.id, await token(ref.id)] as const)),
+    );
     await box.proxy.configureDeployment(box.context, {
       ...box.expected,
       injectionPolicies: box.directDeployment.injectionPolicies,
       bindings: box.directDeployment.bindings.map((binding) => ({
         binding,
-        resolveCredential: async () =>
-          binding.sourceRef.id === oauthRef.id
+        resolveCredential: async () => {
+          const seed = seeds.get(binding.sourceRef.id);
+          return seed
             ? { ...seed, expiresAt: seedExpiresAt ?? seed.expiresAt }
-            : statics[binding.sourceRef.id]!,
+            : statics[binding.sourceRef.id]!;
+        },
       })),
     });
     const data = (box.resources.get(`ConfigMap/${box.name}`) as V1ConfigMap).data!;
@@ -2546,7 +2561,7 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
       versions: {
         [box.sourceId]: statics[box.sourceId]!.version,
         [box.staticDirectId]: statics[box.staticDirectId]!.version,
-        [oauthRef.id]: seed.version,
+        ...Object.fromEntries(oauthRefs.map((ref) => [ref.id, seeds.get(ref.id)!.version])),
       },
       policyHash: sha256Hex(data["policy.dw"]!),
       configHash: sha256Hex(data["box.toml"]!),
@@ -2555,7 +2570,9 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     box.setReceipt({ ...report, released: false });
     const driverContext = { ...box.context, kubernetes: box.objects };
     const status = async () => box.proxy.getDeploymentStatus(box.context, box.expected);
-    const renew = async (expiresAt: string) => {
+    const renew = async (expiresAt: string, sourceId = oauthRef.id) => {
+      const custody = custodyBySource.get(sourceId);
+      assert.ok(custody);
       const renewed = await store.renew(
         custody,
         t.signal,
@@ -2571,11 +2588,11 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
             };
           },
         }),
-        (await token()).version,
+        (await token(sourceId)).version,
       );
       assert.equal(renewed.state, "ready");
     };
-    return { box, oauthRef, token, status, renew, driverContext, report, verify };
+    return { box, oauthRef, oauthRefs, token, status, renew, driverContext, report, verify };
   };
 
   // A seed whose expiry differs from custody is never released.
@@ -2624,27 +2641,54 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     state: "failed",
     code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
   });
-  // A different Source can update the same Secret. Its fresh entry cannot
-  // extend the lifetime of this Source's expired credential.
-  live.box.afterNextRefreshSnapshot(() => {
-    const data = (savedRefresh as V1Secret).data!["tokens.json"]!;
-    const { tokens } = JSON.parse(Buffer.from(data, "base64").toString("utf8"));
-    tokens[randomUUID()] = {
-      version: randomUUID(),
-      value: "unrelated-refresh",
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-    };
-    live.box.resources.set(refreshKey, {
-      ...savedRefresh,
-      data: { "tokens.json": Buffer.from(JSON.stringify({ tokens })).toString("base64") },
-    } as V1Secret);
-    return Promise.resolve();
-  });
-  assert.deepEqual(await live.status(), {
-    state: "failed",
-    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
-  });
   t.mock.timers.reset();
+
+  // A second admitted Source can concurrently update the same refresh Secret via
+  // notifyCredentialUpdated while the first Source's read is held. Its fresh entry
+  // cannot extend the lifetime of the first Source's expired credential.
+  const multi = await deliver(undefined, 2);
+  const [firstRef, secondRef] = multi.oauthRefs as [
+    (typeof multi.oauthRefs)[number],
+    (typeof multi.oauthRefs)[number],
+  ];
+  assert.ok(firstRef.id.startsWith("cs_") && secondRef.id.startsWith("cs_"));
+  await multi.box.driver.activateStagedHarness(multi.driverContext);
+  multi.box.setReceipt({ ...multi.report, released: true });
+  const multiNow = Date.now();
+  await multi.renew(new Date(multiNow + 1_800_000).toISOString(), firstRef.id);
+  await multi.box.proxy.notifyCredentialUpdated(
+    { sourceRef: firstRef },
+    () => multi.token(firstRef.id),
+    t.signal,
+  );
+  assert.equal((await multi.status()).state, "ready");
+  await multi.renew(new Date(multiNow + 7_200_000).toISOString(), firstRef.id);
+  assert.equal((await multi.status()).state, "pending");
+  await multi.renew(new Date(multiNow + 7_200_000).toISOString(), secondRef.id);
+  let pushedSecond = false;
+  multi.box.afterNextRefreshSnapshot(async () => {
+    await multi.box.proxy.notifyCredentialUpdated(
+      { sourceRef: secondRef },
+      () => multi.token(secondRef.id),
+      t.signal,
+    );
+    pushedSecond = true;
+  });
+  t.mock.timers.enable({ apis: ["Date"], now: multiNow + 1_801_000 });
+  try {
+    assert.deepEqual(await multi.status(), {
+      state: "failed",
+      code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+    });
+    assert.equal(pushedSecond, true);
+    const updatedRefresh = multi.box.resources.get(`Secret/${multi.box.name}-refresh`) as V1Secret;
+    const updatedTokens = JSON.parse(
+      Buffer.from(updatedRefresh.data!["tokens.json"]!, "base64").toString("utf8"),
+    ).tokens as Record<string, { version: string }>;
+    assert.equal(updatedTokens[secondRef.id]?.version, (await multi.token(secondRef.id)).version);
+  } finally {
+    t.mock.timers.reset();
+  }
 
   await t.test("a current observation must come from one verifier", async (subtest) => {
     const run = await deliver();

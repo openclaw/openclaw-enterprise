@@ -172,10 +172,12 @@ allows retry next pass. Pending defers DNS refresh, retains the revision and
 grants no access. Persistent mismatches fail. Stop and withdrawal are unchanged.
 
 After launcher release, an unexpired OAuth token awaiting delivery is `pending`.
-At expiry the Proxy rereads the Secret once. Only a different, unexpired entry
-for that Source defers `CREDENTIAL_SOURCE_VERSION_CHANGED`. It stays `pending`
-until reverified next pass. An absent first Secret can be pending. An existing
-Secret without `tokens.json` fails.
+A refresh entry matching custody can still report `ready`, while the daemon checks
+expiry on use. The Proxy rereads the Secret once only when the observed token has
+expired and custody reports a different version. Only a different, unexpired entry
+for that Source defers `CREDENTIAL_SOURCE_VERSION_CHANGED`; it stays `pending`
+until a later pass verifies the replacement against custody before reporting `ready`.
+An absent first Secret can be pending; an existing Secret without `tokens.json` fails.
 
 After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
 reads `-refresh` on each rotating token lookup. Git and draft requests share
