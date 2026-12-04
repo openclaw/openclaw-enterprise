@@ -189,6 +189,10 @@ visible until **Credentials** opens. Repeat signed in.
    files. Each editor shows the message and request ID. No file shows
    **Needs attention**. Choose **Retry** and check that the notice disappears
    and the four files load.
+   At desktop and phone widths, open **Components / Workspace / Retry a failed
+   read**. Start Retry, then scroll to the bottom while the reply is pending.
+   Check that the full request ID changes without moving the editor or actions
+   and that Retry keeps focus.
 7. Open **Pages / Agent detail / New version in progress, then current**. Follow
    the reset steps to test a stationary pointer on **Refresh deployment** through
    completion and the delayed overview reread. Clicking during that reread gives immediate
