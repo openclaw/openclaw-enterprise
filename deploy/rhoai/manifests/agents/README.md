@@ -222,6 +222,10 @@ oc -n openclaw-system create rolebinding "oce-runtime-pull-${AGENT_SA#agent-}" \
   --dry-run=client -o yaml | oc apply -f -
 ```
 
+After the Agent reports `succeeded`, its Control UI can also be reached
+through the OCC admin launcher; see
+[OCC admin launcher](native-admin.md).
+
 ## Deploy and verify
 
 ```bash

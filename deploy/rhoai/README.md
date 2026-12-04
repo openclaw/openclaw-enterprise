@@ -504,8 +504,9 @@ the per-person identity grants.
 ## Other profiles
 
 - **OCC admin launcher**: keep `agentNativeAdmin` disabled during bootstrap; after
-  private routing is ready, enable it in the private values and Installation and
-  apply `manifests/native-admin/`.
+  private routing is ready, follow
+  [OCC admin launcher](manifests/agents/native-admin.md) to enable it in the
+  Helm values and publish each Agent's admin endpoint.
 - **OpenShell mTLS**: follow
   [openshell-mtls](manifests/openshift/openshell-mtls/README.md) to require
   client certificates, mount OCE's certificate, and keep the post-renderer on
