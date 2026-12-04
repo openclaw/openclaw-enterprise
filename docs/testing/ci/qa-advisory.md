@@ -29,32 +29,29 @@ Compose/Kubernetes installations. Results gate neither merge nor publication.
 | Eligible PR with `qa-openclaw-model-ui`            | Kubernetes / OpenClaw / `model-ui` only                         |
 | Push to `main`, when `QA_ADVISORY_ON_PUSH=true`    | All except local installation. Includes both native Podman jobs |
 
-The two native rootful Podman jobs run only on a full advisory. `dev-up-podman`
-checks rollback, cancellation, cleanup and private Envoy TLS without a model
-credential. The Podman `qa-matrix` job runs Compose with OpenShell and OpenClaw
-`model-ui`. Only that job materializes the OpenAI key for the Podman matrix.
-A specific manual file or a focused label cannot select either Podman job.
+Both native rootful Podman jobs need full selection. `dev-up-podman` checks
+rollback, cancellation, cleanup and private Envoy TLS without model credentials.
+Only Podman `qa-matrix` loads an OpenAI key for Compose/OpenShell `model-ui`.
 Fork PRs are ineligible.
 
 Maintainers label reviewed same-repository PRs. Dependabot authors and triggers
 are ineligible. Narrow labels combine. `full-qa` selects `console-secrets` on Codex,
 `agent-audit` on Compose, `gateway-startup-credentials` on Kubernetes with Codex, and
-`http-chat` in both presets and placements. Compose checks native redeployment
-and required Kubernetes workers.
+`http-chat` in both Presets and placements. OIDC Agent chat has a separate job.
+The OpenShell manifest runs scratch storage and optional Plugin withdrawal by file.
 
 New commits replace opted-in merge-commit runs. Unrelated labels change nothing.
 Remove QA labels before pushing unreviewed code. Active runs and eligible main
 pushes finish independently. Authors triage regressions.
 [Verify PR source before labeling](configuration.md#verify-pr-source-before-labeling).
 
-Keycloak allows 180 minutes without model credentials; OpenClaw allows 120. Both
-require sandboxed packaged Chrome. The combined limit of 300 runner-minutes per
-attempt, plus selection, predicts neither elapsed time nor cost.
+Keycloak has 180 minutes without model credentials. OpenClaw has 120 minutes.
+Both require sandboxed packaged Chrome. The combined 300 runner-minutes do not
+predict wall time or cost.
 
-OpenClaw requires `OPENAI_API_KEY` and nonblank `OCC_TEST_OPENAI_MODEL` in
-`integration-qa-pr`, mapped to `OCC_TEST_QA_OPENAI_MODEL`. Missing inputs fail
-before the lane. Cells prepare required scenario credentials and remove them after
-success or failure.
+Hosted OpenClaw needs `OPENAI_API_KEY` and nonblank `OCC_TEST_OPENAI_MODEL` in
+`integration-qa-pr`. The workflow maps the latter to `OCC_TEST_QA_OPENAI_MODEL`.
+Missing inputs fail before the lane. Cells clean up scenario credentials.
 
 Schedules do not require `QA_ADVISORY_ON_PUSH`. Credentialed QA and OpenShell
 use [`integration-qa-pr`](configuration.md#environments).
@@ -64,42 +61,29 @@ use [`integration-qa-pr`](configuration.md#environments).
 The [QA matrix](../../../scripts/ci/test-suites/qa-matrix.json) preserves clusters
 and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 
-| Scenario                               | In advisory         | Presets         | Checks                                                                                                                                                                           |
-| -------------------------------------- | ------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model-ui`                             | Focused and Podman  | OpenClaw        | Real model turn and native browser response.                                                                                                                                     |
-| `scratch-volume`                       | Yes — OpenShell job | Codex           | Admitted scratch and workspace access through real tools, frozen selection, and missing/wrong-UID claim refusal.                                                                 |
-| `oidc-agent-chat`                      | Yes, separate job   | OpenClaw        | First-login Default user enrollment, returning Keycloak sign-in, signed admission claims, owner creation and deployment, browser reply, administrative and sibling-Agent denial. |
-| `console-secrets`                      | Yes (Codex)         | OpenClaw, Codex | Create and manage Console Secrets referenced by Agent drafts; Namespace deletion refusal identifies the deployed Agent and links its cleanup controls.                           |
-| `agent-audit`                          | Yes (Compose)       | Codex           | Exact Agent grant; links to the deployed Agent's queue, claim and result records; record for a successful Agent read.                                                            |
-| `gateway-startup-credentials`          | Yes (Kubernetes)    | Codex           | Reject deployers without `operate` on the Source. Grant the Agent use of that Source. Deliver its value to the native Gateway in a revision Secret. Stop removes the Secret.     |
-| `git-write`                            | No                  | Codex           | Clone, edit, commit, push to the run's granted branch, dispose credentials.                                                                                                      |
-| `git-push-denied`                      | No                  | Codex           | Reject pushes to every other branch; dispose credentials.                                                                                                                        |
-| `slack`                                | No                  | Codex           | Threaded reply and new root message.                                                                                                                                             |
-| `channel-egress-upgrade`               | No                  | Codex           | [One-off channel upgrade](../slack.md#one-off-channel-upgrade-proof).                                                                                                            |
-| `openshell-linear-read`                | No                  | Codex           | Opt-in shipped OpenShell setup, Linear installation and verified native read.                                                                                                    |
-| `codex-search-config`                  | No                  | Codex           | API-key Agent user configuration with omitted, false, true capability declarations; persistence after supported stop/deploy.                                                     |
-| `openshell-template-resources`         | No                  | Codex           | [Template resource delivery](../openshell-managed.md#template-resource-delivery).                                                                                                |
-| `openshell-optional-plugin-withdrawal` | Yes — OpenShell job | OpenClaw        | Withdraw optional Slack while preserving model access, Google, independent policy and Source custody.                                                                            |
-| `openshell-token-service-agent`        | No                  | OpenClaw        | Run alone on Kubernetes for a dedicated Agent turn, rotation and withdrawal. The test replaces the key and deletes the [supplied disposable Source](../manual-tests.md).         |
-
-Source: [QA matrix](../../../tests/integration/qa-matrix-real.test.mjs),
-[scenario selection](../../../tests/helpers/qa-selection.mjs).
+| Setup and action                                                                                               | Expected outcome                                                                                              | Test source                                                                                |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Run `model-ui` after sign-in and redeployment with a provider alias, existing Secret, and `OCE_MODEL_API_KEY`. | The browser displays real model replies.                                                                      | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Try admitted, missing, and wrong-UID claims in `scratch-volume`.                                               | File writes read back. The binding stays fixed. Invalid claims fail.                                          | [Scratch](../../../tests/helpers/qa-openshell-workflow.mjs)                                |
+| Sign in new and returning Keycloak users and chat with an owned Agent in `oidc-agent-chat`.                    | Enrollment, signed admission, and chat succeed. Administrative and sibling requests fail.                     | [OIDC chat](../../../tests/integration/oidc-agent-chat-k3d-real.test.ts)                   |
+| Manage draft Secrets and attempt Namespace deletion in `console-secrets`.                                      | The Namespace deletion is refused. Its dialog identifies the Agent and links cleanup.                         | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Read `agent-audit` with an exact Agent grant.                                                                  | Queue, claim, result, and read records link to the Agent.                                                     | [Audit](../../../tests/helpers/qa-agent-audit.ts)                                          |
+| Deploy with and without Source `operate`, grant Agent use, then Stop in `gateway-startup-credentials`.         | Unauthorized deployment fails. The Gateway receives a revision Secret with the Source value. Stop removes it. | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Push to the granted branch in `git-write`. Try one other branch in `git-push-denied`.                          | GitHub shows the granted commit and no denied ref. The broker disposes both sessions.                         | [Repository](../../../tests/helpers/qa-repository.ts)                                      |
+| Send a threaded reply and root message in `slack`.                                                             | Both appear in Slack.                                                                                         | [Slack](../../../tests/helpers/qa-slack.mjs)                                               |
+| Upgrade an installation with legacy Slack and a channel-free Agent.                                            | Legacy Slack stops. The channel-free Agent cannot use the Slack proxy but still chats.                        | [`channel-egress-upgrade`](../../../scripts/ci/test-suites/channel-egress-upgrade.json)    |
+| Install Linear and run `openshell-linear-read`.                                                                | The native tool returns the expected Linear data.                                                             | [Linear](../../../tests/integration/openshell-linear-read-real.test.ts)                    |
+| Omit search, set false and true, then redeploy in `codex-search-config`.                                       | True adds the TOML entry. It survives Pod replacement.                                                        | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Exercise each workspace mode in `openshell-template-resources`.                                                | Sizing, workspace access, and model turns succeed.                                                            | [Templates](../../../tests/helpers/openshell-template-resources.mjs)                       |
+| Withdraw Slack in `openshell-optional-plugin-withdrawal`.                                                      | Slack routes disappear. Model and Google routes, independent policy and Source custody persist.               | [Withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts) |
+| Prompt the Agent, replace the key and withdraw access in `openshell-token-service-agent`.                      | The Provider version advances and withdrawal detaches it without replacing the Sandbox.                       | [TokenService](../../../tests/integration/openshell-token-service-agent-real.test.ts)      |
 
 [HTTP chat verification](../agent-http-chat.md).
 
 ### Scenario details
 
-For `scratch-volume`, use the [OpenShell fixture](../openshell.md#openshell-sandbox).
-
-`model-ui` checks Console sign-in and Agent use, then redeploys with a provider
-alias, existing Secret and `OCE_MODEL_API_KEY` for a real model turn.
-
-`openshell-optional-plugin-withdrawal` runs alone with Kubernetes and OpenClaw.
-Set `OCC_TEST_OPENSHELL_HARNESS=openclaw` and use the prepared OpenShell fixture
-with `OCC_TEST_OPENSHELL_K3D_REAL=1`, `OPENAI_API_KEY` and
-`OCC_TEST_OPENAI_MODEL`. Provide the database, Kubernetes context, images, charts
-and Gateway CA paths required by [scenario selection](../../../tests/helpers/qa-selection.mjs).
-The advisory also selects its native test file independently.
+Use the [scratch fixture](../openshell.md#openshell-sandbox). TokenService deletes the
+[disposable Source](../manual-tests.md).
 
 ### Harness destination overrides
 
@@ -119,41 +103,34 @@ overrides; no independent upstream access logs are collected.
 
 ### OpenShell file coverage
 
-OpenShell requires Landlock, unavailable on QA's Blacksmith runners. Each file runs
-as `QA advisory (OpenShell / <test-file-basename>)` on an Ubuntu 24.04 VM with a
-Landlock check, Docker daemon, cluster and private state.
+OpenShell jobs use Ubuntu 24.04 VMs because Blacksmith lacks Landlock. Each
+`QA advisory (OpenShell / <test-file-basename>)` checks Landlock and uses Docker,
+a cluster, and private state.
 
-`run-ci-lane` selects each [OpenShell](../../../scripts/ci/test-suites/openshell.json)
-`test-file` separately (`lane: openshell`). `qa-openshell-compose` selects only the first row.
-`qa-openshell-k3d` selects only the last row.
+`run-ci-lane` selects each [OpenShell file](../../../scripts/ci/test-suites/openshell.json) separately.
 
-| Test (source)                                                                                              | Coverage                                                                                                                                                                         |
-| ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Compose first Agent](../../../tests/integration/local-first-agent-openshell-real.test.mjs)                | Compose control plane with Kubernetes workloads: Agent deployment and reuse, key replacement denial, native redeployment, retained session/files, and required-worker execution. |
-| [OpenShell installation](../../../tests/integration/dev-up-openshell-k3d-real.test.mjs)                    | Pinned OpenShell installation with Kubernetes-only and Compose control planes.                                                                                                   |
-| [Gateway tool policy](../../../tests/integration/openshell-gateway-tool-policy-real.test.ts)               | Gateway model tool restrictions, positive administrator controls, policy replacement.                                                                                            |
-| [Namespace isolation](../../../tests/integration/namespace-driver-openshell-k3d-real.test.ts)              | Bootstrap gateways and Workspaces before Agents; run Agents in both Namespaces.                                                                                                  |
-| [Live credential withdrawal](../../../tests/integration/openshell-withdrawal-real.test.ts)                 | Credential update, revocation without Harness restart, embedded refusal, authenticated native policy scopes.                                                                     |
-| [Optional Plugin withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts) | Optional Slack withdrawal preserves model access, Google, independent policy and Source custody.                                                                                 |
-| [Upstream outages](../../../tests/integration/openshell-upstream-real.test.ts)                             | Untrusted model TLS, tool outages, and model provider outages with recovery.                                                                                                     |
-| [Scratch storage](../../../tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts)            | Real scratch and workspace writes, immutable binding, missing/wrong-UID claim refusal.                                                                                           |
-| [Kubernetes first Agent](../../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs)         | First-Agent and native redeployment workflow with the Kubernetes control plane.                                                                                                  |
+| Setup and action                                                                 | Expected outcome                                                                                | Test source                                                                                        |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Deploy and reuse a Compose Agent. Attempt key replacement and redeploy natively. | Key replacement fails. Session and files persist. Required-worker execution succeeds.           | [Compose first Agent](../../../tests/integration/local-first-agent-openshell-real.test.mjs)        |
+| Install OpenShell with Kubernetes and Compose.                                   | Both control planes return their Workspace.                                                     | [Installation](../../../tests/integration/dev-up-openshell-k3d-real.test.mjs)                      |
+| Exercise Gateway tools and replace policy.                                       | Restricted and administrator controls match the replacement policy.                             | [Tool policy](../../../tests/integration/openshell-gateway-tool-policy-real.test.ts)               |
+| Bootstrap Gateways, Workspaces, and Agents in two Namespaces.                    | Each Agent returns its model reply.                                                             | [Isolation](../../../tests/integration/namespace-driver-openshell-k3d-real.test.ts)                |
+| Update and revoke credentials. Attempt embedded and native access.               | Live changes need no restart. Embedded access fails and native scopes apply.                    | [Withdrawal](../../../tests/integration/openshell-withdrawal-real.test.ts)                         |
+| Withdraw optional Slack.                                                         | Slack routes disappear. Model and Google routes, independent policy and Source custody persist. | [Plugin withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts)  |
+| Interrupt and restore providers. Present untrusted TLS.                          | TLS fails and requests recover.                                                                 | [Outages](../../../tests/integration/openshell-upstream-real.test.ts)                              |
+| Write scratch/workspace paths and try invalid claims.                            | Writes succeed. Invalid claims fail and the binding stays fixed.                                | [Scratch](../../../tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts)            |
+| Deploy and redeploy a Kubernetes Agent.                                          | The new Pod resumes the session and reads the existing file.                                    | [Kubernetes first Agent](../../../tests/integration/local-first-agent-openshell-k3d-real.test.mjs) |
 
-Finite Git conversation checks are outside the advisory manifest. The check sends
-each authenticated nonce prompt once. In `persisted reply; read=…`,
-the model returned the expected nonce. The readback category identifies the failed
-check. `answer_missing` means the prompt but no matching assistant answer appears in
-the reader's bounded transcript window. Prompt and terminal answer must share the
-Gateway's logical run; Codex can finish on a new native turn after an internal retry.
+Finite Git conversation checks run outside this advisory and send each authenticated
+nonce prompt once. `persisted reply; read=…` means the model returned the nonce.
+`answer_missing` means the bounded transcript has the prompt without its answer.
+Both must share a Gateway run. Codex can finish on a new native turn after an internal retry.
 
-Credentials, expected tests and cleanup are required. Local installation
-uses one runner per manifest file and requires six original cases: input and
-network-policy refusals, Kubernetes and Compose profiles, and Keycloak sign-in and
-recovery. Peer jobs continue after failure. Hosted preparation builds first-Agent
-images from checkout with read-only caches. Local Setup creates and cleans each
-installation without duplicate clusters.
-[OpenShell CI preparation and timing](openshell-execution.md) covers images, runner
-requirements, setup and model-execution timings.
+Local installation runs one job per manifest file. Its six required cases cover
+input and network-policy refusals, Kubernetes and Compose profiles, and Keycloak
+sign-in and recovery. Peer jobs finish independently. Hosted first-Agent images
+build from checkout with read-only caches. Local Setup owns installation cleanup.
+[OpenShell CI preparation and timing](openshell-execution.md) covers runners and setup.
 
 [Full Integration](full-integration.md) runs these files serially with
 `lane=openshell` or `lane=all`. Use the effective lane result and cleanup outcome.
@@ -182,6 +159,14 @@ For suites outside the **QA matrix**, use
 
 ### Select scenarios
 
+The [selector](../../../tests/helpers/qa-selection.mjs) lists supported Presets.
+`model-ui`, OIDC Agent chat, optional Plugin withdrawal and TokenService Agent use OpenClaw.
+Both Presets support `console-secrets`, `http-chat` and `harness-overrides`.
+The other matrix scenarios in the table use Codex.
+
+See [channel upgrade](../slack.md#one-off-channel-upgrade-proof) and
+[template resources](../openshell-managed.md#template-resource-delivery).
+
 `OCC_TEST_QA_INSTALLATION` accepts `all` (default), `compose`, `kubernetes`;
 `OCC_TEST_QA_PRESET` accepts `all` (default), `OpenClaw`, `Codex`.
 `OCC_TEST_QA_SCENARIOS` accepts `all` (default) or comma-separated selectors.
@@ -204,9 +189,13 @@ Select `oidc-agent-chat` alone with `kubernetes` and `OpenClaw`. Its
 images without the ordinary matrix launcher. See [native browser proof](../native-agent-browser.md)
 for inputs, execution and limits.
 
-Select `scratch-volume` with `kubernetes` and `Codex`. Its
-[fixture](../openshell.md#openshell-sandbox) uses an OpenAI API key for
-`https://api.openai.com/v1`. NVMe and node-loss recovery need separate proof.
+Select `scratch-volume` with `kubernetes` and `Codex`. Its fixture uses an OpenAI
+API key for `https://api.openai.com/v1`. NVMe and node-loss recovery need separate proof.
+
+Select optional Plugin withdrawal or TokenService Agent alone with `kubernetes` and
+`OpenClaw`. Plugin withdrawal requires `OCC_TEST_OPENSHELL_HARNESS=openclaw`,
+`OCC_TEST_OPENSHELL_K3D_REAL=1`, `OPENAI_API_KEY`, `OCC_TEST_OPENAI_MODEL`,
+and the selector’s database, context, image, chart, and Gateway CA inputs.
 
 Select `codex-search-config` alone with `OCC_TEST_QA_CODEX_MODEL_BASE_URL`,
 `OCC_TEST_QA_CODEX_MODEL` and an API key through `OCC_TEST_QA_MODEL_API_KEY` or
@@ -392,9 +381,8 @@ unrecognized records and other stdout stay private.
 Artifacts expire after seven days. OpenShell jobs report per-file `scope: focused`;
 complete OpenShell coverage requires every manifest file to pass.
 
-In `matrix.json`, `scope: full` requires both installations and presets, the default
-scenario set and no permission-profile exclusions. Advisory QA is narrower;
-[Select scenarios](#select-scenarios) lists the default scenarios.
+In `matrix.json`, `scope: full` requires both installations and Presets, the
+[default scenarios](#select-scenarios) and no permission-profile exclusions.
 
 [First-Agent timing results](openshell-execution.md#interpret-timing-and-proof)
 can overlap; do not sum them as elapsed time. A Codex timeout permits no retry
