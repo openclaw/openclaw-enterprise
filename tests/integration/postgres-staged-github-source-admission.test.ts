@@ -87,7 +87,7 @@ import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl } from "../helpers/postgres-database.mjs";
+import { databaseUrl, testPool } from "../helpers/postgres-database.mjs";
 import { WITHDRAWAL_SOURCE_NOT_USED } from "../helpers/refusal-credential-admission.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { callbackGate, waitFor, within } from "../helpers/wait-for.ts";
@@ -224,6 +224,8 @@ function openShellGitCase(mode: "configured" | "live") {
       {
         label: "staged-repository-source-admission",
         transportDatabaseUrl: commitProxy.url,
+        // Only business transactions can consume the lost-COMMIT fault.
+        stateOptions: { auditPool: testPool(t, { connectionString: databaseUrl, max: 1 }) },
         authSecret: "staged-repository-source-admission-secret",
         requestAudit: true,
         controllerOptions: {

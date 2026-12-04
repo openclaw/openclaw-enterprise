@@ -75,6 +75,8 @@ test(
     const { controller, inject, pool, principal, state } = await createPostgresAgentApp(t, {
       label: "staged-token-service",
       transportDatabaseUrl: commitProxy.url,
+      // Only business transactions can consume the lost-COMMIT fault.
+      stateOptions: { auditPool: testPool(t, { connectionString: databaseUrl, max: 1 }) },
       authSecret: "staged-token-service-session-secret",
       requestAudit: false,
       controllerOptions: {
