@@ -59,7 +59,6 @@ listener that HTML previews use.
   owns the listener, hostname, certificate, peers, and request limits.
 - Authenticating the provider's request in Envoy or OCC. The provider's SDK in
   the Gateway owns it.
-- Provider settings that do not concern the callback.
 - Callbacks for Compute Drivers other than Kubernetes.
 
 ## Proposal
@@ -108,6 +107,10 @@ The native Teams runtime applies an account's settings over the channel's, and
 serves a named account on another path. The two `null` entries keep one bot on
 the declared path.
 
+Kubernetes Compute keeps no other Teams rule. The Teams Driver uses the app and
+tenant IDs as written, so its credential check refuses IDs that are not literal
+GUIDs before deployment starts.
+
 ### Route
 
 For each Agent whose serving revision enables a provider with a declared
@@ -142,9 +145,10 @@ That holds only while the declared handler owns the path. In the pinned
 Gateway, the native hooks handler runs before plugin routes and claims its
 configured base path. Compute therefore refuses a Configuration with enabled
 native hooks whose path equals a declared callback path or is a prefix of it.
-With Gateway managed mode off, a native administrator can edit the Gateway's
-writable configuration after deployment. Compute sets the declared values again
-at each deployment; it does not detect an edit between deployments.
+Compute sets the declared values at each deployment. With Gateway managed mode
+off, a native administrator can edit the Gateway's writable configuration
+after deployment, as for Slack access settings. This RFC does not prevent that
+edit.
 
 The planned [access design](../../docs/design/access.md) lets the Ingress
 Gateway forward only requests that the OpenClaw Access Gateway admitted. That
@@ -216,7 +220,8 @@ PR #7771 implements Teams. It currently has its own `channels` listener and
 Teams code in Kubernetes Compute, and must be reworked to this contract. Its
 callback route needs the public listener from the Gateway routing domains RFC,
 which is not implemented. The live callback results in that PR predate this
-contract and must be run again.
+contract and must be run again. A token from another tenant is not yet tested
+against the Teams SDK check.
 
 ## Rationale and alternatives
 
@@ -226,26 +231,12 @@ contract and must be run again.
   Each provider with a callback adds Compute code. Rejected in review.
 - **The Driver returns the public hostname or listener port.** The operator
   owns both, in Helm. A Driver that returned them could not be correct for
-  every installation. Not proposed; see [Unresolved questions](#unresolved-questions).
+  every installation. Not proposed.
+- **A port in the declaration.** The pinned Teams plugin serves its callback
+  on the Gateway's main HTTP port, and its separate-port listener is a legacy
+  mode. No supported provider needs its own port. Not proposed.
 - **A separate `channels` listener.** The first version of this RFC. It adds a
   second certificate and peer list. Replaced by the shared public listener.
-
-## Unresolved questions
-
-- **Return shape.** The review asked for "listener properties like hostname,
-  port". This proposal returns the handler path and uses the Gateway's main
-  port, because the pinned Teams plugin serves callbacks there. Should the
-  declaration also carry a port, for a provider with its own listener? Decided
-  by the reviewing maintainers.
-- **Other Teams rules.** Kubernetes Compute also requires literal GUID app and
-  tenant IDs, because the Teams Driver uses them as written. That rule is not
-  about the callback. Should it move to the Teams Driver? Decided by the
-  reviewing maintainers.
-- **Native edits between deployments.** Is setting the declared values at each
-  deployment enough, or must Compute keep them fixed at runtime? Decided by OCE
-  maintainers.
-- **Cross-tenant tokens.** A token from another tenant is untested against the
-  Teams SDK check. Owned by the implementation PR.
 
 ## References
 
