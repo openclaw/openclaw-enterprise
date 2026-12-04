@@ -224,7 +224,8 @@ seven-day release-age policy, independently of root dependencies.
   asset reader, then versions the preview in `dist/assets/`. Rebuild after source
   edits so the development server serves the new assets.
   It also publishes `deploy/runtime/openclaw-config-schema.json` as a module, which
-  the fixture serves for the Agent configuration schema route.
+  the fixture serves for the Agent configuration schema route. To check the
+  Settings view, follow [its walkthrough](../../scripts/console-storybook/configuration-settings-workflow.md).
 - `public/scenarios.mts` assembles the story catalog and emits as
   `/storybook-fixtures/scenarios.mjs`; the asset builder keeps its versioned URL.
   Check local entries with `satisfies LocalScenario`. Keep partial or invalid

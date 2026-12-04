@@ -288,8 +288,7 @@ sender access](../reference/console/versions-and-channel-drafts.md).
 
 In **Collaboration and safety**, Strict mode stages both locked-down values in the
 Configuration JSON and keeps focus; the viewer story shows every toggle unavailable.
-None proves a deployed Gateway's steering. See the
-[Settings view walkthrough](../../scripts/console-storybook/configuration-settings-workflow.md).
+None proves a deployed Gateway's steering.
 
 In **Enable gateway password access**, Cancel discards the staged reference.
 To apply it, save Configuration, then deploy. Compare configured, save-denied,
