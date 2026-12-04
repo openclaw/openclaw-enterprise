@@ -377,10 +377,11 @@ the cluster. For a persistent Helm-installed k3d environment, complete the
 ## Resolve node DNS failures
 
 By default, Linux Docker uses the host's first usable non-loopback IPv4 resolver.
-On macOS, the launcher reads Docker Desktop's bridge resolver from a temporary
-container. Discovery can pull the selected image, or a separate pinned K3s image
-for a channel. On failure or timeout (45 seconds), it warns and keeps k3d's
-default. Other macOS engines keep that default.
+On macOS, the launcher probes Docker Desktop's bridge resolver in a temporary
+container. It may pull the selected image or, for channels, a pinned K3s image.
+Failure or timeout (45 seconds) warns and keeps k3d's default. If cleanup is
+unconfirmed, run the printed `docker ps` command on that engine to find the probe.
+Other macOS engines keep k3d's default.
 
 To override [node DNS](../../reference/settings/development.md#required-development-controller-environment)
 without changing host DNS:
