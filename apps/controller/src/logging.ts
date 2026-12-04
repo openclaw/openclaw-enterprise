@@ -457,9 +457,13 @@ function sanitizedEvent(
     typeof rawEvent === "string" ? (safeString(rawEvent) ?? "occ.event") : "occ.event";
   const result: Record<string, unknown> = { event: eventName };
   if (eventName === "audit.delivery_health") {
-    if (["healthy", "delayed", "gap"].includes(String(event.state))) result.state = event.state;
+    if (["healthy", "delayed", "gap"].includes(String(event.state))) {
+      result.state = event.state;
+    }
     const reason = safeCode(event.reasonCode);
-    if (reason?.startsWith("AUDIT_")) result.reasonCode = reason;
+    if (reason?.startsWith("AUDIT_")) {
+      result.reasonCode = reason;
+    }
     for (const key of [
       "queuedEvents",
       "queuedBytes",
@@ -468,13 +472,18 @@ function sanitizedEvent(
       "unconfirmedEvents",
     ]) {
       const value = event[key];
-      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
         result[key] = value;
+      }
     }
     for (const key of ["firstFailureAt", "lastFailureAt"]) {
       const value = event[key];
-      if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value))
+      if (
+        typeof value === "string" &&
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+      ) {
         result[key] = value;
+      }
     }
     return result;
   }

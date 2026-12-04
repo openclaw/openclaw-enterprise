@@ -282,5 +282,5 @@ export class AuditEventFactory {
   }
 }
 
-export { BackgroundAuditDelivery } from "./background-delivery.ts";
+export { AuditWriteFailure, BackgroundAuditDelivery } from "./background-delivery.ts";
 export type { AuditDeliveryHealth, BackgroundAuditDeliveryOptions } from "./background-delivery.ts";

@@ -2,6 +2,7 @@ import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
 import {
   AuditEventFactory,
+  AuditWriteFailure,
   BackgroundAuditDelivery,
   type BackgroundAuditDeliveryOptions,
 } from "@openclaw-enterprise/audit";
@@ -233,6 +234,63 @@ export interface PostgresClient extends PostgresQueryClient {
 export interface PostgresPool {
   connect(): Promise<PostgresClient>;
   end(): Promise<void>;
+}
+
+/** Cancel a queued checkout without ever abandoning a later checked-out connection. */
+function checkoutAuditClient(pool: PostgresPool, signal: AbortSignal): Promise<PostgresClient> {
+  return new Promise((resolve, reject) => {
+    let completed = false;
+    const cancel = () => {
+      if (completed) {
+        return;
+      }
+      completed = true;
+      reject(new AuditWriteFailure("AUDIT_SHUTDOWN_TIMEOUT", "rejected"));
+    };
+    if (signal.aborted) {
+      cancel();
+      return;
+    }
+    signal.addEventListener("abort", cancel, { once: true });
+    void pool.connect().then(
+      (client) => {
+        signal.removeEventListener("abort", cancel);
+        if (completed) {
+          try {
+            client.release(true);
+          } catch {
+            /* Already closing. */
+          }
+          return;
+        }
+        completed = true;
+        resolve(client);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", cancel);
+        if (!completed) {
+          completed = true;
+          reject(error);
+        }
+      },
+    );
+  });
+}
+
+async function endAuditPoolBefore(pool: PostgresPool, deadline: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pool.end().then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), Math.max(1, deadline - Date.now()));
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 export interface PersistedNativeIAMState {
@@ -1947,16 +2005,38 @@ export class PostgresPlatformState implements PlatformStateStore {
     const auditWriteTimeoutMs = options.auditWriteTimeoutMs;
     this.auditDelivery = new BackgroundAuditDelivery({
       ...options.auditDelivery,
-      write: async (event) => {
-        const client = await this.auditPool.connect();
+      write: async (event, signal) => {
+        let client: PostgresClient;
+        try {
+          client = await checkoutAuditClient(this.auditPool, signal);
+        } catch {
+          throw new AuditWriteFailure("AUDIT_WRITER_UNAVAILABLE", "rejected");
+        }
         let discard = false;
+        let released = false;
+        let committing = false;
         let transportError: Error | undefined;
+        const release = (destroy: boolean) => {
+          if (!released) {
+            released = true;
+            client.release(destroy);
+          }
+        };
         const onTransportError = (error: Error) => {
           transportError ??= error;
           discard = true;
         };
+        const onAbort = () => {
+          discard = true;
+          release(true);
+        };
         try {
           client.on?.("error", onTransportError);
+          signal.addEventListener("abort", onAbort, { once: true });
+          if (signal.aborted) {
+            onAbort();
+            throw new Error("Audit writer closed");
+          }
           await client.query("BEGIN");
           await capLocalTimeoutsMs(
             (statement, parameters) => client.query(statement, parameters),
@@ -1972,23 +2052,35 @@ export class PostgresPlatformState implements PlatformStateStore {
             throw new ScopeViolationError("The audit event scope does not match.");
           }
           await appendAuditRow(client, event);
-          await client.query("COMMIT");
-          if (transportError !== undefined) {
-            throw transportError;
+          committing = true;
+          const committed = await client.query("COMMIT");
+          if ((committed as { command?: unknown }).command !== "COMMIT") {
+            throw new Error("Audit commit was not acknowledged");
           }
+          committing = false;
         } catch (error) {
-          discard ||= transportError !== undefined || queryAbandonedByClient(error);
-          if (!discard) {
+          const uncertain =
+            committing && (transportError !== undefined || commitOutcomeUnknown(error));
+          discard ||= transportError !== undefined || queryAbandonedByClient(error) || committing;
+          if (!discard && !released) {
             try {
               await client.query("ROLLBACK");
             } catch {
               discard = true;
             }
           }
-          throw error;
+          const code =
+            typeof error === "object" &&
+            error !== null &&
+            "reasonCode" in error &&
+            typeof error.reasonCode === "string"
+              ? error.reasonCode
+              : "AUDIT_WRITER_UNAVAILABLE";
+          throw new AuditWriteFailure(code, uncertain ? "unconfirmed" : "rejected");
         } finally {
+          signal.removeEventListener("abort", onAbort);
           try {
-            client.release(discard);
+            release(discard);
           } finally {
             client.removeListener?.("error", onTransportError);
           }
@@ -2311,9 +2403,16 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   async close(): Promise<void> {
-    await this.auditDelivery.close();
+    const deadline = Date.now() + 1_000;
+    await this.auditDelivery.close(Math.max(0, deadline - Date.now()));
     if (this.auditPool !== this.pool) {
-      await this.auditPool.end();
+      try {
+        if (!(await endAuditPoolBefore(this.auditPool, deadline))) {
+          this.auditDelivery.recordFailure("AUDIT_POOL_SHUTDOWN_TIMEOUT");
+        }
+      } catch {
+        this.auditDelivery.recordFailure("AUDIT_POOL_SHUTDOWN_FAILED");
+      }
     }
     await this.pool.end();
   }
@@ -3163,6 +3262,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     let unit: PlatformUnitOfWork | undefined;
     let result: T;
     let committedAuditEvents: readonly AuditEvent[];
+    let stagedAuditEvents: readonly AuditEvent[] = [];
     try {
       try {
         client.on?.("error", onTransportError);
@@ -3226,6 +3326,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         auditEvents: [],
         auditBytes: 0,
       };
+      stagedAuditEvents = context.auditEvents;
       let run: () => Promise<T>;
       if (transaction.mode === "read") {
         const { work } = transaction;
@@ -3285,6 +3386,9 @@ export class PostgresPlatformState implements PlatformStateStore {
         }
       }
       if (committing) {
+        for (const _event of stagedAuditEvents) {
+          this.auditDelivery.recordUnconfirmed("AUDIT_BUSINESS_COMMIT_UNCONFIRMED");
+        }
         if (error instanceof PostgresCommitOutcomeUnknownError) {
           throw error;
         }

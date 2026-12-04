@@ -16,6 +16,8 @@ import {
 } from "../../apps/controller/src/http/openshell-network-audit.ts";
 import {
   AuditEventFactory,
+  AuditWriteFailure,
+  BackgroundAuditDelivery,
   InMemoryAuditSink,
   createRuntimeAuditReplaySigner,
   normalizeRuntimeToolName,
@@ -30,6 +32,7 @@ import {
 import {
   AGENT_AUDIT_MESSAGE_BYTES,
   type AgentRevision,
+  type AuditEvent,
   type ComputeDriver,
 } from "../../packages/contracts/src/index.ts";
 import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
@@ -1711,7 +1714,9 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
               id: string;
               handle: typeof lifecycleHook;
             }) {
-              if (subscription.id === "oce-runtime-audit") lifecycleHook = subscription.handle;
+              if (subscription.id === "oce-runtime-audit") {
+                lifecycleHook = subscription.handle;
+              }
             },
           },
         },
@@ -2165,4 +2170,93 @@ test("audit message lookup validates user and toolLink projections, truncation r
   );
   // Active count returns to 0 after completion so subsequent reads succeed.
   assert.deepEqual(await read(), { role: "user", text: "concurrent ok" });
+});
+
+function deliveryEvent(id: string): AuditEvent {
+  return {
+    id,
+    installationId: "ins_test",
+    occurredAt: new Date().toISOString(),
+    kind: "mutation",
+    actorId: "unresolved",
+    action: "agent.test",
+    resource: { kind: "installation", id: "ins_test" },
+    outcome: "success",
+  };
+}
+
+test("audit shutdown bounds an active writer and never retries after closure", async () => {
+  let rejectWrite: ((error: Error) => void) | undefined;
+  let attempts = 0;
+  let aborted = false;
+  const queue = new BackgroundAuditDelivery({
+    maxEvents: 2,
+    retryDelayMs: 5,
+    write: async (_event, signal) => {
+      attempts++;
+      signal.addEventListener("abort", () => {
+        aborted = true;
+      });
+      await new Promise<void>((_resolve, reject) => {
+        rejectWrite = reject;
+      });
+    },
+  });
+  queue.enqueue(deliveryEvent("active"));
+  queue.enqueue(deliveryEvent("queued"));
+  queue.enqueue(deliveryEvent("overflow"));
+  await queue.close(25);
+  assert.equal(aborted, true);
+  assert.equal(queue.health().lostEvents, 2);
+  assert.equal(queue.health().unconfirmedEvents, 1);
+  assert.equal(queue.health().queuedEvents, 0);
+  assert.equal(queue.health().queuedBytes, 0);
+  rejectWrite?.(new Error("late rejection"));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(attempts, 1);
+});
+
+test("audit gaps distinguish rejected writes from uncertain acknowledgements and reset incident details", async () => {
+  const written: AuditEvent[] = [];
+  const queue = new BackgroundAuditDelivery({
+    maxAttempts: 1,
+    write: async (event) => {
+      if (event.id === "uncertain") {
+        throw new AuditWriteFailure("AUDIT_COMMIT_UNCONFIRMED", "unconfirmed");
+      }
+      if (event.id === "rejected") {
+        throw new AuditWriteFailure("AUDIT_CAPACITY_EXCEEDED", "rejected");
+      }
+      written.push(event);
+    },
+  });
+  queue.enqueue(deliveryEvent("uncertain"));
+  await waitFor("unconfirmed audit write", () =>
+    queue.health().unconfirmedEvents === 1 ? true : undefined,
+  );
+  queue.enqueue(deliveryEvent("recovery-1"));
+  await waitFor("first incident", () =>
+    written.filter((e) => e.action === "audit.collection_gap.observed").length === 1
+      ? true
+      : undefined,
+  );
+  queue.enqueue(deliveryEvent("rejected"));
+  await waitFor("rejected audit write", () => (queue.health().lostEvents === 1 ? true : undefined));
+  queue.enqueue(deliveryEvent("recovery-2"));
+  await waitFor("second incident", () =>
+    written.filter((e) => e.action === "audit.collection_gap.observed").length === 2
+      ? true
+      : undefined,
+  );
+  const [first, second] = written.filter((e) => e.action === "audit.collection_gap.observed");
+  assert.equal(first?.details?.unconfirmedEventCount, 1);
+  assert.equal(first?.details?.lostEventCount, undefined);
+  assert.equal(first?.details?.countAccuracy, "unknown");
+  assert.deepEqual(first?.details?.reasonCodes, ["AUDIT_COMMIT_UNCONFIRMED"]);
+  assert.equal(second?.details?.lostEventCount, 1);
+  assert.equal(second?.details?.unconfirmedEventCount, undefined);
+  assert.equal(second?.details?.countAccuracy, "exact");
+  assert.deepEqual(second?.details?.reasonCodes, ["AUDIT_CAPACITY_EXCEEDED"]);
+  assert.ok(String(second?.details?.firstObservedAt) >= String(first?.details?.lastObservedAt));
+  await queue.close();
 });

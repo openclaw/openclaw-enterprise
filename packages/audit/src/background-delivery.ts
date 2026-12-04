@@ -6,14 +6,27 @@ export interface AuditDeliveryHealth {
   readonly queuedEvents: number;
   readonly queuedBytes: number;
   readonly failedDeliveries: number;
+  /** Confirmed drops, such as queue overflow or a definitely rejected write. */
   readonly lostEvents: number;
+  /** A write may have committed, but no acknowledgement establishes its outcome. */
+  readonly unconfirmedEvents: number;
   readonly firstFailureAt?: string;
   readonly lastFailureAt?: string;
   readonly reasonCode?: string;
 }
 
+export class AuditWriteFailure extends Error {
+  readonly reasonCode: string;
+  readonly outcome: "rejected" | "unconfirmed";
+  constructor(reasonCode: string, outcome: "rejected" | "unconfirmed") {
+    super(reasonCode);
+    this.reasonCode = reasonCode;
+    this.outcome = outcome;
+  }
+}
+
 export interface BackgroundAuditDeliveryOptions {
-  readonly write: (event: AuditEvent) => Promise<void>;
+  readonly write: (event: AuditEvent, signal: AbortSignal) => Promise<void>;
   readonly report?: (health: AuditDeliveryHealth) => void;
   readonly maxEvents?: number;
   readonly maxBytes?: number;
@@ -21,27 +34,35 @@ export interface BackgroundAuditDeliveryOptions {
   readonly retryDelayMs?: number;
 }
 
+interface Incident {
+  first: string;
+  last: string;
+  reasons: Set<string>;
+  lost: number;
+  unconfirmed: number;
+}
 interface PendingEvent {
   readonly event: AuditEvent;
   readonly bytes: number;
   attempts: number;
-  readonly gapCount?: number;
+  uncertain: boolean;
+  readonly gap?: Incident;
 }
 
-/** A bounded, process-local metadata queue. It never retries the operation that emitted an event. */
+/** Bounded process-local delivery. Retrying evidence never repeats the operation. */
 export class BackgroundAuditDelivery {
   private readonly pending: PendingEvent[] = [];
   private bytes = 0;
-  private running = false;
+  private active: AbortController | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private failedDeliveries = 0;
   private lostEvents = 0;
-  private reportedLostEvents = 0;
+  private unconfirmedEvents = 0;
+  private incident: Incident | undefined;
   private gapQueued = false;
   private closed = false;
-  private firstFailureAt: string | undefined;
-  private lastFailureAt: string | undefined;
   private reasonCode: string | undefined;
+  private reportedState: string | undefined;
   private readonly maxEvents: number;
   private readonly maxBytes: number;
   private readonly maxAttempts: number;
@@ -70,7 +91,7 @@ export class BackgroundAuditDelivery {
       bytes = Buffer.byteLength(encoded);
       copy = JSON.parse(encoded) as AuditEvent;
     } catch {
-      this.failure("AUDIT_EVENT_INVALID", true);
+      this.failure("AUDIT_EVENT_INVALID", "lost");
       return;
     }
     if (
@@ -78,52 +99,76 @@ export class BackgroundAuditDelivery {
       this.pending.length >= this.maxEvents ||
       bytes > this.maxBytes - this.bytes
     ) {
-      this.failure("AUDIT_QUEUE_FULL", true);
+      this.failure("AUDIT_QUEUE_FULL", "lost");
       return;
     }
-    this.pending.push({ event: copy, bytes, attempts: 0 });
+    this.pending.push({ event: copy, bytes, attempts: 0, uncertain: false });
     this.bytes += bytes;
-    if (!this.running && this.timer === undefined) {
+    if (!this.active && !this.timer) {
       void this.deliver();
     }
   }
 
   health(): AuditDeliveryHealth {
     return Object.freeze({
-      state: this.lostEvents > 0 ? "gap" : this.reasonCode === undefined ? "healthy" : "delayed",
+      state:
+        this.lostEvents || this.unconfirmedEvents ? "gap" : this.reasonCode ? "delayed" : "healthy",
       queuedEvents: this.pending.length,
       queuedBytes: this.bytes,
       failedDeliveries: this.failedDeliveries,
       lostEvents: this.lostEvents,
-      ...(this.firstFailureAt === undefined ? {} : { firstFailureAt: this.firstFailureAt }),
-      ...(this.lastFailureAt === undefined ? {} : { lastFailureAt: this.lastFailureAt }),
-      ...(this.reasonCode === undefined ? {} : { reasonCode: this.reasonCode }),
+      unconfirmedEvents: this.unconfirmedEvents,
+      ...(this.incident
+        ? { firstFailureAt: this.incident.first, lastFailureAt: this.incident.last }
+        : {}),
+      ...(this.reasonCode ? { reasonCode: this.reasonCode } : {}),
     });
   }
 
   recordLoss(code: string): void {
-    this.failure(code, true);
+    this.failure(code, "lost");
   }
 
-  private failure(code: string, lost: boolean): void {
+  recordFailure(code: string): void {
+    this.failure(code, "failed");
+  }
+
+  recordUnconfirmed(code: string): void {
+    this.failure(code, "unconfirmed");
+  }
+
+  private failure(code: string, disposition: "failed" | "lost" | "unconfirmed"): void {
     const now = new Date().toISOString();
-    this.firstFailureAt ??= now;
-    this.lastFailureAt = now;
-    this.reasonCode = code;
-    if (lost) {
-      this.lostEvents += 1;
-    } else {
-      this.failedDeliveries += 1;
+    const reason = /^AUDIT_[A-Z0-9_]{1,58}$/.test(code) ? code : "AUDIT_WRITER_UNAVAILABLE";
+    this.incident ??= { first: now, last: now, reasons: new Set(), lost: 0, unconfirmed: 0 };
+    this.incident.last = now;
+    this.incident.reasons.add(reason);
+    this.reasonCode = reason;
+    if (disposition === "failed") {
+      this.failedDeliveries++;
     }
-    try {
-      this.options.report?.(this.health());
-    } catch {
-      // Health reporting is independent of the caller and ledger.
+    if (disposition === "lost") {
+      this.lostEvents++;
+      this.incident.lost++;
+    }
+    if (disposition === "unconfirmed") {
+      this.unconfirmedEvents++;
+      this.incident.unconfirmed++;
+    }
+    const health = this.health();
+    const reportKey = `${health.state}:${reason}`;
+    if (reportKey !== this.reportedState) {
+      this.reportedState = reportKey;
+      try {
+        this.options.report?.(health);
+      } catch {
+        /* Reporting cannot affect work. */
+      }
     }
   }
 
   private schedule(delay: number): void {
-    if (this.running || this.timer !== undefined || this.pending.length === 0) {
+    if (this.closed || this.active || this.timer || !this.pending.length) {
       return;
     }
     this.timer = setTimeout(() => {
@@ -135,54 +180,82 @@ export class BackgroundAuditDelivery {
 
   private async deliver(): Promise<void> {
     const item = this.pending[0];
-    if (item === undefined || this.running) {
+    if (!item || this.active || this.closed) {
       return;
     }
-    this.running = true;
+    const controller = new AbortController();
+    this.active = controller;
     let delay = 0;
     try {
-      item.attempts += 1;
-      await this.options.write(item.event);
+      item.attempts++;
+      await this.options.write(item.event, controller.signal);
+      if (this.closed || this.pending[0] !== item) {
+        return;
+      }
       this.remove(item);
-      if (item.gapCount !== undefined) {
-        this.reportedLostEvents = Math.max(this.reportedLostEvents, item.gapCount);
+      if (item.gap) {
         this.gapQueued = false;
       } else {
         this.queueGap(item.event.installationId);
       }
-      if (this.lostEvents === 0) {
+      if (
+        this.incident &&
+        !this.incident.lost &&
+        !this.incident.unconfirmed &&
+        !this.pending.length
+      ) {
+        this.incident = undefined;
+      }
+      if (!this.incident) {
         this.reasonCode = undefined;
+        this.reportedState = undefined;
       }
     } catch (error) {
+      if (this.closed || this.pending[0] !== item) {
+        return;
+      }
       const code =
-        typeof error === "object" &&
-        error !== null &&
-        "reasonCode" in error &&
-        typeof error.reasonCode === "string"
-          ? error.reasonCode
-          : "AUDIT_WRITER_UNAVAILABLE";
-      this.failure(code, false);
+        error instanceof AuditWriteFailure ? error.reasonCode : "AUDIT_WRITER_UNAVAILABLE";
+      item.uncertain ||= !(error instanceof AuditWriteFailure) || error.outcome === "unconfirmed";
+      this.failure(code, "failed");
       if (item.attempts >= this.maxAttempts) {
         this.remove(item);
-        if (item.gapCount === undefined) {
-          this.failure(code, true);
-        } else {
+        if (item.gap) {
           this.gapQueued = false;
+          this.mergeIncident(item.gap);
+        } else {
+          this.failure(code, item.uncertain ? "unconfirmed" : "lost");
         }
       } else {
         delay = this.retryDelayMs * 2 ** (item.attempts - 1);
       }
     } finally {
-      this.running = false;
+      if (this.active === controller) {
+        this.active = undefined;
+      }
       this.schedule(delay);
     }
   }
 
+  private mergeIncident(prior: Incident): void {
+    const current = this.incident;
+    this.incident = current
+      ? {
+          first: prior.first < current.first ? prior.first : current.first,
+          last: prior.last > current.last ? prior.last : current.last,
+          reasons: new Set([...prior.reasons, ...current.reasons]),
+          lost: prior.lost + current.lost,
+          unconfirmed: prior.unconfirmed + current.unconfirmed,
+        }
+      : prior;
+  }
+
   private queueGap(installationId: string): void {
-    if (this.gapQueued || this.lostEvents <= this.reportedLostEvents || this.closed) {
+    const incident = this.incident;
+    if (!incident || !(incident.lost || incident.unconfirmed) || this.gapQueued || this.closed) {
       return;
     }
-    const count = this.lostEvents;
+    const reasons = [...incident.reasons].sort();
     const event: AuditEvent = {
       id: `aud_${randomUUID()}`,
       occurredAt: new Date().toISOString(),
@@ -197,11 +270,13 @@ export class BackgroundAuditDelivery {
       outcome: "failure",
       details: {
         affectedSource: "occ",
-        ...(this.firstFailureAt ? { firstObservedAt: this.firstFailureAt } : {}),
-        ...(this.lastFailureAt ? { lastObservedAt: this.lastFailureAt } : {}),
-        reasonCode: this.reasonCode ?? "AUDIT_DELIVERY_GAP",
-        lostEventCount: count - this.reportedLostEvents,
-        countAccuracy: "exact",
+        firstObservedAt: incident.first,
+        lastObservedAt: incident.last,
+        reasonCode: reasons.length === 1 ? reasons[0] : "AUDIT_MULTIPLE_FAILURES",
+        reasonCodes: reasons,
+        ...(incident.lost ? { lostEventCount: incident.lost } : {}),
+        ...(incident.unconfirmed ? { unconfirmedEventCount: incident.unconfirmed } : {}),
+        countAccuracy: incident.unconfirmed ? "unknown" : "exact",
         coverage: "partial",
       },
     };
@@ -209,33 +284,56 @@ export class BackgroundAuditDelivery {
     if (this.pending.length >= this.maxEvents || bytes > this.maxBytes - this.bytes) {
       return;
     }
+    this.incident = undefined;
     this.gapQueued = true;
-    this.pending.unshift({ event, bytes, attempts: 0, gapCount: count });
+    this.pending.unshift({ event, bytes, attempts: 0, uncertain: false, gap: incident });
     this.bytes += bytes;
   }
 
   async close(timeoutMs = 1000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
-    while (this.pending.length > 0 && Date.now() < deadline) {
+    while (this.pending.length && Date.now() < deadline) {
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(10, Math.max(1, deadline - Date.now()))),
       );
     }
     this.closed = true;
-    if (this.timer !== undefined) {
+    if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
-    while (this.pending.length > (this.running ? 1 : 0)) {
-      const item = this.pending.pop()!;
+    const active = this.active;
+    const head = active ? this.pending[0] : undefined;
+    try {
+      active?.abort();
+    } catch {
+      // Cancellation cannot extend the shutdown deadline.
+    }
+    while (this.pending.length) {
+      const item = this.pending.shift()!;
       this.bytes -= item.bytes;
-      if (item.gapCount === undefined) {
-        this.failure("AUDIT_SHUTDOWN_TIMEOUT", true);
+      if (item.gap) {
+        this.mergeIncident(item.gap);
+      } else {
+        this.failure(
+          "AUDIT_SHUTDOWN_TIMEOUT",
+          item === head || item.uncertain ? "unconfirmed" : "lost",
+        );
+      }
+    }
+    if (head || this.incident) {
+      try {
+        this.options.report?.(this.health());
+      } catch {
+        // Reporting cannot extend shutdown.
       }
     }
   }
 
   private remove(item: PendingEvent): void {
+    if (this.pending[0] !== item) {
+      return;
+    }
     this.pending.shift();
     this.bytes -= item.bytes;
   }
