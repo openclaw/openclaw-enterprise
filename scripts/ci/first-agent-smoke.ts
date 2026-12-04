@@ -353,7 +353,7 @@ async function smoke() {
               stack,
               codex.agent,
               codexRevision,
-              readCodexAudit,
+              codexReader,
               "codex-after-stop",
             );
             if (linkedEventId) {

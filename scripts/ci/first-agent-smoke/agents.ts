@@ -1235,8 +1235,10 @@ async function assertSavedRuntime(
   reader: AuditReader,
   revisionId: string,
   turnId: string,
-  expected: readonly [AuditContentKind, string, string][],
+  expected: readonly [kind: AuditContentKind, marker: string, eventIdOrAction: string][],
 ) {
+  const selects = (event: { id: string; action: string }, key: string) =>
+    event.id === key || event.action === key;
   const events = await waitFor(
     "runtime content descriptors for one turn",
     async () => {
@@ -1250,9 +1252,9 @@ async function assertSavedRuntime(
         items: e.content.map(({ kind, status }) => ({ kind, status })),
       }));
       return {
-        done: expected.every(([kind, , id]) =>
+        done: expected.every(([kind, , key]) =>
           records.some(
-            (e) => e.id === id && e.content.some((d) => d.kind === kind && "ref" in d && d.ref),
+            (e) => selects(e, key) && e.content.some((d) => d.kind === kind && "ref" in d && d.ref),
           ),
         ),
         value: records,
@@ -1263,13 +1265,17 @@ async function assertSavedRuntime(
   );
   assert.ok(events);
   const metadata = JSON.stringify(events);
-  for (const [kind, marker, id] of expected) {
+  for (const [kind, marker, key] of expected) {
     assert.ok(!metadata.includes(marker), `private ${kind} appeared in runtime audit metadata`);
     let matched = false;
-    for (const event of events.filter((e) => e.id === id)) {
+    for (const event of events.filter((e) => selects(e, key))) {
       for (const item of event.content) {
         if (item.kind !== kind || !("ref" in item) || !item.ref) {
           continue;
+        }
+        if (kind === "model_request" || kind === "model_response") {
+          assert.equal(event.details.observationUnit, "turn");
+          assert.equal(event.details.attemptId, undefined, "a turn hook invented a model attempt");
         }
         const saved = await reader.readContent(event.id, item.ref);
         assert.deepEqual(wireField(saved, "descriptor"), item);
@@ -1283,6 +1289,17 @@ async function assertSavedRuntime(
   }
 }
 
+async function assertSavedModelTurn(
+  reader: AuditReader,
+  revisionId: string,
+  turnId: string,
+  nonce: string,
+) {
+  await assertSavedRuntime(reader, revisionId, turnId, [
+    ["model_request", nonce, "agent.model_input.observed"],
+    ["model_response", nonce, "agent.model_response.observed"],
+  ]);
+}
 export async function assertAgentTurnAudit(
   readAudit: () => Promise<AgentAuditPage>,
   {
@@ -1730,19 +1747,21 @@ export async function chatCodexWithAudit(
   stack: SmokeStack,
   agent: SmokeAgent,
   revision: string | SubmittedAgentRevision,
-  readAudit: () => Promise<AgentAuditPage>,
+  reader: AuditReader,
   context?: "codex-after-stop",
 ) {
   const revisionId = typeof revision === "string" ? revision : revision.id;
-  const previousIds = new Set((await readAudit()).events.map(({ id }) => id));
+  const previousIds = new Set((await reader.readAudit()).events.map(({ id }) => id));
   const nonce = await chatTurn(stack, agent, revision, context);
-  await assertAgentTurnAudit(readAudit, {
+  const turn = await assertAgentTurnAudit(reader.readAudit, {
     label: agent.label,
     revisionId,
     runtimeSource: "codex",
     ...codexResponse(nonce),
     previousIds,
   });
+  await assertSavedModelTurn(reader, revisionId, turn.details.turnId, nonce);
+  log(`${agent.label}: saved model turn input and answer matched`);
 }
 
 async function gatewayRpc(
@@ -1952,6 +1971,8 @@ export async function checkHttpTurnAudit(
     error instanceof Error ? wireField(error, "reason") === "message_unavailable" : false,
   );
   if (options.capture) {
+    await assertSavedModelTurn(reader, revisionId, secondTurn.turnId, secondTurn.nonce);
+    log(`${agent.label}: saved model turn input and answer survived live session deletion`);
     await assertRetainedChat(reader, saved, [secondTurn.text], secondTurn.output);
     await assertRetainedChat(reader, savedStream, [...prefix, streamed.text], streamed.nonce);
     log(`${agent.label}: saved HTTP prompts and replies survived live session deletion`);
