@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-04
-last_updated_session: authoring-run/7c6f27aa-2737-406b-8739-64bef71c5657
+last_updated_session: authoring-run/aa1a5759-d98e-48f8-83b4-13a38fe571c7
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -155,6 +155,9 @@ exact `operate` grant. Reruns recheck the Role and reuse the binding.
 - Dedicated Codex without OpenShell uses a Namespace Secret. Only this path
   reads Secret metadata from PostgreSQL and enrolls only on `[]`. If output is
   missing or invalid, check Local Setup and retry the same name.
+
+Only a missing record file starts a new record. First Agent leaves any
+unrecognized record intact and stops before credential enrollment.
 
 Without a saved ID, First Agent can recover by name. A malformed ID blocks
 lookup and `--replace-key`. Keep the record. Run `occ namespace list` in the same
@@ -319,6 +322,8 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-04 18:56: Keep invalid resume records intact when selecting a model Source. (authoring-run/aa1a5759-d98e-48f8-83b4-13a38fe571c7 - 8d5eaf42a363458fa6442772372a79bdd394947b)
+- 2026-12-04 18:13: Preserve unrecognized resume records. (authoring-run/4b681a73-1df8-4782-989d-8ebf76118965 - b9be3836093a44642a59a007e8d865b0ecc82d24)
 - 2026-12-04 18:02: Check saved Source and Secret IDs before First Agent reuses or replaces credentials. (authoring-run/7c6f27aa-2737-406b-8739-64bef71c5657 - 75cc238c9cf9d00bb7f82c67a2e8d5e52677d42c)
 - 2026-12-04 17:29: Explain invalid saved Secret references. (authoring-run/4758b8a4-8580-43fc-856c-2a10fa6f297c - fe05e283cfe630415b2a425b961569143d2492de)
 - 2026-12-04 16:47: Keep the complete PostgreSQL lookup check on the direct Codex path. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
