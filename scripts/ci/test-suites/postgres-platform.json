@@ -266,7 +266,7 @@
         "PostgreSQL native IAM binds Agent ServicePrincipals only while their Agent owns them",
         "PostgreSQL native IAM serializes AccessBinding creation before target deletion",
         "PostgreSQL native IAM serializes target deletion before AccessBinding creation",
-        "PostgreSQL native IAM rolls back policy mutations when transaction audit fails",
+        "PostgreSQL native IAM commits policy changes and rejects a mismatched audit scope",
         "PostgreSQL native IAM grants and revokes existing human access to exact Namespace and Agent targets",
         "PostgreSQL native IAM confines Console share grants to the shared Agent and Namespace discovery",
         "PostgreSQL native IAM limits Namespace Roles to read and plugin publication",
