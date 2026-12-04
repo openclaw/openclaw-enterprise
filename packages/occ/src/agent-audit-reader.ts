@@ -1,5 +1,14 @@
-import type { SealedAuditContent } from "@openclaw-enterprise/audit";
-import type { AuditEvent } from "@openclaw-enterprise/contracts";
+import {
+  effectiveCapturePolicy,
+  validateInstallationAuditCapturePolicy,
+  type SealedAuditContent,
+} from "@openclaw-enterprise/audit";
+import type {
+  AuditEvent,
+  InstallationAuditCapturePolicy,
+  NamespaceAuditCapturePolicy,
+  ResourceRef,
+} from "@openclaw-enterprise/contracts";
 
 import type {
   AuthorityFence,
@@ -9,6 +18,7 @@ import type {
 import {
   AgentAuditRevisionUnavailableError,
   NotImplementedError,
+  ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
 import type { AgentAuditSelection, AgentAuditState } from "./ports/agent-audit.ts";
@@ -30,6 +40,105 @@ export function createAgentAuditReader({
   authority,
   hasAuthorizationOverride,
 }: AgentAuditReaderDependencies) {
+  async function withPolicyAuthority<T>(
+    principalId: string,
+    namespaceId: string | undefined,
+    holdSession: AuthorityFence,
+    work: (state: AgentAuditState<PlatformUnitOfWork>, unit: PlatformUnitOfWork) => Promise<T>,
+    observation?: (decision: AuthorizationSnapshot, target: ResourceRef) => AuditEvent,
+  ) {
+    const state = auditState;
+    const driver = authority.authorizationAuthority(principalId);
+    if (
+      !state ||
+      hasAuthorizationOverride ||
+      !state.supportsAuthorization(platformState, driver, driver.authorize)
+    ) {
+      throw new NotImplementedError(
+        "The selected State and IAM Driver do not support audit capture policy.",
+      );
+    }
+    const installation: ResourceRef = { kind: "installation", id: installationId };
+    const target: ResourceRef =
+      namespaceId === undefined
+        ? installation
+        : { kind: "namespace", id: namespaceId, namespaceId };
+    return state.transact(installationId, async (unit) => {
+      await holdSession(unit);
+      const decision = await authority.authorize(
+        principalId,
+        "administer",
+        installation,
+        driver,
+        driver.authorize,
+      );
+      if (namespaceId !== undefined) {
+        await authority.authorize(principalId, "read", target, driver, driver.authorize);
+      }
+      if (namespaceId !== undefined && !(await state.holdNamespace(unit, namespaceId))) {
+        throw new ScopeViolationError("The Namespace is unavailable.");
+      }
+      const result = await work(state, unit);
+      if (observation) {
+        await unit.audit.append(observation(decision, target));
+      }
+      await holdSession(unit);
+      return result;
+    });
+  }
+
+  function installationCapturePolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    policy?: InstallationAuditCapturePolicy,
+    observation?: (decision: AuthorizationSnapshot, target: ResourceRef) => AuditEvent,
+  ) {
+    return withPolicyAuthority(
+      principalId,
+      undefined,
+      holdSession,
+      async (state, unit) => {
+        if (policy === undefined) {
+          return state.installationPolicy(unit, installationId);
+        }
+        validateInstallationAuditCapturePolicy(policy);
+        return state.saveInstallationPolicy(unit, installationId, principalId, policy);
+      },
+      observation,
+    );
+  }
+
+  function namespaceCapturePolicy(
+    principalId: string,
+    namespaceId: string,
+    holdSession: AuthorityFence,
+    policy?: NamespaceAuditCapturePolicy,
+    observation?: (decision: AuthorizationSnapshot, target: ResourceRef) => AuditEvent,
+  ) {
+    return withPolicyAuthority(
+      principalId,
+      namespaceId,
+      holdSession,
+      async (state, unit) => {
+        const installation = await state.installationPolicy(unit, installationId);
+        if (policy !== undefined) {
+          if (!installation.policy.allowNamespaceOverride) {
+            throw new ResourceStateConflictError(
+              "The Installation does not permit Namespace audit capture overrides.",
+            );
+          }
+          await state.saveNamespacePolicy(unit, installationId, namespaceId, principalId, policy);
+        }
+        const override = await state.namespacePolicy(unit, installationId, namespaceId);
+        return {
+          installationVersion: installation.version,
+          override: override ?? null,
+          effective: effectiveCapturePolicy(installation, override),
+        };
+      },
+      observation,
+    );
+  }
   async function withAgentAuditAuthority<T>(
     principalId: string,
     namespaceId: string,
@@ -183,5 +292,11 @@ export function createAgentAuditReader({
     );
   }
 
-  return { listAgentAuditEvents, selectAgentAuditMessage, readAgentAuditContent };
+  return {
+    listAgentAuditEvents,
+    selectAgentAuditMessage,
+    readAgentAuditContent,
+    installationCapturePolicy,
+    namespaceCapturePolicy,
+  };
 }

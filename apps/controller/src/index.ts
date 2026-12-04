@@ -1,4 +1,13 @@
 import { AGENT_CHAT_BODY_LIMIT, relayAgentChat } from "./http/agent-chat.ts";
+
+function isAuditPolicyOperation(operationId: string): boolean {
+  return (
+    operationId === "getInstallationAuditCapturePolicy" ||
+    operationId === "updateInstallationAuditCapturePolicy" ||
+    operationId === "getNamespaceAuditCapturePolicy" ||
+    operationId === "updateNamespaceAuditCapturePolicy"
+  );
+}
 import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
 import {
   createAgentAuditReader,
@@ -1730,6 +1739,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         operation.operationId === "listAgentAuditEvents" ||
         operation.operationId === "getAgentAuditEventMessage" ||
         operation.operationId === "getAgentAuditEventContent" ||
+        isAuditPolicyOperation(operation.operationId) ||
         isAgentAutomationOperation(operation.operationId))
     ) {
       throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
@@ -2211,6 +2221,61 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         ),
         meta: { requestId: request.id },
       });
+      return;
+    }
+
+    if (isAuditPolicyOperation(operation.operationId)) {
+      const admitted = admissions.get(request);
+      if (admitted?.method !== "session" || !options.auth) {
+        throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
+      }
+      const write = operation.method === "PUT";
+      const namespace = operation.resourceKind === "namespace" ? params.namespaceId : undefined;
+      const observe = (decision: DeployAgentAuthorization, target: ResourceRef) =>
+        event(
+          operation,
+          request,
+          target,
+          write ? "mutation" : "access",
+          context,
+          undefined,
+          undefined,
+          undefined,
+          decision,
+        );
+      try {
+        const data = await options.auth.withSessionAuthority(
+          admitted.session,
+          async (): Promise<unknown> => {
+            const fence = (unit: PlatformUnitOfWork) =>
+              options.auth!.holdSession(unit, admitted.session, request);
+            return namespace === undefined
+              ? controller!.installationCapturePolicy(
+                  context.actorId,
+                  fence,
+                  write
+                    ? (body as import("@openclaw-enterprise/contracts").InstallationAuditCapturePolicy)
+                    : undefined,
+                  observe,
+                )
+              : controller!.namespaceCapturePolicy(
+                  context.actorId,
+                  namespace,
+                  fence,
+                  write
+                    ? (body as import("@openclaw-enterprise/contracts").NamespaceAuditCapturePolicy)
+                    : undefined,
+                  observe,
+                );
+          },
+        );
+        reply.send({ data, meta: { requestId: request.id } });
+      } catch (error) {
+        if (error instanceof RangeError) {
+          throw failure(400, "INVALID_REQUEST", error.message);
+        }
+        throw error;
+      }
       return;
     }
 
@@ -3936,6 +4001,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         operation.operationId === "listAgentAuditEvents" ||
         operation.operationId === "getAgentAuditEventMessage" ||
         operation.operationId === "getAgentAuditEventContent" ||
+        isAuditPolicyOperation(operation.operationId) ||
         isAgentAutomationOperation(operation.operationId)
           ? { security: [{ sessionCookie: [] }] }
           : {}),

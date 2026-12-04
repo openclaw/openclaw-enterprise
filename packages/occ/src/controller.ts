@@ -487,6 +487,36 @@ export class OpenClawController {
     );
   }
 
+  installationCapturePolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    policy?: import("@openclaw-enterprise/contracts").InstallationAuditCapturePolicy,
+    observation?: (decision: DeployAgentAuthorization, target: ResourceRef) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.installationCapturePolicy(
+      principalId,
+      holdSession,
+      policy,
+      observation,
+    );
+  }
+
+  namespaceCapturePolicy(
+    principalId: string,
+    namespaceId: string,
+    holdSession: AuthorityFence,
+    policy?: import("@openclaw-enterprise/contracts").NamespaceAuditCapturePolicy,
+    observation?: (decision: DeployAgentAuthorization, target: ResourceRef) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.namespaceCapturePolicy(
+      principalId,
+      namespaceId,
+      holdSession,
+      policy,
+      observation,
+    );
+  }
+
   async readAgentAuditContent<T>(
     principalId: string,
     namespaceId: string,

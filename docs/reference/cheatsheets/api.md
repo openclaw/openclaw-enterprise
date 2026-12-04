@@ -70,11 +70,13 @@
 - [`listUsableModelProviders`](../api.md#get-namespacesnamespaceidmodelproviders): List the model providers available when creating an Agent.
 - [`discoverInstallationConfigurations`](../api.md#get-installationdriverconfigurations): Inspect selected Driver accepted startup values and configuration schemas.
 - [`getInstallation`](../api.md#get-installation): Get the singleton Installation.
+- [`getInstallationAuditCapturePolicy`](../api.md#get-installationauditcapturepolicy): Get the Installation audit capture policy.
 - [`getInstallationDeploymentInventory`](../api.md#get-installationdeploymentinventory): Get the complete authorized Agent deployment inventory.
 - [`getModelProvider`](../api.md#get-modelprovidersmodelproviderid): Read a model provider.
 - [`getObservability`](../api.md#get-observability): Get the configured external observability destination.
 - [`bootstrapInstallation`](../api.md#post-installationbootstrap): Bootstrap the singleton Installation.
 - [`createModelProvider`](../api.md#post-modelproviders): Create an Installation model provider.
+- [`updateInstallationAuditCapturePolicy`](../api.md#put-installationauditcapturepolicy): Set explicit Installation audit capture bounds.
 - [`updateModelProvider`](../api.md#put-modelprovidersmodelproviderid): Replace model provider settings if the saved fingerprint matches.
 
 ### Namespaces
@@ -82,9 +84,11 @@
 - [`listNamespaces`](../api.md#get-namespaces): List authorized Namespaces.
 - [`getNamespace`](../api.md#get-namespacesnamespaceid): Get an exact Installation-owned Namespace.
 - [`getNamespaceAgentCapabilities`](../api.md#get-namespacesnamespaceidagentcapabilities): Report the Installation capabilities that Agent creation in this Namespace needs, for a caller who may create Agents there.
+- [`getNamespaceAuditCapturePolicy`](../api.md#get-namespacesnamespaceidauditcapturepolicy): Get the effective Namespace audit capture policy.
 - [`getNamespaceCallerPermissions`](../api.md#get-namespacesnamespaceidpermissions): Report advisory primary IAM permissions on a readable Namespace, not authorization for a later operation.
 - [`getNamespaceSecretPermissions`](../api.md#get-namespacesnamespaceidpermissionssecrets): Report the readable Secrets that the caller may not bind to a new Agent, not authorization for a later operation.
 - [`createNamespace`](../api.md#post-namespaces): Create an Installation-owned Namespace.
+- [`updateNamespaceAuditCapturePolicy`](../api.md#put-namespacesnamespaceidauditcapturepolicy): Narrow capture in a permitted Namespace.
 - [`previewPluginRelease`](../api.md#post-namespacesnamespaceidpluginreleasespreview): Inspect the components of a plugin package or marketplace entry.
 - [`publishPluginRelease`](../api.md#post-namespacesnamespaceidpluginreleases): Publish a reviewed plugin release in this Namespace.
 - [`deleteNamespace`](../api.md#delete-namespacesnamespaceid): Begin or retry deletion of an empty Installation-owned Namespace.

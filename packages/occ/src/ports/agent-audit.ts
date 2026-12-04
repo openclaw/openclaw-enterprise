@@ -3,7 +3,16 @@ import type {
   AgentAuditEntry,
   AgentAuditMessageLink,
   IAMDriver,
+  InstallationAuditCapturePolicy,
+  NamespaceAuditCapturePolicy,
 } from "@openclaw-enterprise/contracts";
+
+export interface AuditPolicyRecord<T> {
+  readonly version: string;
+  readonly policy: T;
+  readonly updatedBy?: string;
+  readonly updatedAt?: string;
+}
 
 export interface AgentAuditSelection {
   readonly projectionVersion?: 5 | 6;
@@ -21,6 +30,29 @@ export interface AgentAuditState<Unit> {
     authorize: IAMDriver["authorize"],
   ): boolean;
   transact<T>(installationId: string, work: (unit: Unit) => Promise<T>): Promise<T>;
+  holdNamespace(unit: Unit, namespaceId: string): Promise<boolean>;
+  installationPolicy(
+    unit: Unit,
+    installationId: string,
+  ): Promise<AuditPolicyRecord<InstallationAuditCapturePolicy>>;
+  saveInstallationPolicy(
+    unit: Unit,
+    installationId: string,
+    actorId: string,
+    policy: InstallationAuditCapturePolicy,
+  ): Promise<AuditPolicyRecord<InstallationAuditCapturePolicy>>;
+  namespacePolicy(
+    unit: Unit,
+    installationId: string,
+    namespaceId: string,
+  ): Promise<AuditPolicyRecord<NamespaceAuditCapturePolicy> | undefined>;
+  saveNamespacePolicy(
+    unit: Unit,
+    installationId: string,
+    namespaceId: string,
+    actorId: string,
+    policy: NamespaceAuditCapturePolicy,
+  ): Promise<void>;
   holdResource(
     unit: Unit,
     installationId: string,

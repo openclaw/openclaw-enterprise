@@ -9,6 +9,7 @@ import {
   type SealedAuditContent,
 } from "@openclaw-enterprise/audit";
 import { appendProtectedAuditContent } from "./postgres-audit-content.ts";
+import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import type { AuditContentKind, PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
   isCanonicalRepositoryNetworkPolicy,
@@ -3025,6 +3026,12 @@ export class PostgresPlatformState implements PlatformStateStore {
       throw new DependencyUnavailableError("The platform transaction is unavailable.");
     }
     return context.lifetime.run(() => context.client.query(statement, parameters));
+  }
+
+  auditPolicy(unit: PlatformUnitOfWork) {
+    return postgresAuditPolicy((statement, values) =>
+      this.queryInTransaction(unit, statement, values),
+    );
   }
 
   /** Reuse the original client for auth persistence within this unit's lifetime. */

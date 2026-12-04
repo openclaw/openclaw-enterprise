@@ -17,6 +17,7 @@ import { waitUntil } from "../helpers/wait-for.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
 import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
+import { checkAuditCapturePolicy } from "./postgres-audit-policy-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
@@ -557,6 +558,10 @@ test(
         assert.equal((await read()).statusCode, 403);
         assert.equal((await readTool()).statusCode, 403);
       },
+    );
+    await t.test(
+      "capture policy stays off until explicitly bounded and respects current authority",
+      async () => checkAuditCapturePolicy(fixture, other.namespace.id, verifiedMigrationUrl),
     );
     await t.test(
       "protected content uses exact current grants and survives an audit outage",

@@ -67,6 +67,15 @@ export function postgresAgentAuditState(
         await state.boundAgentAuditTransaction(unit);
         return work(unit);
       }),
+    holdNamespace: (unit, namespaceId) => state.auditPolicy(unit).holdNamespace(namespaceId),
+    installationPolicy: (unit, installationId) =>
+      state.auditPolicy(unit).installation(installationId),
+    saveInstallationPolicy: (unit, installationId, actorId, policy) =>
+      state.auditPolicy(unit).saveInstallation(installationId, actorId, policy),
+    namespacePolicy: (unit, installationId, namespaceId) =>
+      state.auditPolicy(unit).namespace(installationId, namespaceId),
+    saveNamespacePolicy: (unit, installationId, namespaceId, actorId, policy) =>
+      state.auditPolicy(unit).saveNamespace(installationId, namespaceId, actorId, policy),
     holdResource: (unit, installationId, namespaceId, agentId) =>
       state.holdAgentAuditResource(unit, installationId, namespaceId, agentId),
     list: (unit, namespaceId, agentId, selection) =>

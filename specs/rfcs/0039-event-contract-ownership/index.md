@@ -185,6 +185,8 @@ on process failure; do not imply complete coverage.
 One opt-in capture setting covers supported prompts, model responses, tool inputs
 and outputs, and channel messages together. Capture defaults off. Installation
 policy controls permitted Namespace overrides; record the effective policy version.
+Changing either policy requires Installation administration, and scoped overrides also
+require read access to that exact Namespace.
 State must serialize policy changes with content writes, including creation of an
 override, and reject queued content whose effective version is no longer current.
 A rejected payload leaves metadata with an unavailable content state.

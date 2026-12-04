@@ -59,6 +59,12 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
   ) => requirement(iamAction, resourceKind, scope, condition);
 
   switch (operationId) {
+    case "getNamespaceAuditCapturePolicy":
+    case "updateNamespaceAuditCapturePolicy":
+      return [
+        requirement("administer", "installation", "installation"),
+        requirement("read", "namespace"),
+      ];
     case "pushAgentCredentials":
       return [
         primary(),

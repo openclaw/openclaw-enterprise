@@ -432,6 +432,15 @@ export const parameterExamples = {
 };
 
 export const requestExamples = {
+  updateInstallationAuditCapturePolicy: {
+    enabled: true,
+    allowNamespaceOverride: true,
+    allowAuditDeletion: false,
+    contentRetentionDays: 7,
+    maxItemBytes: 65536,
+    capacityBytes: 10485760,
+  },
+  updateNamespaceAuditCapturePolicy: { enabled: false },
   createAgentAutomation: {
     name: "Morning report",
     enabled: true,
@@ -651,6 +660,32 @@ export const responseExamples = {
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
+  getInstallationAuditCapturePolicy: {
+    version: "off",
+    policy: { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false },
+  },
+  updateInstallationAuditCapturePolicy: {
+    version: uuid,
+    policy: requestExamples.updateInstallationAuditCapturePolicy,
+    updatedBy: id("prn"),
+    updatedAt: time,
+  },
+  getNamespaceAuditCapturePolicy: {
+    installationVersion: uuid,
+    override: null,
+    effective: {
+      version: uuid,
+      enabled: true,
+      contentRetentionDays: 7,
+      maxItemBytes: 65536,
+      capacityBytes: 10485760,
+    },
+  },
+  updateNamespaceAuditCapturePolicy: {
+    installationVersion: uuid,
+    override: { version: uuid, policy: { enabled: false }, updatedBy: id("prn"), updatedAt: time },
+    effective: { version: `${uuid}.${uuid}`, enabled: false },
+  },
   bootstrapInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   getInstallationDeploymentInventory: {
     installationId: id("ins"),

@@ -1,0 +1,111 @@
+import { randomUUID } from "node:crypto";
+import type {
+  InstallationAuditCapturePolicy,
+  NamespaceAuditCapturePolicy,
+} from "@openclaw-enterprise/contracts";
+import type { AuditPolicyRecord } from "../ports/agent-audit.ts";
+import type { PostgresQueryClient } from "./postgres-work-queue.ts";
+
+type Row = Record<string, unknown>;
+const stamp = (row: Row) => ({
+  version: String(row.version),
+  updatedBy: String(row.updated_by),
+  updatedAt: (row.updated_at as Date).toISOString(),
+});
+
+export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
+  async function installation(
+    installationId: string,
+  ): Promise<AuditPolicyRecord<InstallationAuditCapturePolicy>> {
+    const result = await query(
+      "SELECT * FROM occ.installation_audit_capture_policy WHERE installation_id=$1 FOR SHARE",
+      [installationId],
+    );
+    const row = result.rows[0] as Row | undefined;
+    if (!row) {
+      return {
+        version: "off",
+        policy: { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false },
+      };
+    }
+    const controls = {
+      allowNamespaceOverride: row.allow_namespace_override === true,
+      allowAuditDeletion: row.allow_audit_deletion === true,
+    };
+    return {
+      ...stamp(row),
+      policy:
+        row.enabled === true
+          ? {
+              enabled: true,
+              ...controls,
+              contentRetentionDays: Number(row.content_retention_days),
+              maxItemBytes: Number(row.max_item_bytes),
+              capacityBytes: Number(row.capacity_bytes),
+            }
+          : { enabled: false, ...controls },
+    };
+  }
+  async function saveInstallation(
+    installationId: string,
+    actorId: string,
+    policy: InstallationAuditCapturePolicy,
+  ) {
+    await query(
+      `INSERT INTO occ.installation_audit_capture_policy
+      (installation_id,version,enabled,allow_namespace_override,allow_audit_deletion,content_retention_days,max_item_bytes,capacity_bytes,updated_by)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+      ON CONFLICT (installation_id) DO UPDATE SET version=excluded.version,enabled=excluded.enabled,
+        allow_namespace_override=excluded.allow_namespace_override,allow_audit_deletion=excluded.allow_audit_deletion,
+        content_retention_days=excluded.content_retention_days,max_item_bytes=excluded.max_item_bytes,
+        capacity_bytes=excluded.capacity_bytes,updated_by=excluded.updated_by,updated_at=clock_timestamp()`,
+      [
+        installationId,
+        randomUUID(),
+        policy.enabled,
+        policy.allowNamespaceOverride,
+        policy.allowAuditDeletion,
+        policy.enabled ? policy.contentRetentionDays : null,
+        policy.enabled ? policy.maxItemBytes : null,
+        policy.enabled ? policy.capacityBytes : null,
+        actorId,
+      ],
+    );
+    return installation(installationId);
+  }
+  async function namespace(
+    installationId: string,
+    namespaceId: string,
+  ): Promise<AuditPolicyRecord<NamespaceAuditCapturePolicy> | undefined> {
+    const result = await query(
+      "SELECT version,enabled,updated_by,updated_at FROM occ.namespace_audit_capture_policy WHERE installation_id=$1 AND namespace_id=$2",
+      [installationId, namespaceId],
+    );
+    const row = result.rows[0] as Row | undefined;
+    return row ? { ...stamp(row), policy: { enabled: row.enabled === true } } : undefined;
+  }
+  async function saveNamespace(
+    installationId: string,
+    namespaceId: string,
+    actorId: string,
+    policy: NamespaceAuditCapturePolicy,
+  ) {
+    await query(
+      `INSERT INTO occ.namespace_audit_capture_policy(namespace_id,installation_id,version,enabled,updated_by)
+      VALUES($1,$2,$3,$4,$5) ON CONFLICT (namespace_id) DO UPDATE SET version=excluded.version,
+      enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=clock_timestamp()`,
+      [namespaceId, installationId, randomUUID(), policy.enabled, actorId],
+    );
+  }
+  async function holdNamespace(namespaceId: string): Promise<boolean> {
+    return (
+      (
+        await query(
+          "SELECT id FROM occ.namespaces WHERE id=$1 AND status='ready' AND deleted_at IS NULL FOR SHARE NOWAIT",
+          [namespaceId],
+        )
+      ).rowCount === 1
+    );
+  }
+  return { installation, saveInstallation, namespace, saveNamespace, holdNamespace };
+}

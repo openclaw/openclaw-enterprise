@@ -27,6 +27,11 @@ import {
   AgentAuditQuery,
   AgentAuditResponse,
 } from "./agent-audit.ts";
+import { InstallationAuditPolicyResponse, NamespaceAuditPolicyResponse } from "./audit-policy.ts";
+import {
+  InstallationAuditCapturePolicySchema,
+  NamespaceAuditCapturePolicySchema,
+} from "../audit-content.ts";
 import {
   AgentAutomationParams,
   CreateAgentAutomationBody,
@@ -510,6 +515,70 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       response: { 200: InstallationResponse, ...readErrors },
+    },
+  },
+  {
+    operationId: "getInstallationAuditCapturePolicy",
+    method: "GET",
+    path: "/installation/audit-capture-policy",
+    action: "audit.policy.read",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Get the Installation audit capture policy",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      response: { 200: InstallationAuditPolicyResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "updateInstallationAuditCapturePolicy",
+    method: "PUT",
+    path: "/installation/audit-capture-policy",
+    action: "audit.policy.updated",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Set explicit Installation audit capture bounds",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      body: InstallationAuditCapturePolicySchema,
+      response: { 200: InstallationAuditPolicyResponse, ...mutationErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getNamespaceAuditCapturePolicy",
+    method: "GET",
+    path: "/namespaces/:namespaceId/audit-capture-policy",
+    action: "audit.policy.read",
+    iamAction: "administer",
+    resourceKind: "namespace",
+    authorizationTarget: "installation",
+    summary: "Get the effective Namespace audit capture policy",
+    tags: ["Namespaces"],
+    schema: {
+      params: NamespaceParams,
+      querystring: EmptyQuery,
+      response: { 200: NamespaceAuditPolicyResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "updateNamespaceAuditCapturePolicy",
+    method: "PUT",
+    path: "/namespaces/:namespaceId/audit-capture-policy",
+    action: "audit.policy.updated",
+    iamAction: "administer",
+    resourceKind: "namespace",
+    authorizationTarget: "installation",
+    summary: "Narrow capture in a permitted Namespace",
+    tags: ["Namespaces"],
+    schema: {
+      params: NamespaceParams,
+      querystring: EmptyQuery,
+      body: NamespaceAuditCapturePolicySchema,
+      response: { 200: NamespaceAuditPolicyResponse, ...mutationErrors, 501: ErrorResponseRef },
     },
   },
   {

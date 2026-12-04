@@ -177,8 +177,10 @@ by default. An
 exact-event content endpoint checks both direct Agent audit grants at read time,
 returns `no-store`, and queues disclosure without gating the read. Real PostgreSQL
 tests lock the ledger during permitted and restricted reads and verify recovery.
-Policy endpoints, deleted-Agent access, and runtime capture remain required before
-enablement.
+Installation administrators can save explicit capture bounds and, when permitted,
+set a Namespace override while holding read access to that exact Namespace. Policy
+changes update the effective version and stage observations independently of delivery.
+Deleted-Agent access and runtime capture remain required before enablement.
 
 A paced synthetic workload at `24ef9706` used six observations per simulated Agent.
 For 100 Agents (600 events), measured table and index growth was 0.47 MiB with capture
