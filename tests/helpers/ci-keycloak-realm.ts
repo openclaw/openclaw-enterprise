@@ -9,6 +9,11 @@ import {
 } from "../../apps/controller/node_modules/undici/index.js";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { keycloakHost, keycloakTokenHost } from "../../scripts/ci/keycloak.ts";
+import {
+  keycloakAdminRequestUrl,
+  keycloakClientTokenUrl,
+  keycloakIssuerOrigin,
+} from "./ci-keycloak-urls.ts";
 
 export const keycloakHostPort = Number(process.env.OCC_TEST_KEYCLOAK_HOST_PORT ?? "443");
 
@@ -64,11 +69,6 @@ function isRealmRow(value: unknown): value is RealmRow {
   return typeof id === "string" && id.length > 0;
 }
 
-function realmFromIssuer(issuer: string): string {
-  const match = /^\/realms\/([^/]+)\/?$/.exec(new URL(issuer).pathname);
-  return match?.[1] ? decodeURIComponent(match[1]) : "oce";
-}
-
 async function keycloakAdminToken(base: string, admin: RealmAdmin): Promise<string> {
   const token = await fetch(`${base}/realms/master/protocol/openid-connect/token`, {
     method: "POST",
@@ -78,6 +78,7 @@ async function keycloakAdminToken(base: string, admin: RealmAdmin): Promise<stri
       username: admin.username,
       password: admin.password,
     }),
+    redirect: "error",
     signal: AbortSignal.timeout(10_000),
   });
   assert.equal(token.status, 200, "the lane administrator signs in to Keycloak");
@@ -106,21 +107,21 @@ export async function keycloakRealmAdmin(
   body?: object,
   realm?: string,
 ): Promise<unknown> {
-  const base = new URL(issuer).origin;
-  const targetRealm = realm ?? realmFromIssuer(issuer);
-  const accessToken = await keycloakAdminToken(base, admin);
-  const response = await fetch(`${base}/admin/realms/${encodeURIComponent(targetRealm)}${path}`, {
+  const url = keycloakAdminRequestUrl(issuer, path, realm);
+  const accessToken = await keycloakAdminToken(keycloakIssuerOrigin(issuer), admin);
+  const response = await fetch(url, {
     method,
     headers: {
       authorization: `Bearer ${accessToken}`,
       ...(body === undefined ? {} : { "content-type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    redirect: "error",
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
     assert.fail(
-      `Keycloak ${method} ${targetRealm}${path} answered HTTP ${response.status}: ${await response.text()}`,
+      `Keycloak ${method} ${path} answered HTTP ${response.status}: ${await response.text()}`,
     );
   }
   return response.status === 200 ? response.json() : response;
@@ -141,7 +142,7 @@ export async function createKeycloakTestRealm(
     realmName !== "master" && realmName !== "oce",
     "disposable Keycloak realm must not overwrite master or oce",
   );
-  const base = new URL(issuer).origin;
+  const base = keycloakIssuerOrigin(issuer);
   const accessToken = await keycloakAdminToken(base, admin);
   const created = await fetch(`${base}/admin/realms`, {
     method: "POST",
@@ -159,6 +160,7 @@ export async function createKeycloakTestRealm(
       loginWithEmailAllowed: false,
       duplicateEmailsAllowed: false,
     }),
+    redirect: "error",
     signal: AbortSignal.timeout(10_000),
   });
   if (!created.ok) {
@@ -171,6 +173,7 @@ export async function createKeycloakTestRealm(
     const removed = await fetch(`${base}/admin/realms/${encodeURIComponent(realmName)}`, {
       method: "DELETE",
       headers: { authorization: `Bearer ${token}` },
+      redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });
     if (!removed.ok && removed.status !== 404) {
@@ -198,12 +201,13 @@ export async function rotateKeycloakClientSecret(
   tokenUrl: string,
   realm?: string,
 ): Promise<string> {
+  const clientTokenUrl = keycloakClientTokenUrl(issuer, tokenUrl, realm);
   const [client] = keycloakRealmRows(
     await keycloakRealmAdmin(
       issuer,
       admin,
       "GET",
-      `/clients?clientId=${clientId}`,
+      `/clients?clientId=${encodeURIComponent(clientId)}`,
       undefined,
       realm,
     ),
@@ -220,13 +224,14 @@ export async function rotateKeycloakClientSecret(
     ),
   )?.value;
   assert.ok(typeof next === "string" && next.length > 0 && next !== previousSecret);
-  const rejected = await fetch(tokenUrl, {
+  const rejected = await fetch(clientTokenUrl, {
     method: "POST",
     headers: {
       authorization: "Basic " + Buffer.from(`${clientId}:${previousSecret}`).toString("base64"),
     },
     // A client authentication failure is distinguishable from a rejection of this unused grant.
     body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "unused-test-grant" }),
+    redirect: "error",
     signal: AbortSignal.timeout(10_000),
   });
   assert.equal(rejected.status, 401);

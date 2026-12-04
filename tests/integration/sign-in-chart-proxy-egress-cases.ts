@@ -306,12 +306,20 @@ const invalid: readonly RefusedSignInCase[] = [
   ).map<RefusedSignInCase>(([name, key, suffix, value]) => ({
     name: `OIDC with ${name}`,
     values: { ...oidcUpgradeValues(recoveryUserId), [`auth.oidc.${key}`]: value },
-    chart: new RegExp(`auth\\.oidc\\.${key} must be an https URL on port 443 with a DNS host name`),
+    chart: {
+      tokenUrl: /auth\.oidc\.tokenUrl must be an https URL on port 443 with a DNS host name/,
+      jwksUrl: /auth\.oidc\.jwksUrl must be an https URL on port 443 with a DNS host name/,
+      authorizationUrl:
+        /auth\.oidc\.authorizationUrl must be an https URL on port 443 with a DNS host name/,
+    }[key],
     base: "oidc",
     env: { [`OCC_AUTH_OIDC_${suffix}`]: value },
-    parser: new RegExp(
-      `OCC_AUTH_OIDC_${suffix} must be an https URL on port 443 with a DNS host name`,
-    ),
+    parser: {
+      TOKEN_URL: /OCC_AUTH_OIDC_TOKEN_URL must be an https URL on port 443 with a DNS host name/,
+      JWKS_URL: /OCC_AUTH_OIDC_JWKS_URL must be an https URL on port 443 with a DNS host name/,
+      AUTHORIZATION_URL:
+        /OCC_AUTH_OIDC_AUTHORIZATION_URL must be an https URL on port 443 with a DNS host name/,
+    }[suffix],
   })),
   {
     name: "OIDC with an unknown token method",
