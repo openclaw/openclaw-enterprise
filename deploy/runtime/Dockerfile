@@ -215,7 +215,7 @@ COPY --from=openclaw-source /source/ ./
 
 # Forward the scoped Google placeholder to native worker children.
 COPY deploy/runtime/openclaw-google-worker-placeholder.patch /tmp/openclaw-google-worker-placeholder.patch
-RUN echo '59ecaccd6b6d7adebc62c74e511803641adb99dc8ef9a1b0ca51457077727fe4  /tmp/openclaw-google-worker-placeholder.patch' | sha256sum --check --strict \
+RUN echo '599f77c798d4b1ed40ea4d120eb0bc826001acc5fa71311e7ad6ecbbf2774493  /tmp/openclaw-google-worker-placeholder.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-google-worker-placeholder.patch
 
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.

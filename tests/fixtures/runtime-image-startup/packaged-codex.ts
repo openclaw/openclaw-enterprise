@@ -77,7 +77,7 @@ export async function probePackagedCodex(
       : "a2f5fcb96f56a58c5e39d44d3597640d3d0780746ab3ddcb66762630851806d7",
     "openclaw-google-worker-placeholder.patch": historicalCodex
       ? "55be2c531b9335da06799f934200bb34a4fbc98608d4433ca6e955bbe966af31"
-      : "59ecaccd6b6d7adebc62c74e511803641adb99dc8ef9a1b0ca51457077727fe4",
+      : "599f77c798d4b1ed40ea4d120eb0bc826001acc5fa71311e7ad6ecbbf2774493",
     ...(historicalCodex
       ? {
           "openclaw-required-worker-authority-regression.patch":

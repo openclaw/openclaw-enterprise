@@ -4,13 +4,13 @@
  ): NodeJS.ProcessEnv {
    const windows = process.platform === "win32";
    const snapshot: NodeJS.ProcessEnv = {};
-+  // OCE issues the Google placeholder under the plugin variable, or under the Source's own
-+  // key when OpenShell TokenService owns the Source and OCE selected that plugin credential.
-+  const googleCredential = source.GOG_ACCESS_TOKEN ?? "";
++  // OCE issues the Google placeholder under the plugin variable, or under the Source's own key
++  // when OpenShell TokenService owns the Source. OCE's worker bootstrap keeps only the
++  // placeholder issued for the selected plugin Source, so no raw token reaches this filter.
 +  const googleMarker =
-+    /^openshell:resolve:env:s[0-9a-f]{64}_GOG_ACCESS_TOKEN$/.test(googleCredential) ||
-+    (source.OPENCLAW_MANAGED_CREDENTIAL_ENV === "GOG_ACCESS_TOKEN" &&
-+      /^openshell:resolve:env:s[0-9a-f]{64}_OCE_SOURCE_[0-9A-F]{24}$/.test(googleCredential));
++    /^openshell:resolve:env:s[0-9a-f]{64}_(?:GOG_ACCESS_TOKEN|OCE_SOURCE_[0-9A-F]{24})$/.test(
++      source.GOG_ACCESS_TOKEN ?? "",
++    );
    const retainedWindowsKeys = new Map<string, string>();
    for (const [key, value] of Object.entries(source)) {
      if (value === undefined) {
@@ -26,7 +26,7 @@
      }
 --- /dev/null
 +++ b/src/node-host/node-worker-google-placeholder.test.ts
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,32 @@
 +import { expect, test } from "vitest";
 +import {
 +  captureNodeWorkerPlatformTrust,
@@ -47,19 +47,15 @@
 +  ).toMatchObject({ GOG_ACCESS_TOKEN: marker, SSL_CERT_FILE: trust });
 +});
 +
-+test("a native worker receives a natively owned Source placeholder only for the selected Google credential", () => {
++test("a native worker receives a natively owned Source placeholder", () => {
 +  // OpenShell TokenService keys the placeholder by the Source, not by the plugin variable.
 +  const marker = `openshell:resolve:env:s${"a".repeat(64)}_OCE_SOURCE_${"0A".repeat(12)}`;
-+  const selected = { OPENCLAW_MANAGED_CREDENTIAL_ENV: "GOG_ACCESS_TOKEN" };
-+  expect(snapshotNodeWorkerEnv({ ...selected, GOG_ACCESS_TOKEN: marker }).GOG_ACCESS_TOKEN).toBe(
-+    marker,
-+  );
-+  expect(snapshotNodeWorkerEnv({ GOG_ACCESS_TOKEN: marker }).GOG_ACCESS_TOKEN).toBeUndefined();
-+  expect(
-+    snapshotNodeWorkerEnv({ OPENCLAW_MANAGED_CREDENTIAL_ENV: "OTHER_TOKEN", GOG_ACCESS_TOKEN: marker })
-+      .GOG_ACCESS_TOKEN,
-+  ).toBeUndefined();
-+  for (const token of ["raw-token", marker.replace(/OCE_SOURCE_.*/, "OCE_SOURCE_short")]) {
-+    expect(snapshotNodeWorkerEnv({ ...selected, GOG_ACCESS_TOKEN: token }).GOG_ACCESS_TOKEN).toBeUndefined();
++  expect(snapshotNodeWorkerEnv({ GOG_ACCESS_TOKEN: marker }).GOG_ACCESS_TOKEN).toBe(marker);
++  for (const token of [
++    "raw-token",
++    marker.replace(/OCE_SOURCE_.*/, "OCE_SOURCE_0A"),
++    marker.replace(/OCE_SOURCE_.*/, `OCE_SOURCE_${"0a".repeat(12)}`),
++  ]) {
++    expect(snapshotNodeWorkerEnv({ GOG_ACCESS_TOKEN: token }).GOG_ACCESS_TOKEN).toBeUndefined();
 +  }
 +});
