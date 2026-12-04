@@ -502,13 +502,17 @@ test(
   postgresRequestAudit,
   async (t) => {
     const migrationUrl = apiRequestAuditMigrationUrl();
-    const { pool, state, principal, inject, deployAgent } = await createPostgresAgentApp(t, {
-      label: "audit-read-outage",
-      authSecret,
-      requestAudit: true,
-      appOptions: { agentAuditCursorSecret: authSecret },
-      stateOptions: { auditDelivery: { retryDelayMs: 25, maxAttempts: 2 } },
-    });
+    const { pool, state, principal, inject, deployAgent, computeDriver } =
+      await createPostgresAgentApp(t, {
+        label: "audit-read-outage",
+        authSecret,
+        requestAudit: true,
+        appOptions: {
+          agentAuditCursorSecret: authSecret,
+          agentRuntimeLogs: { enabled: true, cursorSecret: authSecret },
+        },
+        stateOptions: { auditDelivery: { retryDelayMs: 25, maxAttempts: 2 } },
+      });
     const first = await deployAgent("Evidence outage permitted");
     const second = await deployAgent("Evidence outage denied");
     const path = (entry: typeof first) =>
@@ -539,6 +543,66 @@ test(
             [first.agent.id],
           )
         ).rowCount === 1,
+    );
+    await t.test(
+      "a locked ledger cannot block permitted logs or expose restricted logs",
+      async () => {
+        const logs = (entry: typeof first) =>
+          `/namespaces/${entry.namespace.id}/agents/${entry.agent.id}/deployments/${entry.revision.id}/runtime/logs?source=gateway`;
+        const sample = "fixture runtime log line";
+        computeDriver.state.lines = [{ time: "2026-09-30T12:00:01.000000001Z", raw: sample }];
+        const reads = () =>
+          computeDriver.calls.filter(({ operation }) => operation === "read").length;
+        await pool.query(
+          `INSERT INTO occ.iam_restrictions (id,namespace_id,action,resource_kind,resource_id,effect)
+         VALUES ($1,$2,'read_logs','agent',$3,'deny')`,
+          [`restriction-${randomUUID()}`, second.namespace.id, second.agent.id],
+        );
+        const before = reads();
+        await waitUntil(
+          "earlier observations committed",
+          () => state.auditDelivery.health().queuedEvents === 0,
+        );
+        await withPool(migrationUrl, async (migrator: Pool) => {
+          const locker = await migrator.connect();
+          try {
+            await locker.query("BEGIN");
+            await locker.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+            const pid = (await locker.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+            const [allowed, denied] = await within(
+              Promise.all([inject("GET", logs(first)), inject("GET", logs(second))]),
+              "both log reads completed under lock",
+            );
+            assert.equal(allowed.statusCode, 200, allowed.body);
+            assert.equal(allowed.body.includes(sample), true);
+            assert.equal(denied.statusCode, 403, denied.body);
+            assert.equal(denied.body.includes(sample), false);
+            assert.equal(reads(), before + 1);
+            await waitForLockWaiter(pool, pid, "audit writer waiting for the ledger lock", {
+              queryLike: "INSERT INTO occ.audit_events%",
+            });
+          } finally {
+            try {
+              await locker.query("ROLLBACK");
+            } finally {
+              locker.release();
+            }
+          }
+        });
+        const observed = await waitFor("permitted and denied log observations", async () => {
+          const { rows } = await pool.query(
+            `SELECT resource_id, outcome FROM occ.audit_events WHERE action='openclaw.agents.runtime_logs.view'
+           AND resource_id IN ($1,$2) ORDER BY outcome`,
+            [first.agent.id, second.agent.id],
+          );
+          return rows.length >= 2 ? rows : undefined;
+        });
+        assert.deepEqual(observed, [
+          { resource_id: second.agent.id, outcome: "denied" },
+          { resource_id: first.agent.id, outcome: "success" },
+        ]);
+        assert.equal(reads(), before + 1);
+      },
     );
     const failuresBefore = state.auditDelivery.health().failedDeliveries;
     await withPool(migrationUrl, (migrator) =>

@@ -57,6 +57,7 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { productionBootstrapEnvironment } from "../helpers/bootstrap-installation.mjs";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
@@ -1449,16 +1450,12 @@ test(
                   const holder = (await lock.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
                   const first = await within(read(), "first permitted read");
                   assert.equal(first.status, 200);
-                  await waitUntil("audit INSERT blocked behind our ledger lock", async () => {
-                    const result = await observer.query(
-                      `SELECT 1 FROM pg_stat_activity
-                    WHERE datname = current_database() AND state = 'active'
-                      AND query LIKE 'INSERT INTO occ.audit_events%'
-                      AND $1::int = ANY(pg_blocking_pids(pid))`,
-                      [holder],
-                    );
-                    return result.rows.length > 0;
-                  });
+                  await waitForLockWaiter(
+                    observer,
+                    holder,
+                    "audit INSERT blocked behind our ledger lock",
+                    { queryLike: "INSERT INTO occ.audit_events%" },
+                  );
                   // The only business connection must remain usable even while the writer waits.
                   const [denied, ...permitted] = await within(
                     Promise.all([read(false), read(), read(), read()]),
