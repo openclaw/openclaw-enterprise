@@ -269,12 +269,15 @@ test(
     assert.match(failedRetry.json().error.message, /already held by the source/);
     const failedRetryId = failedRetry.headers["x-request-id"];
     assert.equal(typeof failedRetryId, "string");
-    const retryAudit = await pool.query(
-      `SELECT outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason
-       FROM occ.audit_events WHERE resource_id=$1 AND action='openclaw.credential_sources.rotate'
-         AND details->'__occAuditMetadata'->>'requestId'=$2`,
-      [source.id, failedRetryId],
-    );
+    const retryAudit = await waitFor("the failed OAuth delivery retry audit entry", async () => {
+      const result = await pool.query(
+        `SELECT outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason
+         FROM occ.audit_events WHERE resource_id=$1 AND action='openclaw.credential_sources.rotate'
+           AND details->'__occAuditMetadata'->>'requestId'=$2`,
+        [source.id, failedRetryId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
     assert.deepEqual(retryAudit.rows, [
       { outcome: "failure", reason: "CREDENTIAL_DELIVERY_FAILED" },
     ]);

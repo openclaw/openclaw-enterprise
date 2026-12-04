@@ -278,7 +278,15 @@ export function registerStopAndDeleteCases() {
         activeRevisionId: second.data.id,
         desiredRuntimeState: "stopped",
       });
-      assert.deepEqual((await stopEffects()).rows, [{ kind: "audit" }, { kind: "work" }]);
+      assert.deepEqual(
+        (await stopEffects()).rows.filter(({ kind }) => kind === "work"),
+        [{ kind: "work" }],
+      );
+      const effects = await waitFor("the accepted Stop audit entry", async () => {
+        const result = await stopEffects();
+        return result.rows.some(({ kind }) => kind === "audit") ? result : undefined;
+      });
+      assert.deepEqual(effects.rows, [{ kind: "audit" }, { kind: "work" }]);
 
       await fixture.startWorker();
       await waitFor("the worker to clear the stopped Agent's active revision", async () =>
@@ -714,6 +722,7 @@ export function registerTransportCases() {
       const secrets = await createProvisioningSecrets(fixture, namespace.id);
       const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
       const { workId, url } = admitted.data.provisioning;
+      const actorId = await fixture.administratorPrincipalId();
       let handoff: ReturnType<typeof handedOff>;
       await fixture.startWorker();
       try {
@@ -731,7 +740,6 @@ export function registerTransportCases() {
 
         // Checkpoints become readable once provisioning has saved the exact Agent.
         // The handoff must identify the Revision admitted by the worker.
-        const actorId = await fixture.administratorPrincipalId();
         const iamPath = `/namespaces/${namespace.id}/iam`;
         const role = await fixture.requestChecked(IAMRoleResponse, "POST", `${iamPath}/roles`, {
           body: { permissions: [{ action: "read_audit", resourceKind: "agent" }] },
@@ -795,26 +803,35 @@ export function registerTransportCases() {
         await fixture.stopWorker();
       }
 
-      // The job recorded the stopped rollout's outcome. Its failure audit commits only with the
-      // job's own row, so the job finished before deletion removed it with the Agent.
-      const outcomes = await fixture.pool.query<{
-        action: string;
-        code: string | null;
-        reason_code: string | null;
-      }>(
-        `SELECT action, details->>'code' AS code, details->>'reasonCode' AS reason_code
-         FROM occ.audit_events
-         WHERE namespace_id = $1
-           AND (
-             (action = 'openclaw.agents.provision.failure' AND details->>'workId' = $2)
-             OR (
-               action = 'openclaw.agents.lifecycle.delete'
-               AND resource_id = $3
-               AND outcome = 'success'
-             )
-           )
-         ORDER BY action`,
-        [namespace.id, workId, handoff.agentId],
+      // Deletion removes the Agent and its work. The worker reports the stopped rollout
+      // and completed deletion independently after their business transactions commit.
+      const outcomes = await waitFor(
+        "the rollout failure and Agent deletion audit entries",
+        async () => {
+          const result = await fixture.pool.query<{
+            action: string;
+            code: string | null;
+            reason_code: string | null;
+            actor_id: string;
+            requested_by: string | null;
+          }>(
+            `SELECT action, actor_id, details->>'code' AS code, details->>'reasonCode' AS reason_code,
+                    details->>'requestedByActorId' AS requested_by
+             FROM occ.audit_events
+             WHERE namespace_id = $1
+               AND (
+                 (action = 'openclaw.agents.provision.failure' AND details->>'workId' = $2)
+                 OR (
+                   action = 'agent.deletion.completed'
+                   AND resource_id = $3
+                   AND outcome = 'success'
+                 )
+               )
+             ORDER BY action`,
+            [namespace.id, workId, handoff.agentId],
+          );
+          return result.rows.length >= 2 ? result : undefined;
+        },
       );
       assert.deepEqual(
         outcomes.rows.map(({ action, code, reason_code: reasonCode }) => [
@@ -822,19 +839,27 @@ export function registerTransportCases() {
           code ?? reasonCode,
         ]),
         [
-          ["openclaw.agents.lifecycle.delete", "AGENT_DELETED"],
+          ["agent.deletion.completed", "AGENT_DELETED"],
           ["openclaw.agents.provision.failure", "REVISION_STOPPED"],
         ],
       );
-      const remaining = await fixture.pool.query<{ jobs: number; work: number; revisions: number }>(
+      assert.equal(outcomes.rows[0]?.actor_id, "unresolved");
+      assert.equal(outcomes.rows[0]?.requested_by, actorId);
+      const remaining = await fixture.pool.query<{
+        agents: number;
+        jobs: number;
+        work: number;
+        revisions: number;
+      }>(
         `SELECT
+           (SELECT count(*) FROM occ.agents WHERE namespace_id = $2 AND id = $3)::int AS agents,
            (SELECT count(*) FROM occ.agent_provisioning_work WHERE work_id = $1)::int AS jobs,
            (SELECT count(*) FROM occ.controller_work WHERE idempotency_key = $1)::int AS work,
            (SELECT count(*) FROM occ.agent_revisions
              WHERE namespace_id = $2 AND agent_id = $3)::int AS revisions`,
         [workId, namespace.id, handoff.agentId],
       );
-      assert.deepEqual(remaining.rows, [{ jobs: 0, work: 0, revisions: 0 }]);
+      assert.deepEqual(remaining.rows, [{ agents: 0, jobs: 0, work: 0, revisions: 0 }]);
       assert.equal(
         computeDriver.calls.some(
           ({ operation, agentId }) =>
