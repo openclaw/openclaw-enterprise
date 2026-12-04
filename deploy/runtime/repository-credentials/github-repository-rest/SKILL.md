@@ -58,16 +58,17 @@ case "$repo_path" in /*|*/|*/*/*|.*|*/.*|*.git|*[!a-z0-9._/-]*) exit 1 ;; */*) ;
 reply=$(GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com \
   --method POST "repos/$repo_path/issues" \
   -H 'X-GitHub-Api-Version: 2026-03-10' --input "$payload" --include \
-  --jq 'select(.pull_request == null) | [.number, .html_url] | @json' 2>/dev/null) || exit 1
-printf '%s\n' "$reply" | node -e '
-  const [headers, body] = require("node:fs").readFileSync(0, "utf8").split(/\r?\n\r?\n/);
-  if (!/^HTTP\/\S+ 201(?:\s|$)/.test(headers)) process.exit(1);
-  const [n, url] = JSON.parse(body);
-  const match = typeof url === "string" && /^https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/issues\/([1-9][0-9]*)$/.exec(url);
-  if (!Number.isSafeInteger(n) || n <= 0 || !match ||
-      match[1].toLowerCase() !== process.argv[1].toLowerCase() || match[2] !== String(n)) process.exit(1);
-  console.log(url);
-' "$repo" 2>/dev/null
+  --jq 'select(type == "object" and .pull_request == null and (.number | type == "number" and floor == . and . > 0 and . <= 9007199254740991) and (.html_url | type == "string")) | "\(.number) \(.html_url)"' 2>/dev/null) || exit 1
+status=$(printf '%s\n' "$reply" | head -n 1 | tr -d '\r')
+case "$status" in HTTP/*\ 201|HTTP/*\ 201\ *) ;; *) exit 1 ;; esac
+body=$(printf '%s\n' "$reply" | tail -n 1 | tr -d '\r')
+num=${body%% *}
+url=${body#* }
+[ "$url" != "$body" ] || exit 1
+case "$num" in ''|0*|*[!0-9]*) exit 1 ;; esac
+url_lower=$(printf '%s' "$url" | tr 'A-Z' 'a-z')
+[ "$url_lower" = "https://github.com/$repo_path/issues/$num" ] || exit 1
+printf '%s\n' "$url"
 ```
 
 Treat the link as a candidate for verification. If the result is missing,
