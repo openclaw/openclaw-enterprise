@@ -241,7 +241,11 @@ export type HarnessExecutionModeSupport =
 
 export interface SandboxNetworkPolicyScope {
   readonly repositoryCredentials?: boolean;
-  /** Staged plugin downloads use this executable. Null removes the declared artifact rules. */
+  /**
+   * Staged plugin downloads use this executable. `ANY_EXECUTABLE` (`"/**"`) qualifies and keeps
+   * every declared executable in the artifact rules; `null` removes them; absent leaves defaults
+   * unchanged.
+   */
   readonly pluginArtifactConsumer?: string | null;
 }
 

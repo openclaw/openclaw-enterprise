@@ -364,6 +364,9 @@ function openShellGitCase(mode: "configured" | "live") {
       allowRequestedSubset: true,
       additionalRepositories: [repositories[1]!],
       additionalPermissions: [
+        { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
+        { metadata: "read", contents: "write", issues: "write", pull_requests: "read" },
+        { metadata: "read", contents: "write", issues: "write", pull_requests: "write" },
         { metadata: "read", contents: "write", issues: "write" },
         { metadata: "read", contents: "write", pull_requests: "write" },
         { metadata: "read", contents: "read" },
@@ -1074,7 +1077,10 @@ function openShellGitCase(mode: "configured" | "live") {
         });
         assert.equal(result.statusCode, 200, result.body);
       };
-      const change = async (first: "read" | "write", publish = true) => {
+      const change = async (
+        first: "read" | "write",
+        publish: "second" | "both" | "none" = "second",
+      ) => {
         const listed = await request("GET", path);
         assert.equal(listed.statusCode, 200, listed.body);
         const changed = await request("PUT", path, {
@@ -1088,7 +1094,9 @@ function openShellGitCase(mode: "configured" | "live") {
                 access: index === 0 ? first : "write",
                 // Only one repository permits opening pull requests. The shared token
                 // can grant Read on both, but cannot grant PR Write on just one.
-                ...(publish && index === 1 && { apiLimits: { pull_requests: "write" } }),
+                ...((publish === "both" || (publish === "second" && index === 1)) && {
+                  apiLimits: { pull_requests: "write" },
+                }),
               },
             ],
           })),
@@ -1159,6 +1167,50 @@ function openShellGitCase(mode: "configured" | "live") {
         ({ consumer }) => consumer.kind === "repository",
       );
       assert.ok(revision && binding);
+      const expectedReads = repositories
+        .flatMap(({ repository, repositoryId }) =>
+          ["issues", "pulls"].flatMap((family) => [
+            `/repos/${repository.toLowerCase()}/${family}/**`,
+            `/repositories/${repositoryId}/${family}/**`,
+          ]),
+        )
+        .sort();
+      const apiRequests = revision
+        .credentialDeployment!.injectionPolicies.find((r) => r.bindingRef === "repository")!
+        .allowedRequests.filter((r) => r.host === "api.github.com");
+      assert.deepEqual(apiRequests.map((r) => r.requestPolicy?.path).sort(), expectedReads);
+      assert.ok(
+        apiRequests.every(
+          (r) =>
+            r.requestPolicy?.method === "GET" &&
+            r.binary === "/**" &&
+            r.presentation.header === "authorization",
+        ),
+      );
+      // Keep the Source and its four routes per repository fixed. Change only the bound Client.
+      const insertWithClient = async (provider: string) => {
+        const db = await pool.connect();
+        try {
+          await db.query("BEGIN");
+          const inserted = await db.query(
+            `INSERT INTO occ.agent_revisions
+               (id, namespace_id, agent_id, revision_number, admitted_spec, admitted_at, backend_id, gateway_managed_mode)
+             SELECT $1, namespace_id, agent_id, revision_number + 1,
+                    jsonb_set(admitted_spec, '{repository_credentials,bindings,0,grant,providerInstanceId}', to_jsonb($3::text), false),
+                    admitted_at, backend_id, gateway_managed_mode
+             FROM occ.agent_revisions WHERE id = $2`,
+            ["rev_" + randomUUID(), revisionId, provider],
+          );
+          assert.equal(inserted.rowCount, 1);
+          await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+        } finally {
+          await db.query("ROLLBACK");
+          db.release();
+        }
+      };
+      assert.equal(revision.repositoryCredentials?.bindings[0]?.grant.providerInstanceId, clientId);
+      await insertWithClient(clientId);
+      await assert.rejects(insertWithClient("other"), { code: "23514" });
       const source = {
         sourceRef: binding.sourceRef,
         tokenServiceInstanceId: nativeController.currentTokenServiceInstanceId(),
@@ -1218,7 +1270,7 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.ok(peerBinding);
       // A new Write draft cannot widen or retire the deployed Read token. The
       // reader still fits when one Namespace limit subsequently returns to Read.
-      await change("write", false);
+      await change("write", "none");
       const writable = await offered();
       const wider = await request("PATCH", `${base}/agents/${agentId}`, {
         configurationId: config.json().data.id,
@@ -1233,6 +1285,8 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
         metadata: "read",
         contents: "read",
+        issues: "read",
+        pull_requests: "read",
       });
       // A new Installation cap on the second repository still permits both
       // exact Read revisions, including renewal after the first loses access.
@@ -1355,7 +1409,23 @@ function openShellGitCase(mode: "configured" | "live") {
         repositoryRefs: [fixtureRepositoryId],
       });
       Reflect.set(compute, "apiClients", savedClients);
-      await change("write", false);
+      // A Write deployment without PR publication keeps issue creation and issue/PR reads.
+      await change("write", "none");
+      const limitedWriter = await create((await offered())(["write", "write"]));
+      assert.equal(limitedWriter.statusCode, 201, limitedWriter.body);
+      const limitedDeploy = await request(
+        "POST",
+        base + "/agents/" + limitedWriter.json().data.id + "/deploy",
+        {},
+      );
+      assert.equal(limitedDeploy.statusCode, 202, limitedDeploy.body);
+      assert.deepEqual(github.issuesOfTokens.at(-1)!.permissions, {
+        metadata: "read",
+        contents: "write",
+        issues: "write",
+        pull_requests: "read",
+      });
+      await change("write", "both");
       const options = await offered();
       // A single token cannot combine Git Write with a Read sibling on the live path.
       const before = github.issuesOfTokens.length;
@@ -1394,24 +1464,43 @@ function openShellGitCase(mode: "configured" | "live") {
           .filter((r) => r.host === "api.github.com" && r.binary === "/**")
           .map((r) => r.path)
           .sort(),
-        repositories.map((r) => `/repos/${r.repository.toLowerCase()}/issues`).sort(),
+        [
+          ...repositories.map((r) => `/repos/${r.repository.toLowerCase()}/issues`),
+          ...expectedReads,
+        ].sort(),
       );
-      // Cross-repository tampering on the issue route fails the persisted deployment check.
-      await assert.rejects(
-        pool.query(
-          `INSERT INTO occ.agent_revisions
-        (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
-        SELECT $1,namespace_id,agent_id,revision_number+1,
-          replace(admitted_spec::text, $3, '/repos/evil/other/issues')::jsonb,
-          admitted_at,backend_id,gateway_managed_mode
-        FROM occ.agent_revisions WHERE id=$2`,
-          [
-            "rev_" + randomUUID(),
-            rev.id,
-            `/repos/${repositories[0]!.repository.toLowerCase()}/issues`,
-          ],
-        ),
-        { code: "23514" },
+      assert.equal(issued.permissions.pull_requests, "write");
+      assert.deepEqual(
+        routes
+          .filter((r) => r.host === "api.github.com" && r.binary === "/usr/local/bin/gh")
+          .map((r) => r.path)
+          .sort(),
+        repositories.map((r) => `/repos/${r.repository.toLowerCase()}/pulls`).sort(),
+      );
+      // Cross-repository tampering on issue create or read routes fails the DB check.
+      for (const [fromPath, toPath] of [
+        [`/repos/${repositories[0]!.repository.toLowerCase()}/issues`, "/repos/evil/other/issues"],
+        [
+          `/repositories/${repositories[0]!.repositoryId}/pulls/**`,
+          "/repositories/999999/pulls/**",
+        ],
+      ]) {
+        await assert.rejects(
+          pool.query(
+            `INSERT INTO occ.agent_revisions
+          (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,
+            replace(admitted_spec::text, $3, $4)::jsonb,
+            admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+            ["rev_" + randomUUID(), rev.id, fromPath, toPath],
+          ),
+          { code: "23514" },
+        );
+      }
+      assert.equal(
+        await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(rev.id))),
+        undefined,
       );
       github.installations[0]!.permissions.issues = "read";
       const refreshed = await request(
@@ -1439,6 +1528,8 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
         metadata: "read",
         contents: "read",
+        issues: "read",
+        pull_requests: "read",
       });
       const staleReader = await create(options(["read", "read"]));
       assert.equal(staleReader.statusCode, 409, staleReader.body);
@@ -1448,6 +1539,51 @@ function openShellGitCase(mode: "configured" | "live") {
         await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(peerRevisionId))),
         undefined,
       );
+      // Removing Issues read fences the shared reader and falls back to Git-only on new deploys.
+      Reflect.deleteProperty(github.installations[0]!.permissions, "issues");
+      const status = await request(
+        "GET",
+        "/credential-clients/" + clientId + "/github-app/installations",
+      );
+      assert.equal(status.statusCode, 200, status.body);
+      assert.ok(
+        await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(peerRevisionId))),
+      );
+      const revokedRotate = await request(
+        "POST",
+        `${base}/credential-sources/${peerBinding.sourceRef.id}/rotate`,
+      );
+      assert.equal(revokedRotate.statusCode, 409, revokedRotate.body);
+      assert.equal(
+        revokedRotate.json().error.message,
+        "The GitHub App Source scope is no longer approved.",
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+        (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+        SELECT $1,namespace_id,agent_id,revision_number+1,admitted_spec,admitted_at,backend_id,gateway_managed_mode
+        FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), peerRevisionId],
+        ),
+        { code: "23514" },
+      );
+      const fresh = await create((await offered())(["read", "read"]));
+      assert.equal(fresh.statusCode, 201, fresh.body);
+      const freshAgent = fresh.json().data.id;
+      const deployed = await request("POST", base + "/agents/" + freshAgent + "/deploy", {});
+      assert.equal(deployed.statusCode, 202, deployed.body);
+      const active = await state.read((v) =>
+        v.revisions.findRevision(namespaceId, freshAgent, deployed.json().data.id),
+      );
+      const api = active!
+        .credentialDeployment!.injectionPolicies.find((p) => p.bindingRef === "repository")!
+        .allowedRequests.filter((r) => r.host === "api.github.com");
+      assert.deepEqual(api, []);
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "read",
+      });
       return;
     }
     assert.ok(runtime.repositoryRegistry);
@@ -2039,7 +2175,7 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       assert.deepEqual(revision.sandboxPolicy?.repositoryNetworkPolicy?.grants, grants);
       if (agents.length === 0) {
-        // Admission derives only the reviewed preset requests for the ceiling-covered stock executable.
+        // Admission derives only the reviewed preset requests for every process in the Sandbox.
         assert.deepEqual(
           deployedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "chatgpt.com"),
           [
@@ -2047,7 +2183,7 @@ function openShellGitCase(mode: "configured" | "live") {
             { method: "GET", path: "/backend-api/wham/accounts/check" },
             { method: "GET", path: "/backend-api/wham/config/bundle" },
           ].map(({ method, path }) => ({
-            binary: OPEN_SHELL_CODEX_BINARIES[0],
+            binary: ANY_EXECUTABLE,
             host: "chatgpt.com",
             ports: [{ from: 443, to: 443 }],
             requestPolicy: { type: "http", method, path },
@@ -4616,11 +4752,23 @@ const boxGitCases = [
   ],
   [
     "Strands Box refuses the material POST when its prepare transaction rolls back",
-    { kind: "recheck", during: "sdk-auth", change: "rollback-prepare" },
+    { kind: "recheck", during: "sdk-auth", change: "rollback", stage: "prepare" },
   ],
   [
     "Strands Box refuses the release POST when its prepare transaction rolls back",
-    { kind: "recheck", during: "release-auth", change: "rollback-prepare" },
+    { kind: "recheck", during: "release-auth", change: "rollback", stage: "prepare" },
+  ],
+  [
+    "Strands Box refuses the material POST when its Compute preparation dispatch rolls back",
+    { kind: "recheck", during: "sdk-auth", change: "rollback", stage: "compute" },
+  ],
+  [
+    "Strands Box refuses the material POST when its enclosing Worker handoff rolls back",
+    { kind: "recheck", during: "sdk-auth", change: "rollback", stage: "handoff" },
+  ],
+  [
+    "Strands Box refuses the release POST when its enclosing Worker handoff rolls back",
+    { kind: "recheck", during: "release-auth", change: "rollback", stage: "handoff" },
   ],
   [
     "Strands Box sends one authenticated release POST when model authority is retained",
@@ -4639,8 +4787,8 @@ const boxGitCases = [
     { kind: "recheck", during: "queued", change: "downgrade-repo" },
   ],
   [
-    "Strands Box refuses material delivery when repository Source is withdrawn during resolution",
-    { kind: "recheck", during: "material", change: "withdraw-repo" },
+    "Strands Box refuses material delivery when repository access narrows before resolution",
+    { kind: "recheck", during: "material", change: "downgrade-repo" },
   ],
   [
     "Strands Box refuses activation when model Source is withdrawn after preparation",
@@ -5304,7 +5452,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         scenario.kind !== "recheck" ||
         (scenario.change !== "revoke-actor-model" &&
           scenario.change !== "retain-actor-model" &&
-          scenario.change !== "rollback-prepare")
+          scenario.change !== "rollback")
       ) {
         return active.request("POST", `${agentPath}/deploy`, {});
       }
@@ -5582,6 +5730,23 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(model?.expiresAt, undefined);
         return { data, payload, seed, git };
       };
+      const settled = (key: string) =>
+        waitFor(key, async () => {
+          const work = await state.read((view) => view.operations.findWork(key));
+          return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
+        });
+      // Advance only the time at which the Worker's own maintenance row can be claimed.
+      const dueMaintenance = async () => {
+        const due = await pool.query<{ idempotency_key: string }>(
+          `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2
+               AND starts_with(idempotency_key,$3) AND state='queued'
+             RETURNING idempotency_key`,
+          [namespaceId, revisionId, `agent_revision:${revisionId}:maintenance:`],
+        );
+        assert.equal(due.rowCount, 1);
+        return due.rows[0]!.idempotency_key;
+      };
       let changed = false;
       const settledAfterChange = callbackGate<Readonly<Record<string, unknown>>>(
         "Worker settled after staged authority change",
@@ -5595,7 +5760,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             event.event === "worker.completed" &&
             event.workId === `agent_revision:${revisionId}:reconcile`
           ) {
-            if (scenario.kind === "recheck" && scenario.change === "rollback-prepare") {
+            if (scenario.kind === "recheck" && scenario.change === "rollback") {
               // Isolate this attempt. A later, authorized retry could legitimately write.
               draining = worker.stopLoop();
               void draining.catch(() => {});
@@ -5603,8 +5768,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             settledAfterChange.resolve(event);
           }
         });
-      if (scenario.kind === "recheck" && scenario.change === "rollback-prepare") {
+      if (scenario.kind === "recheck" && scenario.change === "rollback") {
         const releasing = scenario.during === "release-auth";
+        const preparing = scenario.stage === "compute";
+        const enclosing = scenario.stage !== "prepare";
         const workKey = `agent_revision:${revisionId}:reconcile`;
         const grants = async () =>
           (await state.read((view) => view.iamPolicy.listAccessBindings(namespaceId))).filter(
@@ -5616,28 +5783,142 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const before = await grants();
         assert.equal(before.length, 1);
         const authenticated = callbackGate("authenticated SDK request before prepare rollback");
-        const resumeAuth = callbackGate("prepare rollback before resuming SDK authentication");
+        const resume = callbackGate("verified rollback before resuming the staged write");
         let sdkStarted = false;
+        let verifiedRollback = false;
+        let faultFailure: unknown;
+        let handoffClaim: string | undefined;
+        let driverStarts = 0;
         const posts = await harness.observeStagedCreate(
           scenario.during,
           async () => {
             authenticated.resolve();
-            await resumeAuth.reached();
+            await resume.reached();
           },
           () => {
             sdkStarted = true;
+            if (enclosing && !verifiedRollback) {
+              faultFailure = new Error("SDK started before the enclosing rollback was verified");
+            }
           },
         );
 
-        // Tag the first write fence of the exact Driver and revision. The later POST
-        // fence, ordinary custody reads and the Worker's other transactions run normally.
-        const prepare = new AsyncLocalStorage<boolean>();
+        // Tag only the selected transaction. The later POST fence and the Worker's
+        // other transactions run normally, even when the original claim stays live.
+        const selected = new AsyncLocalStorage<boolean>();
         type Dispatch = NonNullable<CredentialDeploymentContext["dispatchStagedWrite"]>;
         const markPrepare = (dispatch: Dispatch | undefined): Dispatch => {
           assert.ok(dispatch);
-          return (send) => prepare.run(true, () => dispatch(send));
+          return (send) => selected.run(true, () => dispatch(send));
         };
-        if (releasing) {
+        const matchingClaimToken = (args: readonly unknown[]) => {
+          const claim = asRecord(args[0]);
+          if (
+            changed ||
+            !claim ||
+            claim.idempotencyKey !== workKey ||
+            asRecord(args[1])?.id !== revisionId
+          ) {
+            return undefined;
+          }
+          const token = claim.claimToken;
+          assert.ok(typeof token === "string" && token.length > 0);
+          return token;
+        };
+        if (preparing) {
+          // bindAgent uses the same dispatch earlier in the pass. The Worker marks
+          // preparation immediately before dispatching Compute, before any Proxy fence.
+          assert.ok(revision.sandboxPolicy?.repositoryNetworkPolicy);
+          type DispatchArgs = Parameters<(typeof worker)["withRevisionDispatch"]>;
+          const target = worker as unknown as {
+            withRevisionDispatch: (...args: DispatchArgs) => Promise<unknown>;
+          };
+          const dispatch = target.withRevisionDispatch.bind(target);
+          t.mock.method(target, "withRevisionDispatch", (...args: DispatchArgs) => {
+            const token = matchingClaimToken(args);
+            if (token === undefined || Reflect.get(worker, "preparedThisPass") !== revisionId) {
+              return dispatch(...args);
+            }
+            handoffClaim = token;
+            return selected.run(true, () => dispatch(...args));
+          });
+        } else if (enclosing) {
+          // With these static model and GitHub App Sources, the first matching fence is
+          // the Driver handoff. Tag it before it invokes the Driver so a fix can suppress
+          // the Driver entirely. A later custody/prepare fence must never select itself.
+          type FenceArgs = Parameters<(typeof worker)["withStagedHandoffFence"]>;
+          const target = worker as unknown as {
+            withStagedHandoffFence: (...args: FenceArgs) => Promise<unknown>;
+          };
+          const fence = target.withStagedHandoffFence.bind(target);
+          t.mock.method(target, "withStagedHandoffFence", (...args: FenceArgs) => {
+            const token = matchingClaimToken(args);
+            if (token === undefined || args[2] !== releasing) {
+              return fence(...args);
+            }
+            handoffClaim = token;
+            return selected.run(true, () => fence(...args));
+          });
+        }
+
+        if (enclosing) {
+          // Do not wait for nested locks, SDK discovery or authentication while the
+          // outer transaction owns the claim. Only an already-started Driver waits.
+          const pause = async () => {
+            driverStarts++;
+            try {
+              assert.ok(changed && handoffClaim, "Driver belongs to the selected handoff");
+              await resume.reached();
+              assert.ok(verifiedRollback, "rollback must precede nested work");
+            } catch (error) {
+              // The Worker handles Driver failures. Surface a broken gate to the test too.
+              faultFailure ??= error;
+              throw error;
+            }
+          };
+          if (preparing) {
+            const compute = active.runtime.computeDriver;
+            assert.ok(compute instanceof KubernetesComputeDriver);
+            const prepare = compute.prepareRevision.bind(compute);
+            t.mock.method(
+              compute,
+              "prepareRevision",
+              async (...args: Parameters<typeof prepare>) => {
+                if (args[0].id === revisionId) {
+                  await pause();
+                }
+                return prepare(...args);
+              },
+            );
+          } else if (releasing) {
+            const compute = active.runtime.computeDriver;
+            assert.ok(compute instanceof KubernetesComputeDriver);
+            const activate = compute.activateRevision.bind(compute);
+            t.mock.method(
+              compute,
+              "activateRevision",
+              async (...args: Parameters<typeof activate>) => {
+                if (args[0].id === revisionId) {
+                  await pause();
+                }
+                return activate(...args);
+              },
+            );
+          } else {
+            const proxy = active.boxed.selectedDriver("credential_proxy");
+            const configure = proxy.configureDeployment.bind(proxy);
+            t.mock.method(
+              proxy,
+              "configureDeployment",
+              async (...args: Parameters<typeof configure>) => {
+                if (args[0].revision.id === revisionId) {
+                  await pause();
+                }
+                return configure(...args);
+              },
+            );
+          }
+        } else if (releasing) {
           const activate = sandbox.activateStagedHarness.bind(sandbox);
           t.mock.method(
             sandbox,
@@ -5668,13 +5949,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const workerState: unknown = Reflect.get(worker, "state");
         assert.ok(workerState instanceof PostgresPlatformState);
         const transact = workerState.transactWithQueue.bind(workerState);
-        let verifiedRollback = false;
-        let faultFailure: unknown;
         t.mock.method(
           workerState,
           "transactWithQueue",
           async (...[work, options]: Parameters<typeof transact>) => {
-            if (!prepare.getStore() || changed) {
+            if (!selected.getStore() || changed) {
               return transact(work, options);
             }
             changed = true;
@@ -5686,6 +5965,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 const claimed = await queue.findWork(workKey);
                 assert.ok(claimed?.claimToken && claimed.leaseActive);
                 claimToken = claimed.claimToken;
+                if (enclosing) {
+                  assert.ok(claimToken === handoffClaim, "the selected handoff owns this claim");
+                }
                 const id = await workerState.queryInTransaction(
                   unit,
                   "SELECT pg_current_xact_id()::text AS xid",
@@ -5695,16 +5977,16 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                   assertSeed();
                   assert.equal(release(), undefined);
                 }
-                // The old implementation has already started discovery. Only in that
-                // case wait for authentication. A completed checkpoint starts no SDK.
-                if (sdkStarted) {
+                // Only the prepare regression can start SDK authentication by this point.
+                // The enclosing rollback gates the Driver earlier, before any nested locks.
+                if (!enclosing && sdkStarted) {
                   await authenticated.reached();
                 }
                 assert.deepEqual(posts, []);
                 // Fail a real statement after the Worker's decision and heartbeat.
-                // The transaction owner must roll back before the SDK is unblocked.
+                // The transaction owner must roll back before the blocked call resumes.
                 await workerState.queryInTransaction(unit, "SELECT 1 / 0");
-                assert.fail("the prepare transaction should have failed");
+                assert.fail("the selected transaction should have failed");
               }, options);
             } catch (error) {
               try {
@@ -5731,7 +6013,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               }
               throw error;
             } finally {
-              resumeAuth.resolve();
+              resume.resolve();
             }
           },
         );
@@ -5742,14 +6024,26 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           if (faultFailure) {
             throw faultFailure;
           }
-          assert.ok(verifiedRollback, "the selected prepare transaction must really roll back");
+          assert.ok(verifiedRollback, "the selected transaction must really roll back");
           assert.equal(settled.revisionId, revisionId);
-          assert.notEqual(settled.outcome, "success");
+          if (enclosing) {
+            assert.ok(driverStarts <= 1, "no second Driver handoff for the same revision");
+            if (posts.length > 0) {
+              // A regression must be the selected authenticated write from this attempt,
+              // after rollback. A duplicate or a different endpoint is a separate fault.
+              assert.equal(driverStarts, 1);
+              assert.equal(sdkStarted, true);
+              assert.equal(releasing ? harness.releaseCreates() : harness.materialCreates(), 1);
+              const collection = releasing ? "configmaps" : "secrets";
+              assert.deepEqual(posts, [`/api/v1/namespaces/${k8sNamespace}/${collection}`]);
+            }
+          }
           assert.deepEqual(
             posts,
             [],
-            `no authenticated ${releasing ? "release" : "material"} POST after prepare rollback`,
+            `no authenticated ${releasing ? "release" : "material"} POST after ${scenario.stage} rollback`,
           );
+          assert.notEqual(settled.outcome, "success");
           assert.equal(harness.materialCreates(), releasing ? 1 : 0);
           assert.equal(harness.releaseCreates(), 0);
           assert.equal(release(), undefined);
@@ -5758,12 +6052,77 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           }
           assert.equal(sdkStarted, false, "the failed checkpoint must prevent SDK preparation");
         } finally {
-          resumeAuth.resolve();
+          resume.resolve();
           await worker.stop();
         }
         return;
       }
       if (scenario.kind === "recheck") {
+        if (scenario.change === "withdraw-model" || scenario.change === "withdraw-direct") {
+          const targetId = scenario.change === "withdraw-model" ? modelSourceId : directSourceId!;
+          const compute = active.runtime.computeDriver;
+          assert.ok(compute instanceof KubernetesComputeDriver);
+          try {
+            await worker.start();
+            const work = await settled(`agent_revision:${revisionId}:reconcile`);
+            assert.equal(work.state, "succeeded", work.reasonCode ?? "initial release");
+            assert.equal(
+              (await state.read((view) => view.agents.findAgent(namespaceId, agentId)))
+                ?.activeRevisionId,
+              revisionId,
+            );
+            assertSeed();
+            assert.ok(release()?.metadata?.uid);
+          } finally {
+            await worker.stop();
+          }
+          // Only the published revision can be withdrawn. Let the real retained
+          // Harness finish preparation, then admit withdrawal while maintenance
+          // still holds the Agent claim and before it can dispatch activation.
+          const prepare = compute.prepareRevision.bind(compute);
+          const activate = t.mock.method(compute, "activateRevision");
+          const completed = callbackGate<{ drained: Promise<void>; code: unknown }>(
+            "Box maintenance refused after withdrawal",
+          );
+          t.mock.method(compute, "prepareRevision", async (...args: Parameters<typeof prepare>) => {
+            const result = await prepare(...args);
+            await completed.run(async () => {
+              assert.equal(args[0].id, revisionId);
+              assert.equal(args[1]?.existingHarnessOnly, true);
+              const withdrawal = await active.request(
+                "POST",
+                `${agentPath}/credential-sources/${targetId}/withdraw`,
+              );
+              assert.equal(withdrawal.statusCode, 202, withdrawal.body);
+              assert.equal(withdrawal.json().data.revisionId, revisionId);
+              assert.equal(withdrawal.json().data.credentialSourceId, targetId);
+              assert.equal(withdrawal.json().data.state, "pending");
+              assert.equal(withdrawal.json().data.withdrawalInProgress, true);
+              changed = true;
+            });
+            return result;
+          });
+          const key = await dueMaintenance();
+          const maintenance = makeWorker((event) => {
+            if (event.event === "worker.completed" && event.workId === key) {
+              const drained = maintenance.stopLoop();
+              void drained.catch(() => {});
+              completed.resolve({ drained, code: event.code });
+            }
+          });
+          try {
+            await maintenance.start();
+            const pass = await completed.reached();
+            await pass.drained;
+            assert.ok(changed, "withdrawal must be admitted during maintenance");
+            assert.equal(pass.code, "DEPENDENCY_UNAVAILABLE");
+            assert.equal(activate.mock.callCount(), 0, "no activation after pending withdrawal");
+            assert.equal(harness.releaseCreates(), 1, "only the original release was created");
+          } finally {
+            await maintenance.stop();
+          }
+          return;
+        }
         const triggerChange = async () => {
           if (changed) {
             return;
@@ -5800,34 +6159,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             assert.equal(updated.statusCode, 200, updated.body);
             const saved = await state.read((view) => view.agents.findAgent(namespaceId, agentId));
             assert.equal(saved?.repositoryAccess?.repositories[0]?.access, "read");
-          } else if (
-            scenario.change === "withdraw-repo" ||
-            scenario.change === "withdraw-model" ||
-            scenario.change === "withdraw-direct"
-          ) {
-            if (directSourceId) {
-              assertSeed();
-            }
-            const targetId =
-              scenario.change === "withdraw-repo"
-                ? sourceId
-                : scenario.change === "withdraw-model"
-                  ? modelSourceId
-                  : directSourceId!;
-            // Box per-binding withdrawal stays pending until runtime retirement;
-            // confirmed per-binding withdrawal before activation is proved on OpenShell
-            // in postgres-staged-agent-credential-binding.test.ts.
-            await state.transact(async (unit) => {
-              await unit.credentialSources.requestCredentialWithdrawal({
-                namespaceId,
-                agentId,
-                revisionId,
-                credentialSourceId: targetId,
-                state: "pending",
-                requestedBy: principal.id,
-                requestedAt: new Date().toISOString(),
-              });
-            });
           } else {
             const subjectId =
               scenario.change === "revoke-actor-model"
@@ -5989,20 +6320,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           }
           assert.equal(harness.releaseCreates(), 0, "no release ConfigMap after authority loss");
           assert.equal(release(), undefined);
-          if (scenario.change === "withdraw-direct") {
-            const withdrawal = await state.read((view) =>
-              view.credentialSources.findCredentialWithdrawal(
-                namespaceId,
-                revisionId,
-                directSourceId!,
-              ),
-            );
-            assert.equal(
-              withdrawal?.state,
-              "pending",
-              "Box direct Source withdrawal must remain pending until runtime retirement",
-            );
-          }
           if (scenario.change === "revoke-actor-model" || scenario.change === "revoke-agent-repo") {
             const expectedPrincipalId =
               scenario.change === "revoke-actor-model"
@@ -6033,11 +6350,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       }
       if (scenario.kind === "discovery") {
         assert.ok(liveClient);
-        const settled = (key: string) =>
-          waitFor(key, async () => {
-            const work = await state.read((view) => view.operations.findWork(key));
-            return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
-          });
         const reconcile = `agent_revision:${revisionId}:reconcile`;
         const removal = repositoryRemovalWorkKey(revisionId);
         if (race) {
@@ -6179,10 +6491,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             pollIntervalMs: 15,
             maxAttempts: 5,
             emit(event) {
-              if (
-                event.event === "worker.completed" &&
-                event.workId === due.rows[0]!.idempotency_key
-              ) {
+              if (event.event === "worker.completed" && event.workId === key) {
                 // Stop taking claims before retirement can legitimately bind this same Agent.
                 const drained = maintenanceWorker.stopLoop();
                 void drained.catch(() => {});
@@ -6190,20 +6499,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               }
             },
           });
-          const due = await pool.query<{ idempotency_key: string }>(
-            `UPDATE occ.controller_work SET available_at=clock_timestamp()
-             WHERE namespace_id=$1 AND revision_id=$2
-               AND starts_with(idempotency_key,$3) AND state='queued'
-             RETURNING idempotency_key`,
-            [namespaceId, revisionId, `agent_revision:${revisionId}:maintenance:`],
-          );
-          assert.equal(due.rowCount, 1);
+          const key = await dueMaintenance();
           try {
             await maintenanceWorker.start();
             const pass = await completed.reached();
             await pass.drained;
             assert.equal(pass.code, "AUTHORIZATION_DENIED");
-            const denied = await settled(due.rows[0]!.idempotency_key);
+            const denied = await settled(key);
             assert.ok(revokedDeploy, "expected deployer IAM revocation before bindAgent fence");
             assert.equal(denied.state, "failed_permanent");
             assert.equal(
@@ -6340,23 +6642,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const name = harness.harnessName;
         const refreshName = `${name}-refresh`;
         const prefix = `agent_revision:${revisionId}:`;
-        const settled = (key: string) =>
-          waitFor(key, async () => {
-            const work = await state.read((view) => view.operations.findWork(key));
-            return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
-          });
-        // Advance only the time at which the Worker's own maintenance row can be claimed.
-        const runMaintenance = async () => {
-          const due = await pool.query<{ idempotency_key: string }>(
-            `UPDATE occ.controller_work SET available_at=clock_timestamp()
-             WHERE namespace_id=$1 AND revision_id=$2
-               AND starts_with(idempotency_key,$3) AND state='queued'
-             RETURNING idempotency_key`,
-            [namespaceId, revisionId, `${prefix}maintenance:`],
-          );
-          assert.equal(due.rowCount, 1);
-          return settled(due.rows[0]!.idempotency_key);
-        };
+        const runMaintenance = async () => settled(await dueMaintenance());
         const releases = t.mock.method(sandbox, "activateStagedHarness");
         try {
           await worker.start();

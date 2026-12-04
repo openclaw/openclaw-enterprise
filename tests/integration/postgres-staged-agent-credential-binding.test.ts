@@ -1574,6 +1574,19 @@ test(
     const ambiguousGrant = { ...grant, id: "alternate-model-egress", binary: "/usr/bin/other" };
     const codexGrant = { ...grant, id: "codex-model-egress", binary: OPEN_SHELL_CODEX_BINARIES[0] };
     const wildcardGrant = { ...codexGrant, id: "wildcard-model-egress", host: "*.openai.com" };
+    // A saved rule at the port range limit, with the model port inside its first range.
+    const rangedGrant = {
+      ...grant,
+      id: "ranged-model-egress",
+      binary: "/usr/bin/ranged",
+      ports: [
+        { from: 400, to: 500 },
+        ...Array.from({ length: 15 }, (_, index) => ({
+          from: 1001 + 2 * index,
+          to: 1001 + 2 * index,
+        })),
+      ],
+    };
     const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
     assert.ok(slack);
     const slackGrant = {
@@ -1612,6 +1625,7 @@ test(
         customCodexGrant,
         customCodexV2Grant,
         customOpenClawGrant,
+        { ...rangedGrant, ports: [{ from: 1, to: 65535 }] },
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
@@ -2249,12 +2263,12 @@ test(
       },
     );
 
-    await setNetworkingAdditions(dedicatedId, [grant, ambiguousGrant], 1, true);
+    await setNetworkingAdditions(dedicatedId, [grant, wildcardGrant], 1, true);
     const persistedPolicy = await pool.query(
       "SELECT document->'additions' AS additions FROM occ.sandbox_policies WHERE namespace_id=$1 AND agent_id=$2",
       [namespaceId, dedicatedId],
     );
-    assert.deepEqual(persistedPolicy.rows[0]?.additions, [grant, ambiguousGrant]);
+    assert.deepEqual(persistedPolicy.rows[0]?.additions, [grant, wildcardGrant]);
     const refusedGrant = await inject(
       "POST",
       `${base}/agents/${dedicatedId}/deploy`,
@@ -2264,11 +2278,12 @@ test(
     assert.equal(refusedGrant.statusCode, 409, refusedGrant.body);
     assert.equal(
       refusedGrant.json().error.message,
-      "The staged model credential needs one exact, unambiguous network grant for its approved inference route.",
+      "A saved wildcard network rule covers the model credential host. Make the rule exact or remove it.",
       refusedGrant.body,
     );
     assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
-    await setNetworkingAdditions(dedicatedId, [], 2);
+    // Saved exact rules for other executables on the model host lose port 443 to the model route.
+    await setNetworkingAdditions(dedicatedId, [grant, ambiguousGrant], 2);
     const admittedRevision = await request("POST", `${base}/agents/${dedicatedId}/deploy`, {}, 202);
     const expectedSources = [{ sourceId: nativeSource.id }];
     assert.deepEqual(admittedRevision.credentialSources, expectedSources);
@@ -2289,7 +2304,7 @@ test(
         allowedRequests: [
           {
             presentation: { header: "authorization" },
-            binary: "/usr/local/bin/node",
+            binary: ANY_EXECUTABLE,
             host: grant.host,
             ports: grant.ports,
             requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -2429,27 +2444,9 @@ test(
     const codexAgent = await createDedicatedAgent(`Native Codex ${randomUUID()}`, {
       configurationId: codexConfiguration.id,
     });
-    // The editor may save this grant because it is in the Installation ceiling, but it must
-    // not become a Codex credential recipient merely because its host and port match.
-    await setNetworkingAdditions(codexAgent.id, [grant], 1, true);
+    // A saved wildcard covering the model host is refused by name.
+    await setNetworkingAdditions(codexAgent.id, [wildcardGrant], 1, true);
     const codexDeploymentBeforeRefusal = await deploymentEffects(nativeSource.id, codexAgent);
-    const arbitraryExecutable = await inject(
-      "POST",
-      `${base}/agents/${codexAgent.id}/deploy`,
-      {},
-      nativeApp,
-    );
-    assert.equal(arbitraryExecutable.statusCode, 409, arbitraryExecutable.body);
-    assert.equal(
-      arbitraryExecutable.json().error.message,
-      "The staged model credential needs one exact, unambiguous network grant for its approved inference route.",
-    );
-    assert.deepEqual(
-      await deploymentEffects(nativeSource.id, codexAgent),
-      codexDeploymentBeforeRefusal,
-    );
-    // A saved wildcard on the credential recipient must not trigger an automatic exact-host grant.
-    await setNetworkingAdditions(codexAgent.id, [wildcardGrant], 2);
     const wildcardDeployment = await inject(
       "POST",
       `${base}/agents/${codexAgent.id}/deploy`,
@@ -2457,11 +2454,16 @@ test(
       nativeApp,
     );
     assert.equal(wildcardDeployment.statusCode, 409, wildcardDeployment.body);
+    assert.equal(
+      wildcardDeployment.json().error.message,
+      "A saved wildcard network rule covers the model credential host. Make the rule exact or remove it.",
+    );
     assert.deepEqual(
       await deploymentEffects(nativeSource.id, codexAgent),
       codexDeploymentBeforeRefusal,
     );
-    await setNetworkingAdditions(codexAgent.id, [], 3);
+    // An exact rule for any executable on the model host loses port 443 to the model route.
+    await setNetworkingAdditions(codexAgent.id, [grant], 2);
     const unapprovedCodex = await inject(
       "POST",
       `${base}/agents/${codexAgent.id}/deploy`,
@@ -2500,7 +2502,7 @@ test(
         allowedRequests: [
           {
             presentation: { header: "authorization" },
-            binary: codexGrant.binary,
+            binary: ANY_EXECUTABLE,
             host: codexGrant.host,
             ports: codexGrant.ports,
             requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -2514,6 +2516,36 @@ test(
       codexRevision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
         ({ presentation: _presentation, ...match }) => match,
       ),
+    );
+
+    // Taking the model port out of a saved rule at the range limit splits one range in two.
+    // The other ports stay reachable in a second request instead of failing admission.
+    const rangedAgent = await createDedicatedAgent(`Native Codex ranged ${randomUUID()}`, {
+      configurationId: codexConfiguration.id,
+    });
+    await setNetworkingAdditions(rangedAgent.id, [rangedGrant], 1, true);
+    const rangedAdmitted = await request(
+      "POST",
+      `${base}/agents/${rangedAgent.id}/deploy`,
+      {},
+      202,
+    );
+    const rangedRevision = await nativeController.transact((unit) =>
+      unit.revisions.findRevision(namespaceId, rangedAgent.id, rangedAdmitted.id),
+    );
+    const residualPorts = [
+      { from: 400, to: 442 },
+      { from: 444, to: 500 },
+      ...rangedGrant.ports.slice(1),
+    ];
+    assert.deepEqual(
+      rangedRevision?.credentialDeployment?.networkAccessPolicy.allowed.filter(
+        ({ requestPolicy }) => requestPolicy === undefined,
+      ),
+      [
+        { binary: rangedGrant.binary, host: rangedGrant.host, ports: residualPorts.slice(0, 16) },
+        { binary: rangedGrant.binary, host: rangedGrant.host, ports: residualPorts.slice(16) },
+      ],
     );
 
     const searchableCodexAgent = await createDedicatedAgent(`Native Codex search ${randomUUID()}`, {
@@ -2564,7 +2596,7 @@ test(
         bindingRef: "model",
         allowedRequests: ["/v1/responses", "/v1/alpha/search"]
           .map((path) => ({
-            binary: codexGrant.binary,
+            binary: ANY_EXECUTABLE,
             host: codexGrant.host,
             ports: codexGrant.ports,
             requestPolicy: { type: "http", method: "POST", path },
@@ -3053,7 +3085,7 @@ test(
     });
 
     await t.test(
-      "OpenShell refuses activation after confirmed per-binding withdrawal of a prepared direct Source",
+      "OpenShell defers activation until the Worker withdraws a prepared direct Source",
       async (sub) => {
         const retirementClients = Reflect.get(compute, "apiClients");
         const { directRevision, directAgentId, directSourceId } = await (async () => {
@@ -3153,7 +3185,7 @@ test(
         const directAgentPath = `${base}/agents/${directAgentId}`;
         const directWithdrawalPath = `${directAgentPath}/credential-sources/${directSourceId}`;
         let preparePass = 0;
-        const passCompleted: Readonly<Record<string, unknown>>[] = [];
+        let firstReconcile: Readonly<Record<string, unknown>> | undefined;
 
         // Compose a dedicated OpenShell runtime for this subtest so the Proxy's
         // sourceVersionResolver binds to this Worker's live PostgreSQL pool rather than
@@ -3213,49 +3245,9 @@ test(
                 202,
               );
               assert.equal(requested.state, "pending");
-              // Complete supported OpenShell per-binding withdrawal through the real Compute,
-              // Sandbox, and OpenShell Proxy Drivers while this reconcile claim is held, then
-              // confirm revocation in PostgreSQL so authorizedCredentialDeployment skips
-              // directSource and only the preparedSourceIds handoff fence blocks activateRevision.
-              const directSourceRecord = await state.read((view) =>
-                view.credentialSources.findCredentialSource(namespaceId, directSourceId),
-              );
-              assert.ok(directSourceRecord);
-              const removed = await k8sCompute.withdrawCredentialSource(
-                directRevision,
-                directSourceRecord,
-                sub.signal,
-              );
-              assert.equal(removed.state, "revoked");
-              await state.transact((unit) =>
-                unit.credentialSources.markCredentialWithdrawalRevoked(
-                  namespaceId,
-                  directRevision.id,
-                  directSourceId,
-                  new Date().toISOString(),
-                ),
-              );
-              const withdrawalStatus = await request(
-                "GET",
-                `${directWithdrawalPath}/withdrawal`,
-                undefined,
-                200,
-              );
-              assert.equal(withdrawalStatus.state, "revoked");
-              assert.deepEqual(
-                (nativeTransport.sandbox(directSandboxName)!.spec as Wire).providers,
-                [modelProvider],
-                "OpenShell withdrawal must detach the direct Provider while retaining model",
-              );
-              assert.equal(
-                await nativeTransport.client.getProvider(
-                  kubernetesNamespace,
-                  directProvider,
-                  sub.signal,
-                ),
-                undefined,
-                "detached unused direct Provider copy must be retired",
-              );
+              // This Agent's reconcile still owns its claim. Only the queued withdrawal
+              // can detach the Provider after the current pass gives up that claim.
+              assert.equal(requested.withdrawalInProgress, true);
             } else {
               // Pass 2 starts after directSource is already confirmed revoked, so preparation
               // omits directSource from preparedSourceIds and allows maintenance of the model route.
@@ -3279,28 +3271,46 @@ test(
           async () => {
             // Pass 1 must refuse activation because directSource was prepared in this pass.
             const firstPass = await waitFor(
-              "Pass 1 refusal after confirmed direct withdrawal",
-              () =>
-                passCompleted.find(
-                  (event) => event.event === "worker.completed" && event.workId === reconcileKey,
-                ),
+              "reconcile refusal while direct withdrawal is pending",
+              () => firstReconcile,
             );
             assert.equal(firstPass.outcome, "pending");
             assert.equal(firstPass.code, "REVISION_FINALIZATION_INCOMPLETE");
             assert.equal(firstPass.cause, "DependencyUnavailableError");
+            assert.equal(firstPass.activations, 0, "pending withdrawal must block activation");
+
+            // After reconcile yields its claim, the withdrawal Worker reduces the Sandbox
+            // policy, detaches the direct Provider and records the confirmed withdrawal.
+            await waitUntil("confirmed withdrawal by the Worker", async () => {
+              const status = await request(
+                "GET",
+                `${directWithdrawalPath}/withdrawal`,
+                undefined,
+                200,
+              );
+              return status.state === "revoked" && !status.withdrawalInProgress;
+            });
+            assert.deepEqual(
+              (nativeTransport.sandbox(directSandboxName)!.spec as Wire).providers,
+              [modelProvider],
+              "OpenShell withdrawal must detach the direct Provider while retaining model",
+            );
             assert.equal(
-              activate.mock.callCount(),
-              0,
-              "confirmed withdrawal of a prepared direct Source must block activateRevision",
+              await nativeTransport.client.getProvider(
+                kubernetesNamespace,
+                directProvider,
+                sub.signal,
+              ),
+              undefined,
+              "detached unused direct Provider copy must be retired",
             );
 
-            // Pass 2 re-prepares without the already-revoked direct Source and activates cleanly.
-            const due = await pool.query(
+            // Expedite the normal retry if it has not already started.
+            await pool.query(
               `UPDATE occ.controller_work SET available_at=clock_timestamp()
                WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3 AND state='queued'`,
               [namespaceId, directAgentId, reconcileKey],
             );
-            assert.equal(due.rowCount, 1);
             await waitForReconcileWork(
               directAgentId,
               directRevision.id,
@@ -3311,7 +3321,9 @@ test(
           },
           2,
           (event) => {
-            passCompleted.push(event);
+            if (event.event === "worker.completed" && event.workId === reconcileKey) {
+              firstReconcile ??= { ...event, activations: activate.mock.callCount() };
+            }
           },
         );
       },
@@ -5057,7 +5069,7 @@ test(
           );
           const requests = [
             {
-              binary: grant.binary,
+              binary: ANY_EXECUTABLE,
               host: grant.host,
               ports: grant.ports,
               requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -5076,9 +5088,8 @@ test(
             next.credentialDeployment.injectionPolicies,
             revision.credentialDeployment.injectionPolicies,
           );
-          assert.deepEqual(next.credentialDeployment.networkAccessPolicy.allowed, [
-            { binary: grant.binary, host: grant.host, ports: grant.ports },
-          ]);
+          // The saved exact rule loses port 443 to the model route, so only the route remains.
+          assert.deepEqual(next.credentialDeployment.networkAccessPolicy.allowed, requests);
         } finally {
           assert.ok(Reflect.set(compute, "apiClients", retirementClients));
         }
@@ -7136,6 +7147,7 @@ test(
           ({ bindingRef }) => bindingRef === "model",
         )?.allowedRequests;
         assert.ok(modelRequests && modelRequests.length > 0);
+        assert.ok(modelRequests.every(({ binary }) => binary === ANY_EXECUTABLE));
         assert.equal(
           sharedGrantPolicy.networkAccessPolicy.allowed.some(
             (request) =>
@@ -7776,7 +7788,7 @@ test(
               ],
             );
             const modelRoute = {
-              binary: OPEN_SHELL_CODEX_BINARIES[0],
+              binary: ANY_EXECUTABLE,
               host: "llm.example.test",
               ports: [{ from: 8443, to: 8443 }],
               requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
@@ -7948,9 +7960,9 @@ test(
       };
 
       await t.test(
-        "Codex narrows a wildcard to the inference route and enforces both the Template and ceiling",
+        "Codex narrows a wildcard to the inference route and enforces the Template, not the ceiling",
         async (codex) => {
-          const { template, source, agent } = await createTemplateCodex("Custom Codex");
+          const { template, source, config, agent } = await createTemplateCodex("Custom Codex");
           assert.equal(source.connectionTemplateId, template.id);
           assert.deepEqual(source.config, {});
 
@@ -8027,12 +8039,7 @@ test(
           assert.deepEqual(revision.credentialDeployment?.bindings, [
             modelBinding(source.id, "codex"),
           ]);
-          const route = modelRequest(
-            OPEN_SHELL_CODEX_BINARIES[0],
-            "llm.example.test",
-            8443,
-            "/v1/responses",
-          );
+          const route = modelRequest(ANY_EXECUTABLE, "llm.example.test", 8443, "/v1/responses");
           assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
             {
               bindingRef: "model",
@@ -8047,11 +8054,47 @@ test(
             agent.id,
             responses("https://llm.example.test:8443/v1", { supportsStandaloneWebSearch: true }),
           );
-          await assertRefused(
+          // The Template approves the model route; the Installation ceiling does not gate it.
+          const unceilinged = await deploy(
             agent.id,
             responses("https://unceilinged.example.test:8443/v1"),
-            "The staged model credential needs one exact, unambiguous network grant for its approved inference route.",
           );
+          const unceilingedRoute = modelRequest(
+            ANY_EXECUTABLE,
+            "unceilinged.example.test",
+            8443,
+            "/v1/responses",
+          );
+          assert.deepEqual(unceilinged.credentialDeployment?.networkAccessPolicy.allowed, [
+            unceilingedRoute,
+          ]);
+
+          // A private Template host (a cluster-local Service) is rendered for every process too.
+          const privateHost = "model.tenant.svc.cluster.local";
+          const privateTemplate = await createTemplate("Private Codex", namespaceId, [
+            post(privateHost, 443, "/v1/responses"),
+          ]);
+          const privateSource = await createStaticSource("Private Codex key", {
+            connectionTemplateId: privateTemplate.id,
+          });
+          const privateAgent = await createDedicatedAgent(`Private Codex ${randomUUID()}`, {
+            configurationId: config.id,
+            sourceId: privateSource.id,
+          });
+          const privateRevision = await deploy(
+            privateAgent.id,
+            responses(`https://${privateHost}/v1`),
+          );
+          const privateRoute = modelRequest(ANY_EXECUTABLE, privateHost, 443, "/v1/responses");
+          assert.deepEqual(privateRevision.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [{ ...privateRoute, presentation: { header: "authorization" } }],
+            },
+          ]);
+          assert.deepEqual(privateRevision.credentialDeployment?.networkAccessPolicy.allowed, [
+            privateRoute,
+          ]);
         },
       );
 
@@ -8145,12 +8188,7 @@ test(
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(
-                    OPEN_SHELL_CODEX_BINARIES[0],
-                    "llm-v2.example.test",
-                    8443,
-                    "/v1/responses",
-                  ),
+                  ...modelRequest(ANY_EXECUTABLE, "llm-v2.example.test", 8443, "/v1/responses"),
                   presentation: { header: "authorization" },
                 },
               ],
@@ -8224,12 +8262,7 @@ test(
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest(
-                    "/usr/local/bin/node",
-                    "llm.example.test",
-                    443,
-                    "/v1/chat/completions",
-                  ),
+                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/chat/completions"),
                   presentation: { header: "authorization" },
                 },
               ],
@@ -8245,7 +8278,7 @@ test(
               bindingRef: "model",
               allowedRequests: [
                 {
-                  ...modelRequest("/usr/local/bin/node", "llm.example.test", 443, "/v1/responses"),
+                  ...modelRequest(ANY_EXECUTABLE, "llm.example.test", 443, "/v1/responses"),
                   presentation: { header: "authorization" },
                 },
               ],
