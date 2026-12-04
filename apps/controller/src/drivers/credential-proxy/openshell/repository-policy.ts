@@ -13,7 +13,10 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { limitRepositoryApi } from "../../repo/access/delivery.ts";
-import { repositoryRequestDestinations } from "./repository-requests.ts";
+import {
+  canonicalizeRepositoryRequests,
+  isAllowedOpenShellGitBinary,
+} from "./repository-requests.ts";
 import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,
@@ -95,7 +98,7 @@ export function narrowOpenShellRepositoryRoutes(
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   // A retained revision renders, reads back and withdraws with its own executables.
-  const requests = repositoryRequestDestinations(
+  const requests = canonicalizeRepositoryRequests(
     injection.allowedRequests.map(injectionRequestMatch),
   );
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
@@ -104,18 +107,13 @@ export function narrowOpenShellRepositoryRoutes(
       return [];
     }
     const request = githubPullRequestCreationRequest(repository);
-    const [destination] = repositoryRequestDestinations([request]);
-    return requests.some((allowed) => isDeepStrictEqual(destination, allowed)) ? [request] : [];
+    return requests?.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
   });
-  if (
-    !isDeepStrictEqual(
-      requests,
-      repositoryRequestDestinations([
-        ...openShellRepositoryCredentialRequests(grants),
-        ...publication,
-      ]),
-    )
-  ) {
+  const expected = canonicalizeRepositoryRequests([
+    ...openShellRepositoryCredentialRequests(grants),
+    ...publication,
+  ]);
+  if (!requests || !expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   const rulesByPath = new Map<string, ReturnType<typeof openShellGitServiceRules>>();
@@ -137,7 +135,8 @@ export function narrowOpenShellRepositoryRoutes(
     const allowed = route.rules[0]?.allow;
     if (
       publication.some(
-        ({ host, requestPolicy }) =>
+        ({ binary, host, requestPolicy }) =>
+          route.binary === binary &&
           route.host === host &&
           route.port === 443 &&
           route.path === requestPolicy.path &&
@@ -147,13 +146,13 @@ export function narrowOpenShellRepositoryRoutes(
           allowed.path === requestPolicy.path,
       )
     ) {
-      // Any executable may use the route, as for the Git routes; the Sandbox is the boundary.
-      // TODO: Require HTTPS when OpenShell supports it.
+      // TODO: Require HTTPS and the socket-opening executable when OpenShell supports them.
       return route;
     }
     const rules = rulesByPath.get(route.path);
     if (
       !rules ||
+      !isAllowedOpenShellGitBinary(route.binary) ||
       route.host !== "github.com" ||
       route.port !== 443 ||
       route.endpointPath !== route.path ||

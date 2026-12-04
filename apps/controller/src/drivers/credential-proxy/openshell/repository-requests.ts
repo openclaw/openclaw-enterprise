@@ -1,62 +1,111 @@
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  injectionRequestMatch,
+  ANY_EXECUTABLE,
   type CredentialInjectionRule,
   type DeploymentRequestMatch,
 } from "@openclaw-enterprise/contracts";
 
 /**
- * Repository requests without the executable that may send them, deduplicated. A revision
- * admitted before every process could use the Git routes names one request per Git
- * executable; it must still deploy, refresh and withdraw. The subject is kept: a request
- * shaped for a whole-Agent Sandbox is not the same request.
+ * Legacy Git executables admitted on OpenShell before Git routes moved to `/**`. Kept private
+ * so retained revisions continue to deploy, read back, refresh, and withdraw without admitting
+ * arbitrary or missing executables.
  */
-export function repositoryRequestDestinations(
-  requests: readonly (DeploymentRequestMatch | CredentialInjectionRule)[],
-): readonly Readonly<Record<string, unknown>>[] {
-  const destinations: Record<string, unknown>[] = [];
-  for (const { binary: _binary, ...destination } of requests) {
-    if (!destinations.some((existing) => isDeepStrictEqual(existing, destination))) {
-      destinations.push(destination);
-    }
-  }
-  return destinations;
+const RETAINED_OPEN_SHELL_GIT_BINARIES: ReadonlySet<string> = new Set([
+  "/usr/bin/git",
+  "/usr/lib/git-core/git-remote-https",
+  "/usr/lib/git-core/git-remote-http",
+  "/usr/libexec/git-core/git-remote-https",
+  "/usr/libexec/git-core/git-remote-http",
+]);
+
+export function isGitHubHttps({ host, ports }: DeploymentRequestMatch): boolean {
+  return (
+    host.toLowerCase() === "github.com" && ports.some(({ from, to }) => from <= 443 && 443 <= to)
+  );
 }
 
-const isGitHubHttps = ({ host, ports }: DeploymentRequestMatch) =>
-  host.toLowerCase() === "github.com" && ports.some(({ from, to }) => from <= 443 && 443 <= to);
+export function isAllowedOpenShellGitBinary(binary: string | undefined): boolean {
+  return (
+    binary === ANY_EXECUTABLE ||
+    (binary !== undefined && RETAINED_OPEN_SHELL_GIT_BINARIES.has(binary))
+  );
+}
 
 /**
- * Whether the frozen repository requests of a revision still match the current admission of
- * its grants. A revision retained across the upgrade names one Git request per executable, so
- * the comparison ignores executables. Newly eligible publication does not change the policy
- * of an existing revision; publication that is no longer eligible is refused.
+ * Canonicalize repository requests for destination comparison across the Git any-executable
+ * upgrade. OpenShell Git routes may use `/**` (current) or retained legacy Git executables
+ * (never mixed, never arbitrary or missing executables, and never duplicate entries). Non-Git
+ * routes (such as pull request creation) and whole-Agent Sandbox (`subject`) requests keep
+ * their exact executable or subject.
  */
-export function frozenRepositoryRequestsApproved({
-  frozen,
-  admitted,
-  network,
-}: Readonly<{
-  frozen: readonly CredentialInjectionRule[];
-  admitted: readonly CredentialInjectionRule[] | undefined;
-  network: readonly DeploymentRequestMatch[];
-}>): boolean {
-  const frozenDestinations = repositoryRequestDestinations(frozen);
-  const isRepositoryRequest = (request: CredentialInjectionRule) =>
-    isGitHubHttps(request) ||
-    frozenDestinations.some((saved) =>
-      isDeepStrictEqual(saved, repositoryRequestDestinations([request])[0]),
-    );
-  const approved = repositoryRequestDestinations(admitted?.filter(isRepositoryRequest) ?? []);
-  // Only the repository requests: a direct Template route may also use github.com.
-  const requestedNetwork = frozen.map(injectionRequestMatch);
-  const frozenNetwork = network.filter((request) =>
-    requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
+export function canonicalizeRepositoryRequests(
+  requests: readonly (DeploymentRequestMatch | CredentialInjectionRule)[],
+): readonly Readonly<Record<string, unknown>>[] | undefined {
+  const seenExact: (DeploymentRequestMatch | CredentialInjectionRule)[] = [];
+  const canonical: Record<string, unknown>[] = [];
+  let openShellGitMode: "any" | "retained" | undefined;
+
+  for (const request of requests) {
+    if (seenExact.some((existing) => isDeepStrictEqual(existing, request))) {
+      return undefined;
+    }
+    seenExact.push(request);
+
+    if (isGitHubHttps(request) && request.subject === undefined) {
+      if (request.binary === ANY_EXECUTABLE) {
+        if (openShellGitMode === "retained") {
+          return undefined;
+        }
+        openShellGitMode = "any";
+      } else if (
+        typeof request.binary === "string" &&
+        RETAINED_OPEN_SHELL_GIT_BINARIES.has(request.binary)
+      ) {
+        if (openShellGitMode === "any") {
+          return undefined;
+        }
+        openShellGitMode = "retained";
+      } else {
+        return undefined;
+      }
+      const { binary: _binary, ...destination } = request;
+      if (!canonical.some((existing) => isDeepStrictEqual(existing, destination))) {
+        canonical.push(destination);
+      }
+      continue;
+    }
+
+    if (request.binary === undefined && request.subject === undefined) {
+      return undefined;
+    }
+    canonical.push({ ...request });
+  }
+  return canonical;
+}
+
+/**
+ * Whether the frozen repository injection requests of a revision still match the current
+ * admission of its grants. A retained OpenShell revision admitted before `/**` names the legacy
+ * Git executables; non-Git routes (like pull request creation) and whole-Agent (`subject`)
+ * requests still require an exact match. Newly eligible publication does not change an existing
+ * revision; publication that is no longer eligible is refused.
+ */
+export function frozenRepositoryRequestsApproved(
+  frozen: readonly CredentialInjectionRule[],
+  admitted: readonly CredentialInjectionRule[] | undefined,
+): boolean {
+  if (!admitted?.some(isGitHubHttps)) {
+    return false;
+  }
+  const frozenCanonical = canonicalizeRepositoryRequests(frozen);
+  if (!frozenCanonical) {
+    return false;
+  }
+  const admittedSubset = admitted.filter(
+    (request) =>
+      isGitHubHttps(request) || frozenCanonical.some((saved) => isDeepStrictEqual(saved, request)),
   );
-  return (
-    admitted?.some(isGitHubHttps) === true &&
-    isDeepStrictEqual(frozenDestinations, approved) &&
-    isDeepStrictEqual(frozenNetwork, requestedNetwork)
-  );
+  const approvedCanonical = canonicalizeRepositoryRequests(admittedSubset);
+  return approvedCanonical !== undefined && isDeepStrictEqual(frozenCanonical, approvedCanonical);
 }

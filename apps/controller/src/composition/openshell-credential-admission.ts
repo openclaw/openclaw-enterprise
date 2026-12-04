@@ -5,7 +5,6 @@ import {
   type AdmittedRepositoryBinding,
   type AgentRevision,
   type CredentialInjectionRule,
-  type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
@@ -18,7 +17,10 @@ import {
 
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
-import { frozenRepositoryRequestsApproved } from "../drivers/credential-proxy/openshell/repository-requests.ts";
+import {
+  frozenRepositoryRequestsApproved,
+  isGitHubHttps,
+} from "../drivers/credential-proxy/openshell/repository-requests.ts";
 import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
@@ -350,16 +352,7 @@ export function stagedRepositoryRequestsApproved(
 ): boolean {
   const injections = policy.injectionPolicies.filter((entry) => entry.bindingRef === bindingRef);
   const frozen = injections[0]?.allowedRequests ?? [];
-  const targetsGitHost = ({ host, ports }: DeploymentRequestMatch) =>
-    host.toLowerCase() === "github.com" && ports.some(({ from, to }) => from <= 443 && 443 <= to);
-  if (
-    injections.length !== 1 ||
-    !frozenRepositoryRequestsApproved({
-      frozen,
-      admitted: matches,
-      network: policy.networkAccessPolicy.allowed,
-    })
-  ) {
+  if (injections.length !== 1 || !frozenRepositoryRequestsApproved(frozen, matches)) {
     return false;
   }
 
@@ -373,9 +366,9 @@ export function stagedRepositoryRequestsApproved(
   const direct = policy.injectionPolicies
     .filter(({ bindingRef }) => directBindings.has(bindingRef))
     .flatMap(({ allowedRequests }) =>
-      allowedRequests.filter(targetsGitHost).map(injectionRequestMatch),
+      allowedRequests.filter(isGitHubHttps).map(injectionRequestMatch),
     );
-  const git = frozen.filter(targetsGitHost);
+  const git = frozen.filter(isGitHubHttps);
   for (const { requestPolicy, ports } of direct) {
     if (
       requestPolicy?.type !== "http" ||
@@ -395,7 +388,7 @@ export function stagedRepositoryRequestsApproved(
   const requestedNetwork = frozen.map(injectionRequestMatch);
   const network = policy.networkAccessPolicy.allowed.filter(
     (request) =>
-      (targetsGitHost(request) && !direct.some((saved) => isDeepStrictEqual(saved, request))) ||
+      (isGitHubHttps(request) && !direct.some((saved) => isDeepStrictEqual(saved, request))) ||
       requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
   );
   return isDeepStrictEqual(network, requestedNetwork);

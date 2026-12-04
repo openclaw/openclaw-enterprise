@@ -3525,13 +3525,7 @@ test("the Worker re-admits a retained repository revision by destination, not by
   const approved = (
     frozen: readonly DeploymentRequestMatch[],
     current: readonly DeploymentRequestMatch[] = [...git, publication],
-    network: readonly DeploymentRequestMatch[] = frozen,
-  ) =>
-    frozenRepositoryRequestsApproved({
-      frozen: frozen.map(authorize),
-      admitted: current.map(authorize),
-      network,
-    });
+  ) => frozenRepositoryRequestsApproved(frozen.map(authorize), current.map(authorize));
   assert.equal(approved([...git, publication]), true);
   assert.equal(approved(retained), true);
   // Newly eligible publication leaves an existing revision as it was deployed.
@@ -3547,17 +3541,33 @@ test("the Worker re-admits a retained repository revision by destination, not by
     ),
     false,
   );
-  // A direct Template route on github.com beside Repository Access is not a repository request.
-  const direct: DeploymentRequestMatch = {
-    binary: ANY_EXECUTABLE,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: "/settings/profile" },
-  };
-  assert.equal(approved(retained, undefined, [direct, ...retained]), true);
-  assert.equal(approved([...git, publication], undefined, [...git, direct, publication]), true);
-  // The frozen network policy must still carry every frozen repository request.
-  assert.equal(approved(retained, undefined, [direct, ...retained.slice(1)]), false);
+  // Arbitrary Git executables, altered publication executables, mixed modes, duplicate
+  // exact entries, and subjectless requests are refused.
+  assert.equal(
+    approved([
+      ...git.map(({ host, ports, requestPolicy }) => ({
+        binary: "/bin/sh",
+        host,
+        ports,
+        ...(requestPolicy && { requestPolicy }),
+      })),
+      publication,
+    ]),
+    false,
+  );
+  assert.equal(approved([...git, { ...publication, binary: ANY_EXECUTABLE }]), false);
+  assert.equal(approved([retained[0]!, ...git, publication]), false);
+  assert.equal(approved([git[0]!, ...git, publication]), false);
+  assert.equal(
+    approved(
+      git.map(({ host, ports, requestPolicy }) => ({
+        host,
+        ports,
+        ...(requestPolicy && { requestPolicy }),
+      })) as unknown as readonly DeploymentRequestMatch[],
+    ),
+    false,
+  );
   // A request shaped for a whole-Agent Sandbox is not the OpenShell request.
   assert.equal(
     approved(
@@ -3611,11 +3621,27 @@ test("the shared repository re-check keeps a retained revision with one Git requ
     ),
   });
   assert.equal(approved(frozenAs(withoutPath)), false);
+  // An extra undeclared github.com route in the network policy is refused.
+  const undeclaredGitHub: DeploymentRequestMatch = {
+    binary: ANY_EXECUTABLE,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/settings/profile" },
+  };
+  assert.equal(
+    approved({
+      ...policy,
+      networkAccessPolicy: {
+        allowed: [undeclaredGitHub, ...policy.networkAccessPolicy.allowed],
+      },
+    }),
+    false,
+  );
   // A Strands Box (whole-Agent) list is not the OpenShell request.
   const strandsBox = frozenAs((requests) =>
     requests.map((request): DeploymentRequestMatch => {
       const { host, ports, requestPolicy } = request;
-      return host === "slack.com"
+      return host !== "github.com" && host !== "api.github.com"
         ? request
         : { subject: "agent", host, ports, ...(requestPolicy && { requestPolicy }) };
     }),
@@ -3871,6 +3897,13 @@ test("OpenShell requires Git and pull request endpoint paths to match the admitt
   assert.deepEqual(narrowOpenShellRepositoryRoutes(context.revision, [publicationRoute]), [
     publicationRoute,
   ]);
+  assert.throws(
+    () =>
+      narrowOpenShellRepositoryRoutes(context.revision, [
+        { ...publicationRoute, binary: ANY_EXECUTABLE },
+      ]),
+    /repository route differs from its admitted grant/,
+  );
   for (const endpointPath of [undefined, "/repos/fixture/write/**", "/repos/fixture/other/pulls"]) {
     const mismatch = { ...publicationRoute };
     if (endpointPath === undefined) {
@@ -3920,6 +3953,10 @@ test("OpenShell requires Git and pull request endpoint paths to match the admitt
     };
     const [narrowedGitRoute] = narrowOpenShellRepositoryRoutes(context.revision, [gitRoute]);
     assert.equal(narrowedGitRoute?.endpointPath, gitPath);
+    assert.throws(
+      () => narrowOpenShellRepositoryRoutes(context.revision, [{ ...gitRoute, binary: "/bin/sh" }]),
+      /repository route differs from its admitted grant/,
+    );
     for (const endpointPath of [undefined, wildcardPath, otherPath]) {
       const mismatch = { ...gitRoute };
       if (endpointPath === undefined) {
