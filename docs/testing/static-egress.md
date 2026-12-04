@@ -27,37 +27,9 @@ before relying on [this boundary](../reference/credential-sources/protected-infe
 
 ## Check a Credential Proxy change
 
-With installed workspace dependencies, run the focused source suites:
-
-```sh
-pnpm test:files -- tests/integration/static-egress.test.mjs \
-  tests/integration/egress-installation-exchange.test.ts
-```
-
-This selects literal files without provisioning dependencies or preventing skips.
-For strict PostgreSQL coverage, use `postgres-platform` with local Docker;
-provider and cluster credentials are unnecessary:
-
-```sh
-(
-  set -eu
-  umask 077
-  PG_PLATFORM_RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oce-postgres-platform.XXXXXX")"
-  printf 'PostgreSQL run directory: %s\n' "$PG_PLATFORM_RUN_DIR"
-  trap 'pg_run_status=$?; node scripts/ci/cleanup.ts --state "$PG_PLATFORM_RUN_DIR/state.json" || pg_run_status=1; exit "$pg_run_status"' EXIT
-
-  node scripts/ci/prepare.ts --lane postgres-platform \
-    --state "$PG_PLATFORM_RUN_DIR/state.json" \
-    --github-env "$PG_PLATFORM_RUN_DIR/owner.env"
-  node scripts/ci/run-tests.ts run postgres-platform \
-    --state "$PG_PLATFORM_RUN_DIR/state.json" \
-    --results "$PG_PLATFORM_RUN_DIR/results.json"
-)
-```
-
-Unexpected skips, missing cases and cleanup failures fail the recipe. Retain
-state/results for diagnosis and [cleanup recovery](postgresql.md).
-[Installed qualification](#installed-runtime-and-provider-qualification) remains required.
+The static inference and installation exchange suites ran against the retired
+Driver. See the [historical commands](https://github.com/openclaw/openclaw-enterprise/blob/b206e5f876e875be91186b0f9afd6b0134dcb260/docs/testing/static-egress.md#check-a-credential-proxy-change).
+For the current Driver, follow the [Credential Proxy guide](../guides/credential-proxy.md).
 
 ## Authority and provider fixtures
 

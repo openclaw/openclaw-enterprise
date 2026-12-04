@@ -920,7 +920,7 @@
       "when": 1787000000117,
       "tag": "0117_retire_legacy_proxy_sources",
       "breakpoints": true,
-      "sha256": "86286c6a6a74e9750830f9517936fe67a93b99e9a45d41fbcce584fa4370dabf"
+      "sha256": "2d601179429f619140fb1b81222cd89c1fcacafa6bcfd2c75cc499e9fc5d64cf"
     }
   ],
   "initialSchemaStates": {

@@ -3,7 +3,6 @@ import { DEPLOYMENT_FAILURE_STEPS } from "../../packages/occ/src/deployment-fail
 import { isArray, isRecord, record } from "./egress-observation-values.ts";
 import { observeConnectedOperation } from "./egress-connected-failure.ts";
 import { summarizeGatewayTurnResult } from "./egress-gateway-turn-observation.ts";
-import { createOpenShellKubernetesFixture } from "./openshell-kubernetes-real.mjs";
 
 export function enforcementCapabilities(input) {
   const fresh = input.authorityProfile === "fresh-whole-execution";
@@ -254,7 +253,7 @@ export async function waitForInstalledGateway(f, evidence, placement, agentId, r
   return gateway;
 }
 
-/** @typedef {Omit<Parameters<ReturnType<typeof createOpenShellKubernetesFixture>["requestCodexTurnFromGatewayPod"]>[0], "namespace" | "gatewayPod" | "container">} GatewayTurnOptions */
+/** @typedef {Omit<Parameters<ReturnType<typeof import("./openshell-kubernetes-real.mjs").createOpenShellKubernetesFixture>["requestCodexTurnFromGatewayPod"]>[0], "namespace" | "gatewayPod" | "container">} GatewayTurnOptions */
 
 /**
  * @template Snapshot
