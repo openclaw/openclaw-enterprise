@@ -44,7 +44,7 @@ const appliedPatches: readonly AppliedPatch[] = [
   },
   {
     file: "openclaw-google-worker-placeholder.patch",
-    sha256: "cfd027b90c833f0a0266c94e01dc9387143a265c711868d168fb01864468bb38",
+    sha256: "59ecaccd6b6d7adebc62c74e511803641adb99dc8ef9a1b0ca51457077727fe4",
   },
   {
     file: "openclaw-node-setup-renewal.patch",
