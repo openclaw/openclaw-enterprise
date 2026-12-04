@@ -190,7 +190,7 @@ repositories. It revokes that token after use.
 Provision a separate operator certificate for the Worker at its `operatorTls`
 paths. The Worker checks GitHub again before activation. If the API succeeds
 but activation cannot verify membership, check the Worker's certificate,
-Gateway access and connectivity to GitHub. A failed lookup preserves saved grants.
+Gateway access and connectivity to GitHub. A missing certificate or an outage alone does not withdraw grants.
 
 With reveal disabled you can verify a supplied key, register or rotate it and
 remove saved access. Checks that require the saved key fail. File-based Git and

@@ -1737,6 +1737,16 @@ function openShellGitCase(mode: "configured" | "live") {
            FROM occ.oauth_clients WHERE id=$2`,
           [legacyClientId, clientId],
         );
+        const legacyRotation = await request(
+          "POST",
+          `/credential-clients/${legacyClientId}/rotate`,
+          {
+            kind: "github-app",
+            privateKey: appKey,
+          },
+        );
+        assert.equal(legacyRotation.statusCode, 409, legacyRotation.body);
+        assert.match(legacyRotation.json().error.message, /Register a new GitHub App Client/);
         const reregister = /Register the GitHub App Client again and select the new Client/;
         const legacyDraft = await request("POST", `${base}/agents`, {
           name: `Legacy Git Client ${randomUUID()}`,
