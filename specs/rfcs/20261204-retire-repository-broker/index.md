@@ -8,23 +8,39 @@ author: stevenlee-oai
 
 **RFC-20261204-retire-repository-broker** · [Current callers, controls and test coverage](coverage.md)
 
-TokenService already supplies Git credentials to supported Sandbox Agents.
-Two workflows still need the standalone Repository broker. **We propose to
-retire both.** OpenClaw Enterprise would require a supported Sandbox,
-Credential Proxy and TokenService for managed Repository access.
+We propose retiring both modes of the standalone Repository broker.
+**We can retire the local GitHub token mode independently.** The production
+decision concerns private Git for Dedicated Codex without a Sandbox.
 
-- A Dedicated Codex Agent without a Sandbox would lose managed private Git,
-  including pushes to one approved ref and permission to open one draft pull
-  request (PR) against a fixed base. The broker’s standing approvals would end.
-- Developers would lose the local service that mediates Git and selected
-  GitHub API requests with a personal access token or host `gh` token.
+- **Local development.** An operator can supply a GitHub personal access
+  token (PAT) or the host `gh` token. Removing this tool leaves installed
+  GitHub App access and Codex model credentials unchanged.
+- **Prepared GitHub App access.** The [custom production Helm profile](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/docs/guides/deploy/installation-profiles.md#L88-L92)
+  leaves the broker off by default. Operators can enable it for Dedicated
+  Codex, which Kubernetes Compute runs in a separate Pod from the Gateway.
+  The Worker prepares GitHub App tokens for the broker. Embedded OpenClaw
+  cannot use this mode.
 
-For example, a team can let an Agent push only `refs/heads/review/docs` and
-open one draft from that branch to `main`. A Source-backed Write grant can
-allow pushes to other refs. Its optional PR route can accept a different
-head, base or draft flag and more than one request. **Never convert the old
-grant to Write.** A team that needs those restrictions cannot move to this
+Retiring the installed broker would end its standing approvals and require
+a supported Sandbox, Credential Proxy and TokenService for managed private Git.
+
+## Decisions for review
+
+**Can we give up the broker’s branch and draft limits?** A team can let an
+Agent push only `refs/heads/review/docs` and open one draft pull request (PR)
+from that branch to `main`. A Source-backed Write grant can allow pushes to
+other refs. Its optional PR route can accept a different head, base or draft
+flag and more than one request. **Never convert the old grant to Write.**
+If teams need those limits, keep the prepared broker pending a separate
 design. GitHub branch protection is outside Credential Design 1.0.
+
+**Model authentication is a separate decision.** Retiring the broker leaves
+[Harness authentication](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/docs/reference/agents.md#harness-authentication)
+unchanged. Without a Sandbox, [Kubernetes Compute](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/apps/controller/src/drivers/compute/kubernetes/configuration-rules.ts#L838-L845)
+currently accepts a model API key for Embedded OpenClaw or Dedicated Codex.
+Dedicated Codex can also use a Codex PAT. That token is independent of the
+GitHub PAT. The [Source consolidation plan](../../plans/20261126-credential-source-consolidation.md#remaining-work)
+separately calls for a Credential Proxy for Dedicated models.
 
 ## Why retire it
 
@@ -37,15 +53,15 @@ preparation, request inspection, recovery and release checks.
 the broker. Its [Git decision](../20261124-credential-design-1-0/github-app-template-policy.md)
 called for keeping the stronger modes until we could match their controls.
 [Native PR publication](../20261126-native-github-pr-publication.md) added a
-narrow way to publish with a shared token. The gap in the example remains.
-This proposal supersedes the requirement to keep the broker. It amends
-[RFC-0008](../0008-repository-credentials/index.md) and the decision to keep
+way to publish with a shared token. It does not enforce the broker’s limits.
+
+If accepted, this proposal supersedes the requirement to keep the broker.
+It amends [RFC-0008](../0008-repository-credentials/index.md) and the decision to keep
 prepared Git in [RFC-0023](../0023-egress-proxy-credential-lifecycle/github-installation-access.md).
 
-[PR #7413](https://github.com/openclaw/openclaw-enterprise/pull/7413) retired
-the legacy Egress Proxy and its protected Git transport. The standalone
-broker still uses prepared tokens. Its retirement can proceed independently
-of Namespace Secret retirement.
+[Remove Credential Gateway, Refresh, and Legacy Egress Proxy Drivers (#7413)](https://github.com/openclaw/openclaw-enterprise/pull/7413)
+retired the separate protected Git sender. The standalone broker still uses
+prepared tokens.
 
 ## What an operator would do
 
@@ -65,7 +81,7 @@ of Namespace Secret retirement.
    pending broker work or missing evidence. Identify the owner and next action.
    Prevent new admissions and recheck the durable conditions in the migration.
 
-A lost reply can leave a [final draft receipt](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts#L1365-L1391)
+A lost reply can leave a [final draft receipt](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts#L1365-L1391)
 marked `outcome_unknown`. The running broker cannot count that as a confirmed
 withdrawal. For retirement, we propose to keep this receipt as history once
 the revision has stopped, no send remains possible and the original owner
@@ -78,7 +94,7 @@ receipt or missing disposal evidence still blocks the upgrade.
 ### APIs
 
 Remove `repositoryStandingApproval` from Agent updates. Remove these routes
-under `/namespaces/{namespaceId}/agents/{agentId}` from the [API](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/packages/contracts/src/api/routes.ts#L1921-L1988).
+under `/namespaces/{namespaceId}/agents/{agentId}` from the [API](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/packages/contracts/src/api/routes.ts#L1921-L1988).
 
 - `GET repository-approval-scopes`
 - `GET repository-approvals`
@@ -104,12 +120,12 @@ uses and draft allowances from active use. Keep the nonsecret records needed
 to explain approvals, disposal and possible writes, including spent allowances.
 Retain audit and immutable revision history without allowing another deployment
 from retired authority. Remove dependent grants, functions and the
-[standing execution trigger on `occ.agents`](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/migrations/0061_repository_credential_authority.sql#L160)
+[standing execution trigger on `occ.agents`](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/migrations/0061_repository_credential_authority.sql#L160)
 before removing their targets.
 
-**Keep withdrawal durable.** A [GitHub grant change](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/packages/occ/src/github-withdrawal.ts#L65-L98)
+**Keep withdrawal durable.** A [GitHub grant change](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/packages/occ/src/github-withdrawal.ts#L65-L98)
 can remove access from an active revision. It can also affect a Source-backed
-deployment while its work is queued or claimed. Today [`withdrawFinite`](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/packages/occ/src/state/postgres-repository-sessions.ts#L132-L188)
+deployment while its work is queued or claimed. Today [`withdrawFinite`](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/packages/occ/src/state/postgres-repository-sessions.ts#L132-L188)
 queues removal for each affected revision and marks any broker sessions for
 closure. Keep the queue write in the same transaction as the grant change.
 The Worker must finish pending removals. Preserve removal, retirement and
@@ -118,15 +134,15 @@ finishes.
 
 ### Driver contracts
 
-- Remove [`NativeRepositorySender`](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/packages/contracts/src/drivers/repo/index.ts#L145-L180),
+- Remove [`NativeRepositorySender`](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/packages/contracts/src/drivers/repo/index.ts#L145-L180),
   broker session types and the Repo Driver's `standingApprovalScope` and
   `allowsStandingApproval`. Keep `listOptions`, `resolve`, the GitHub Backend’s
   `drivers.repo` selection, policy, identity checks and Source token issuance.
-- Remove [Compute](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/packages/contracts/src/drivers/compute/index.ts)
+- Remove [Compute](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/packages/contracts/src/drivers/compute/index.ts)
   inputs and observations for broker files, release checks and standing
   execution evidence. Keep placement checks, Source activation, Stop and
   withdrawal. Keep `repositoryWorkerRestartDisposition` and the deployment
-  inventory’s `repositoryWorkerRestart`. The [updater](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/scripts/upgrade-production-images#L2054-L2079)
+  inventory’s `repositoryWorkerRestart`. The [updater](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/scripts/upgrade-production-images#L2054-L2079)
   can refuse a controller-only update when it cannot verify that a running
   Source-backed Agent can safely lose its Worker.
 - Reject `repository.nativeSender`, `repository.preparedGitHub` and the
@@ -136,22 +152,23 @@ finishes.
 
 ## Simplifications
 
-Disabling the Helm sidecar alone would leave the local service, saved sessions
-and recovery obligations. Keeping only the prepared mode would preserve the
-team's example but retain most of the second service. If that control is a
-requirement, keep the broker pending a separate design. This proposal adds
-no replacement proxy or compatibility mode.
+Removing only the development token mode preserves the branch and draft
+limits. It also leaves the installed service, its sessions and recovery work
+in place. Disabling only the Helm sidecar leaves the local service and cannot
+settle existing sessions. The full proposal adds no replacement proxy or
+compatibility mode.
 
 ## Acceptance Criteria
 
 These are requirements for subsequent implementation PRs. The [existing
 evidence](coverage.md#what-the-tests-establish) predates retirement.
 
-- **AC-1.** Install on a fresh cluster. Start an ordinary Dedicated Codex
-  Agent without a Sandbox, broker or Git grant. Verify chat. Old chart, local and
-  Installation selections must fail explicitly. An authorized Agent editor
-  cannot deploy a saved restricted grant as broader access. Check that this
-  attempt issues no credential and sends no Git request.
+- **AC-1.** On a fresh cluster, verify chat without a broker or Git grant.
+  Cover Dedicated Codex without a Sandbox while that model setup is supported.
+  Retired chart, local and Installation selections must fail explicitly.
+  An authorized Agent editor cannot deploy a saved restricted grant as
+  broader access. Check that this attempt issues no credential and sends
+  no Git request.
 - **AC-2.** Run the updater on populated PostgreSQL. Check refusal before
   unrelated Agents stop. Exercise live sessions, outstanding permits,
   unfinished receipts and unsettled custody separately. With the retirement
