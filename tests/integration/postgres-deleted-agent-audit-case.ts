@@ -221,9 +221,31 @@ export async function checkDeletedAgentAudit(
         false,
       false,
     );
+    // The migration suite verifies the legacy marker on a real upgrade.
+    // Exercise both HTTP readers after regrant with that marker and no old deny.
+    const coverage = (value: "legacy_incomplete" | "complete") =>
+      migrator.query("UPDATE occ.deleted_agents SET audit_history_coverage=$1 WHERE agent_id=$2", [
+        value,
+        agent.id,
+      ]);
+    await coverage("legacy_incomplete");
     const contentRole = await makeRole([{ action: "read_audit_content", resourceKind: "agent" }]);
     assert.equal((await bind(contentRole)).statusCode, 201);
     const contentPath = `${base}/audit-events/${itemId}/content/${itemRef}`;
+    const legacyStatuses = [];
+    for (const url of [
+      `${base}/audit-events`,
+      `${base}/audit-events?projectionVersion=6`,
+      contentPath,
+    ]) {
+      legacyStatuses.push((await inject("GET", url)).statusCode);
+    }
+    assert.deepEqual(
+      legacyStatuses,
+      [404, 404, 404],
+      "fresh grants cannot establish missing deny history",
+    );
+    await coverage("complete");
     const retained = await inject("GET", contentPath);
     assert.equal(retained.statusCode, 200, retained.body);
     assert.equal(retained.json().data.content, "retained private text");
