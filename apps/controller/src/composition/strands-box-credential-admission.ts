@@ -105,8 +105,8 @@ export function admitStrandsBoxRepositoryCredentials(
     const publication = apiEndpointConfigured
       ? [
           ...eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest),
-          ...eligibility.issueRepositoryIds.map((id) =>
-            githubIssueCreationRequest(id, { subject: "agent" }),
+          ...eligibility.issueRepositories.map((repository) =>
+            githubIssueCreationRequest(repository, { subject: "agent" }),
           ),
         ]
       : [];

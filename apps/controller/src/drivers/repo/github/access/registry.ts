@@ -566,31 +566,40 @@ export function githubPullRequestCreationRequest(repository: string) {
   } satisfies DeploymentRequestMatch;
 }
 
-/** Bind the numeric ID on both runtimes. Only their Agent subject differs. */
+const canonicalRepositoryPattern = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/;
+
+/** Bind the verified repository slug on both runtimes. Only their Agent subject differs. */
 export function githubIssueCreationRequest(
-  repositoryId: string,
+  repository: string,
   caller: { binary: "/**"; subject?: never } | { subject: "agent"; binary?: never },
 ) {
-  if (parseGitHubNumericId(repositoryId) === undefined) {
-    throw new Error("A verified GitHub repository ID is required.");
+  const normalized = repository.toLowerCase();
+  if (!canonicalRepositoryPattern.test(normalized) || normalized.endsWith(".git")) {
+    throw new Error("A verified GitHub repository name is required.");
   }
   return {
     ...caller,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "POST", path: `/repositories/${repositoryId}/issues` },
+    requestPolicy: { type: "http", method: "POST", path: `/repos/${normalized}/issues` },
   } satisfies DeploymentRequestMatch;
 }
 
 export function isGitHubIssueCreationRequest(request: DeploymentRequestMatch): boolean {
-  const id = request.requestPolicy?.path.split("/")[2];
+  const match =
+    request.requestPolicy?.type === "http"
+      ? /^\/repos\/([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99})\/issues$/u.exec(
+          request.requestPolicy.path,
+        )
+      : null;
+  const repository = match?.[1];
   return (
-    id !== undefined &&
-    parseGitHubNumericId(id) !== undefined &&
+    repository !== undefined &&
+    !repository.endsWith(".git") &&
     isDeepStrictEqual(
       request,
       githubIssueCreationRequest(
-        id,
+        repository,
         request.subject === "agent" ? { subject: "agent" } : { binary: "/**" },
       ),
     )

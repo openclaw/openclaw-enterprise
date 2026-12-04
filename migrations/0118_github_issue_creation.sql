@@ -174,10 +174,7 @@ BEGIN
                 AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(repository_grants) g
                   WHERE g->>'access' IS DISTINCT FROM 'write'
                     OR COALESCE(g #>> '{apiLimits,issues}', g #>> '{apiLimits,default}', 'write') <> 'write')
-                AND EXISTS (SELECT 1 FROM jsonb_array_elements(spec #> '{repository_credentials,bindings}') b
-                  WHERE b #>> '{grant,repositoryId}' COLLATE "C" ~ '^[1-9][0-9]{0,15}$'
-                    AND (length(b #>> '{grant,repositoryId}') < 16 OR b #>> '{grant,repositoryId}' COLLATE "C" <= '9007199254740991')
-                    AND requested #>> '{requestPolicy,path}' = '/repositories/' || (b #>> '{grant,repositoryId}') || '/issues')
+                AND requested #>> '{requestPolicy,path}' = '/repos/' || (value->>'repository') || '/issues'
               ))
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(policy #> '{networkAccessPolicy,allowed}') AS n(rule)
                 WHERE rule = (requested - 'presentation'))
@@ -248,7 +245,7 @@ CREATE OR REPLACE FUNCTION occ.guard_github_revision_identity() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,occ AS $$
 DECLARE
   locked_client text;
-  has_issue boolean := NEW.admitted_spec @? '$.credential_deployment.injectionPolicies[*] ? (@.bindingRef == "repository").allowedRequests[*] ? (@.host == "api.github.com" && @.requestPolicy.method == "POST" && @.requestPolicy.path like_regex "^/repositories/[1-9][0-9]{0,15}/issues$")';
+  has_issue boolean := NEW.admitted_spec @? '$.credential_deployment.injectionPolicies[*] ? (@.bindingRef == "repository").allowedRequests[*] ? (@.host == "api.github.com" && @.requestPolicy.method == "POST" && @.requestPolicy.path like_regex "^/repos/[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9._-]{0,99}/issues$")';
   matched integer;
   desired jsonb;
   scope jsonb;

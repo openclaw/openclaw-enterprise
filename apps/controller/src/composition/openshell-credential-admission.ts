@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  ANY_EXECUTABLE,
   injectionRequestMatch,
   pathCovered,
   type AdmittedRepositoryBinding,
@@ -279,7 +280,7 @@ export function resolveStagedRepositoryEligibility(
 ):
   | {
       readonly pullRequestRepositories: readonly string[];
-      readonly issueRepositoryIds: readonly string[];
+      readonly issueRepositories: readonly string[];
     }
   | undefined {
   if (!registry || !input.grants.length) {
@@ -321,17 +322,14 @@ export function resolveStagedRepositoryEligibility(
         )
       : [];
   const issues =
+    scope.createIssues &&
     source.scope.permissions.issues === "write" &&
     source.scope.repositories.every(({ repository }) =>
       operations.some((op) => op.repository === repository.toLowerCase() && op.issues === "write"),
     );
   return {
     pullRequestRepositories,
-    issueRepositoryIds: issues
-      ? source.scope.repositories
-          .map(({ repositoryId }) => repositoryId)
-          .sort((a, b) => Number(a) - Number(b))
-      : [],
+    issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
   };
 }
 
@@ -359,8 +357,8 @@ export function admitOpenShellRepositoryCredentials(
       credentialRequests: [
         ...gitRequests,
         ...publication,
-        ...eligibility.issueRepositoryIds.map((id) =>
-          githubIssueCreationRequest(id, { binary: "/**" }),
+        ...eligibility.issueRepositories.map((repository) =>
+          githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
         ),
       ].map(githubCredentialRule),
       publicNetworkRequests,

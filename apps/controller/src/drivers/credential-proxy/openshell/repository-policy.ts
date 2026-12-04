@@ -108,23 +108,16 @@ export function narrowOpenShellRepositoryRoutes(
     return requests.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
   });
   const git = openShellRepositoryCredentialRequests(grants);
-  const issues: ReturnType<typeof githubIssueCreationRequest>[] = [];
-  if (
+  const issues =
     requests.length > git.length + publication.length &&
     grants.every(
       ({ access, apiLimits }) =>
         limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
     )
-  ) {
-    const ids = (revision.repositoryCredentials?.bindings ?? []).map(
-      ({ grant }) => grant.repositoryId,
-    );
-    if (ids.length === grants.length && new Set(ids).size === ids.length) {
-      for (const id of ids.sort((a, b) => Number(a) - Number(b))) {
-        issues.push(githubIssueCreationRequest(id, { binary: "/**" }));
-      }
-    }
-  }
+      ? grants.map(({ repository }) =>
+          githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
+        )
+      : [];
   if (!isDeepStrictEqual(requests, [...git, ...publication, ...issues])) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }

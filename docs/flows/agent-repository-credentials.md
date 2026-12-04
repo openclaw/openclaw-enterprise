@@ -174,7 +174,7 @@ unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR acce
 when the Agent reads every Source repo. On a live GitHub App account with OCC
 TokenService, a reviewed Agent with Write on every repository on the token
 can also create issues if the App permits Issues write. OpenShell and Box
-admit the numeric POST. Box needs the GitHub API endpoint. GitHub handles
+admit `POST /repos/{owner}/{repo}/issues`. Box needs the GitHub API endpoint. GitHub handles
 all issue fields, including parent links. Verify uncertain writes before retrying.
 OCC freezes Source and rules. Worker and Proxy
 enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)

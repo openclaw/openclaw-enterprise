@@ -1361,7 +1361,24 @@ function openShellGitCase(mode: "configured" | "live") {
           .filter((r) => r.host === "api.github.com" && r.binary === "/**")
           .map((r) => r.path)
           .sort(),
-        ids.map((id) => "/repositories/" + id + "/issues").sort(),
+        repositories.map((r) => `/repos/${r.repository.toLowerCase()}/issues`).sort(),
+      );
+      // Cross-repository tampering on the issue route fails the persisted deployment check.
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+        (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+        SELECT $1,namespace_id,agent_id,revision_number+1,
+          replace(admitted_spec::text, $3, '/repos/evil/other/issues')::jsonb,
+          admitted_at,backend_id,gateway_managed_mode
+        FROM occ.agent_revisions WHERE id=$2`,
+          [
+            "rev_" + randomUUID(),
+            rev.id,
+            `/repos/${repositories[0]!.repository.toLowerCase()}/issues`,
+          ],
+        ),
+        { code: "23514" },
       );
       github.installations[0]!.permissions.issues = "read";
       const refreshed = await request(
@@ -5193,7 +5210,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       request("github.com", "POST", `${gitPath}/git-receive-pack`),
       ...(api ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)] : []),
       ...(api && scenario.kind === "discovery"
-        ? [request("api.github.com", "POST", "/repositories/" + fixtureRepositoryId + "/issues")]
+        ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/issues`)]
         : []),
     ];
     const metadata = api ? [request("api.github.com", "GET", `/repos/${fixtureRepository}`)] : [];
