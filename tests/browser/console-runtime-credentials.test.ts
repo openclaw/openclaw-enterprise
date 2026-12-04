@@ -1104,20 +1104,20 @@ for (const duringSave of [false, true]) {
     const { page } = await newPage(t, fixture);
     await trackSettledFetches(page);
     const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
-    const read = await holdRequests(
-      t,
-      page,
-      `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`,
-      { method: "GET", once: true },
-    );
+    // The bound Secrets and harness authentication both read this policy. Either can reach
+    // the bindings first, so hold both reads until the save reaches the intended point.
+    const bindingsPath = `/namespaces/${namespace.id}/iam/access-bindings`;
+    const read = await holdRequests(t, page, `${fixture.origin}${bindingsPath}`, { method: "GET" });
     const write = duringSave
       ? await holdRequests(t, page, `${fixture.origin}${configurationPath}`, { method: "PATCH" })
       : null;
     await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
     await read.requested;
+    await waitForIdleFetches(page, { except: bindingsPath });
     const picker = page.getByLabel("Slack bot token", { exact: true });
     await picker.locator(`option[value="${replacement.id}"]`).waitFor({ state: "attached" });
     await picker.selectOption(replacement.id);
+    const requests = apiRequests(page, fixture.origin);
     await page.getByRole("button", { name: "Save channel credentials" }).click();
     if (write) {
       await write.requested;
@@ -1133,7 +1133,11 @@ for (const duringSave of [false, true]) {
       .getByText(secretGrantDeployReason(["PLUGIN_API_KEY"], { missing: true }), { exact: true })
       .waitFor();
     assert.equal(await page.getByRole("button", { name: "Deploy new version" }).isDisabled(), true);
-    const requests = apiRequests(page, fixture.origin);
+    assert.deepEqual(
+      await pluginGrants(),
+      [],
+      "The saved Configuration still needs the plugin grant",
+    );
     await page.getByRole("button", { name: "Retry Secret access" }).click();
     await waitForEnabled(page.getByRole("button", { name: "Deploy new version" }));
     assert.deepEqual(await secretGrants(fixture, requests, namespace.id, agent), [plugin.id]);
