@@ -35,6 +35,7 @@
     "tests/integration/postgres-worker-stale-claim.test.ts",
     "tests/integration/postgres-worker-audit.test.ts",
     "tests/integration/postgres-namespace-iam-policy.test.ts",
+    "tests/integration/postgres-namespace-locking.test.ts",
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
     "tests/integration/postgres-static-token-service-lifecycle.test.ts",
@@ -241,6 +242,13 @@
       "path": "tests/integration/postgres-agent-update-authority.test.ts",
       "expectedTests": [
         "Agent update refuses an exact grant withdrawn while waiting for its Namespace lock"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-namespace-locking.test.ts",
+      "expectedTests": [
+        "occ schema functions lock occ.namespaces with FOR NO KEY UPDATE and never FOR UPDATE",
+        "Namespace FOR NO KEY UPDATE avoids FK enqueue stalls and deletion lock upgrades while preserving mutual exclusion and FOR SHARE conflict"
       ]
     },
     {
