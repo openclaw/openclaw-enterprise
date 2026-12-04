@@ -12,6 +12,7 @@ import {
   openShellRepositoryDeploymentPolicy,
 } from "../../credential-proxy/openshell/repository-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
+import { namespaceIsAbsent } from "../../kubernetes/namespace-absence.ts";
 import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
@@ -96,6 +97,7 @@ import {
   sha256Hex,
 } from "@openclaw-enterprise/utils";
 import {
+  ApiException,
   KubernetesObjectApi,
   type KubernetesObject,
   type V1Deployment,
@@ -4685,6 +4687,15 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       try {
         await kubernetes(context).delete(resourceReference(resource, namespace));
       } catch (error) {
+        // Compute can remove the namespace and its RoleBindings between passes.
+        // Workspace cleanup has already completed. Only namespaced objects remain here.
+        if (
+          error instanceof ApiException &&
+          error.code === 403 &&
+          (await namespaceIsAbsent(kubernetes(context), namespace, context.signal))
+        ) {
+          return;
+        }
         if (!missingResource(error)) {
           throw error;
         }

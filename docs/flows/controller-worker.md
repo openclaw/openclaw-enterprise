@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-03
-last_updated_session: authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff
+updated: 2026-12-04
+last_updated_session: authoring-run/bbe092e9-6c2a-4264-a084-ea6537d33c2f
 ---
 
 # Controller Worker Flow
@@ -231,14 +231,13 @@ Health updates do not delay renewal. Health failure does not prove lease loss.
 
 [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
 and [Docker](docker-compose-development.md) own infrastructure and Sandbox dispatch.
-An active setup claim blocks teardown for that Namespace. Compute checks
-deletion eligibility before participant cleanup. Unclaimed external namespaces
-stay intact (`compute-unclaimed`). If Compute setup never completed for an
-OCC-owned Namespace, OCC records `never-ready` and Compute deletes the backing
-namespace without participant cleanup. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
-completes after 403/404 only when the same Kubernetes client confirms the exact
-backing Namespace's core-v1 `NotFound` (404). Later participants, including Compute,
-still run.
+Setup claims block teardown. Compute checks deletion eligibility before hooks.
+OCC skips hooks for unclaimed external namespaces (`compute-unclaimed`) and
+OCC-owned Namespaces whose Compute setup never finished (`never-ready`). On retry,
+[Strands](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) and
+[OpenShell](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) confirm
+the backing namespace is absent before treating a Kubernetes 403 as completion.
+Strands also checks on 404. OpenShell cleans its Workspace first. Compute still runs.
 
 On `prepareRevision` rejection, the worker requests Compute's optional validated
 failure description, emits `worker.compute-prepare-failed` and retains retries.
@@ -428,6 +427,7 @@ runtime on failure). So does a deployment whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-04 13:07: Trace OpenShell cleanup after namespace removal. (authoring-run/bbe092e9-6c2a-4264-a084-ea6537d33c2f - b9be3836093a44642a59a007e8d865b0ecc82d24)
 - 2026-12-03 07:40: Trace shutdown during claims. (authoring-run/a37ac6ed-f765-45ee-80b4-0312be939fff - c1b01649de7a52fa9aa0d9d04cb9d23fe2391d18)
 - 2026-12-03 03:36: Trace worker startup to its TypeScript module. (authoring-run/b1f14829-4d55-41c6-9c26-addc3b0468ec - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
 - 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
