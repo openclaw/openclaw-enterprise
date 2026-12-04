@@ -173,8 +173,7 @@ and bounded expiry. The content filter normalizes bounded serialized JSON before
 removing attachment payloads and links. The versioned Agent reader preserves legacy
 entries and returns generic event metadata and content descriptors separately when
 clients opt into projection v6. Existing clients and live v5 cursors remain on v5
-by default. An
-exact-event content endpoint checks both direct Agent audit grants at read time,
+by default. An exact-event content endpoint checks both direct Agent audit grants at read time,
 returns `no-store`, and queues disclosure without gating the read. Real PostgreSQL
 tests lock the ledger during permitted and restricted reads and verify recovery.
 Installation administrators can save explicit capture bounds and, when permitted,
@@ -182,7 +181,12 @@ set a Namespace override while holding read access to that exact Namespace. Poli
 changes update the effective version only when settings change and stage the saved
 version and settings independently of delivery. A quota-stalled writer yields policy
 locks before the administrator deadline; real PostgreSQL tests cover disable during
-contention and unchanged-policy replay.
+contention and unchanged-policy replay. OCC attaches the submitted HTTP message list
+to the existing chat-admitted observation and the output actually observed by its
+completed relay to the existing chat-completed observation, with explicit HTTP
+provenance. Neither record proves runtime turn start or channel delivery. A real
+PostgreSQL test holds the ledger lock through a successful chat and checks that
+recovery delivers each same-event descriptor without repeating the Gateway call.
 Deleted-Agent access and runtime capture remain required before enablement.
 
 A paced synthetic workload at `24ef9706` used six observations per simulated Agent.

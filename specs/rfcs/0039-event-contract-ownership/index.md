@@ -163,7 +163,11 @@ records and `openclaw.runtime.tool_attempt.admitted` retain their original,
 stronger meaning. New tool permission observations use
 `agent.tool_attempt.authorized`; they do not assert durable admission or execution.
 API and chat admission records describe observed authorization or relay admission,
-not a durable prerequisite. State changes and evidence no longer commit together.
+not a durable prerequisite. An OCC HTTP submission is an observation at the relay,
+not proof that a runtime turn started. Output observed by a completed relay is not
+proof of downstream delivery. Attach protected relay content to those existing
+observations with explicit provenance. State changes and evidence no longer commit
+together.
 
 Worker recovery currently consults reconciliation audit rows to decide whether a
 candidate or predecessor still needs cleanup and whether a recovery was already

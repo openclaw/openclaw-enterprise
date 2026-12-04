@@ -125,6 +125,8 @@ const AgentHttpChatAuditDetails = Type.Object(
     messageCount: Type.Integer({ minimum: 0 }),
     completionIdHash: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     turnId: Type.Optional(RuntimeAuditReference),
+    provenance: Type.Optional(Type.Literal("occ_http_relay")),
+    content: Type.Optional(Type.Array(AuditContentDescriptorSchema, { maxItems: 16 })),
   },
   { additionalProperties: false },
 );
@@ -140,6 +142,7 @@ export function projectAgentHttpChatAuditDetails(
   messageCount: unknown,
   completionIdHash: unknown,
   turnId: unknown,
+  content?: unknown,
 ): Type.Static<typeof AgentHttpChatAuditDetails> | undefined {
   const projected = {
     event: "http_chat",
@@ -148,6 +151,7 @@ export function projectAgentHttpChatAuditDetails(
     ...(messageCount == null ? {} : { messageCount }),
     ...(completionIdHash == null ? {} : { completionIdHash }),
     ...(turnId == null ? {} : { turnId }),
+    ...(content == null ? {} : { provenance: "occ_http_relay", content }),
   };
   return Check(AgentHttpChatAuditDetails, projected) ? projected : undefined;
 }

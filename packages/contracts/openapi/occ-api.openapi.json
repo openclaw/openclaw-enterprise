@@ -27119,6 +27119,113 @@
                                     "pattern": "^[a-f0-9]{64}$",
                                     "type": "string"
                                   },
+                                  "content": {
+                                    "items": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "ref": {
+                                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                              "type": "string"
+                                            },
+                                            "status": { "enum": ["captured", "truncated"] }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "capturePolicyVersion",
+                                            "status",
+                                            "ref"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "ref": {
+                                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                              "type": "string"
+                                            },
+                                            "status": { "const": "redacted", "type": "string" }
+                                          },
+                                          "required": ["kind", "capturePolicyVersion", "status"],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "status": {
+                                              "enum": ["disabled", "expired", "unavailable"]
+                                            }
+                                          },
+                                          "required": ["kind", "capturePolicyVersion", "status"],
+                                          "type": "object"
+                                        }
+                                      ]
+                                    },
+                                    "maxItems": 16,
+                                    "type": "array"
+                                  },
                                   "event": { "const": "http_chat", "type": "string" },
                                   "id": {
                                     "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -27131,6 +27238,7 @@
                                     "type": "string"
                                   },
                                   "outcome": { "enum": ["success", "denied", "failure"] },
+                                  "provenance": { "const": "occ_http_relay", "type": "string" },
                                   "requestId": {
                                     "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"

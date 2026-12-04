@@ -1,8 +1,14 @@
-import type { SealedAuditContent } from "@openclaw-enterprise/audit";
+import type {
+  EffectiveCapturePolicy,
+  SealedAuditContent,
+  VersionedPolicy,
+} from "@openclaw-enterprise/audit";
+import type { CaptureItem } from "../audit-capture-observer.ts";
 import type {
   AgentAuditEntry,
   AgentAuditMessageLink,
   IAMDriver,
+  AuditEvent,
   InstallationAuditCapturePolicy,
   NamespaceAuditCapturePolicy,
 } from "@openclaw-enterprise/contracts";
@@ -25,6 +31,11 @@ export interface AgentAuditSelection {
 /** Holds current resource and authorization state through the disclosure commit. */
 export interface AgentAuditState<Unit> {
   reportPolicyObservationFailure(outcome: "lost" | "unconfirmed"): void;
+  observeContent(event: AuditEvent, items: readonly CaptureItem[], secret: string): void;
+  reportContentObservationFailure(): void;
+  captureMaximum(namespaceId: string): number | undefined;
+  rememberInstallation(record: VersionedPolicy<InstallationAuditCapturePolicy>): void;
+  rememberNamespace(namespaceId: string, policy: EffectiveCapturePolicy): void;
   supportsAuthorization(
     state: unknown,
     driver: IAMDriver,

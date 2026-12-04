@@ -23,6 +23,7 @@ import {
   ScopeViolationError,
 } from "./errors.ts";
 import type { AgentAuditSelection, AgentAuditState } from "./ports/agent-audit.ts";
+import type { CaptureItem } from "./audit-capture-observer.ts";
 import type { PlatformStateStore } from "./ports/platform-state-store.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
@@ -130,7 +131,14 @@ export function createAgentAuditReader({
         return state.saveInstallationPolicy(unit, installationId, principalId, policy);
       },
       observation,
-    );
+    ).then((record) => {
+      try {
+        auditState?.rememberInstallation(record);
+      } catch {
+        /* Cache failure cannot undo the saved policy. */
+      }
+      return record;
+    });
   }
 
   function namespaceCapturePolicy(
@@ -166,7 +174,14 @@ export function createAgentAuditReader({
         };
       },
       observation,
-    );
+    ).then((view) => {
+      try {
+        auditState?.rememberNamespace(namespaceId, view.effective);
+      } catch {
+        /* Cache failure cannot undo the saved policy. */
+      }
+      return view;
+    });
   }
   async function withAgentAuditAuthority<T>(
     principalId: string,
@@ -321,11 +336,37 @@ export function createAgentAuditReader({
     );
   }
 
+  function observeContent(
+    event: AuditEvent,
+    items: readonly CaptureItem[],
+    secret: string,
+  ): boolean {
+    if (!auditState) {return false;}
+    try {
+      auditState.observeContent(event, items, secret);
+      return true;
+    } catch {
+      try {
+        auditState.reportContentObservationFailure();
+      } catch {
+        /* Failure reporting cannot affect work. */
+      }
+      return false;
+    }
+  }
   return {
     listAgentAuditEvents,
     selectAgentAuditMessage,
     readAgentAuditContent,
     installationCapturePolicy,
     namespaceCapturePolicy,
+    observeContent,
+    captureMaximum: (namespaceId: string) => {
+      try {
+        return auditState?.captureMaximum(namespaceId);
+      } catch {
+        return undefined;
+      }
+    },
   };
 }

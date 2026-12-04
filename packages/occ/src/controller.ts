@@ -525,6 +525,17 @@ export class OpenClawController {
     );
   }
 
+  observeAgentAuditContent(
+    event: AuditEvent,
+    items: readonly import("./audit-capture-observer.ts").CaptureItem[],
+    secret: string,
+  ): boolean {
+    return this.composition.agentAuditReader.observeContent(event, items, secret);
+  }
+  agentAuditCaptureMaximum(namespaceId: string): number | undefined {
+    return this.composition.agentAuditReader.captureMaximum(namespaceId);
+  }
+
   async readAgentAuditContent<T>(
     principalId: string,
     namespaceId: string,

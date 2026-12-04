@@ -4,10 +4,12 @@ import {
   AuditEventFactory,
   AuditWriteFailure,
   BackgroundAuditDelivery,
+  effectiveCapturePolicy,
   redactAuditDetails,
   type BackgroundAuditDeliveryOptions,
   type SealedAuditContent,
 } from "@openclaw-enterprise/audit";
+import { AuditCaptureObserver } from "../audit-capture-observer.ts";
 import { appendProtectedAuditContent } from "./postgres-audit-content.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import type { AuditContentKind, PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
@@ -16,6 +18,7 @@ import {
   assertExecutionAdmission,
   projectRuntimeAgentAuditDetails,
   projectGenericAgentAuditDetails,
+  projectAgentHttpChatAuditDetails,
   CONFIGURED_IAM_ID_PREFIXES,
   CONTROLLER_WORK_AUDIT_ACTIONS,
   isAgentAuditMessageLink,
@@ -1993,6 +1996,7 @@ interface GatewayRuntimeReplayScope {
 }
 
 export class PostgresPlatformState implements PlatformStateStore {
+  readonly captureObserver: AuditCaptureObserver;
   readonly auditSink: PlatformAuditSink;
   readonly auditDelivery: BackgroundAuditDelivery;
   private readonly pool: PostgresPool;
@@ -2135,6 +2139,101 @@ export class PostgresPlatformState implements PlatformStateStore {
       },
     });
     this.auditSink = { append: async (event) => this.auditDelivery.enqueue(event) };
+    this.captureObserver = new AuditCaptureObserver({
+      load: (installationId, namespaceId, signal) =>
+        this.loadEffectiveCapturePolicy(installationId, namespaceId, signal),
+      deliver: (event, content) => {
+        if (
+          event.action === "openclaw.agents.chat.admitted" ||
+          event.action === "openclaw.agents.chat.completed"
+        ) {
+          const details = event.details ?? {};
+          if (
+            event.kind !== "mutation" ||
+            event.source !== "occ" ||
+            !projectAgentHttpChatAuditDetails(
+              event.action,
+              details.revisionId,
+              details.messageCount,
+              details.completionIdHash,
+              undefined,
+            )
+          ) {
+            this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+            return;
+          }
+          this.auditDelivery.enqueue(event, content);
+        } else {
+          this.observeProtectedAudit(event, content);
+        }
+      },
+      loss: (reason) => this.auditDelivery.recordContentLoss(reason),
+    });
+  }
+
+  private async loadEffectiveCapturePolicy(
+    installationId: string,
+    namespaceId: string,
+    cancel: AbortSignal,
+  ) {
+    const signal = AbortSignal.any([cancel, AbortSignal.timeout(2000)]);
+    const client = await checkoutAuditClient(this.auditPool, signal);
+    let released = false;
+    let broken = false;
+    const release = (discard: boolean) => {
+      if (!released) {
+        released = true;
+        client.release(discard);
+      }
+    };
+    const onError = () => {
+      broken = true;
+    };
+    const onAbort = () => {
+      broken = true;
+      release(true);
+    };
+    client.on?.("error", onError);
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      if (signal.aborted) {
+        onAbort();
+        throw new Error("Audit policy lookup expired");
+      }
+      const result = await client.query(
+        `SELECT i.version,i.enabled,i.allow_namespace_override,i.allow_audit_deletion,
+        i.content_retention_days,i.max_item_bytes,i.capacity_bytes,n.version AS namespace_version,n.enabled AS namespace_enabled
+        FROM occ.installation_audit_capture_policy i LEFT JOIN occ.namespace_audit_capture_policy n
+          ON n.installation_id=i.installation_id AND n.namespace_id=$2 WHERE i.installation_id=$1`,
+        [installationId, namespaceId],
+      );
+      const row = result.rows[0] as Record<string, unknown> | undefined;
+      if (!row) {return effectiveCapturePolicy();}
+      const controls = {
+        allowNamespaceOverride: row.allow_namespace_override === true,
+        allowAuditDeletion: row.allow_audit_deletion === true,
+      };
+      const policy: import("@openclaw-enterprise/contracts").InstallationAuditCapturePolicy =
+        row.enabled === true
+          ? {
+              enabled: true,
+              ...controls,
+              contentRetentionDays: Number(row.content_retention_days),
+              maxItemBytes: Number(row.max_item_bytes),
+              capacityBytes: Number(row.capacity_bytes),
+            }
+          : { enabled: false, ...controls };
+      return effectiveCapturePolicy(
+        { version: String(row.version), policy },
+        typeof row.namespace_version === "string"
+          ? { version: row.namespace_version, policy: { enabled: row.namespace_enabled === true } }
+          : undefined,
+      );
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      release(broken);
+      client.removeListener?.("error", onError);
+    }
   }
 
   /** Metadata and sealed sidecars are bounded and delivered independently of work. */
@@ -2478,6 +2577,7 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async close(): Promise<void> {
     const deadline = Date.now() + 1_000;
+    this.captureObserver.close();
     await this.auditDelivery.close(Math.max(0, deadline - Date.now()));
     if (this.auditPool !== this.pool) {
       try {

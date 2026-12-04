@@ -109,7 +109,7 @@ export const SELECT_AGENT_AUDIT = `
   SELECT ${publicColumns},
          details->'__occAuditMetadata'->>'schemaVersion' AS "schemaVersion",
          details->'__occAuditMetadata'->>'source' AS "source",
-         CASE WHEN action IN (${genericActionSql}) THEN (
+         CASE WHEN $8::integer=6 AND (action IN (${genericActionSql}) OR action IN (${httpChatActionSql})) THEN (
            SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
              'kind', d.kind, 'capturePolicyVersion', d.policy_version,
              'status', CASE WHEN d.removal_reason = 'deleted' THEN 'unavailable'
@@ -306,6 +306,7 @@ export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEn
       row.messageCount,
       row.completionIdHash,
       row.turnId,
+      row.content,
     );
     if (chat === undefined) {
       throw new PersistedStateInvalidError("Persisted HTTP chat audit event is invalid.");

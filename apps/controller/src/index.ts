@@ -2042,6 +2042,18 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           admission,
           factory,
           auditSink: options.auditSink,
+          ...(options.agentAuditCursorSecret === undefined
+            ? {}
+            : {
+                observeContent: (event, items) =>
+                  activeController.observeAgentAuditContent(
+                    event,
+                    items,
+                    options.agentAuditCursorSecret!,
+                  ),
+                captureMaximum: (namespaceId) =>
+                  activeController.agentAuditCaptureMaximum(namespaceId),
+              }),
           gatewayApiKey: options.nativeAdminGatewayApiKey,
           abort,
           permissionCheckUnavailable: () => markChatCheckUnavailable(request),

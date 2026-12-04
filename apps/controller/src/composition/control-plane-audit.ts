@@ -64,6 +64,13 @@ export function postgresAgentAuditState(
       outcome === "lost"
         ? state.auditDelivery.recordLoss("AUDIT_POLICY_OBSERVATION_INVALID")
         : state.auditDelivery.recordUnconfirmed("AUDIT_POLICY_OBSERVATION_UNCONFIRMED"),
+    observeContent: (event, items, secret) => state.captureObserver.observe(event, items, secret),
+    reportContentObservationFailure: () =>
+      state.auditDelivery.recordContentLoss("AUDIT_CONTENT_UNAVAILABLE"),
+    captureMaximum: (namespaceId) => state.captureObserver.maximum(namespaceId),
+    rememberInstallation: (record) => state.captureObserver.rememberInstallation(record),
+    rememberNamespace: (namespaceId, policy) =>
+      state.captureObserver.rememberNamespace(namespaceId, policy),
     supportsAuthorization: (current, driver, authorize) =>
       current === state && NativeIAMDriver.usesStateForAuthorization(driver, authorize, state),
     transact: (installationId, work) =>
