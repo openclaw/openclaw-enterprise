@@ -6,7 +6,7 @@ import { preparationIssuerAuthority } from "../../apps/controller/src/drivers/re
 import type { GitHubPreparationAdmission } from "../../apps/controller/src/drivers/repo/github/access/prepared-contracts.ts";
 import { createGitHubPreparationOwner } from "../../apps/controller/src/drivers/repo/github/access/prepared-owner.ts";
 import type { GitHubPreparationDiagnostic } from "../../apps/controller/src/drivers/repo/github/access/provider-diagnostics.ts";
-import { createGitHubAppSourceIssuer } from "../../apps/controller/src/drivers/token-service/github-app-issuer.ts";
+import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { createOccLogger, emitOccLogEvent } from "../../apps/controller/src/logging.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { createPreparedStore } from "../fixtures/repository-credentials/github/prepared-store.ts";
@@ -376,18 +376,20 @@ test("background issuer records definite non-issuance only for unambiguous token
   }
 });
 
-test("GitHub App Source rejects and revokes an Actions token returned after a repository transfer", async (t) => {
+test("GitHub App Source rejects and revokes Actions tokens for a transferred repository or an elevated permission", async (t) => {
   const tls = await createTlsMaterial(t);
   const clock = createControlledClock();
   const repository = { repositoryId: "5321", repository: "test-org/repo" };
   const permissions = { metadata: "read", contents: "read", actions: "read" } as const;
   const scope = { appId: "3217", installationId: "91374", repositories: [repository], permissions };
   let fullName = repository.repository;
+  let actions: "read" | "write" = "read";
+  let candidate = "approved-candidate";
   const requests: string[] = [];
   const server = createServer(tls, async (req, res) => {
     requests.push(`${req.method} ${req.url}`);
     if (req.method === "DELETE") {
-      assert(req.headers.authorization === "Bearer transferred-candidate", "wrong token revoked");
+      assert(req.headers.authorization === `Bearer ${candidate}`, "wrong token revoked");
       res.writeHead(204).end();
       return;
     }
@@ -398,11 +400,11 @@ test("GitHub App Source rejects and revokes an Actions token returned after a re
     assert.deepEqual(JSON.parse(body), { repository_ids: [5321], permissions });
     res.writeHead(201).end(
       JSON.stringify({
-        token: fullName === repository.repository ? "approved-candidate" : "transferred-candidate",
+        token: candidate,
         expires_at: new Date(clock.wallNow() + 3_600_000).toISOString(),
         repository_selection: "selected",
         repositories: [{ id: 5321, full_name: fullName }],
-        permissions,
+        permissions: { ...permissions, actions },
       }),
     );
   });
@@ -412,13 +414,22 @@ test("GitHub App Source rejects and revokes an Actions token returned after a re
   const key = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const mint = () => issuer.mintInstallationToken(scope, key, t.signal);
   const approved = await mint();
+  assert.equal(approved.disposition, "mint");
   assert.deepEqual(approved.repositories, [repository]);
 
   // A transfer preserves the numeric ID, so the returned full name must also match the saved grant.
   fullName = "new-owner/repo";
+  candidate = "transferred-candidate";
+  await assert.rejects(mint(), /GitHub did not issue a usable installation token/);
+  // Even with the approved repository and the same permission names, write exceeds read.
+  fullName = repository.repository;
+  actions = "write";
+  candidate = "elevated-candidate";
   await assert.rejects(mint(), /GitHub did not issue a usable installation token/);
   assert.deepEqual(requests, [
     "POST /app/installations/91374/access_tokens",
+    "POST /app/installations/91374/access_tokens",
+    "DELETE /installation/token",
     "POST /app/installations/91374/access_tokens",
     "DELETE /installation/token",
   ]);

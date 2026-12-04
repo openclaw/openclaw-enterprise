@@ -792,6 +792,20 @@
       "when": 1787000000113,
       "tag": "0113_github_source_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1787000000116,
+      "tag": "0116_github_discovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1787000000117,
+      "tag": "0117_retire_legacy_proxy_sources",
+      "breakpoints": true
     }
   ]
 }

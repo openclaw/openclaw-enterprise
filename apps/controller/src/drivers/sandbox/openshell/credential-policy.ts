@@ -1,4 +1,5 @@
 import {
+  ANY_EXECUTABLE,
   importedPluginDigest,
   bindingUsesHeader,
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
@@ -51,13 +52,14 @@ type McpCredentialRoute = OpenShellCredentialRouteBase & {
 
 export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
 
-/** OpenShell treats HEAD as GET. Deny it on hosted reads and direct credential source routes without changing retained model policies. */
-export function openShellHostedPluginMethodLimits(route: OpenShellCredentialRoute) {
+/** OpenShell also matches HEAD on GET. Keep it out of read grants unless explicitly admitted. */
+export function openShellCredentialMethodLimits(route: OpenShellCredentialRoute) {
   const denyHeadWhenGetOnly =
     (route.binding.consumer.kind === "model" &&
       route.host === CODEX_HOSTED_PLUGIN_API.host &&
       route.port === CODEX_HOSTED_PLUGIN_API.port &&
       route.path.startsWith(CODEX_HOSTED_PLUGIN_API.pathPrefix)) ||
+    route.binding.consumer.kind === "plugin" ||
     route.binding.consumer.kind === "credential_source";
   if (
     denyHeadWhenGetOnly &&
@@ -213,7 +215,8 @@ function checkedRequest(request: ExecutableRequest): CheckedRequest {
   const path = selector?.path;
   if (
     (selector?.type !== "http" && selector?.type !== "mcp") ||
-    /[\0*?[\]]/.test(request.binary) ||
+    // A credentialed route may name every executable; any other glob stays refused.
+    (request.binary !== ANY_EXECUTABLE && /[\0*?[\]]/.test(request.binary)) ||
     request.binary.split("/").includes("..") ||
     !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host) ||
     !/[a-z]/i.test(request.host) ||
@@ -361,6 +364,10 @@ export function compileOpenShellCredentialPolicy(
     let importedInstall: ReturnType<typeof importedMcpInstall> | undefined;
     for (const request of requests) {
       requireExecutable(request);
+      // Plugin and managed MCP routes stay on the executable of their install.
+      if (plugin && request.binary === ANY_EXECUTABLE) {
+        credentialPolicyFailure();
+      }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
       if (binding.consumer.kind === "credential_source") {

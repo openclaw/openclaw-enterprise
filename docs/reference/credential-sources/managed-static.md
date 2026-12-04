@@ -105,18 +105,19 @@ Omit `connectionTemplateId` for a Source that uses a Harness provider preset, as
 
 If the private-store write cannot be confirmed, registration can fail while leaving orphaned material. A failure after TokenService commits can leave a Source without its creator IAM grant. See the [OCC custody flow](../../flows/token-service-static-custody.md) for failure handling.
 
-### Preview OpenShell custody
+<a id="preview-openshell-custody"></a>
+
+### Use OpenShell custody
 
 For Gateway configuration, size limits and supported credentials, see the
-[OpenShell custody preview](openshell.md).
+[OpenShell custody guide](openshell.md).
 
 ## Deploy an Agent with the source
 
-Use a development Installation with the same TokenService that enrolled the
-Source. For OpenShell custody, keep the [preview selections](openshell.md#configure-the-installation).
-For OCC custody, use OCC TokenService and an OpenShell Sandbox registration
-that exposes `credential_proxy_delivery`. Omit the legacy `drivers.credential_proxy`
-selection, which causes the policy PUT below to return `409`. See
+Use the TokenService that enrolled the Source. This example uses an OpenShell
+Sandbox registration that supplies the paired `credential_proxy` capability.
+For OpenShell custody, follow the [Installation setup](openshell.md#configure-the-installation).
+Startup rejects the retired `drivers.credential_proxy` setting. See
 [current support](../credential-sources.md#implementation-status) and
 [supported Driver selections](../drivers/selection.md#supported-selections).
 

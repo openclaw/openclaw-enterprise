@@ -19,6 +19,11 @@ import {
   openShellErrorReason,
   statusCode,
 } from "./gateway-errors.ts";
+import type {
+  OpenShellBearerTokenFile,
+  OpenShellTlsFiles,
+  OpenShellUnauthenticated,
+} from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import {
   DependencyUnavailableError,
@@ -64,16 +69,12 @@ export {
 
 type RecordValue = Readonly<Record<string, unknown>>;
 
+type GatewayMutualTls = OpenShellTlsFiles & { readonly mode: "mtls" | "mutualTls" };
+type GatewayAuth = OpenShellUnauthenticated | OpenShellBearerTokenFile | GatewayMutualTls;
+
 export interface OpenShellGatewayClientOptions {
   readonly endpoint: string;
-  readonly auth?:
-    | { readonly mode: "unauthenticated" }
-    | { readonly mode: "bearerTokenFile"; readonly path: string }
-    | {
-        readonly mode: "mtls" | "mutualTls";
-        readonly certificatePath: string;
-        readonly privateKeyPath: string;
-      };
+  readonly auth?: GatewayAuth;
   readonly requestTimeoutMs?: number;
   /** Bounds one Sandbox deletion: the DeleteSandbox call plus any wait for its completion. */
   readonly sandboxDeleteTimeoutMs?: number;

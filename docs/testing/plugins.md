@@ -10,6 +10,47 @@ last_verified: "2026-11-04"
 
 Run Agent plugin tests for API, Driver, persistence, and runtime behavior from the repository root. The [plugin reference](../reference/agent-plugins.md) describes supported behavior.
 
+## Verify Google Workspace delivery
+
+Use a disposable Installation and test mailbox. Repeat with each TokenService
+Driver. Record the commit, image digests, actual OpenClaw, OpenShell and
+`gog` versions and the selected owner. Keep mail, account identifiers,
+placeholders and credentials out of evidence.
+
+1. Follow [Dedicated OpenClaw setup](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account)
+   with a GET-only Gmail messages subtree and a separate model Source. Use the native
+   OpenShell Credential Proxy. Check that no Plugin middleware is registered.
+2. Compare the admitted requests with the loaded policy and Provider. In a
+   real Agent turn, list one ID and read it with `gmail.users.messages.get`.
+   Request only `fields=id` on the read. Compare IDs inside the worker and
+   return only whether they match. Check that discovery on the
+   same host has no binding. A successful public response cannot prove the
+   absence of an Authorization header.
+3. In an isolated run with synthetic credentials and a controlled HTTPS receiver,
+   confirm an authorized request carries a credential and discovery carries none.
+   Record only presence and counts. Block all external delivery. Verify the
+   Sandbox denies HEAD, a write and a path outside the subtree (such as a
+   thread read) before they reach the receiver. Never send a write to Google.
+4. Withdraw the account. Verify that credentialed list access stops and the
+   model remains usable. Stop the Agent and remove the disposable resources.
+
+### Recorded Gmail checks
+
+[OCC](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401015972)
+and [OpenShell](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401321424)
+each passed on local controller `d8b5637b77924b3b1351430d783ff6eb23a316d0`.
+The Linux amd64 worker ran OpenClaw 2026.11.10 and `gog` 0.46.0 with
+OpenShell 0.1.11. Each Agent listed one message and read it by ID with
+`fields=id`. OpenShell blocked a thread read. After withdrawal, the model
+and discovery still worked and OpenShell blocked the list. OCC removed its
+delivery copy. OpenShell kept its Source Provider.
+
+The [isolated receiver](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7400449326)
+saw no credential on either discovery host. OpenShell blocked the test POST
+before forwarding it. Neither live run attempted a write or fetched an
+attachment. The [messages subtree](../reference/drivers/openclaw-plugin.md#google-workspace-requests)
+allows attachment reads.
+
 ## Local and integration suites
 
 | Coverage                 | Command                                                                                                                                                                          |

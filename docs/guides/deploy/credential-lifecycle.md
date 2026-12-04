@@ -91,7 +91,7 @@ or the [OpenShell prerequisites](../../reference/credential-sources/managed-stat
 The [live rotation check](https://github.com/openclaw/openclaw-enterprise/pull/7224)
 covered Codex OAuth and Git tokens. Live API-key replacement in a running
 Harness remains unverified. For OpenShell custody, see the
-[development preview](../../reference/credential-sources/openshell.md).
+[verification limits](../../reference/credential-sources/openshell.md#verification-limits).
 
 ### Replace a Secret-backed model key
 
@@ -193,8 +193,10 @@ the managed Source. The original Secret remains available to its other bindings.
 
 ## Use a personal Codex login
 
-Codex OAuth login is experimental. Use dedicated Codex with OCC TokenService,
-the OpenShell Sandbox, and native Credential Proxy. [Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
+Codex OAuth login is experimental. This procedure uses dedicated Codex with
+OCC TokenService, the OpenShell Sandbox and native Credential Proxy. See
+[Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
+or the [OpenShell custody requirements](../../reference/credential-sources/openshell.md#oauth-accounts).
 
 Complete [Installation setup](deploy-first-agent.md#prepare-the-installation), then
 follow the [personally owned Codex login procedure](deploy-first-agent.md#use-a-personally-owned-codex-login)

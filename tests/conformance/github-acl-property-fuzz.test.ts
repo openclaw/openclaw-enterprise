@@ -29,7 +29,6 @@ import {
 import { selectGitHubRequest } from "../../apps/controller/src/drivers/repo/github/access/routes/request-selection.ts";
 import type { GitHubTokenProfile } from "../../apps/controller/src/drivers/repo/github/access/types.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
-import { compileOpenShellBoundGitRule } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
 
 // Deterministic Mulberry32 PRNG — seeded so every run exercises the exact same corpus with zero flakes.
 function createRng(seed: number) {
@@ -482,7 +481,7 @@ test("strict monotonicity property fuzz: downgrading profiles, GraphQL modes, re
     }
   }
 
-  // 3. Repository network policy, API limits, and OpenShell rule compiler monotonicity (400 cases).
+  // 3. Repository network policy and API limits monotonicity (400 cases).
   const apiRank: Readonly<Record<RepositoryApiLevel, number>> = { none: 0, read: 1, write: 2 };
   const effectiveLimitRank = (level: RepositoryApiLevel | undefined, def: "none" | undefined) => {
     const eff = level ?? def;
@@ -513,21 +512,6 @@ test("strict monotonicity property fuzz: downgrading profiles, GraphQL modes, re
           ...(issues !== undefined ? { issues } : {}),
           ...(pullRequests !== undefined ? { pull_requests: pullRequests } : {}),
         };
-
-  const provider = `oce-github-installation-${"a".repeat(32)}`;
-  const binaries = ["/usr/bin/git", "/usr/local/bin/gh"];
-
-  const ruleKeySet = (compiled: ReturnType<typeof compileOpenShellBoundGitRule>) => {
-    const keys = new Set<string>();
-    for (const ep of compiled.endpoints) {
-      if ("rules" in ep) {
-        for (const rule of ep.rules) {
-          keys.add(`${ep.host}|${ep.path ?? ""}|${JSON.stringify(rule)}`);
-        }
-      }
-    }
-    return keys;
-  };
 
   for (let i = 0; i < 400; i += 1) {
     const def1 = rng.pick(optionalDefaults);
@@ -560,7 +544,7 @@ test("strict monotonicity property fuzz: downgrading profiles, GraphQL modes, re
       "limitRepositoryApi violated monotonicity for pull_requests",
     );
 
-    // Check OpenShell bound rule monotonicity when downgrading write->read or tightening apiLimits.
+    // Check effective REST operations when downgrading write->read or tightening apiLimits.
     const access1: "read" | "write" = rng.bool() ? "write" : "read";
     const access2: "read" | "write" = access1 === "read" ? "read" : rng.bool() ? "read" : "write";
     const grant1: RepositoryNetworkGrant = {
@@ -586,20 +570,6 @@ test("strict monotonicity property fuzz: downgrading profiles, GraphQL modes, re
     const ops2 = repositoryGitRestOperations([grant2], authority)[0]!;
     assert.ok(apiRank[ops2.issues] <= apiRank[ops1.issues]);
     assert.ok(apiRank[ops2.pull_requests] <= apiRank[ops1.pull_requests]);
-
-    const rules1 = ruleKeySet(
-      compileOpenShellBoundGitRule([grant1], provider, binaries, authority),
-    );
-    const rules2 = ruleKeySet(
-      compileOpenShellBoundGitRule([grant2], provider, binaries, authority),
-    );
-    for (const rule of rules2) {
-      assert.equal(
-        rules1.has(rule),
-        true,
-        `downgraded grant introduced new OpenShell rule: ${rule}`,
-      );
-    }
 
     // Check admitRepositoryNetworkPolicy ceiling downgrade monotonicity.
     const ceiling1: RepositoryNetworkPolicyCeiling = [
@@ -829,7 +799,7 @@ test("idempotent canonicalization and round-trip consistency on valid owner/repo
     );
   }
 
-  // 2. Network policy, apiLimits, registry, and OpenShell compiler canonicalization idempotence (200 cases).
+  // 2. Network policy and apiLimits canonicalization idempotence (200 cases).
   const repoPool = [
     "org-a/repo-1",
     "org-a/repo-2",
@@ -838,8 +808,6 @@ test("idempotent canonicalization and round-trip consistency on valid owner/repo
     "org-d/service_api",
   ];
   const levels: readonly RepositoryApiLevel[] = ["none", "read", "write"];
-  const provider = `oce-github-installation-${"b".repeat(32)}`;
-  const binaries = ["/usr/bin/git"];
 
   for (let i = 0; i < 200; i += 1) {
     const count = 1 + rng.int(repoPool.length);
@@ -876,10 +844,6 @@ test("idempotent canonicalization and round-trip consistency on valid owner/repo
     assert.deepEqual(policy1.grants, policy3.grants);
     assert.equal(isCanonicalRepositoryNetworkPolicy(policy1), true);
     assert.equal(isCanonicalRepositoryGrantList(policy1.grants), true);
-
-    const compiled1 = compileOpenShellBoundGitRule(grants, provider, binaries);
-    const compiled2 = compileOpenShellBoundGitRule(rng.shuffle(grants), provider, binaries);
-    assert.deepEqual(compiled1, compiled2);
   }
 
   // 3. Registry validation idempotence across case/order variations.

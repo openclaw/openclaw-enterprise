@@ -15,8 +15,11 @@ to find the required settings.
 
 ## Configure managed credential delivery
 
-Use bundled Kubernetes Compute and add OCC TokenService under `drivers` in the
-trusted Installation configuration.
+Use bundled Kubernetes Compute. For OpenShell custody, follow the
+[Gateway and Backend setup](../../reference/credential-sources/openshell.md#configure-the-installation).
+
+For OCC custody, add this selection under `drivers` in the trusted Installation
+configuration.
 
 ```yaml
 token_service:
@@ -24,31 +27,31 @@ token_service:
   configuration: {}
 ```
 
-Set `drivers.sandbox` to the bundled OpenShell Sandbox and bind it to the
-[OpenShell Backend](../../reference/backends.md#openshell-gateway). The Sandbox
-registration supplies native Credential Proxy delivery. Leave the separate
-legacy `credential_proxy` selection unset for this workflow.
+For either choice, select the bundled OpenShell Sandbox under `drivers.sandbox`
+and bind it to the [OpenShell Backend](../../reference/backends.md#openshell-gateway).
+OCC registers its paired Credential Proxy automatically.
 
 Use [Deploy your first Agent](../deploy/deploy-first-agent.md) to enroll a model
 Source or [set up GitHub App access](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 for a dedicated Codex Agent.
 
-Remove the retired `credential_gateway` and `credential_refresh` selectors when
-[upgrading an older installation](../deploy/production-upgrade.md). The separate
-`credential_proxy` selection belongs to `LegacyEgressProxyDriver`, which is
-deprecated and pending removal. Credential Design 1.0 retires its special
-protected metadata and repository exchanges; do not select it for new workflows. See [legacy protected egress](../../reference/drivers/credential-proxy.md#legacy-protected-egress).
+Startup rejects the retired `drivers.credential_gateway`,
+`drivers.credential_refresh`, and `drivers.credential_proxy` settings.
+See [production upgrade](../deploy/production-upgrade.md) for release preparation.
 
 ## Available implementations
 
-| Implementation                                                           | Use it for                                                                                                   | Current limits                                                                                                                                          |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Kubernetes Compute](../../reference/drivers/kubernetes-compute.md)      | Run embedded OpenClaw or dedicated Codex Agents on Kubernetes.                                               | Managed ChatGPT credentials require dedicated Codex.                                                                                                    |
-| [Kubernetes Secret](../../reference/drivers/kubernetes-secret.md)        | Store and deliver OCC Secrets on Kubernetes.                                                                 | The bundled Secret Driver is required in trusted Installation YAML, including when selecting SSH Compute; it cannot deliver credentials to an SSH host. |
-| [SSH Compute](../../reference/drivers/ssh-compute.md)                    | Run embedded OpenClaw on operator-managed Linux/systemd hosts, using model credentials supplied on the host. | No dedicated Codex or OCC-managed model credentials.                                                                                                    |
-| [Docker/Podman Compute](../../reference/drivers/docker-compute.md)       | Run the local Compose control plane for development.                                                         | Current Agent authentication cannot deploy new Agents with this Driver. Use Kubernetes for local Agent deployment.                                      |
-| [OpenShell Sandbox](../../reference/drivers/openshell-sandbox.md)        | Run a dedicated Harness in a Sandbox.                                                                        | Development integration; verify the required gateway and supervisor capabilities for the selected delivery path.                                        |
-| [OCC TokenService](../../reference/credential-sources/managed-static.md) | Hold managed Sources and their credentials.                                                                  | Check [current Source support](../../reference/credential-sources.md#implementation-status) before selecting this Driver.                               |
+| Implementation                                                           | Use it for                                                                                                   | Current limits                                                                                                                                                                   |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Kubernetes Compute](../../reference/drivers/kubernetes-compute.md)      | Run embedded OpenClaw or dedicated Codex Agents on Kubernetes.                                               | Managed ChatGPT credentials require dedicated Codex.                                                                                                                             |
+| [Kubernetes Secret](../../reference/drivers/kubernetes-secret.md)        | Store and deliver OCC Secrets on Kubernetes.                                                                 | The bundled Secret Driver is required in trusted Installation YAML, including when selecting SSH Compute; it cannot deliver credentials to an SSH host.                          |
+| [SSH Compute](../../reference/drivers/ssh-compute.md)                    | Run embedded OpenClaw on operator-managed Linux/systemd hosts, using model credentials supplied on the host. | No dedicated Codex or OCC-managed model credentials.                                                                                                                             |
+| [Docker/Podman Compute](../../reference/drivers/docker-compute.md)       | Run the local Compose control plane for development.                                                         | Current Agent authentication cannot deploy new Agents with this Driver. Use Kubernetes for local Agent deployment.                                                               |
+| [OpenShell Sandbox](../../reference/drivers/openshell-sandbox.md)        | Run a dedicated Harness in a Sandbox.                                                                        | Verify the required Gateway and supervisor capabilities and review the [production isolation limits](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work). |
+| [OCC TokenService](../../reference/credential-sources/managed-static.md) | Hold managed Sources and their credentials.                                                                  | Check [current Source support](../../reference/credential-sources.md#implementation-status) before selecting this Driver.                                                        |
+| [OpenShell TokenService][openshell-custody]                              | Store managed credentials in Workspace Providers and Secrets.                                                | Requires a fixed authenticated HTTPS Gateway and exclusive Workspace ownership. Check the paired Sandbox's production isolation limits.                                          |
+
+[openshell-custody]: ../../reference/credential-sources/openshell.md
 
 The [Compute comparison](../../reference/drivers/compute-matrix.md) distinguishes
 individual implementation capabilities from an Agent deployment that can

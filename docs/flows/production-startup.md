@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: "2026-12-01"
-last_updated_session: "authoring-run/166f600f-d99f-485e-b9c4-45cb0daee394"
+updated: 2026-12-04
+last_updated_session: authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4
 ---
 
 # Production Startup Flow
@@ -82,15 +82,15 @@ Queries reconnect.
 
 `scripts/diagnose-kubernetes-prerequisites.ts:diagnose`
 [checks prerequisites](../guides/deploy/prerequisite-diagnosis.md).
-It pins kubeconfig and any selected `KUBERC` policy.
-`--require-kuberc` rejects a missing policy. Without one, exec requires
-an explicit opt-out. Each read retries the local proxy connection only on
-`ENOENT` or `ECONNREFUSED` during startup. If the proxy exits or the deadline
-expires while connecting, the report says no GET was sent for that read.
-Once connected, the tool rechecks policy and sends one GET without following
-redirects or replaying the request. Service checks compare NetworkPolicy egress grants.
+It pins kubeconfig and any selected `KUBERC` policy. Without a policy,
+`--require-kuberc` fails and exec needs explicit opt-out. Only `ENOENT` or
+`ECONNREFUSED` triggers a reconnect during proxy startup. On exit or timeout
+before connection, the tool reports no GET sent. It rechecks policy before
+each GET and never follows redirects or replays requests.
+Service checks compare NetworkPolicy egress grants.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
-verifies account, ARN, endpoint and CA before reading Service and EndpointSlice addresses.
+verifies account, ARN, endpoint and CA before reading Service and EndpointSlice
+addresses. It compares TLS hostnames case-insensitively for ASCII and preserves kubectl's SNI.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
@@ -147,9 +147,15 @@ and API rollout. `files/migrate-selected-image.cjs` validates the image's
 `db:migrate:production` entry and forwards arguments in-process. Flagged modes
 require `NODE_ENV=production`. Bare legacy entries permit only unflagged apply.
 `formatStartupConfigurationFailure` and `configurationLogDetails` report
-up to 32 fields without values. When `OCC_EGRESS_AUTHORITY_PORT` or
-`OCC_OPENSHELL_GIT_PORT` is set, `requireChartListener` reports refused
-ports, hosts or paths as `CHART_LISTENER_MISMATCH`.
+up to 32 fields without values.
+
+For [OpenShell custody](../reference/credential-sources/openshell.md),
+[`loadInstallationConfiguration`](../../apps/controller/src/composition/installation-config.ts)
+requires Kubernetes Compute, the paired Sandbox and Proxy, and a matching Backend
+with a fixed authenticated HTTPS endpoint. The chart's `deployments.yaml` mounts
+optional operator credentials only in the API. At activation,
+[`token-service.ts`](../../apps/controller/src/composition/token-service.ts)
+checks the Gateway store identity.
 
 `openclaw.listenerEnv` passes routing settings to the hook, API and worker.
 `requireChartGatewayRouting` reports mismatched fields without values.
@@ -367,6 +373,12 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Changelog
 
+- 2026-12-04 01:03: Limit the optional operator mount to the API. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - b9b83ef05096adbafbcdc8f7ef968019850d6aef)
+
+- 2026-12-04 00:56: Trace OpenShell selection, operator credentials and store validation. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
+
+- 2026-12-03 19:54: Document EKS hostname matching. (authoring-run/9d63c001-36f9-4304-b0bd-120b039b25a1 - 629bfb87f3d5e074f16d4abbd0794229ea32131c)
+
 - 2026-12-01 05:25: Trace the chart check for Strands Box worker readiness. (authoring-run/166f600f-d99f-485e-b9c4-45cb0daee394 - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
 
 - 2026-11-30 22:48: Explain which local connection failures retry and when a read may have reached the API. (authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04 - 4b69877a1d49efc9518d1b556954b270eac8c3d6)
@@ -432,19 +444,5 @@ The shell initializes the missing annotation, patches with UID and
 - 2026-11-12 09:45: Skip completed writable DDL; preserve read-only refusal. (authoring-run/eedb034b-cdad-4526-af11-0ce3490e267a - 11e22a5dc95b54a4fd7eb05e68a06f732033e7f8)
 
 - 2026-11-12 06:35: Document static Helm template refusal guidance without changing recovery. (authoring-run/da0f3f3f-c550-48b6-8ef4-60e3f2d1b973 - 64358aae61847dea8a3834fbe06bed079b5727cc)
-
-- 2026-11-11 17:05: Coalesce database readiness. (authoring-run/89773c17-5c87-4c2d-aa19-3b5a0af84b68 - 755ebc38280f84b3ec420cc0b2a475ed1fb2be0a)
-
-- 2026-11-11 15:06: Preserve explicit PostgreSQL caller options after URL parsing. (authoring-run/8367ab20-ba98-4ec6-9700-296442c6eb96 - ee419a1969d414d4aa934c59b39b868e8777b127)
-
-- 2026-11-07 21:10: Stop install dispatch on intent output failure and return final report write errors. (authoring-run/f573af51-9766-49f8-88ff-2c6294283466 - 9b23338c49448b9fc56d637a53bd0d71ec3be76b)
-
-- 2026-11-08 07:15: Clarify receipt directory. (authoring-run/ef34e45f-633b-49fb-8884-cdf519ed7d40 - 7e2eb23a7f55b5f375e52883fcb6a7bb0f10049e)
-
-- 2026-11-08 05:16: Document the preserved intent and stop before dispatch when the receipt notice write fails. (authoring-run/5809b7e1-70ee-4446-8c3a-020e78a0e7af - e0d329d9ad9560e954ce94889079ef55ba43080f)
-
-- 2026-11-04 23:30: Check complete handoff reports, including receipt outcomes. (authoring-run/48787d5f-913a-4fa5-910a-2f9ec35e504a - ce06d47cfb0b4fb29495ad4bc85bb71aa5941975)
-
-- 2026-11-04 23:14: Document report write failures. (authoring-run/58196aeb-45b5-4ea5-850d-e368b48f15f9 - 582236adfbbb392c2247995dde054eef929ca6c1)
 
 [Production startup documentation history](production-startup/history.md) preserves the older dated entries.

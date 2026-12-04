@@ -60,7 +60,7 @@ authorized editor can clear saved grants. Use a compatible controller and
 Worker to inspect or stop the workload and confirm retirement.
 
 The trusted startup field `sandboxNetworkPolicyCeiling` bounds additions in both
-the API and worker. Each entry has `id`, an exact absolute `binary` path, a DNS
+the API and worker. Each entry has `id`, an absolute `binary` path or glob, a DNS
 `host`, and `ports` containing inclusive `{from,to}` ranges. Defaults grant
 access; the ceiling grants no access. An absent or empty ceiling delegates no
 additions. A changed ceiling governs future admission and pending application;
@@ -76,8 +76,11 @@ sandboxNetworkPolicyCeiling:
         to: 443
 ```
 
-The complete requested scope must fit the ceiling. Executable paths must match
-exactly; a symlink or alternate interpreter path is a different executable.
+The complete requested scope must fit the ceiling. An addition's `binary` must
+equal the ceiling entry's text: a symlink or alternate interpreter path is a
+different executable, and a glob in the ceiling delegates only that same glob.
+OpenShell matches a glob such as `/usr/bin/*` or `/**` against the executable
+and its ancestors, so a `/**` rule covers every process in the Sandbox.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
 wildcard addition requires that exact wildcard in the ceiling. Port coverage may
 combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
@@ -86,11 +89,21 @@ per grant. OpenShell additionally limits each grant to 1024 distinct ports.
 
 Default rules, generated workspace access, model credential delivery, and Compute
 isolation remain controlled by their existing owners. Direct template-associated Credential
-Sources on OpenShell intersect each Template destination (`host:443`) with exactly one exact
-`(binary, host, 443)` addition (rejecting wildcard hosts, IPv4 literals, multi-binary matches,
-and cross-binding path overlaps), replace that L4 grant with explicit HTTP rules (emitting
-explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`), and preserve coexistence
-with `repository` routes on disjoint paths. Users cannot submit
+Sources on OpenShell need no Agent addition and no Installation ceiling entry: the Template is
+the only approval. OCC renders each Template destination (`host:443`) as an HTTP rule with
+`binaries: [{ path: "/**" }]`, so every process in the Sandbox can use it. Each saved exact
+addition for that host loses port 443, whatever its executable, so that port carries only the
+HTTP routes OCC renders: the Template routes and any model, `repository` or Plugin routes on
+the same host. A saved wildcard addition that covers the host on port 443 blocks deployment;
+make it exact or remove it. OpenShell also rejects IPv4 literals and path overlaps between bindings,
+emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
+`repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
+for a direct host keeps working and can be removed. The OpenShell compile accepts
+`binary: "/**"` on every credentialed route except Plugin routes; until model routes render it
+themselves, a model route gets it only when an Installation ceiling entry and a saved Agent
+rule both name `/**` for the model host. OCC does not check a Template host against the
+Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
+Sandbox policy, so do not create a Template for the Installation's Workspace route host. Users cannot submit
 arbitrary provider policy YAML, alter defaults, share policies, or change their
 Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
 Policies are created and removed with the Agent; there is no standalone
@@ -172,11 +185,13 @@ on its OIDC gateway; these permissions are separate from OCE resource authority.
 
 ## Repository network policy
 
-Set `repositoryNetworkPolicyCeiling` on the Installation to delegate at most
-32 named repositories, each with `read` or `write` access. Use lowercase
-`owner/name` without `.git`. The TokenService Git profile also accepts short
-repository names. An absent or empty ceiling delegates no access. A policy read
-returns the subset approved for the Namespace.
+For [Console-managed Git](repository-credentials/access-levels.md#console-managed-access),
+omit `repositoryNetworkPolicyCeiling`. Use Namespace grants. Keep the Sandbox network ceiling.
+
+For configured Git, the Installation’s `repositoryNetworkPolicyCeiling` allows
+up to 32 repositories with `read` or `write` access. Use lowercase `owner/name`
+without `.git`. TokenService Git also accepts short names. An absent or empty
+ceiling grants nothing. Policy reads return the Namespace’s approved subset.
 
 ### Source-backed native Git
 
@@ -185,7 +200,8 @@ Select the GitHub App Client and per-repository access in the Agent's
 and derives the Git-only policy when it admits the Agent revision. Deployment
 returns `409 RESOURCE_CONFLICT` if the Agent also has a separately saved
 `repositoryNetworkPolicy`, including an empty list. Omitting the field in a
-policy update retains the saved list. Use an Agent draft without that list.
+policy update retains the saved list. To remove it, follow the
+[withdrawal and reset steps](#separately-saved-repository-grants).
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
 Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
@@ -196,20 +212,23 @@ revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-
 
 ### Separately saved repository grants
 
-The Sandbox policy API retains a separate grant list for legacy or qualified
-Driver paths that support it. A policy GET requires Agent and SandboxPolicy
-`read`. Its `repositoryNetworkPolicySaveSupported` field indicates whether the
-caller can submit a list for validation or withdraw an existing list. PUT
-requires editing enabled, Agent `manage_policy`, SandboxPolicy `update`, and
-the current `expectedVersion`.
+The Sandbox policy API retains grant lists saved by earlier versions. A policy
+GET requires Agent and SandboxPolicy `read`. If
+`repositoryNetworkPolicySaveSupported` is true, an authorized editor can
+request withdrawal or reset. PUT requires editing enabled, Agent
+`manage_policy`, SandboxPolicy `update`, and the current `expectedVersion`.
+Withdrawal and reset also require SandboxPolicy `read`.
 
-A first list or nonempty replacement requires empty ordinary additions,
-a readable Configuration and model credential, current Namespace authority,
-and a qualified Compute and Sandbox pair. An empty list denies all repositories
-and requires SandboxPolicy `read`. If Driver support is lost, send
-`additions: []` and `repositoryNetworkPolicy: []` to withdraw the desired grants.
-The list remains saved. Live apply refuses an explicit list. Stop and confirm
-the running workload has retired to end its current access.
+Send `additions: []` and `repositoryNetworkPolicy: []` to withdraw an existing
+list. Withdrawal keeps an empty list saved. If the Agent is running, stop it
+and wait for Stop to succeed to end live access.
+
+To remove the empty list, clear the Agent's saved Git access. Confirm that the
+Agent is stopped with no selected revision or unfinished deployment, and that
+any requested Stop has succeeded.
+Send a versioned PUT with `resetLegacyRepositoryPolicy: true`,
+`repositoryNetworkPolicy: []`, and the unchanged ordinary additions. The
+response omits the list after reset. Live apply refuses an explicit list.
 
 When a Channel needs a bound Secret, OCC checks the saved repository policy
 and the caller's Secret access before handing the value to the Channel Driver.

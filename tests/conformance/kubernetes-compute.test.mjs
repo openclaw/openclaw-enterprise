@@ -6,7 +6,6 @@ import {
 } from "../helpers/kubernetes-openshell-network-policy.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.ts";
-import { openShellRepositoryAccess } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts";
 import {
   admitRepositoryNetworkPolicy,
   ConfigurationValidationError as SharedConfigurationValidationError,
@@ -16,7 +15,6 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { inspect } from "node:util";
 import test from "node:test";
 import { inflateRawSync } from "node:zlib";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
@@ -984,7 +982,7 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
   const proxy = {
     id: sandbox.id,
     implementation: sandbox.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       return {};
     },
@@ -1126,12 +1124,13 @@ for (const { name, ...auth } of [
 }
 
 test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
-  for (const [harnessId, mode, publicationAllowed] of [
+  for (const [harnessId, mode, publicationAllowed, direct = false] of [
     ["codex", "legacy", false],
     ["codex", "service", true],
     ["openclaw", "service", true],
+    ["openclaw", "service", true, true],
   ]) {
-    await t.test(`${harnessId} ${mode}`, async (t) => {
+    await t.test(`${harnessId} ${mode}${direct ? " direct" : ""}`, async (t) => {
       const base = buildSandboxInstallation().drivers.sandbox.configuration;
       const selection = {
         id: "openshell-sandbox",
@@ -1169,7 +1168,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       const proxy = {
         id: sandbox.id,
         implementation: sandbox.implementation,
-        capability: "credential_proxy_delivery",
+        capability: "credential_proxy",
         async deployProxy() {
           return {};
         },
@@ -1208,6 +1207,18 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_git" },
         consumer: { kind: "repository" },
         projection: { environment: "GITHUB_TOKEN" },
+      };
+      const reports = {
+        bindingRef: "reports",
+        sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_reports" },
+        consumer: { kind: "credential_source", sourceId: "cs_reports" },
+        projection: { environment: "REPORTS_TOKEN" },
+      };
+      const reportsRequest = {
+        binary: "/usr/bin/curl",
+        host: "reports.example.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "GET", path: "/v1/reports" },
       };
       const modelRequest = {
         binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0] : "/usr/local/bin/node",
@@ -1266,6 +1277,15 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
                 sourceType: "github-app-installation",
                 tokenServiceInstanceId: "tokens",
               },
+              ...(direct
+                ? [
+                    {
+                      sourceId: "cs_reports",
+                      sourceType: "static",
+                      tokenServiceInstanceId: "tokens",
+                    },
+                  ]
+                : []),
             ],
             executionAdmission: { version: 8, mode: "standalone" },
             repositoryCredentials: {
@@ -1293,13 +1313,25 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
             credentialDeployment: {
               proxyDriverId: proxy.id,
               driver: registration.ref,
-              bindings: [model, repository],
-              networkAccessPolicy: { allowed: [modelRequest, ...repositoryRequests] },
+              bindings: [model, repository, ...(direct ? [reports] : [])],
+              networkAccessPolicy: {
+                allowed: [modelRequest, ...repositoryRequests, ...(direct ? [reportsRequest] : [])],
+              },
               injectionPolicies: [
                 {
                   bindingRef: model.bindingRef,
                   allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
                 },
+                ...(direct
+                  ? [
+                      {
+                        bindingRef: reports.bindingRef,
+                        allowedRequests: [
+                          { ...reportsRequest, presentation: { header: "authorization" } },
+                        ],
+                      },
+                    ]
+                  : []),
                 {
                   bindingRef: repository.bindingRef,
                   allowedRequests: repositoryRequests.map((request) => ({
@@ -1361,10 +1393,16 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       );
       // The Gateway replaces generic GitHub instructions only with a skill the Agent can use.
       assert.equal(baseConfig.skills.entries.github.enabled, false);
+      // Only a Dedicated OpenClaw direct binding adds the direct credential reader skill.
       if (publicationAllowed) {
-        assert.deepEqual(baseConfig.agents.defaults.skills, ["github-repository-rest", "slack"]);
+        assert.deepEqual(baseConfig.agents.defaults.skills, [
+          "github-repository-rest",
+          "slack",
+          ...(direct ? ["direct-credentials"] : []),
+        ]);
         assert.deepEqual(baseConfig.skills.load.extraDirs, [
           "/usr/local/lib/oce/skills/github-repository-rest",
+          ...(direct ? ["/usr/local/lib/oce/skills/direct-credentials"] : []),
         ]);
       } else {
         assert.equal(baseConfig.skills.entries["github-repository-rest"]?.enabled, false);
@@ -1929,7 +1967,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
   const proxy = {
     id: sandbox.id,
     implementation: sandbox.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       return {};
     },
@@ -2084,7 +2122,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     withdrawn,
   );
   assert.deepEqual(
-    await driver.withdrawCredentialSource(revision, pluginSource, signal, { recheck: true }),
+    await driver.withdrawCredentialSource(revision, pluginSource, signal),
     withdrawn,
   );
   const removal = {
@@ -2224,7 +2262,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   const proxyDriver = {
     id: sandboxDriver.id,
     implementation: sandboxDriver.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       events.push("deploy-proxy");
       return {};
@@ -2629,7 +2667,7 @@ function stagedReconfigurationDrivers() {
   const proxyDriver = {
     id: sandboxDriver.id,
     implementation: sandboxDriver.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       events.push("deploy-proxy");
       return {};
@@ -4173,174 +4211,9 @@ test("activation waits for the Gateway to report the node preparation handed it"
 test("an unacknowledged workspace node binding costs at most one bounded wait across activations", () =>
   checkBoundedAcknowledgementAcrossActivations(dedicatedFirstDeployFixture));
 
-// The worker issues a version's first prepared Git token once the version is active, and
-// OpenShell resets every Sandbox connection when it installs it, the workspace node's
-// included (finding 2141). Activation names that wait, then the node's reconnection, so the
-// deployment does not report success a moment before the node drops.
-test("activation waits for the first repository Git credential install and the node's reconnection", async () => {
-  const clock = { now: 1_000_000 };
-  const provisions = [];
-  const sandboxDriver = {
-    ...nativeSandboxIdentity(),
-    async workspaceNodePeerLabels({ revision: target }) {
-      return provisions.some(({ revision: { id } }) => id === target.id)
-        ? supervisorPeerLabels(target.id)
-        : undefined;
-    },
-    repositoryAccess: openShellRepositoryAccess(
-      {
-        route: (id) => openShellGit.route(id),
-        materialInstalledAt: (id) => openShellGit.materialInstalledAt(id),
-      },
-      () => undefined,
-    ),
-    async provisionHarness(context) {
-      provisions.push(context);
-      return nativeHarnessResource(context);
-    },
-  };
-  const git = { route: { state: "pending", reason: "awaiting_material" }, installedAt: undefined };
-  const reads = { route: 0, installedAt: 0 };
-  const openShellGit = {
-    route(revisionId) {
-      assert.equal(revisionId, revision.id);
-      reads.route++;
-      return git.route;
-    },
-    materialInstalledAt(revisionId) {
-      assert.equal(revisionId, revision.id);
-      reads.installedAt++;
-      const value = git.installedAt;
-      if (git.moveOnRead) {
-        // A renewal lands while this pass reads the node.
-        git.moveOnRead = false;
-        git.installedAt = clock.now;
-      } else if (git.closeOnRead) {
-        // The route closes while this pass reads the node (a failed read, lost material).
-        git.closeOnRead = false;
-        git.installedAt = undefined;
-      }
-      return value;
-    },
-  };
-  const configuration = createHarnessConfiguration("codex", "gpt-5");
-  const { state, driver, revision, namespace, gatewayName, prepare, markReady, read } =
-    dedicatedFirstDeployFixture({
-      clock,
-      sandboxDriver,
-      openShellGit,
-      revision: {
-        sandboxDriverId: sandboxDriver.id,
-        configuration: {
-          ...configuration,
-          agents: {
-            ...configuration.agents,
-            defaults: { ...configuration.agents.defaults, skills: ["github", "slack"] },
-          },
-        },
-        repositoryCredentials: {
-          driver: { id: "repository", implementation: "github" },
-          bindings: [
-            {
-              repositoryRef: "project",
-              profile: "git-write",
-              backendId: "github-primary",
-              grant: { providerInstanceId: "github", repositoryId: "42", grantId: "write-project" },
-            },
-          ],
-          deadlineWallMs: Date.now() + 600_000,
-        },
-      },
-    });
-  assert.equal((await prepare()).ready, false);
-  // The protected revision keeps its explicit GitHub skill selection through the Gateway.
-  const gatewayPod = read("Deployment", gatewayName).spec.template.spec;
-  const configVolume = gatewayPod.volumes.find(({ name }) => name === "openclaw-configuration");
-  const gatewayConfig = JSON.parse(
-    read("ConfigMap", configVolume.configMap.name).data["openclaw.json"],
-  );
-  assert.deepEqual(gatewayConfig.skills.load.extraDirs, [
-    "/usr/local/lib/oce/skills/github-repository-rest",
-  ]);
-  assert.deepEqual(gatewayConfig.agents.defaults.skills, ["github-repository-rest", "slack"]);
-  markReady(gatewayName);
-  assert.equal((await prepare()).ready, false);
-  assert.equal(provisions.length, 1);
-  state.providerPod = readyNativeHarnessPod(namespace, provisions[0].requirements.labels);
-  assert.equal((await prepare()).pendingReason, "WORKSPACE_NODE_PENDING");
-  state.connected = true;
-  // A verified route still waiting for its first material is ready to activate (finding 2139).
-  const observation = await prepare();
-  assert.equal(observation.ready, true, inspect(observation));
-  assert.ok(reads.route > 0, "readiness consulted the route");
-  driver.now = () => clock.now;
-  const pending = (code, message) =>
-    assert.rejects(driver.activateRevision(revision, authContext(revision)), (error) => {
-      assert.ok(error instanceof ActivationPendingError);
-      assert.equal(error.code, code);
-      assert.match(error.message, message);
-      return true;
-    });
-  // Active, but the worker has not installed the token yet. The install is checked before
-  // the node is read: a node that is down meanwhile does not change the named wait.
-  state.connected = false;
-  await pending(
-    "REPOSITORY_GIT_MATERIAL_PENDING",
-    /has not installed its repository Git credential/,
-  );
-  assert.equal(reads.installedAt, 1);
-  state.connected = true;
-  // The route verified the install this instant: the Gateway may still show the connection
-  // the Sandbox is closing, so the node is not read inside the settle margin.
-  git.route = { state: "installed" };
-  git.installedAt = clock.now;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  clock.now += 1_999;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  assert.equal(reads.installedAt, 3);
-  // The margin passed and the node is still reconnecting: the node read holds the pass.
-  clock.now += 1;
-  state.connected = false;
-  await pending("WORKSPACE_NODE_PENDING", /is not ready/);
-  assert.equal(reads.installedAt, 4, "the install is read once before the node");
-  // The node is back, but a new install lands while it is read: that read may predate the
-  // new reset, so the pass waits again.
-  state.connected = true;
-  git.moveOnRead = true;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /installed .* while its node was read/);
-  assert.equal(reads.installedAt, 6, "the install is read again after the node");
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  // The route closes while the node is read (a failed read, lost material): the install is
-  // no longer verified, which is that wait, not a reconnection.
-  clock.now += 2_000;
-  git.closeOnRead = true;
-  await pending("REPOSITORY_GIT_MATERIAL_PENDING", /was not verified after its node was read/);
-  assert.equal(reads.installedAt, 9);
-  await pending(
-    "REPOSITORY_GIT_MATERIAL_PENDING",
-    /has not installed its repository Git credential/,
-  );
-  // Verified again, settled and reconnected after the newest install: the version activates.
-  git.installedAt = clock.now - 2_000;
-  await driver.activateRevision(revision, authContext(revision));
-  assert.equal(reads.installedAt, 12);
-  // A later pass (maintenance) with the same install does not wait again.
-  clock.now += 3_600_000;
-  await driver.activateRevision(revision, authContext(revision));
-});
-
-// The wait is for repository-bound versions only: the route is never consulted otherwise.
-test("activation of a version without repository credentials never consults the Git route", async () => {
-  const openShellGit = {
-    route() {
-      assert.fail("the route is consulted only for repository-bound versions");
-    },
-    materialInstalledAt() {
-      assert.fail("the install time is read only for repository-bound versions");
-    },
-  };
+test("Kubernetes Compute confirms repository-free Worker restart disposition only for owned revisions", async () => {
   const { state, driver, revision, objects, prepare, markWorkloadsReady } =
-    dedicatedFirstDeployFixture({ openShellGit });
+    dedicatedFirstDeployFixture();
   assert.equal(revision.repositoryCredentials, undefined);
   assert.equal((await prepare()).ready, false);
   markWorkloadsReady();
