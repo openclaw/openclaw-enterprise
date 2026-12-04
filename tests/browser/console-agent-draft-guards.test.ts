@@ -1459,7 +1459,7 @@ async function discoveryConsole(t: TestContext) {
   return { ...setup, github, githubServer, apiOrigin };
 }
 
-test("Console refuses a stale initial GitHub assignment from an administrator tab", async (t) => {
+async function initialAssignmentConsole(t: TestContext) {
   const setup = await discoveryConsole(t);
   const { fixture, namespaceId, github } = setup;
   const key = {
@@ -1499,6 +1499,12 @@ test("Console refuses a stale initial GitHub assignment from an administrator ta
   });
   assert.equal(grant.status, 200);
 
+  return { ...setup, clientId };
+}
+
+test("Console refuses a stale initial GitHub assignment from an administrator tab", async (t) => {
+  const setup = await initialAssignmentConsole(t);
+  const { fixture, namespaceId, clientId } = setup;
   const { page: creator, agents } = await openRepositoryCreate(t, setup);
   const account = creator.getByLabel("GitHub account and Client");
   await account.waitFor();
@@ -1510,7 +1516,7 @@ test("Console refuses a stale initial GitHub assignment from an administrator ta
   await create.click();
   const created = await creation;
   assert.equal(created.status(), 201, await created.text());
-  const { id, configurationId } = (await created.json()).data;
+  const { id } = (await created.json()).data;
   const agentPath = agents + "/" + id;
   const agentUrl = fixture.origin + agentPath;
   const draft = String(detailUrl(fixture, namespaceId, id, "draft", "repositories"));
@@ -1610,8 +1616,73 @@ test("Console refuses a stale initial GitHub assignment from an administrator ta
   assert.equal(repositories(selected.data.repositoryAccess), "acme/site");
   assert.notEqual(selected.data.repositoryAssignmentVersion, winner.repositoryAssignmentVersion);
   t.diagnostic("first-assignment Reload draft HTTP=200; deliberate versioned retry HTTP=200");
+});
 
-  const accountOnly = { configurationId, repositoryAccess: winner.repositoryAccess };
+test("Agent PATCH checks first GitHub assignment expectations without starting discovery on refusal", async (t) => {
+  const { fixture, namespaceId, github, clientId } = await initialAssignmentConsole(t);
+  const namespace = `/namespaces/${namespaceId}`;
+  const modelSource = await fixture.request("POST", namespace + "/credential-sources", {
+    body: {
+      name: "Initial assignment model",
+      type: "static",
+      config: { provider_preset: "openai" },
+      secret: "synthetic-initial-assignment-model",
+    },
+  });
+  assert.equal(modelSource.status, 201, JSON.stringify(modelSource.body));
+  const sourceId = modelSource.data.id;
+  const configuration = await fixture.createConfiguration(
+    namespaceId,
+    createHarnessConfiguration("openclaw", "gpt-4.1"),
+  );
+  const configurationId = configuration.id;
+  const created = await fixture.request("POST", namespace + "/agents", {
+    body: {
+      name: "Initial assignment API",
+      configurationId,
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId },
+      credentialSources: [{ sourceId }],
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const agentPath = namespace + "/agents/" + created.data.id;
+  const pair = { githubAppClientId: clientId, githubInstallationId: fixtureInstallationId };
+  const options = await fixture.request(
+    "GET",
+    agentPath + "/repository-options?" + new URLSearchParams(pair),
+  );
+  assert.equal(options.status, 200);
+  const [site] = options.data;
+  assert.equal(site.githubSelection.repository, "acme/site");
+  const assignment: RepositoryAccess = {
+    ...pair,
+    defaultProfile: "github-repository",
+    repositories: [],
+  };
+  const accountOnly = { configurationId, repositoryAccess: assignment };
+  const initial = await fixture.request("PATCH", agentPath, {
+    body: {
+      ...accountOnly,
+      expectedRepositoryAssignmentVersion: null,
+      repositoryAccess: {
+        ...assignment,
+        repositories: [
+          {
+            repositoryRef: site.repositoryRef,
+            repository: site.githubSelection.repository,
+            review: site.githubSelection.review,
+            access: "read",
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(initial.status, 200);
+  assert.match(initial.data.repositoryAssignmentVersion, /^[a-f0-9]{32}$/);
+  const selected = await fixture.request("GET", agentPath);
+  assert.equal(selected.status, 200);
+  assert.deepEqual(selected.data.repositoryAccess, initial.data.repositoryAccess);
   const tokenIssues = github.issuesOfTokens.length;
   for (const malformed of [false, 42, "0".repeat(31), {}]) {
     const refused = await fixture.request("PATCH", agentPath, {
@@ -1632,10 +1703,10 @@ test("Console refuses a stale initial GitHub assignment from an administrator ta
   // Omitting the condition still allows existing API clients to edit the assignment.
   const legacy = await fixture.request("PATCH", agentPath, { body: accountOnly });
   assert.equal(legacy.status, 200);
-  assert.deepEqual(legacy.data.repositoryAccess, winner.repositoryAccess);
+  assert.deepEqual(legacy.data.repositoryAccess, assignment);
   const clear = {
     configurationId,
-    repositoryAccess: { defaultProfile: winner.repositoryAccess.defaultProfile, repositories: [] },
+    repositoryAccess: { defaultProfile: assignment.defaultProfile, repositories: [] },
   };
   const missingClear = await fixture.request("PATCH", agentPath, { body: clear });
   assert.equal(missingClear.status, 409);
@@ -1673,9 +1744,9 @@ test("Console refuses a stale initial GitHub assignment from an administrator ta
   assert.equal(unassigned.data.repositoryAccess.githubInstallationId, undefined);
   const legacyAssignment = await fixture.request("PATCH", agentPath, { body: accountOnly });
   assert.equal(legacyAssignment.status, 200);
-  assert.deepEqual(legacyAssignment.data.repositoryAccess, winner.repositoryAccess);
+  assert.deepEqual(legacyAssignment.data.repositoryAccess, assignment);
   t.diagnostic(
-    "first-assignment malformed=400; no-authority=403; legacy edits and versioned Clear preserved",
+    "initial-assignment API malformed=400; no-authority=403; no discovery issued; legacy and versioned Clear preserved",
   );
 });
 
