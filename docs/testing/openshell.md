@@ -293,7 +293,7 @@ a TokenService API-key Source for the native Agent.
 <a id="managed-compute-prototype"></a>
 <a id="provider-replacement"></a>
 
-[Managed OpenShell and Provider replacement tests](openshell-managed.md).
+[Managed OpenShell tests](openshell-managed.md).
 
 ## Troubleshooting
 
