@@ -79,20 +79,15 @@ export async function getAgentAuditEventMessage(
   reply.header("cache-control", "no-store");
   const record = (decision: DeployAgentAuthorization) =>
     disclosure(input, decision, "openclaw.audit.agent.message.read", { auditEventId });
-  const select = (onRead?: typeof record) =>
-    auth.withSessionAuthority(session, () =>
-      controller.selectAgentAuditMessage(
-        actorId,
-        namespaceId,
-        agentId,
-        auditEventId,
-        (unit) => auth.holdSession(unit, session, request),
-        onRead,
-      ),
-    );
-
   // Read the immutable event by ID. The client cannot choose a session or message.
-  const { revision, event } = await select();
+  const { revision, event, release } = await controller.selectAgentAuditMessage(
+    actorId,
+    namespaceId,
+    agentId,
+    auditEventId,
+    (unit) => auth.holdSession(unit, session, request),
+    (work) => auth.withSessionAuthority(session, work),
+  );
   const { sessionId, turnId } = event.details;
   const toolLink =
     event.action === "openclaw.runtime.tool_content.linked" ? event.details : undefined;
@@ -118,8 +113,8 @@ export async function getAgentAuditEventMessage(
 
   // Release the database locks during the Gateway call. Recheck the session,
   // both grants and the active revision, and commit disclosure before sending text.
-  await select(record).catch((error: unknown) => reportFailure(input, error));
-  reply.send({ data: { event, message }, meta: { requestId: request.id } });
+  const current = await release(record).catch((error: unknown) => reportFailure(input, error));
+  reply.send({ data: { event: current, message }, meta: { requestId: request.id } });
 }
 
 interface AuditCursor {
@@ -219,22 +214,21 @@ export function createAgentAuditReader(secret: string) {
     };
     const selection = selectWindow();
     const { start, end, limit } = selection;
-    const page = await auth
-      .withSessionAuthority(session, () =>
-        controller.listAgentAuditEvents(
-          actorId,
-          namespaceId,
-          agentId,
-          selection,
-          (unit) => auth.holdSession(unit, session, request),
-          (count, decision) =>
-            disclosure(input, decision, "openclaw.audit.agent.read", {
-              windowStart: start,
-              windowEnd: end,
-              returnedCount: count,
-              projectionVersion: AGENT_AUDIT_PROJECTION_VERSION,
-            }),
-        ),
+    const page = await controller
+      .listAgentAuditEvents(
+        actorId,
+        namespaceId,
+        agentId,
+        selection,
+        (unit) => auth.holdSession(unit, session, request),
+        (work) => auth.withSessionAuthority(session, work),
+        (count, decision) =>
+          disclosure(input, decision, "openclaw.audit.agent.read", {
+            windowStart: start,
+            windowEnd: end,
+            returnedCount: count,
+            projectionVersion: AGENT_AUDIT_PROJECTION_VERSION,
+          }),
       )
       .catch((error: unknown) => reportFailure(input, error));
     const last = page.events.at(-1);

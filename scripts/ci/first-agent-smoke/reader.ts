@@ -49,6 +49,7 @@ interface Reader {
 }
 
 interface HelmValues {
+  controlPlaneAudit?: { localRuntimeEvidenceClaim?: string };
   images: { controller: string };
   controlPlane?: Record<string, unknown>;
 }
@@ -59,7 +60,10 @@ interface InstallationValues {
 
 // Use Local Setup's Installation and chart values to add the reader peer and
 // turn on the default chart-managed audit transport before admitting revisions.
-export async function configureSmokeInstallation(stack: LocalSetup): Promise<Reader> {
+export async function configureSmokeInstallation(
+  stack: LocalSetup,
+  localRuntimeEvidenceClaim?: string,
+): Promise<Reader> {
   const valuesPath = join(stack.directory, "helm-values.json");
   const chartValues: unknown = JSON.parse(await readFile(valuesPath, "utf8"));
   const values = chartValues as HelmValues;
@@ -107,6 +111,9 @@ export async function configureSmokeInstallation(stack: LocalSetup): Promise<Rea
     ...values.controlPlane,
     installationChecksum: createHash("sha256").update(installationData).digest("hex"),
   };
+  if (localRuntimeEvidenceClaim) {
+    values.controlPlaneAudit = { ...values.controlPlaneAudit, localRuntimeEvidenceClaim };
+  }
   await writeFile(valuesPath, JSON.stringify(values));
   await setLocalSetupAudit(stack, true);
   return reader;

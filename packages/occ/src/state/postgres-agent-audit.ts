@@ -10,7 +10,19 @@ import {
 } from "@openclaw-enterprise/contracts";
 
 import { PersistedStateInvalidError } from "../errors.ts";
-import type { AgentScope, RuntimeEvidence, RuntimeEvidenceStore } from "../ports/agent-audit.ts";
+import type {
+  AgentAuditMaterialization,
+  AgentAuditRead,
+  AgentScope,
+  RuntimeEvidence,
+  RuntimeEvidenceStore,
+} from "../ports/agent-audit.ts";
+import {
+  localRuntimeEvidenceStore,
+  sha256,
+  unavailable,
+  type RuntimeBinding,
+} from "./local-runtime-evidence.ts";
 
 function sqlStringList(actions: readonly string[]): string {
   return actions.map((action) => `'${action}'`).join(", ");
@@ -88,10 +100,28 @@ const eligibleReasonLink = `(
     ))
   )`;
 
+// Join only the bounded selection. A binding must remain visible even when its
+// batch is retired or damaged, so it can never turn back into an SQL-only row.
+function evidenceJoin(alias: "candidate" | "page") {
+  return `LEFT JOIN LATERAL (
+    SELECT binding.event_id AS bound_id, jsonb_build_object(
+      'batch', binding.batch_id, 'record', binding.record_sha256, 'source', binding.source_sha256,
+      'currentSource', encode(sha256(convert_to(${alias}.details::text, 'UTF8')), 'hex'),
+      'installationId', batch.installation_id, 'namespaceId', batch.namespace_id, 'agentId', batch.agent_id,
+      'segment', batch.segment_sha256, 'membership', batch.membership_sha256, 'retired', batch.retired
+    ) AS binding
+    FROM occ.runtime_evidence_bindings binding
+    LEFT JOIN occ.runtime_evidence_batches batch ON batch.id = binding.batch_id
+    WHERE binding.event_id = ${alias}.id
+  ) AS evidence ON true`;
+}
+
 // The reader checks the active revision after it verifies both Agent audit grants.
 export const SELECT_LINKED_AUDIT_MESSAGE = `
-  SELECT ${publicColumns}, details AS "runtimeDetails"
+  SELECT ${publicColumns}, details->>'agentRevisionId' AS "linkedRevisionId",
+         CASE WHEN evidence.bound_id IS NULL THEN details END AS "runtimeDetails", evidence.binding
   FROM occ.audit_events AS candidate
+  ${evidenceJoin("candidate")}
   WHERE namespace_id = $1 AND resource_kind = 'agent' AND resource_id = $2 AND id = $3
     AND ${eligibleReasonLink}
     AND kind = 'runtime_activity'
@@ -132,7 +162,7 @@ export const SELECT_AGENT_AUDIT = `
              AND encode(sha256(convert_to('audit-chat-completion-v1:' || (turn.details->>'turnId'), 'UTF8')), 'hex')
                = page.details->>'completionIdHash'
          ) END AS "turnId",
-         CASE WHEN kind = 'runtime_activity' THEN details END AS "runtimeDetails",
+         CASE WHEN kind = 'runtime_activity' AND evidence.bound_id IS NULL THEN details END AS "runtimeDetails", evidence.binding,
          agent_lifecycle AS "agentLifecycle",
          CASE WHEN agent_lifecycle AND resource_kind = 'agent_revision' THEN resource_id
            WHEN agent_lifecycle AND action IN ('openclaw.agents.provision.checkpoint',
@@ -191,6 +221,7 @@ export const SELECT_AGENT_AUDIT = `
       ORDER BY lifecycle.occurred_at DESC, lifecycle.id DESC LIMIT $7)
     ${pageOrder}
   ) AS page
+  ${evidenceJoin("page")}
   ORDER BY page.occurred_at DESC, page.id DESC
 `;
 
@@ -264,6 +295,90 @@ export function postgresRuntimeEvidenceStore(
       }
       return eventIds.map((id) => records.get(id) ?? invalidEvidence());
     },
+  };
+}
+
+function selectedBinding(scope: AgentScope, row: Record<string, unknown>): RuntimeBinding {
+  const value = row.binding;
+  if (value === null || typeof value !== "object") {
+    return unavailable();
+  }
+  const b = value as Record<string, unknown>;
+  if (
+    row.kind !== "runtime_activity" ||
+    typeof row.id !== "string" ||
+    typeof row.action !== "string" ||
+    b.installationId !== scope.installationId ||
+    b.namespaceId !== scope.namespaceId ||
+    b.agentId !== scope.agentId ||
+    b.retired !== false ||
+    typeof b.source !== "string" ||
+    b.currentSource !== b.source ||
+    typeof b.segment !== "string" ||
+    typeof b.membership !== "string" ||
+    typeof b.record !== "string"
+  ) {
+    return unavailable();
+  }
+  return {
+    id: row.id,
+    action: row.action,
+    record: b.record,
+    segment: b.segment,
+    membership: b.membership,
+  };
+}
+
+export async function selectRuntimeEvidence(
+  scope: AgentScope,
+  rows: readonly Record<string, unknown>[],
+  directory: string | undefined,
+  materialized?: AgentAuditMaterialization,
+): Promise<AgentAuditRead<AgentAuditEntry[]>> {
+  // This includes page order, lookahead, every correlation/enrichment field,
+  // and the complete current binding, including the retained source digest.
+  const identity = sha256(JSON.stringify([scope, rows]));
+  if (materialized !== undefined && materialized.identity !== identity) {
+    return unavailable();
+  }
+  const bindings = rows
+    .filter((row) => row.binding !== null)
+    .map((row) => selectedBinding(scope, row));
+  if (bindings.length > 0 && materialized === undefined) {
+    if (directory === undefined) {
+      return unavailable();
+    }
+    const store = localRuntimeEvidenceStore(directory, scope, bindings);
+    return {
+      kind: "load",
+      load: async () => ({
+        identity,
+        records: await store.read(
+          scope,
+          bindings.map((b) => b.id),
+        ),
+      }),
+    };
+  }
+  const records = materialized?.records ?? [];
+  if (records.length !== bindings.length) {
+    return unavailable();
+  }
+  let next = 0;
+  const resolved = rows.map((row) => {
+    if (row.binding === null) {
+      return row;
+    }
+    const record = records[next++];
+    if (record === undefined || record.id !== row.id || record.action !== row.action) {
+      return unavailable();
+    }
+    return { ...row, runtimeDetails: record.details };
+  });
+  return {
+    kind: "ready",
+    identity,
+    value: await projectAgentAuditRows(scope, rows, postgresRuntimeEvidenceStore(scope, resolved)),
   };
 }
 

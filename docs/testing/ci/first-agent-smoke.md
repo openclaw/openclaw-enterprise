@@ -40,13 +40,14 @@ which require successful CI for their source.
 The [smoke script](../../../scripts/ci/first-agent-smoke.ts) owns these checks;
 it does not use a suite manifest.
 
-| Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Source                                                                              |
+| Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Test source                                                                         |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Build the checkout images and run Kubernetes-only Local Setup.                     | Installation becomes available with the selected images.                                                                                                                                  | Smoke script: `buildImages` and `startLocalSetup`.                                  |
 | Create an embedded OpenClaw Agent and a dedicated Codex Agent; send chat requests. | Both Agents return the expected simulated-provider response. The audit API shows runtime turn and model events and linked messages.                                                       | [First-Agent helper](../../../scripts/first-agent.ts) and smoke script: `chatTurn`. |
 | Read gateway logs and dedicated Agent logs through the CLI.                        | `occ agent logs` returns nonempty logs for the selected sources.                                                                                                                          | Smoke script: `readLogs`.                                                           |
 | Withdraw public Git reader access and deploy a revision without that access.       | The old workload and policy are removed and open connections close. The retired revision and the successor without reader access make no further reads; the control Agent retains access. | Smoke script: `proveRetirement`.                                                    |
 | Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate, runtime audit grants are revoked, and new revisions start. Saved edits persist across restart, new edits read back, and new revisions record chat audit events.   | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
+| Publish local runtime evidence (opt-in) and restart the API.                       | The fixed page and message survive restart, fail without their segment, and recover on restore. An unbound message remains readable.                                                      | [Local evidence check](../../../scripts/ci/first-agent-smoke/runtime-evidence.ts).  |
 | Move Agent A's channel proxy while sampling A and checking Agent B's workspace.    | B returns the expected marker before and after deployment. If timing permits, a new B-only edit saves and reads back exactly.                                                             | Smoke script: `observeChannelProxyWorkspaceReads`.                                  |
 
 <a id="run-it"></a>
@@ -88,6 +89,63 @@ isolates host-wide names; changing the directory alone does not.
 | --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `OCC_FIRST_AGENT_SMOKE_DIRECTORY` | `$RUNNER_TEMP/first-agent-smoke`, or `/tmp/first-agent-smoke` | Images, certificates, and Local Setup state.                                                                  |
 | `OCC_FIRST_AGENT_SMOKE_SLOT`      | `0`                                                           | `0`–`31`; selects distinct cluster, registry, and model names, port, and subnet. Also vary development ports. |
+
+### Local runtime evidence
+
+For the optional single-node Parquet check, set
+`OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET=1` on the `run` command. Use only the
+disposable smoke cluster. The check creates a 1 GiB claim, configures the
+read-only API mount and operator template, and runs after the ordinary
+enrollment assertions.
+
+A signed-in reader opens the earlier of two new embedded Agent turns. The
+operator publishes that turn's events and checks the batch. The reader must
+see the same fixed timeline page and exact message after publication and an
+API Pod restart on the same volume. The check takes the verified segment
+out of place, expects both reads to return 503 without a disclosure, and
+opens the later, unpublished turn from PostgreSQL. It restores the original
+bytes and repeats both reads. The selected SQL rows must remain unchanged.
+The HTTP/PostgreSQL integration test observes whether the Gateway was
+contacted. Normal smoke runs leave this option off.
+
+#### Run the publisher directly
+
+To read selected runtime events from Parquet, provision a private
+`ReadWriteOnce` PVC in the release namespace. Set
+`controlPlaneAudit.localRuntimeEvidenceClaim` to its name when upgrading
+the release. An empty name (the default) leaves storage unconfigured. Keep
+the claim and its bytes for as long as any events refer to them. Clearing the
+setting or removing a published file makes those events unavailable.
+
+Publish only after every API reader understands the bindings. Older readers
+can still serve the retained SQL copies. Do not downgrade a reader against
+a database with published events.
+
+The API mounts the claim read-only at `/var/lib/openclaw/runtime-evidence`
+(`OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY`). The chart also installs a
+`PodTemplate` for a one-off publisher. It runs nothing automatically.
+Only an operator trusted with the database migration credential and write
+access to the claim should create that Pod. Both processes run as UID 1000.
+
+With `kubectl` pointed at the disposable cluster, set `NS` to the release
+namespace. Choose a fresh batch UUID and the installation, Namespace, Agent,
+and committed runtime event IDs. The following Bash function uses `jq` to
+supply those arguments to the installed image.
+
+```bash
+evidence_pod() {
+  kubectl -n "$NS" get podtemplate openclaw-runtime-evidence-publisher -o json |
+    jq --args '.template | {apiVersion:"v1",kind:"Pod",metadata:{generateName:"evidence-",labels:.metadata.labels},spec}
+      | .spec.containers[0].args = $ARGS.positional' -- "$@" |
+    kubectl -n "$NS" create -f -
+}
+evidence_pod publish "$BATCH" "$INSTALLATION_ID" "$NAMESPACE_ID" "$AGENT_ID" "$EVENT_ID"
+```
+
+Inspect the returned Pod's phase and logs. A successful command reports the
+batch ID and its committed event IDs. If the outcome is uncertain, run
+`evidence_pod status "$BATCH"` and inspect that Pod before deciding what to do.
+Delete completed operator Pods after collecting the result. Keep the PVC.
 
 ### Find the registry after a failed image build
 

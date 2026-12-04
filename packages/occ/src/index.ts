@@ -361,11 +361,19 @@ export {
   WritersNotStoppedError,
 } from "./state/human-authentication-maintenance.ts";
 export { createPostgresPool } from "./state/postgres-pool.ts";
+export {
+  publishRuntimeEvidence,
+  runtimeEvidencePublicationStatus,
+} from "./state/publish-runtime-evidence.ts";
 export type {
+  AgentAuditMaterialization,
+  AgentAuditRead,
+  AgentAuditSelection,
   AgentAuditState,
   AgentScope,
   RuntimeEvidence,
   RuntimeEvidenceStore,
+  WithAuditSession,
 } from "./ports/agent-audit.ts";
 export type {
   RepositoryBrokerReceipt,

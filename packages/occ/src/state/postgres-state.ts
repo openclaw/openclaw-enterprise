@@ -39,7 +39,7 @@ import {
 } from "../controller-work.ts";
 import { REPOSITORY_CLEANUP_KEY_SEPARATOR } from "../repository-withdrawal.ts";
 import type { PresetRepository } from "../ports/presets.ts";
-import type { AgentAuditSelection } from "../ports/agent-audit.ts";
+import type { AgentAuditMaterialization, AgentAuditSelection } from "../ports/agent-audit.ts";
 import { RepositoryTransactionLifetime } from "../ports/transaction.ts";
 import { bindRepository } from "../ports/repository-factory.ts";
 import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
@@ -50,8 +50,7 @@ import { postgresConnectionTemplates } from "./postgres-connection-templates.ts"
 import { postgresCredentialClients } from "./postgres-credential-clients.ts";
 import { postgresRepositorySessions } from "./postgres-repository-sessions.ts";
 import {
-  postgresRuntimeEvidenceStore,
-  projectAgentAuditRows,
+  selectRuntimeEvidence,
   SELECT_AGENT_AUDIT,
   SELECT_LINKED_AUDIT_MESSAGE,
 } from "./postgres-agent-audit.ts";
@@ -242,6 +241,7 @@ export interface PersistedNativeIAMState {
 }
 
 export interface PostgresPlatformStateOptions {
+  readonly localRuntimeEvidenceDirectory?: string | undefined;
   readonly auditReceiptAuthorizations?: boolean;
   /** Installed Token Service binds its custody proof to this exact transaction. */
   readonly preparedTokenProof?:
@@ -1870,7 +1870,7 @@ function prefixPattern(prefix: string): string {
  * Preserves `0` as unlimited, unit-suffixed values (`ms`/`s`/`min`/`h`/`d`), tighter caller
  * `SET LOCAL` values, and transaction-local scope (failing closed on unknown parameters).
  */
-async function capLocalTimeoutsMs(
+export async function capLocalTimeoutsMs(
   query: (
     statement: string,
     parameters?: readonly unknown[],
@@ -1921,6 +1921,7 @@ interface GatewayRuntimeReplayScope {
 export class PostgresPlatformState implements PlatformStateStore {
   readonly auditSink: PlatformAuditSink;
   private readonly pool: PostgresPool;
+  private readonly localRuntimeEvidenceDirectory: string | undefined;
   private readonly auditReceiptAuthorizations: boolean;
   private readonly queueOptions: PostgresWorkQueueOptions;
   private readonly preparedTokenProof: NonNullable<
@@ -1932,6 +1933,7 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   constructor(pool: PostgresPool, options: PostgresPlatformStateOptions = {}) {
     this.pool = pool;
+    this.localRuntimeEvidenceDirectory = options.localRuntimeEvidenceDirectory;
     this.preparedTokenProof =
       options.preparedTokenProof ?? (() => ({ current: async () => false }));
     this.auditReceiptAuthorizations = options.auditReceiptAuthorizations === true;
@@ -2875,13 +2877,14 @@ export class PostgresPlatformState implements PlatformStateStore {
     namespaceId: string,
     agentId: string,
     rows: PostgresRow[],
+    materialized?: AgentAuditMaterialization,
   ) {
     const installation = await unit.installations.getInstallation();
     if (installation === undefined) {
       throw new ScopeViolationError("The server-owned Installation has not been initialized.");
     }
     const scope = { installationId: installation.id, namespaceId, agentId };
-    return projectAgentAuditRows(scope, rows, postgresRuntimeEvidenceStore(scope, rows));
+    return selectRuntimeEvidence(scope, rows, this.localRuntimeEvidenceDirectory, materialized);
   }
 
   async listAgentAuditInTransaction(
@@ -2889,6 +2892,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     namespaceId: string,
     agentId: string,
     selection: AgentAuditSelection,
+    materialized?: AgentAuditMaterialization,
   ) {
     const result = await this.queryInTransaction(unit, SELECT_AGENT_AUDIT, [
       namespaceId,
@@ -2899,7 +2903,13 @@ export class PostgresPlatformState implements PlatformStateStore {
       selection.after?.id ?? null,
       selection.limit + 1,
     ]);
-    return this.projectAuditSelection(unit, namespaceId, agentId, decodeQueryRows(result));
+    return this.projectAuditSelection(
+      unit,
+      namespaceId,
+      agentId,
+      decodeQueryRows(result),
+      materialized,
+    );
   }
 
   async findAgentAuditMessageLink(
@@ -2907,25 +2917,29 @@ export class PostgresPlatformState implements PlatformStateStore {
     namespaceId: string,
     agentId: string,
     auditEventId: string,
+    materialized?: AgentAuditMaterialization,
   ) {
     const result = await this.queryInTransaction(unit, SELECT_LINKED_AUDIT_MESSAGE, [
       namespaceId,
       agentId,
       auditEventId,
     ]);
-    const [event] = await this.projectAuditSelection(
+    const rows = decodeQueryRows(result);
+    const selected = await this.projectAuditSelection(
       unit,
       namespaceId,
       agentId,
-      decodeQueryRows(result),
+      rows,
+      materialized,
     );
-    if (event === undefined) {
-      return undefined;
+    if (selected.kind === "load") {
+      return { ...selected, revisionId: text(rows[0] ?? {}, "linkedRevisionId") };
     }
-    if (!isAgentAuditMessageLink(event)) {
+    const [event] = selected.value;
+    if (event !== undefined && !isAgentAuditMessageLink(event)) {
       throw new PersistedStateInvalidError("The saved audit message reference is invalid.");
     }
-    return event;
+    return { ...selected, value: event };
   }
 
   /**

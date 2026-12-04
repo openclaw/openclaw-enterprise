@@ -169,6 +169,9 @@ log text.
 
 ## Manage audit storage
 
+On single-node k3d, you can [read selected events from local Parquet](local-runtime-evidence.md).
+This optional validation keeps the SQL rows and the same storage limits.
+
 OCC retains audit rows after resource deletion. The application role can only
 insert rows; it cannot update, delete, or truncate them.
 

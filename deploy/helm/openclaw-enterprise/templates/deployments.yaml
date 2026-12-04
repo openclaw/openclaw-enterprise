@@ -68,6 +68,12 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
+        {{- if and (eq $component "api") $.Values.controlPlaneAudit.localRuntimeEvidenceClaim }}
+        - name: runtime-evidence
+          persistentVolumeClaim:
+            claimName: {{ $.Values.controlPlaneAudit.localRuntimeEvidenceClaim | quote }}
+            readOnly: true
+        {{- end }}
         {{- if and $openShellAudit (eq $component "api") }}
         - name: openshell-audit
           secret:
@@ -400,6 +406,10 @@ spec:
               value: /etc/openclaw/gateway-ca/ca.crt
             {{- end }}
             {{- if eq $component "api" }}
+            {{- if $.Values.controlPlaneAudit.localRuntimeEvidenceClaim }}
+            - name: OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY
+              value: /var/lib/openclaw/runtime-evidence
+            {{- end }}
             - name: OCC_HOST
               valueFrom:
                 fieldRef:
@@ -485,6 +495,11 @@ spec:
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.convergenceTimeoutMs" "value" $.Values.worker.convergenceTimeoutMs) | quote }}
             {{- end }}
           volumeMounts:
+            {{- if and (eq $component "api") $.Values.controlPlaneAudit.localRuntimeEvidenceClaim }}
+            - name: runtime-evidence
+              mountPath: /var/lib/openclaw/runtime-evidence
+              readOnly: true
+            {{- end }}
             {{- if $.Values.backend.openshell.clientSecretName }}
             - name: openshell-client
               mountPath: /etc/openclaw/openshell

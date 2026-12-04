@@ -9,6 +9,7 @@ import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { createRuntimeAuditHarness, readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
+import { checkParquetReads, type ParquetTestOptions } from "./postgres-agent-audit-parquet-case.ts";
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
@@ -18,6 +19,7 @@ export async function checkClassifierReads(
   fixture: Pick<Fixture, "app" | "state" | "computeDriver" | "controller" | "inject" | "pool">,
   agentPath: string,
   gatewayKey: string,
+  parquet: ParquetTestOptions,
 ) {
   const { controller, computeDriver, inject, state, app, pool } = fixture;
   const sessionId = randomUUID();
@@ -442,6 +444,22 @@ export async function checkClassifierReads(
       assert.equal(disclosures.rowCount, 0);
     }
     assert.equal(transcript.fetched.length, before);
+
+    await t.test(
+      "published evidence requires current authority, exact selection and verified bytes",
+      async (child) => {
+        await checkParquetReads(
+          child,
+          fixture,
+          transcript,
+          parquet,
+          revision.namespaceId,
+          revision.agentId,
+          newest,
+          middle,
+        );
+      },
+    );
 
     transcript.messages.set(userMsgId, {
       role: "user",

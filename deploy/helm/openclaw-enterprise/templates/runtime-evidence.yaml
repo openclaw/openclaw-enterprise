@@ -1,0 +1,80 @@
+{{- if .Values.controlPlaneAudit.localRuntimeEvidenceClaim }}
+# A PodTemplate never runs on install or upgrade. An operator instantiates it
+# with explicit publication arguments, or checks a previous batch by ID.
+apiVersion: v1
+kind: PodTemplate
+metadata:
+  name: openclaw-runtime-evidence-publisher
+  labels:
+    {{- include "openclaw.labels" (dict "root" . "component" "runtime-evidence-publisher") | nindent 4 }}
+template:
+  metadata:
+    labels:
+      {{- include "openclaw.labels" (dict "root" . "component" "runtime-evidence-publisher") | nindent 6 }}
+  spec:
+    automountServiceAccountToken: false
+    restartPolicy: Never
+    securityContext:
+      {{- include "openclaw.podSecurity" . | nindent 6 }}
+      fsGroupChangePolicy: OnRootMismatch
+    {{- with .Values.controlPlane.nodeSelector }}
+    nodeSelector:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    containers:
+      - name: publisher
+        image: {{ .Values.images.controller | quote }}
+        command: ["node", "scripts/publish-runtime-evidence.ts"]
+        securityContext:
+          {{- include "openclaw.containerSecurity" . | nindent 10 }}
+        resources:
+          {{- toYaml .Values.resources | nindent 10 }}
+        env:
+          - name: NODE_ENV
+            value: production
+          - name: OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY
+            value: /var/lib/openclaw/runtime-evidence
+          {{- include "openclaw.secretEnv" (dict "name" "OCC_MIGRATION_DATABASE_URL" "secretName" .Values.database.secretName "key" .Values.database.migrationUrlKey) | nindent 10 }}
+        volumeMounts:
+          - name: runtime-evidence
+            mountPath: /var/lib/openclaw/runtime-evidence
+          {{- if .Values.database.caSecretName }}
+          - name: database-ca
+            mountPath: {{ .Values.database.caMountPath | quote }}
+            readOnly: true
+          {{- end }}
+    volumes:
+      - name: runtime-evidence
+        persistentVolumeClaim:
+          claimName: {{ .Values.controlPlaneAudit.localRuntimeEvidenceClaim | quote }}
+      {{- if .Values.database.caSecretName }}
+      - name: database-ca
+        secret:
+          secretName: {{ .Values.database.caSecretName | quote }}
+          items:
+            - key: {{ .Values.database.caKey | quote }}
+              path: {{ .Values.database.caKey | quote }}
+      {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openclaw-runtime-evidence-publisher
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: openclaw-enterprise
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: runtime-evidence-publisher
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- include "openclaw.networkPolicy.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- range .Values.database.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.database.port }}
+{{- end }}
