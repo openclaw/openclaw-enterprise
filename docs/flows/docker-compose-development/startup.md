@@ -305,15 +305,13 @@ for the TLS-verified load balancer, without engine access. Host kubeconfig stays
 `importRuntime` builds source images with an optional [CA secret](../../reference/settings/development.md)
 or reuses existing images.
 
-`internal/occdev/kubernetes.go:engineImageReference` resolves Podman and Docker
-names, defaults to `:latest` and requires one match. `importDevelopmentImage`
-pulls recognized digest-pinned references directly from the development registry. Otherwise,
-`internal/occdev/k3d_import.go:resolveDevelopmentPlatformChild` prefers the
-platform child. Only Docker filters exports without a distinct child.
-`prepareDevelopmentImageArchive` names the image in a private archive and
-checks cancellation between payload reads. If copying is cancelled, the caller
-skips import and tries to remove its files. Import preserves host tags, records
-node digests and reports cleanup failures.
+`internal/occdev/kubernetes.go:engineImageReference` requires one matching engine
+name (default `:latest`). `importDevelopmentImage` pulls recognized development
+registry digests directly. Otherwise, `internal/occdev/k3d_import.go:resolveDevelopmentPlatformChild`
+prefers the platform child. Only Docker filters exports without a distinct child.
+`prepareDevelopmentImageArchive` assigns a private name and checks cancellation
+between payload reads. Cancellation during copying skips import and triggers
+cleanup. Import preserves host tags, records node digests and reports cleanup failures.
 `internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` reads node
 inventory with caller context before `writeInstallation`.
 
