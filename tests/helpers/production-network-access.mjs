@@ -579,6 +579,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
       // the acknowledged proxy slice as its complete discovery snapshot; every
       // other query and all writes still reach kubectl and the real API server.
       const directory = await temporaryDirectory(t, "oce-api-discovery-");
+      const toolPath = process.env.PATH ?? "";
       const binary = (await execute("sh", ["-c", "command -v kubectl"])).stdout.trim();
       assert.ok(binary.startsWith("/"), "kubectl must resolve to an absolute path");
       const query = kubectlArguments(selection, [
@@ -599,6 +600,8 @@ import os
 import subprocess
 import sys
 binary = ${JSON.stringify(binary)}
+# A command proxy must resolve its target without reentering this fixture.
+os.environ["PATH"] = ${JSON.stringify(toolPath)}
 arguments = sys.argv[1:]
 if arguments != ${JSON.stringify(query)}:
     os.execv(binary, [binary] + arguments)
@@ -619,7 +622,7 @@ print(json.dumps(payload))
 `,
         { mode: 0o700 },
       );
-      ownedApiDiscoveryPath = `${directory}:${process.env.PATH}`;
+      ownedApiDiscoveryPath = toolPath ? `${directory}:${toolPath}` : directory;
       await updateApiEndpointSlice((slice) => {
         for (const endpoint of slice.endpoints) {
           endpoint.conditions.ready = true;

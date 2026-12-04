@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
 updated: 2026-12-04
-last_updated_session: authoring-run/8b33a823-006c-4f3d-98df-b23bb0b76116
+last_updated_session: authoring-run/1e8b5099-3095-4636-a069-9cc7fdcbc52f
 ---
 
 # Channel egress flow
@@ -144,7 +144,7 @@ unavailable. With targets mounted, a successful Job must report a direct-egress
 guard result or explicit unavailability before Stop.
 
 Before the upgrade stops Agents or OCC writers,
-`scripts/migration-history.mjs:checkMigration0119` refuses
+`scripts/migration-history.mjs:checkMigration0120` refuses
 [old proxy Secret selections](../reference/agents/network-proxy.md#existing-namespace-secret-selections)
 in drafts, retained revisions and pending provisioning requests. The SQL
 transaction repeats the check under lock.
@@ -324,6 +324,7 @@ and remaining acceptance evidence.
 
 ## Changelog
 
+- 2026-12-04 23:45: Update the proxy preflight reference after the GitHub read migration. (authoring-run/1e8b5099-3095-4636-a069-9cc7fdcbc52f - 899d37f6e884d68a8e4dc9462416fdb802696c3e)
 - 2026-12-04 19:57: Summarize listener ownership and link the current proxy selection check. (authoring-run/8b33a823-006c-4f3d-98df-b23bb0b76116 - 2377a865441e5ebda04911839456b20b4cfd2e05)
 - 2026-12-04 09:14: Trace per-Agent proxy Source selection, authorization, delivery to Envoy and retirement. (authoring-run/d9e546b2-b0d9-4584-885d-4669b5f2dc5d - 00c63e5f455ade20ab0d72bc575003653cf37daf)
 - 2026-12-04 08:58: Keep Namespace Secret authorization for upstream proxies and the Slack checks before Stop. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
