@@ -224,6 +224,9 @@ restore exports.
 
 ### Advanced: copy manual YAML examples
 
+Set `images.controller` in Helm values. Select Gateway and Agent images only
+in the Installation under `drivers.compute.configuration.images`.
+
 Without profiles, this branch refuses overwrites and selects curated discovery;
 Codex profiles use hosted discovery.
 

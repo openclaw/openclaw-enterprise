@@ -78,6 +78,15 @@ async function fixture(t: TestContext, enabled = true) {
 
 test("one-off preparation patches actual files and preserves unrelated settings", async (t) => {
   const f = await fixture(t);
+  const saved = {
+    ...f.values,
+    images: {
+      ...f.values.images,
+      gateway: f.values.images.controller,
+      agent: f.values.images.controller,
+    },
+  };
+  await writeFile(join(f.directory, "values.yaml"), JSON.stringify(saved));
   const output = join(f.directory, "prepared");
   const result = f.run("prepare", [
     "--out-dir",
@@ -113,7 +122,8 @@ test("one-off preparation patches actual files and preserves unrelated settings"
     "192.0.2.3/32",
   ]);
   // Inputs remain the operator's original live baselines, including their old fields.
-  assert.deepEqual(JSON.parse(await readFile(join(f.directory, "values.yaml"), "utf8")), f.values);
+  assert.deepEqual(JSON.parse(await readFile(join(f.directory, "values.yaml"), "utf8")), saved);
+  assert.deepEqual(values.images, f.values.images);
   values.database.upgradeMigration = "hook";
   await writeFile(join(output, "values.yaml"), JSON.stringify(values));
   const validate = () =>
@@ -141,6 +151,12 @@ test("one-off preparation patches actual files and preserves unrelated settings"
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /unrelated settings/);
   values.database.upgradeMigration = f.values.database.upgradeMigration;
+  values.images.agent = saved.images.agent;
+  await writeFile(join(output, "values.yaml"), JSON.stringify(values));
+  const retained = validate();
+  assert.equal(retained.status, 1);
+  assert.match(retained.stderr, /images\.agent/);
+  delete values.images.agent;
   values.metrics.enabled = 1;
   await writeFile(join(output, "values.yaml"), JSON.stringify(values));
   const changedType = validate();

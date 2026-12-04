@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-04
-last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
+last_updated_session: authoring-run/102e5f7c-e34b-4ea6-9922-87eb352e2d28
 ---
 
 # Production image upgrade flow
@@ -107,9 +107,11 @@ Uncertain creation retains evidence and lock.
 and live mappings. Invalid inputs or unwritable evidence yield `Cannot compare upgrade YAML`.
 For plan, new apply and preflight, `validate_candidate_inputs` rejects `slackProxy`
 and `api.channelDirectoryProxyUrl` in baseline or candidate values before dispatch.
-Installation projections allow curated Codex PluginDriver selection
-and one registration wrapper. Baseline excludes absent `agentNativeAdmin.sharedCookieDomain`. Immutable
-switches require string keys.
+Installation projections allow curated Codex PluginDriver selection and one registration wrapper.
+`prepare_upgrade` matches the full baseline before allowing the omissions listed by the plan
+(`agentNativeAdmin.sharedCookieDomain`, `images.gateway`, `images.agent`).
+`prepare_yaml_edits` expands value aliases on working copies, including migration checks.
+It refuses aliased keys and even quoted `<<` keys. Immutable switches require string keys.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
 (explicit or published) on the local baseline. `check_stock_box_images` checks before
@@ -377,6 +379,13 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 17:17: Refuse ambiguous merge spellings. (authoring-run/102e5f7c-e34b-4ea6-9922-87eb352e2d28 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
+- 2026-12-04 17:05: Refuse merge keys before YAML expansion. (authoring-run/d03882cc-59e0-4561-b892-4c97f0f0fdbe - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
+
+- 2026-12-04 16:52: Detach YAML aliases before managed edits. (authoring-run/fd9e8e3e-7007-4b8f-8fda-b7a3db56498b - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
+
+- 2026-12-04 16:36: Allow reviewed removal of ignored Helm runtime image keys. (authoring-run/13969813-27a0-45df-9b35-1eda9f70e05a - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 

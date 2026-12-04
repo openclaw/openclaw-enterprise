@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
 updated: 2026-12-04
-last_updated_session: authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f
+last_updated_session: authoring-run/0002a432-65c2-416c-b7d4-a490b444edd7
 ---
 
 # Channel egress flow
@@ -38,7 +38,7 @@ must be installed. See [controller work](controller-worker.md).
 
 ```mermaid
 graph TD
-  I["Explicit one-off upgrade"] --> J["Validate channel-only patch and current drafts"]
+  I["Explicit one-off upgrade"] --> J["Validate candidate and current drafts"]
   J --> K{"Legacy channels enabled?"}
   K -->|no| O["Checked OCC and Helm upgrade"]
   K -->|yes| L["Verify Envoy dependencies and patch delivery"]
@@ -106,7 +106,9 @@ GatewayClass. Its probe verifies actual patch delivery and deletes only its
 acknowledged resources with UID preconditions. Existing dependencies retain
 ownership; incompatible configuration requires the owner's repair.
 
-`scripts/upgrade-channel-egress:prepare` patches actual legacy input files.
+`scripts/upgrade-channel-egress:prepare` builds a candidate from the original
+files and omits `images.gateway` and `images.agent` from Helm values. The
+Installation keeps its runtime images. `validate` rejects either key in the candidate.
 Before `prepare` writes candidates or `validate` compares inputs, `helm_values`
 reads a private regular file once and checks the first physical line for
 `USER-SUPPLIED VALUES:` or `COMPUTED VALUES:` with optional trailing whitespace.
@@ -302,6 +304,8 @@ and remaining acceptance evidence.
 
 ## Changelog
 
+- 2026-12-04 17:30: Keep the Slack policy checks alongside runtime image cleanup. (authoring-run/0002a432-65c2-416c-b7d4-a490b444edd7 - 0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a)
+- 2026-12-04 16:36: Omit ignored Helm runtime images from the channel candidate. (authoring-run/13969813-27a0-45df-9b35-1eda9f70e05a - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 - 2026-12-04 08:58: Keep Namespace Secret authorization for upstream proxies and the Slack checks before Stop. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-11-26 17:37: Refuse legacy Slack policy references before stopping Agents for the one-off channel transition (authoring-run/a45d74f8-81b7-44d8-af7a-db566e79ea5f - 972a2335)
 

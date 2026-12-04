@@ -1391,6 +1391,38 @@ test("the same local candidate is explained by plan and apply without printing i
   assert.equal(invalid.stdout, "");
 });
 
+test("the plan names omitted Helm runtime images and protects the other values", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const baseline = join(f.rendered, "values.yaml");
+  const candidate = join(f.rendered, "candidate-values.yaml");
+  const controller = f.input.images.controller;
+  const saved = `images:\n  controller: &image ${controller}\n  gateway: *image\n  agent: *image\n  other: *image\n`;
+  await writeFile(baseline, saved);
+  const keep = run("plan", f);
+  assert.equal(keep.status, 2, keep.stderr);
+  assert.match(keep.stderr, /--candidate-values/);
+  const plan = () => run("plan", f, ["--", "--candidate-values", candidate]);
+  const images = { controller, other: controller };
+  await writeFile(candidate, JSON.stringify({ images }), { mode: 0o600 });
+  const cleaned = plan();
+  assert.equal(cleaned.status, 0, cleaned.stderr);
+  assert.match(cleaned.stdout, /Helm values change: .*images\.gateway/);
+  assert.match(cleaned.stdout, /Helm values change: .*images\.agent/);
+  for (const invalid of [
+    { ...images, agent: null },
+    { controller },
+    { ...images, controller: false },
+    [],
+  ]) {
+    await writeFile(candidate, JSON.stringify({ images: invalid }));
+    const refused = plan();
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.match(refused.stderr, /--candidate-values|protected setting/);
+  }
+  assert.equal(await readFile(baseline, "utf8"), saved);
+});
+
 test("fresh image upgrades refuse retired channel settings before dispatch", async (t) => {
   const f = await fixture(t);
   await selectCheckout(f);

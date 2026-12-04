@@ -42,6 +42,7 @@ import {
   newController,
   skipWithoutHelm,
 } from "../helpers/production-upgrade-recovery-tools.ts";
+import { dumpYaml } from "../helpers/kubernetes-yaml.ts";
 import { restartInventory } from "../helpers/production-upgrade-retained-fleet-preflight.ts";
 import { registerPreflightCleanupTests } from "../helpers/production-upgrade-preflight-cleanup.ts";
 import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -562,6 +563,45 @@ export function registerStartupPreflightCases({
     assert.deepEqual(field(installed, "bootstrap"), bootstrap);
   });
 
+  async function checkNestedMigration(t: TestContext, key: string) {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    assert.ok(realHelm);
+    const f = await fixture(t, {
+      controllerOnly: true,
+      chart: { installation: (installation) => installation },
+    });
+    const { database, ...settings } = readJsonObject(
+      await readFile(join(f.directory, "values.json"), "utf8"),
+      "installed values",
+    );
+    const path = join(f.directory, "reviewed-values.yaml");
+    const reviewed = `${dumpYaml(settings)}
+database:
+  ${key}: {${key}: {upgradeMigration: separate}}
+${dumpYaml(database).replace(/^/gm, "  ")}
+`;
+    await writeFile(path, reviewed, { mode: 0o600 });
+
+    // Helm requires the separate migration here even though yq drops the nested setting.
+    const { stdout } = await renderInitializerChart(realHelm, repository, path, "--is-upgrade");
+    assert.match(stdout, /^\s*- --require-current$/m);
+    await assert.rejects(f.run("--candidate-values", path), /expand.*--candidate-values/i);
+    assert.deepEqual(await f.events(), []);
+    const state = await f.state();
+    assert.deepEqual([state.api, state.worker, state.helmSubmissions ?? 0], [1, 1, 0]);
+    assert.equal(state.preflight, undefined);
+    assert.equal(await readFile(path, "utf8"), reviewed);
+  }
+
+  test("controller upgrades refuse nested merges that select a separate migration", async (t) => {
+    await t.test("implicit merge key", (t) => checkNestedMigration(t, "<<"));
+    await t.test("non-specific tag on a quoted merge key", (t) =>
+      checkNestedMigration(t, '! "<<"'),
+    );
+  });
+
   test("migration check renders captured values after source paths are replaced", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -581,8 +621,16 @@ export function registerStartupPreflightCases({
     const candidatePath = join(f.directory, "reviewed-values.json");
     const baseline = await readFile(valuesPath, "utf8");
     const values = readJsonObject(baseline, "installed values");
-    const candidate = { ...values, bootstrap: { adminEmail: "check@example.invalid" } };
-    const requested = JSON.stringify(candidate);
+    const { images, ...settings } = values;
+    const candidate = { ...settings, bootstrap: { adminEmail: "check@example.invalid" } };
+    // Editing the captured controller must leave its alias at the reviewed image.
+    const previous = evidenceObject(images, "installed images").controller;
+    assert.ok(typeof previous === "string");
+    const requested = `${dumpYaml(candidate)}
+images:
+  controller: &image ${previous}
+  other: *image
+`;
     await writeFile(candidatePath, requested, { mode: 0o600 });
     const { stdout: installedChart } = await renderInitializerChart(
       realHelm,
@@ -631,6 +679,10 @@ exec "$0.fixture" "$@"
     assert.equal((await stat(candidateSnapshot)).mode & 0o777, 0o600);
     const renderedValues = await yamlFile(join(directory, "candidate-values.yaml"));
     assert.deepEqual(field(renderedValues, "bootstrap"), candidate.bootstrap);
+    assert.deepEqual(field(renderedValues, "images"), {
+      controller: newController,
+      other: previous,
+    });
   });
 
   test("separate migration requires a guarded check before stopping writers", async (t) => {
