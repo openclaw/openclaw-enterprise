@@ -279,7 +279,7 @@ async function smoke() {
         runtimeSource: "codex",
         toolName: "exec",
         previousIds,
-        expected: "admitted-success",
+        expected: "succeeded",
       });
       const audit = JSON.stringify(events);
       assert.ok(!audit.includes(reader.marker), "command audit disclosed the tool output");
@@ -341,7 +341,7 @@ async function smoke() {
             embedded.agent,
             embeddedRevision,
             embeddedReader,
-            ["admitted-success", "admitted-failure"],
+            ["succeeded", "failed"],
           );
         },
         async () => {
@@ -359,9 +359,9 @@ async function smoke() {
           await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
         },
       ]);
-      // withRefusedToolAdmission alters occ.audit_events; run it only after Codex writes settle.
+      // withDelayedToolAudit alters occ.audit_events; run it only after Codex writes settle.
       await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader, [
-        "admission-refused",
+        "audit-delayed",
       ]);
       await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
     });

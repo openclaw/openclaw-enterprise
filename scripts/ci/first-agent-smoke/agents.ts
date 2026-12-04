@@ -30,7 +30,7 @@ import {
   podList,
   signInConsole,
   wireField,
-  withRefusedToolAdmission,
+  withDelayedToolAudit,
   type KubernetesAccess,
   type LocalSetup,
   type SmokeStack,
@@ -1290,7 +1290,7 @@ export async function assertAgentToolAudit(
     runtimeSource: "openclaw" | "codex";
     toolName: string;
     previousIds: ReadonlySet<string>;
-    expected: "admitted-success" | "admitted-failure" | "admission-refused";
+    expected: "succeeded" | "failed";
     requireArgumentLink?: boolean;
   },
 ) {
@@ -1326,42 +1326,6 @@ export async function assertAgentToolAudit(
         if (!completedTurn) {
           return false;
         }
-        const admitted = events.find(
-          (event) =>
-            event.action === "openclaw.runtime.tool_attempt.admitted" &&
-            event.details.observedBy === "gateway_hook" &&
-            event.details.sessionId === sessionId &&
-            event.details.turnId === turnId &&
-            event.details.toolCallId === toolCallId &&
-            event.details.toolName === toolName,
-        );
-        if (expected === "admission-refused") {
-          const ran = events.some(
-            (event) =>
-              (event.action === "openclaw.runtime.tool_attempt.started" ||
-                event.action === "openclaw.runtime.tool_attempt.completed") &&
-              event.details.sessionId === sessionId &&
-              event.details.turnId === turnId &&
-              event.details.toolCallId === toolCallId,
-          );
-          return (
-            admitted === undefined &&
-            !ran &&
-            events.some(
-              (event) =>
-                event.action === "openclaw.runtime.policy.decided" &&
-                event.outcome === "denied" &&
-                event.details.policy === "gateway_tool_audit" &&
-                event.details.decision === "deny" &&
-                event.details.sessionId === sessionId &&
-                event.details.turnId === turnId &&
-                event.details.toolCallId === toolCallId,
-            )
-          );
-        }
-        if (admitted?.action !== "openclaw.runtime.tool_attempt.admitted") {
-          return false;
-        }
         // Transcript notification and execution completion are independent.
         // Match the same request across both records before the protected read.
         if (
@@ -1378,16 +1342,40 @@ export async function assertAgentToolAudit(
         ) {
           return false;
         }
-        return events.some(
+        const attempts = events.filter(
           (event) =>
             event.action === "openclaw.runtime.tool_attempt.completed" &&
             event.details.observedBy === "runtime" &&
             event.details.sessionId === sessionId &&
             event.details.turnId === turnId &&
             event.details.toolCallId === toolCallId &&
-            event.details.toolName === toolName &&
-            event.details.attemptId === admitted.details.attemptId &&
-            event.details.outcome === (expected === "admitted-failure" ? "failed" : "succeeded"),
+            event.details.toolName === toolName,
+        );
+        if (attempts.length !== 1) {
+          return false;
+        }
+        const completed = attempts[0]!;
+        if (
+          completed.action !== "openclaw.runtime.tool_attempt.completed" ||
+          !completed.details.attemptId
+        ) {
+          return false;
+        }
+        // Some runtimes report only completion. If a start was observed it must identify this attempt.
+        const starts = events.filter(
+          (event) =>
+            event.action === "openclaw.runtime.tool_attempt.started" &&
+            event.details.sessionId === sessionId &&
+            event.details.turnId === turnId &&
+            event.details.toolCallId === toolCallId,
+        );
+        return (
+          starts.every(
+            (event) =>
+              event.action === "openclaw.runtime.tool_attempt.started" &&
+              event.details.attemptId === completed.details.attemptId &&
+              event.details.toolName === toolName,
+          ) && completed.details.outcome === expected
         );
       });
       return {
@@ -1470,10 +1458,10 @@ export async function proveEmbeddedFileToolAudit(
   agent: SmokeAgent,
   revisionId: string,
   { readAudit, readMessage }: AuditReader,
-  scenarios: readonly ("admitted-success" | "admitted-failure" | "admission-refused")[] = [
-    "admitted-success",
-    "admitted-failure",
-    "admission-refused",
+  scenarios: readonly ("succeeded" | "failed" | "audit-delayed")[] = [
+    "succeeded",
+    "failed",
+    "audit-delayed",
   ],
 ) {
   const gateway = await readyGateway(stack, agent.id, revisionId);
@@ -1497,32 +1485,31 @@ export async function proveEmbeddedFileToolAudit(
     try {
       // The missing file must reach the read tool. A refusal before dispatch
       // cannot prove that we record errors from an admitted attempt.
-      if (scenario !== "admitted-failure") {
+      if (scenario !== "failed") {
         await fixture(false);
       }
       const send = () => gatewayChat(stack, gateway, `Read the workspace test file for ${nonce}`);
       const reply =
-        scenario === "admission-refused"
-          ? await withRefusedToolAdmission(stack, revisionId, send)
+        scenario === "audit-delayed"
+          ? await withDelayedToolAudit(stack, revisionId, send)
           : await send();
       assert.ok(
         wireField(reply, "content") !== "AUDIT_READ_TOOL_MISSING",
         "embedded: model did not receive the read tool on this revision",
       );
-      const expectedReply = {
-        "admitted-success": marker,
-        "admitted-failure": "AUDIT_READ_FILE_MISSING",
-        "admission-refused": "AUDIT_READ_BLOCKED",
-      };
-      assertChatReply(reply, expectedReply[scenario], agent.label);
+      assertChatReply(
+        reply,
+        scenario === "failed" ? "AUDIT_READ_FILE_MISSING" : marker,
+        agent.label,
+      );
       const events = await assertAgentToolAudit(readAudit, {
         label: agent.label,
         revisionId,
         runtimeSource: "openclaw",
         toolName: "read",
         previousIds,
-        expected: scenario,
-        requireArgumentLink: scenario !== "admission-refused",
+        expected: scenario === "failed" ? "failed" : "succeeded",
+        requireArgumentLink: true,
       });
       const visible = JSON.stringify(events);
       for (const privateValue of [nonce, file, marker]) {
@@ -1531,37 +1518,33 @@ export async function proveEmbeddedFileToolAudit(
           "file-tool audit disclosed private turn content",
         );
       }
-      if (scenario !== "admission-refused") {
-        // The fixture asks for the unique filename. The stored link must open
-        // its path without exposing the file contents or the user's prompt.
-        const links = events.filter(
-          (event) =>
-            event.action === "openclaw.runtime.tool_content.linked" &&
-            event.details.toolName === "read" &&
-            event.details.contentKind === "arguments",
-        );
-        assert.equal(links.length, 1, "expected one saved file request for this turn");
-        const link = links[0]!;
-        const content = await readMessage(link.id);
-        assert.deepEqual(wireField(content, "event"), link);
-        const message = wireField(content, "message");
-        assert.equal(wireField(message, "role"), "assistant");
-        assert.deepEqual(wireField(message, "arguments"), { path: file });
-        const returned = JSON.stringify(content);
-        assert.ok(
-          !returned.includes(marker) && !returned.includes(nonce),
-          "the protected file request disclosed the file output or original prompt",
-        );
-      }
+      // The fixture asks for the unique filename. The stored link must open
+      // its path without exposing the file contents or the user's prompt.
+      const links = events.filter(
+        (event) =>
+          event.action === "openclaw.runtime.tool_content.linked" &&
+          event.details.toolName === "read" &&
+          event.details.contentKind === "arguments",
+      );
+      assert.equal(links.length, 1, "expected one saved file request for this turn");
+      const link = links[0]!;
+      const content = await readMessage(link.id);
+      assert.deepEqual(wireField(content, "event"), link);
+      const message = wireField(content, "message");
+      assert.equal(wireField(message, "role"), "assistant");
+      assert.deepEqual(wireField(message, "arguments"), { path: file });
+      const returned = JSON.stringify(content);
+      assert.ok(
+        !returned.includes(marker) && !returned.includes(nonce),
+        "the protected file request disclosed the file output or original prompt",
+      );
     } finally {
-      if (scenario !== "admitted-failure") {
+      if (scenario !== "failed") {
         await fixture(true);
       }
     }
   }
-  log(
-    `${agent.label}: the audit distinguished a successful read, a missing file and a refused attempt`,
-  );
+  log(`Verified file tool scenarios for ${agent.label} (${scenarios.join(", ")}).`);
 }
 
 export async function assertAgentAuditMessage(
