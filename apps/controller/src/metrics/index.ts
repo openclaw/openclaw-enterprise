@@ -1,5 +1,26 @@
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from "@prometheus-io/client";
 import type { PlatformMetricsSnapshot } from "@openclaw-enterprise/occ";
+import type {
+  ChatRelayInterruptionReason,
+  ChatRelayInterruptionStage,
+} from "../http/agent-chat.ts";
+
+const CHAT_INTERRUPTION_SERIES: readonly (readonly [
+  ChatRelayInterruptionReason,
+  ChatRelayInterruptionStage,
+])[] = [
+  ["client_disconnect", "pre_headers"],
+  ["client_disconnect", "post_headers"],
+  ["deadline", "pre_headers"],
+  ["deadline", "post_headers"],
+  ["recheck_timeout", "pre_headers"],
+  ["recheck_timeout", "post_headers"],
+  ["recheck_failed", "pre_headers"],
+  ["recheck_failed", "post_headers"],
+  ["upstream", "pre_headers"],
+  ["upstream", "post_headers"],
+  ["upstream_truncated", "post_headers"],
+];
 
 export type WorkKind =
   | "namespace_ensure"
@@ -70,6 +91,12 @@ export function createOccMetrics(
             labelNames: ["provider"],
             registers: [registry],
           }),
+          chatInterruptions: new Counter({
+            name: "occ_agent_chat_interruptions_total",
+            help: "Interrupted OCC Agent HTTP chat relays by reason and delivery stage.",
+            labelNames: ["reason", "stage"],
+            registers: [registry],
+          }),
         }
       : undefined;
   const worker =
@@ -123,6 +150,9 @@ export function createOccMetrics(
   for (const provider of ["google", "oidc"]) {
     api?.unmatchedCallbacks.inc({ provider }, 0);
   }
+  for (const [reason, stage] of CHAT_INTERRUPTION_SERIES) {
+    api?.chatInterruptions.inc({ reason, stage }, 0);
+  }
   let inFlight: Promise<string> | undefined;
   return {
     contentType: registry.contentType,
@@ -146,6 +176,12 @@ export function createOccMetrics(
     },
     observeUnmatchedSignInCallback(provider: "google" | "oidc") {
       api?.unmatchedCallbacks.inc({ provider });
+    },
+    observeChatInterruption(
+      reason: ChatRelayInterruptionReason,
+      stage: ChatRelayInterruptionStage,
+    ) {
+      api?.chatInterruptions.inc({ reason, stage });
     },
     exposition(): Promise<string> {
       if (inFlight !== undefined) {

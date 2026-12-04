@@ -28,6 +28,7 @@
     "tests/integration/postgres-agent-deletion-audit.test.ts",
     "tests/integration/postgres-api-request-audit.test.ts",
     "tests/integration/postgres-agent-audit-read.test.ts",
+    "tests/integration/postgres-http-chat-final-check.test.ts",
     "tests/integration/postgres-agent-gateway-managed-mode.test.ts",
     "tests/integration/postgres-default-users.test.ts",
     "tests/integration/postgres-agent-runtime-logs.test.ts",
@@ -355,6 +356,13 @@
       "path": "tests/integration/postgres-agent-audit-read.test.ts",
       "expectedTests": [
         "Agent audit pages require an exact current grant and a committed disclosure"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-http-chat-final-check.test.ts",
+      "expectedTests": [
+        "PostgreSQL HTTP chat final check enforces real AccessBinding revocation on non-streamed and streamed replies",
+        "PostgreSQL HTTP chat final check times out cleanly after 5 seconds under database pool saturation"
       ]
     },
     {
