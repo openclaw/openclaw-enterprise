@@ -11,6 +11,7 @@ import { Check } from "typebox/value";
 import { pathToFileURL } from "node:url";
 import { readAgentAuditMessage } from "../../apps/controller/src/gateway/audit-message-client.ts";
 import { auditMessageRoute } from "../../apps/controller/src/gateway/audit-message-route.ts";
+import { prepareRuntimeAuditContent } from "../../packages/audit/src/protected-content.ts";
 import {
   createOpenShellAuditDecoder,
   OpenShellAuditBatchError,
@@ -719,6 +720,10 @@ async function runtimeAuditSinkFixture(
     path: string | undefined,
     body: Record<string, unknown>,
   ) => number | { status: number; headers?: Record<string, string> },
+  capturePolicy: { version: string; enabled: boolean; maxItemBytes?: number } = {
+    version: "off",
+    enabled: false,
+  },
 ) {
   // Dispose in reverse acquisition order, including when setup or an earlier close fails.
   const cleanup = new AsyncDisposableStack();
@@ -745,7 +750,7 @@ async function runtimeAuditSinkFixture(
         if (request.url === "/internal/runtime-audit/capture-policy") {
           response
             .writeHead(200, { "content-type": "application/json" })
-            .end(JSON.stringify({ version: "off", enabled: false }));
+            .end(JSON.stringify(capturePolicy));
           return;
         }
         const reply = respond(request.url, body);
@@ -1173,6 +1178,53 @@ test("an unqualified result cannot be assigned when a tool call has two native a
     );
   }
   assert.deepEqual(links, [], "a call-level result has no verified attempt identity");
+});
+
+test("runtime preparation keeps a short prompt when model history exceeds the serialized budget", () => {
+  const item = prepareRuntimeAuditContent(
+    "model_request",
+    { prompt: "short prompt", historyMessages: ["x".repeat(100000)] },
+    128,
+  );
+  assert.ok(item);
+  assert.equal((item.value as { prompt: string }).prompt, "short prompt");
+  assert.equal(item.partial, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(item.value)) <= 128);
+});
+
+test("a full protected runtime queue rejects content before traversing model history", async (t) => {
+  const { openRevisionSink } = await runtimeAuditSinkFixture(t, () => 503, {
+    version: randomUUID(),
+    enabled: true,
+    maxItemBytes: 4096,
+  });
+  const sink = await openRevisionSink("rev_queue_preflight", randomBytes(32).toString("base64url"));
+  await waitUntil("runtime capture policy", () => sink.captureStatus()?.enabled === true);
+  const handles = [];
+  for (let i = 0; i < 64; i++) {
+    const handle = sink.prepareCapture([{ kind: "tool_result", value: "small" }]);
+    assert.ok(handle);
+    handles.push(handle);
+  }
+  let traversals = 0;
+  const history = new Proxy(
+    { text: "x".repeat(100000) },
+    {
+      ownKeys(target) {
+        traversals++;
+        return Reflect.ownKeys(target);
+      },
+    },
+  );
+  assert.equal(
+    sink.prepareCapture([{ kind: "tool_result", value: { prompt: "short", history } }]),
+    undefined,
+  );
+  assert.equal(traversals, 0);
+  for (const handle of handles) {
+    sink.discardCapture(handle);
+  }
+  await sink.close();
 });
 
 test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamps timestamps, and guards guardian inputs", async () => {

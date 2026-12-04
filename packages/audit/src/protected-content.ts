@@ -341,6 +341,93 @@ function cappedUtf8(value: string, maxBytes: number): { text: string; truncated:
   return { text: bytes.subarray(0, end).toString("utf8"), truncated: true };
 }
 
+type FittedJson = { value: unknown; bytes: number; partial: boolean };
+// Count JSON punctuation and escaping as well as text. Preserve earlier object
+// fields (the current model prompt is first) when later history cannot fit.
+function fitJson(value: unknown, limit: number): FittedJson | undefined {
+  if (typeof value === "string") {
+    const encoded = JSON.stringify(value);
+    const bytes = Buffer.byteLength(encoded);
+    if (bytes <= limit) {
+      return { value, bytes, partial: false };
+    }
+    if (limit < 2) {
+      return undefined;
+    }
+    let used = 2;
+    let end = 0;
+    while (end < value.length) {
+      const c = value.charCodeAt(end);
+      let width = 1;
+      let cost;
+      if (c === 34 || c === 92 || c === 8 || c === 9 || c === 10 || c === 12 || c === 13) {
+        cost = 2;
+      } else if (c < 32) {
+        cost = 6;
+      } else if (c < 128) {
+        cost = 1;
+      } else if (c < 2048) {
+        cost = 2;
+      } else if (
+        c >= 0xd800 &&
+        c <= 0xdbff &&
+        end + 1 < value.length &&
+        value.charCodeAt(end + 1) >= 0xdc00 &&
+        value.charCodeAt(end + 1) <= 0xdfff
+      ) {
+        cost = 4;
+        width = 2;
+      } else if (c >= 0xd800 && c <= 0xdfff) {
+        cost = 6;
+      } else {
+        cost = 3;
+      }
+      if (used + cost > limit) {
+        break;
+      }
+      used += cost;
+      end += width;
+    }
+    return { value: value.slice(0, end), bytes: used, partial: true };
+  }
+  if (value === null || typeof value === "number" || typeof value === "boolean") {
+    const encoded = JSON.stringify(value);
+    const bytes = Buffer.byteLength(encoded);
+    return bytes <= limit ? { value, bytes, partial: false } : undefined;
+  }
+  if (!value || typeof value !== "object" || limit < 2) {
+    return undefined;
+  }
+  const array = Array.isArray(value);
+  const result: unknown[] | Record<string, unknown> = array
+    ? []
+    : (Object.create(null) as Record<string, unknown>);
+  let bytes = 2;
+  let partial = false;
+  let count = 0;
+  for (const [key, item] of Object.entries(value)) {
+    const prefix = (count ? 1 : 0) + (array ? 0 : Buffer.byteLength(JSON.stringify(key)) + 1);
+    const fitted = fitJson(item, limit - bytes - prefix);
+    if (!fitted) {
+      partial = true;
+      break;
+    }
+    if (array) {
+      (result as unknown[]).push(fitted.value);
+    } else {
+      (result as Record<string, unknown>)[key] = fitted.value;
+    }
+    bytes += prefix + fitted.bytes;
+    partial ||= fitted.partial;
+    count++;
+    if (fitted.partial) {
+      partial = true;
+      break;
+    }
+  }
+  return { value: result, bytes, partial };
+}
+
 /** Bound and remove credentials and media payloads before any runtime-to-controller transport. */
 export function prepareRuntimeAuditContent(
   kind: AuditContentKind,
@@ -364,12 +451,16 @@ export function prepareRuntimeAuditContent(
       seen: new WeakSet(),
     };
     const safe = sanitize(value, kind === "attachment_details", state, 0);
-    const serialized = JSON.stringify(safe);
-    const bytes = Buffer.byteLength(serialized);
-    if (bytes > maxBytes + 2) {
+    const fitted = fitJson(safe, maxBytes);
+    if (!fitted) {
       return undefined;
     }
-    return { value: safe, redacted: state.redacted, partial: state.truncated, bytes };
+    return {
+      value: fitted.value,
+      redacted: state.redacted,
+      partial: state.truncated || fitted.partial,
+      bytes: fitted.bytes,
+    };
   } catch {
     return undefined;
   }

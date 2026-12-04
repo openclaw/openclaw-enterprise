@@ -23,12 +23,15 @@ export function observeModelHook(sink, phase, event) {
   const value = input
     ? {
         prompt: event.prompt,
-        systemPrompt: event.systemPrompt,
-        historyMessages: event.historyMessages,
-        tools: event.tools,
-        imagesCount: event.imagesCount,
+        ...(event.systemPrompt !== undefined ? { systemPrompt: event.systemPrompt } : {}),
+        ...(event.historyMessages !== undefined ? { historyMessages: event.historyMessages } : {}),
+        ...(event.tools !== undefined ? { tools: event.tools } : {}),
+        ...(event.imagesCount !== undefined ? { imagesCount: event.imagesCount } : {}),
       }
-    : { assistantTexts: event.assistantTexts, lastAssistant: event.lastAssistant };
+    : {
+        ...(event.assistantTexts !== undefined ? { assistantTexts: event.assistantTexts } : {}),
+        ...(event.lastAssistant !== undefined ? { lastAssistant: event.lastAssistant } : {}),
+      };
   sink.emitWithContent(row, [
     {
       kind: input ? "model_request" : "model_response",
@@ -44,6 +47,10 @@ export function observeChannelHook(sink, phase, event, context) {
   if (!sink?.emitWithContent || typeof context?.channelId !== "string" || !context.channelId)
     return;
   const incoming = phase === "received";
+  if (!incoming && typeof event?.success !== "boolean") {
+    sink.reportCaptureDrop?.();
+    return;
+  }
   const runId = event?.runId ?? context.runId;
   const messageId = event?.messageId ?? context.messageId;
   const row = {
@@ -57,7 +64,7 @@ export function observeChannelHook(sink, phase, event, context) {
     ...(incoming && event?.providerUpdate?.kind
       ? { providerUpdateKind: event.providerUpdate.kind }
       : {}),
-    ...(!incoming ? { sendSuccess: event?.success === true } : {}),
+    ...(!incoming ? { sendSuccess: event.success } : {}),
     provenance: incoming ? "message_received_hook" : "message_sent_hook",
     coverage: "partial",
   };

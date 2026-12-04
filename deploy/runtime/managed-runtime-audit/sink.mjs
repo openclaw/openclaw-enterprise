@@ -528,6 +528,9 @@ export function createAuditDelivery(destination, ca, token, directory) {
     captureStatus() {
       return capture.status();
     },
+    reportCaptureDrop(count = 1) {
+      capture.reportDrop(count);
+    },
     emit(event) {
       try {
         queueEncoded(encode(event));

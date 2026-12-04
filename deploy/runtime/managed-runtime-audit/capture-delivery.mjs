@@ -108,9 +108,9 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
       refreshing = false;
     }
   }
-  function prepare(items) {
+  function prepare(items, budget = MAX_ENVELOPE_BYTES - 8192) {
     const current = Date.now() - policyAt <= POLICY_MAX_AGE_MS ? policy : undefined;
-    let remaining = MAX_ENVELOPE_BYTES - 8192;
+    let remaining = Math.min(MAX_ENVELOPE_BYTES - 8192, budget);
     const selected = [];
     for (const item of items.slice(0, 16)) {
       if (!current) {
@@ -221,13 +221,18 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
     },
     prepare,
     prepareHeld(items) {
-      const prepared = prepare(items);
+      const free = MAX_QUEUE_BYTES - bytes - heldBytes;
+      if (stop.signal.aborted || pending.length + held.size >= MAX_QUEUE_ITEMS || free < 8192) {
+        gap(true, Math.max(1, Math.min(items.length, 16)));
+        return undefined;
+      }
+      const prepared = prepare(items, free - 8192);
       const text = JSON.stringify(prepared);
       if (
         pending.length + held.size >= MAX_QUEUE_ITEMS ||
         Buffer.byteLength(text) + 28 > MAX_QUEUE_BYTES - bytes - heldBytes
       ) {
-        gap(true);
+        gap(true, Math.max(1, Math.min(items.length, 16)));
         return undefined;
       }
       const value = seal(text);
