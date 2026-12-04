@@ -227,9 +227,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubIssueCreation";
   }
   if (count === 116 && completedCount > 116) {
-    return "preUpstreamProxyCredentialSources";
+    return "preGitHubRepositoryReads";
   }
   if (count === 117 && completedCount > 117) {
+    return "preUpstreamProxyCredentialSources";
+  }
+  if (count === 118 && completedCount > 118) {
     return "preEmbeddedModelCredentialSources";
   }
   if (count === completedCount) {
@@ -610,9 +613,9 @@ async function checkMigration0097(client, installedCount, targetCount) {
  * @param {number} installedCount
  * @param {number} targetCount
  */
-async function checkMigration0119(client, installedCount, targetCount) {
+async function checkMigration0120(client, installedCount, targetCount) {
   // These counts cover the schemas that store upstream proxy Namespace Secret selections.
-  if (installedCount < 91 || installedCount >= 117 || targetCount < 117) {
+  if (installedCount < 91 || installedCount >= 118 || targetCount < 118) {
     return;
   }
   const { rows } = await client.query(
@@ -626,7 +629,7 @@ async function checkMigration0119(client, installedCount, targetCount) {
   if (rows[0]?.legacy_proxy_references === true) {
     throw Object.assign(
       new Error(
-        "Migration 0119 is blocked by legacy authenticated Network proxy selections. " +
+        "Migration 0120 is blocked by legacy authenticated Network proxy selections. " +
           "Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. " +
           "Back up any data you need. Deletion permanently removes the workspace and version history. " +
           "Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade.",
@@ -724,7 +727,7 @@ export async function migrateWithHistory(
         }
         await requireLegacyProxyRetirementReady(client, guard);
       }
-      await checkMigration0119(client, installedCount, migrations.length);
+      await checkMigration0120(client, installedCount, migrations.length);
     }
     if (!checkOnly) {
       if (history === "completed") {

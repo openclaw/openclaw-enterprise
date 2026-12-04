@@ -1341,6 +1341,30 @@ export class CredentialDeploymentFailedError extends Error {
 }
 
 /**
+ * A staged credential deployment's IAM authorization check failed while resolving
+ * or handing off a credential. Credential Proxy Drivers must preserve this refusal
+ * rather than replacing it with a generic delivery error so the Worker can finalize
+ * and audit the attributable IAM denial.
+ */
+export class CredentialDeploymentAuthorizationError extends Error {
+  constructor(message = "The staged Agent revision is no longer authorized.") {
+    super(message);
+    this.name = "CredentialDeploymentAuthorizationError";
+  }
+}
+
+/** A revision's repository credential authority or scoped deployment grant no longer holds. */
+export class RepositoryCredentialAuthorityError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super(code);
+    this.code = code;
+    this.name = "RepositoryCredentialAuthorityError";
+  }
+}
+
+/**
  * A workload cannot activate under its current configuration or managed policy.
  * Preparation and activation can both discover the refusal. The worker fails
  * deployment with `code` instead of waiting for the convergence deadline.
