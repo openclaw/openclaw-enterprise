@@ -1,5 +1,6 @@
 import { click } from "../create-agent-form-data.mts";
 import type { StoryAction } from "../../story-action.mts";
+import type { createFixtureFetch } from "../preview-rules.mts";
 
 const editGoogle = { selector: '[aria-label="Edit Google OAuth"]', click: true } as const;
 const editMcp = { selector: '[aria-label="Edit Support MCP"]', click: true } as const;
@@ -228,6 +229,16 @@ export const connectionTemplateScenarios = {
       "Confirm the catalog shows Namespace · Engineering for the new GitHub App Client.",
     ],
   },
+  credentialsGitHubRegistrationUnavailable: {
+    group: "Pages/Credentials",
+    name: "GitHub App registration unavailable",
+    path: "/console/credentials/credential-clients",
+    actions: registerApp,
+    rules: [{ path: "/credential-clients", method: "GET", data: [] }],
+    description:
+      "The Client catalog omits GitHub App registration and discovery metadata. Registration stays disabled and explains the missing support.",
+    steps: ["Check the explanation and confirm Register client is disabled."],
+  },
   credentialsGitHubAppVerificationFailed: {
     group: "Pages/Credentials",
     name: "GitHub App verification failed",
@@ -390,6 +401,7 @@ export const connectionTemplateScenarios = {
       | "/console/credentials/credential-clients"
       | `/console/credentials/credential-clients?${string}`;
     actions?: StoryAction[];
+    rules?: Parameters<typeof createFixtureFetch>[0];
     emptyNamespaces?: true;
     additionalNamespaceNames?: readonly string[];
     oauthCatalog?:

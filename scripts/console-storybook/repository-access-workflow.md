@@ -28,6 +28,8 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    the Console explains the limit of 16 installations and the fixed token URLs.
    **Register a configured GitHub App with OpenShell** also limits GitHub Clients
    to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
+   In **GitHub App registration unavailable**, check the missing-support explanation
+   and confirm **Register client** is disabled.
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check the account,
    **Website** label and Read-only selection. Remove and reselect the repository.
    Check that the selected path remains `acme/site`. Add `acme/docs` and choose
