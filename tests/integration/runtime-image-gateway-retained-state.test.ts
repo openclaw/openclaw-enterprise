@@ -159,6 +159,7 @@ test("runtime image loads its packaged Gateway audit plugin", imageTestOptions, 
     "--read-only",
     "--cap-drop=ALL",
     "--user=1000:1000",
+    "--tmpfs=/etc/openclaw-runtime-audit:uid=1000,gid=1000,mode=0700",
     "--workdir=/app/oce-plugins/oce-runtime-audit",
     "--entrypoint=node",
     image,
@@ -170,6 +171,23 @@ test("runtime image loads its packaged Gateway audit plugin", imageTestOptions, 
       const { default: plugin } = await import(manifest.openclaw.extensions[0]);
       assert.equal(plugin.id, "oce-runtime-audit");
       assert.equal(typeof plugin.register, "function");
+
+      // The MCP policy is packaged outside /app. Check its binding and real SDK
+      // resolution when the recorder is absent and an allowed call can proceed.
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync("/etc/openclaw-runtime-audit/tool-delivery.json",
+        JSON.stringify({ toolDelivery: "async", source: "openclaw", revisionId: "rev_image" }));
+      const { default: mcp } = await import("/usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/index.mjs");
+      let policy;
+      mcp.register({registerNodeInvokePolicy(value) { policy = value; }});
+      let invocations = 0;
+      const result = await policy.handle({
+        nodeId: "node", params: {server: "srv", tool: "read"},
+        pluginConfig: {nodeId: "node", servers: {srv: {read: "allow"}}},
+        async invokeNode() { invocations++; return {ok: true}; },
+      });
+      assert.equal(result.ok, true);
+      assert.equal(invocations, 1);
     `,
   ]);
 });

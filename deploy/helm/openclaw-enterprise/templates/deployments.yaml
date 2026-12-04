@@ -359,7 +359,11 @@ spec:
             {{- end }}
             {{- if $privateRuntimeAudit }}
             - name: OCC_CHART_RUNTIME_AUDIT
-              value: {{ dict "namespace" $.Release.Namespace "release" $.Release.Name "servicePort" (include "openclaw.runtimeAuditServicePort" $ | int) "listenerPort" (include "openclaw.runtimeAuditListenerPort" $ | int) | toJson | quote }}
+              {{- $target := dict "namespace" $.Release.Namespace "release" $.Release.Name "servicePort" (include "openclaw.runtimeAuditServicePort" $ | int) "listenerPort" (include "openclaw.runtimeAuditListenerPort" $ | int) }}
+              {{- if hasKey $.Values.controlPlaneAudit "toolDelivery" }}
+              {{- $_ := set $target "toolDelivery" $.Values.controlPlaneAudit.toolDelivery }}
+              {{- end }}
+              value: {{ $target | toJson | quote }}
             {{- end }}
             {{- if and (eq $component "api") $.Values.api.consoleTheme.configMapName }}
             - name: OCC_CONSOLE_THEME_DIR

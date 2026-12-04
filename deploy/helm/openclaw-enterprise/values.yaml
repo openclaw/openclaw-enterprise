@@ -117,6 +117,7 @@ agentRuntimeLogs:
 # configures a private receiver for audit events from managed Agent runtimes.
 controlPlaneAudit:
   enabled: false
+  # Optional toolDelivery: none, async, or require_ack (the default with managed runtime audit).
   # Optional OpenShell OCSF exporter credential, stored in the headers key.
   openShellExporterSecret: ""
 

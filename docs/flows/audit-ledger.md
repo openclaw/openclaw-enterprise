@@ -70,10 +70,14 @@ graph TD
   Linked["Open a linked message"] -->|Both grants| Lookup["Read the saved message"]
   Lookup -->|Recheck access| Disclose["Commit the disclosure"]
   Disclose -->|Confirmed| Text["Return permitted fields"]
-  Tool["Covered tool request"] --> ToolGate{"OCC saved admission?"}
+  Tool["Covered tool request"] --> Mode{"Tool delivery mode?"}
+  Mode -->|require_ack| ToolGate{"OCC acknowledged<br/>required records?"}
   ToolGate -->|Yes| Dispatch["Continue tool checks"]
   ToolGate -->|No| RefuseTool["Refuse this tool"]
-  Dispatch -->|Observed result| Gateway
+  Mode -->|async| QueueTool["Try to queue<br/>tool observations"]
+  QueueTool -->|Regardless of receipt| Dispatch
+  Mode -->|none| Dispatch
+  Dispatch -->|Observed result if collecting| Gateway
   Supervisor["OpenShell network decision"] -->|Enrolled Sandbox| Ledger
   Embedded["OpenClaw embedded or dedicated worker"] -->|Model calls and attempts| Gateway
   Codex["Dedicated Codex"] -->|Sessions, turns, responses| Gateway
@@ -276,8 +280,23 @@ and `tool-content.ts:createToolContentLinks`
 The runtime image copies the plugin directory, Node.js loads these TypeScript
 modules directly, and CI checks their types through `tests/tsconfig.json`.
 
-Gateway-gated calls—`before_tool_call` in embedded OpenClaw, dedicated Codex,
-and Gateway-hosted dedicated OpenClaw tools—wait for synchronous
+For new managed Gateways, Kubernetes Compute saves the collection choice in
+`admitRevision`. Without collection, it omits the plugin and its transport.
+With collection, preparation requires the managed target even when tool delivery
+defaults to strict. Legacy admissions without a saved choice still follow the
+target available at preparation. Only an explicit `controlPlaneAudit.toolDelivery`
+adds the read-only `tool-delivery.json` mount and plugin compatibility key. Both
+plugins read the revision's mode and identity independently of the destination,
+key, and queue. An Agent configuration cannot select the mode. Without the
+file, a managed audited revision keeps the existing `require_ack` behavior.
+In `async`, the Gateway and managed MCP enqueue request and decision records
+and report execution as observed. They never queue `tool_attempt.admitted`
+or repeat an action to recover a record. In `none`, they keep native attempt
+checks and actual approvals but omit tool records. Session, turn, and model
+observations continue through the same sink.
+
+With `require_ack`, Gateway-gated calls (`before_tool_call` in embedded OpenClaw, dedicated Codex,
+and Gateway-hosted dedicated OpenClaw tools) wait for synchronous
 `tool_attempt.admitted` via `sink.requireRecord`; managed MCP calls also require
 synchronous request, policy, `approval.requested`, and `allow-once`
 `approval.resolved` writes. Failure refuses dispatch, and replay cannot release
@@ -365,7 +384,7 @@ do not issue those receipts.
 ## Changelog
 
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
-
+- 2026-12-04 00:00: Trace how Compute saves the tool delivery mode and how the Gateway applies it. (authoring-run/d7206df1-e117-40a9-9e0e-a912eef46184 - c101f83e19a9090acb3a157198d588c2918aaef3)
 - 2026-12-03: Trace tool admission, approvals, linked tool content, single-spool deduplication, OpenShell network enrollment, and send-receipt authorization. (authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f)
 - 2026-12-02 21:00: Trace runtime audit enrollment, embedded/dedicated OpenClaw and Codex reporting, headroom limits, signed replay, HTTP chat turn links, and message disclosure. (authoring-run/9b482bb7-9cf2-48e0-99d5-a644354a3cfe)
 - 2026-11-24 01:02: Describe how shutdown waits for request result audits after a disconnect. (authoring-run/57f5eb0a-0165-4fce-afd2-db468006930b - 04dc50d43cda589166b395f130b01b5a60015c20)
