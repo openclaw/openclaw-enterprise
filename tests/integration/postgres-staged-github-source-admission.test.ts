@@ -1494,9 +1494,11 @@ function openShellGitCase(mode: "configured" | "live") {
               };
               const dep = spec.credential_deployment;
               dep.networkAccessPolicy.allowed = dep.networkAccessPolicy.allowed.filter(keep);
-              for (const injection of dep.injectionPolicies)
-                if (injection.bindingRef === "repository")
+              for (const injection of dep.injectionPolicies) {
+                if (injection.bindingRef === "repository") {
                   injection.allowedRequests = injection.allowedRequests.filter(keep);
+                }
+              }
               if (variant === "unapproved PR POST") {
                 const r = rev
                   .credentialDeployment!.injectionPolicies.find(
@@ -1533,8 +1535,9 @@ function openShellGitCase(mode: "configured" | "live") {
                   ).rowCount,
                   1,
                 );
-              } else if (variant === "client")
+              } else if (variant === "client") {
                 spec.repository_credentials.bindings[0].grant.providerInstanceId = "other";
+              }
               const insert = async () => {
                 const res = await db.query(
                   `INSERT INTO occ.agent_revisions

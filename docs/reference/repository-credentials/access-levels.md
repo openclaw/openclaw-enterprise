@@ -60,6 +60,10 @@ repository name from a link. The skill looks up the deployed ID locally.
 A missing mapping does not authorize a name-based request. Box and configured
 registries retain their current routes.
 
+The managed `gh` commands verify HTTPS. Stock OpenShell does not yet require
+TLS on the inspected read routes. [OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)
+tracks that limitation.
+
 ### Optional Installation limit across Clients
 
 By default there is no additional limit. An Installation administrator can
