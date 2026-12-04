@@ -9,7 +9,7 @@ author: mrunalp
 - **ID:** RFC-20261203-exact-operation-credential-routes
 - **Created:** 2026-12-03
 - **Last updated:** 2026-12-03
-- **RFC PR:** To be added
+- **RFC PR:** [#8144](https://github.com/openclaw/openclaw-enterprise/pull/8144)
 - **Implementation plan:** None yet; the next step is a `plan` for this RFC
 - **Related:** [#8123](https://github.com/openclaw/openclaw-enterprise/issues/8123) gap 4, [#8127](https://github.com/openclaw/openclaw-enterprise/pull/8127), [#8131](https://github.com/openclaw/openclaw-enterprise/pull/8131), [deployment request matches](../../packages/contracts/src/deployment-request-match.ts), [request paths](../../packages/contracts/src/request-path.ts)
 
