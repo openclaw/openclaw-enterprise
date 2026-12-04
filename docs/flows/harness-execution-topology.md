@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-11-26
-last_updated_session: authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2
+updated: 2026-12-01
+last_updated_session: authoring-run/209f3db5-5cb1-4ff2-8325-86ca4cde9ccc
 ---
 
 # Harness Execution Topology Flow
@@ -107,6 +107,17 @@ The Strands supervisor and workload share read-only runtime objects. `listenerCe
 `validateRevisionExecution` refuses provider changes or removal before Secret
 reads or execution updates. Refusal requires a new deployment. `runtimeAdmission`
 separately reads saved launch facts for cleanup and public-reader withdrawal.
+
+`runPreparationWave` runs independent operations concurrently: baseline
+policies; pre-Gateway setup and observation before `observeGatewayPreparation`;
+pre-Deployment manifests (ConfigMaps, plugin chunks, runtime audit,
+ServiceAccount, policies, repository, PVCs, Secrets); Gateway prerequisites
+before Deployment patches; `reconcileGatewayRoute` (`SecurityPolicy`, sandbox
+policy, chat Service before `HTTPRoute`s) with dedicated Agent manifests before
+Harness launch (and first Codex Gateway); and post-Harness plugin-status
+policies. Waves link `currentComputeAbortSignal()`, cancel siblings on failure,
+await `Promise.allSettled`, preserve caller aborts, and rethrow stage-tagged
+errors.
 
 For Secret-based authentication, Kubernetes prepares versioned Harness Secrets;
 dedicated Gateways receive no keys through that Harness binding. Staged Codex account delivery instead
@@ -332,13 +343,6 @@ removal.
 
 ## Changelog
 
-- 2026-11-26 04:59: Explain how Strands selects the revision listener. (authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
-
-- 2026-11-26 00:44: Trace Gateway Source admission, Worker resolution and Compute delivery in the accompanying implementation. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)
-
-- 2026-11-24 10:41: Describe placeholder-backed Codex account launch through the native HTTPS provider. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)
-
-- 2026-11-23 03:34: Correct dedicated preparation, readiness and stop ordering. (authoring-run/3c950f6a-7199-45dc-aa5d-a50930d02e77 - 627029a99cf9b5dc5f20bda8450cffd73900a538)
-- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
+- 2026-12-01 02:04: Order chat Service before route; scope Gateway barrier. (authoring-run/209f3db5-5cb1-4ff2-8325-86ca4cde9ccc - f2bd40792fe)
 
 [Harness execution topology documentation history](harness-execution-topology/history.md) preserves the older dated entries.
