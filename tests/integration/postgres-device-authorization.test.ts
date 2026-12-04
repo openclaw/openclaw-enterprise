@@ -13,6 +13,7 @@ import { installTokenServiceDriver } from "../../apps/controller/src/composition
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { ANY_EXECUTABLE } from "../../packages/contracts/src/index.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import {
   readProviderRequestBody,
@@ -643,7 +644,7 @@ test(
           [namespaceId, agent.id, agent.servicePrincipalId, sourceId],
         )
       ).rows[0];
-    // A single ceiling-qualified stock executable supplies the preset routes without a manual rule.
+    // The preset routes are admitted for every process in the Sandbox without a manual rule.
     assert.deepEqual(await admissionEffects(), { revisions: 0, source_grants: 0 });
     const deployed = await app.inject("POST", `${agentPath}/deploy`, {});
     assert.equal(deployed.statusCode, 202, deployed.body);
@@ -684,19 +685,19 @@ test(
       ),
       [
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           [{ from: 443, to: 443 }],
           { type: "http", method: "POST", path: "/backend-api/codex/responses" },
         ],
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           [{ from: 443, to: 443 }],
           { type: "http", method: "GET", path: "/backend-api/wham/accounts/check" },
         ],
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           [{ from: 443, to: 443 }],
           { type: "http", method: "GET", path: "/backend-api/wham/config/bundle" },

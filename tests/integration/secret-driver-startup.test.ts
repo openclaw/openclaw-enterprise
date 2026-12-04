@@ -191,6 +191,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
   });
   assert.throws(() => initial.registerDriver(unsupportedClientScope), /capability contract/);
   assert.deepEqual(owner.clientScopes, {
+    "oauth2-public": ["installation", "namespace"],
     oauth2: ["installation", "namespace"],
     "github-app": ["installation", "namespace"],
   });

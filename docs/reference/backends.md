@@ -166,11 +166,12 @@ below, set the Helm value `backend.openshell.clientSecretName` to an existing
 Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
 `/etc/openclaw/openshell`. If you use a bearer token, mount its file separately.
 
-For [OpenShell TokenService](credential-sources/openshell.md#supply-the-gateway-credentials),
+For [OpenShell operator access](credential-sources/openshell.md#supply-the-gateway-credentials),
 set `backend.openshell.operatorSecretName` to a different existing Secret in the
 release namespace. Helm mounts the same operator key in the API, Worker and
-their upgrade preflight Jobs. Omit this setting and `operatorTls` for Sandbox
-attachment alone. The example below uses management access only.
+their upgrade preflight Jobs. Public OAuth Client registration and Sandbox
+attachment work without this setting or `operatorTls`. The example below uses
+management access only.
 
 ```yaml
 backend:
@@ -217,8 +218,9 @@ Its closed `configuration` accepts:
 - `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
   paths. Use HTTPS and enable operator authentication on the Gateway. Authorized
   OpenShell TokenService callers use this separate mTLS identity to read Provider
-  credentials. Namespace Client registration requires this identity and Workspace
-  Secrets. Confidential Template OAuth also needs
+  credentials, including for authenticated MCP tool listing. Registering
+  confidential OAuth Clients and GitHub Apps requires this identity and
+  Workspace Secrets. Confidential Template OAuth also needs
   [Secret reveal](credential-sources/openshell.md#configure-the-installation)
   for code exchange. [Console-managed Git](credential-sources/openshell.md#manage-repositories-in-the-console)
   needs reveal so the API and Worker can check access with a stored App key.
