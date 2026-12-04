@@ -4,9 +4,11 @@ Open **Agents**, then click an Agent name or an open area of its row. For setup,
 [Create and deploy Agents](../../reference/console/create-and-deploy.md).
 Saved settings don’t establish Agent or Slack connection health.
 
-The Console explains why Deploy is unavailable and leaves out Stop or Delete without access. Reload after access changes.
-The API checks every request. Opening a version draft needs no Agent update
-permission; saving and deploying have separate access checks.
+If you can neither edit nor deploy the draft, the Console shows **View access**
+or **Operator access**. The tabs follow your grants. Open a readable version to
+inspect its settings, use **Workspace files** to read live files, or choose
+**Open chat** when browser chat is available to you. Select **Refresh** to check
+again after access changes. The API checks each request.
 
 ## Navigation and Agent identity
 
@@ -127,7 +129,7 @@ read access to that Agent revision.
 output. Without Pods, Logs links only to a confirmed selection.
 Follow or filter lines by level or text, or download the last 1000. Status requires
 diagnostics grants. Log text requires Agent `read` and either `read_logs` or
-`administer`. The `operate` grant alone is insufficient.
+`administer`. Open **Runtime** if your access covers Pod status alone.
 When a Pod is Ready and its containers have not restarted, its warning Events
 appear in muted text as earlier warnings, such as readiness probes that failed
 while it started. See [Agent logs](../topics/agent-logs.md).
@@ -135,8 +137,9 @@ while it started. See [Agent logs](../topics/agent-logs.md).
 The Console cannot roll back or deploy an old version again. See
 [Agent revisions](../topics/agent-revisions.md) for the lifecycle.
 
-Select **Open draft** to open the current saved settings. If you can read the Configuration,
-select **Draft credentials** or **Draft repositories** in the snapshot to open that tab.
+If you can edit or deploy the draft, select **Open draft** to open its saved
+settings. Use **Draft credentials** or **Draft repositories** in the snapshot to
+open those tabs directly.
 Edit and save Configuration, plugin selections, channel settings, or credentials.
 **Prepare this version**, above the tabs, checks off saved settings and
 credentials and holds **Deploy new version** with its status. If the latest visible deployment
@@ -217,11 +220,9 @@ The console has no chat panel. To give an Agent a task:
 ## Open the Agent UI
 
 Use **Open chat** or **Open Agent UI** to open the serving version in a new tab,
-even while viewing a draft or older version. **Refresh access** checks availability.
-A disabled button explains the next step.
-
-If the controls disappeared and you regained access, click **Refresh** in the
-page header. If the link stays hidden, try later, open a new tab, or sign in again.
+even while viewing a draft or older version. Select **Refresh** in the page
+header to check access again. If the page shows a browser access message,
+follow its recovery steps.
 
 Gateway managed mode restricts administrative changes by default. OCE deployments
 can overwrite changes made while managed mode is off. Use OCE for durable configuration. See [native admin access](../../reference/agent-native-admin.md)
