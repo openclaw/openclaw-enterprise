@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-04
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+last_updated_session: authoring-run/7c6f27aa-2737-406b-8739-64bef71c5657
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -136,47 +136,44 @@ execution topology.
 `internal/occdev/kubernetes.go:writeInstallation`;
 `scripts/first-agent.ts:ensureModelCredentialGrant`
 
-The [tool](../../scripts/first-agent.ts) requires its checkout's v3 Kubernetes
+[First Agent](../../scripts/first-agent.ts) needs this checkout's v3 Kubernetes
 state and marker, HTTPS Console origin, browser port, Agent domain, and loopback
-OCC HTTP endpoint. Embedded OpenClaw uses `sandboxDriver: "none"`. OpenShell
-requires `--harness codex`. Only OpenShell supports `--control-ui`.
-`loadLocalInstallation` uses the recorded Unix socket and clears inherited
-Docker TLS settings before Compose queries the controller port and PostgreSQL.
-First Agent checks the recorded Installation ID and reads `data.key` from its
-service-key file. It creates the Configuration and Agent through OCC.
-Set `OPENCLAW_FIRST_AGENT_MODEL` to an authorized plain model ID before the first
-run. The default is `openai/gpt-6-astra`. Reruns reject conflicting model choices.
+OCC endpoint. Only OpenShell supports `--control-ui`. It requires `--harness codex`.
+`loadLocalInstallation` clears inherited Docker TLS settings. Compose uses the
+recorded engine socket to find the controller port and run psql. k3d uses the
+saved API port and runs psql through `kubectl`.
 
-The helper grants the Agent service principal exact `operate` through Namespace
-IAM. OCC authorizes and audits the change. Reruns verify the Role and reuse the
-binding. The credential depends on the runtime.
+First Agent verifies the Installation ID, reads the service key (`data.key`),
+and creates Configuration and Agent through OCC. `OPENCLAW_FIRST_AGENT_MODEL`
+selects the model (default `openai/gpt-6-astra`). Reruns keep the model, Harness,
+and Sandbox Driver. OCC authorizes and audits the Agent service principal's
+exact `operate` grant. Reruns recheck the Role and reuse the binding.
 
-- Embedded OpenClaw uses a static OpenAI Source. The Gateway receives a copy for
-  its revision. Use `--replace-key` to update the Source and deploy a new revision.
+- Embedded OpenClaw uses a static OpenAI Source. Each Gateway revision gets a copy.
 - Dedicated Codex with OpenShell uses a static OpenAI or Codex PAT Source.
-  TokenService notifies Credential Proxy when the helper replaces the value.
-- Dedicated Codex without OpenShell uses a Namespace Secret. Only this path reads
-  Secret metadata from PostgreSQL. The helper enrolls a new Secret only when
-  the lookup returns `[]`. If the reply is missing or invalid, check Local Setup
-  and retry with the same Agent name. Use `--replace-key` to update the Secret.
+  TokenService notifies Credential Proxy on replacement.
+- Dedicated Codex without OpenShell uses a Namespace Secret. Only this path
+  reads Secret metadata from PostgreSQL and enrolls only on `[]`. If output is
+  missing or invalid, check Local Setup and retry the same name.
 
-The local record fixes the Harness and Sandbox Driver for reruns.
-`scripts/first-agent.ts:withRecord` creates the PID lock and atomic record
-replacement with explicit owner read/write mode `0600`, independent of the
-process umask. An existing lock stops the command before record access or
-provisioning; the helper neither reads nor removes another invocation's lock.
-Only successful exclusive creation registers cleanup, including initialization
-failures. A release failure reports the lock path and sets a failing exit status
-without replacing the original action error. A crash can leave a lock that needs
-[inspected recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-reports-an-existing-lock).
-The helper closes the temporary record before renaming and removes a failed
-temporary output without replacing the previous record.
+Without a saved ID, First Agent can recover by name. A malformed ID blocks
+lookup and `--replace-key`. Keep the record. Run `occ namespace list` in the same
+Installation. Check the name in the default Namespace with
+`occ --namespace <namespace-id> credential-source list` or, for Codex without
+OpenShell, `occ --namespace <namespace-id> secret list`.
 
-For `--replace-key`, the helper reads the latest revision ID before the update
-and saves that ID after it replaces the value. This prevents a retry from accepting an earlier revision with the old key.
-The tool provisions runtime credentials and requests deployment through OCC.
-Reruns follow newer revisions after drift checks. A stopped Agent fails immediately
-with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
+`withRecord` uses a PID lock and atomically replaces the record at `0600`
+regardless of umask. Existing locks block record access and provisioning.
+Only the creator removes the lock, even on initialization failure. Release
+failure prints the path and sets a failing exit status without masking the
+original error. Crashes can require [lock recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-reports-an-existing-lock).
+The helper closes temporary output before renaming and removes it on failure,
+preserving the previous record.
+
+`--replace-key` updates the Source or Secret and redeploys. The helper saves
+the pre-update revision ID after replacement so retries cannot accept the old
+key. Reruns check drift before following newer revisions. For stopped Agents
+the helper exits with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
 `/sandbox/enterprise` workspace and frozen Codex policy: `sandbox: "danger-full-access"`
 and `approvalsReviewer: "user"` for API-key and PAT sources. Prior PAT revisions
 with `workspace-write` are recognized; new deployments use current policy.
@@ -322,6 +319,8 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-04 18:02: Check saved Source and Secret IDs before First Agent reuses or replaces credentials. (authoring-run/7c6f27aa-2737-406b-8739-64bef71c5657 - 75cc238c9cf9d00bb7f82c67a2e8d5e52677d42c)
+- 2026-12-04 17:29: Explain invalid saved Secret references. (authoring-run/4758b8a4-8580-43fc-856c-2a10fa6f297c - fe05e283cfe630415b2a425b961569143d2492de)
 - 2026-12-04 16:47: Keep the complete PostgreSQL lookup check on the direct Codex path. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 16:03: Require complete Secret lookup output. (authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 
