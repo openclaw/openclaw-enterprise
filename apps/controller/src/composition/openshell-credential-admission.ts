@@ -4,7 +4,6 @@ import {
   pathCovered,
   type AdmittedRepositoryBinding,
   type AgentRevision,
-  type ConnectionTemplateVersion,
   type CredentialInjectionRule,
   type DeploymentRequestMatch,
   type DeploymentPolicy,
@@ -36,34 +35,55 @@ import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellCredentialPathsOverlap,
-  openShellHostedPluginMethodLimits,
+  openShellCredentialMethodLimits,
 } from "../drivers/sandbox/openshell/credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
 import { openShellNetworkRouteMayOverlap } from "../drivers/sandbox/openshell/policy.ts";
-import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
+import {
+  isGitHubAppSourceScopeCurrent,
+  qualifyGitHubAppSourceScopeWithCeiling,
+} from "../connections/github-app-enrollment.ts";
 
-function templateAllowsRouteMethod(
-  template: ConnectionTemplateVersion,
-  route: { readonly host: string; readonly port: number; readonly path: string },
-  method: "HEAD",
-): boolean {
-  const routeHost = route.host.toLowerCase();
-  if (template.mode === "static") {
-    return template.destinations.some(
-      ({ host, port, path, method: allowed }) =>
-        host.toLowerCase() === routeHost &&
-        port === route.port &&
-        pathCovered(route.path, path) &&
-        allowed === method,
-    );
+// OpenShell selects a credential by endpoint path, so two direct bindings on the same host and
+// port need disjoint paths. Identify bindings only by their saved environment variable names so
+// a deployer with operate-only Source access never learns Source display names or Template hosts.
+function directRouteOverlapReason(policy: DeploymentPolicy): string | undefined {
+  const direct = policy.bindings
+    .filter(({ consumer }) => consumer.kind === "credential_source")
+    .map(({ bindingRef, projection }) => ({
+      environment: projection.environment,
+      requests: (
+        policy.injectionPolicies.find((entry) => entry.bindingRef === bindingRef)
+          ?.allowedRequests ?? []
+      ).flatMap(({ host, ports, requestPolicy }) => {
+        const port = ports[0]?.from;
+        return port !== undefined &&
+          ports.length === 1 &&
+          ports[0]?.to === port &&
+          requestPolicy?.type === "http"
+          ? [{ host: host.toLowerCase(), port, path: requestPolicy.path }]
+          : [];
+      }),
+    }));
+  for (let index = 1; index < direct.length; index += 1) {
+    const current = direct[index]!;
+    for (let earlierIndex = 0; earlierIndex < index; earlierIndex += 1) {
+      const earlier = direct[earlierIndex]!;
+      if (
+        current.requests.some((request) =>
+          earlier.requests.some(
+            (other) =>
+              request.host === other.host &&
+              request.port === other.port &&
+              openShellCredentialPathsOverlap(request.path, other.path),
+          ),
+        )
+      ) {
+        return `The direct credential Sources bound to ${earlier.environment} and ${current.environment} approve overlapping paths on the same host and port. Make their Template paths disjoint or remove one binding.`;
+      }
+    }
   }
-  return template.destinations.some(
-    ({ host, port, path, methods }) =>
-      host.toLowerCase() === routeHost &&
-      port === route.port &&
-      pathCovered(route.path, path) &&
-      (methods === undefined || methods.includes(method)),
-  );
+  return undefined;
 }
 
 // The compile refuses a credential route that an Installation default network rule may reach,
@@ -93,14 +113,57 @@ function directRouteDefaultsReason(
   );
   return (
     reached &&
-    `An Installation default network rule already reaches ${reached.host}, which the direct credential Source bound to ${reached.environment} approves. Remove that host from the Source's Template, or ask an Installation administrator to remove it from the Sandbox defaults.`
+    `An Installation default network rule already reaches a destination that the direct credential Source bound to ${reached.environment} approves. Remove that destination from the Source's Template, or ask an Installation administrator to remove it from the Sandbox defaults.`
   );
+}
+
+// The OpenShell Sandbox adds a node enrollment rule for the Workspace route's host and port, on
+// every path unless the route is inspected, so a direct route there is admitted but never
+// confirmed ready. Refuse that host and port whatever the Template path, naming the binding.
+function directRouteWorkspaceReason(
+  policy: DeploymentPolicy,
+  gatewayEndpoint: string | undefined,
+): string | undefined {
+  if (gatewayEndpoint === undefined) {
+    return undefined;
+  }
+  let endpoint: URL;
+  try {
+    endpoint = new URL(gatewayEndpoint);
+  } catch {
+    return undefined;
+  }
+  const host = endpoint.hostname.toLowerCase();
+  const port =
+    endpoint.port === ""
+      ? endpoint.protocol === "ws:" || endpoint.protocol === "http:"
+        ? 80
+        : 443
+      : Number(endpoint.port);
+  for (const binding of policy.bindings) {
+    if (binding.consumer.kind !== "credential_source") {
+      continue;
+    }
+    const requests =
+      policy.injectionPolicies.find((entry) => entry.bindingRef === binding.bindingRef)
+        ?.allowedRequests ?? [];
+    if (
+      requests.some(
+        (request) =>
+          request.host.toLowerCase() === host &&
+          request.ports.some(({ from, to }) => from <= port && port <= to),
+      )
+    ) {
+      return `The direct credential Source bound to ${binding.projection.environment} approves the Installation's Workspace route host and port. Remove that destination from its Template or remove the binding.`;
+    }
+  }
+  return undefined;
 }
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
 export const supportsOpenShellCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy, templates, explain }): boolean => {
+> = ({ sandbox, proxy, policy, gatewayEndpoint, explain }): boolean => {
   if (
     !(sandbox instanceof OpenShellSandboxDriver) ||
     !(proxy instanceof OpenShellCredentialProxyDriver) ||
@@ -124,48 +187,38 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
         proxy.nativeSourceOwner,
       ));
     } catch {
-      const reason = directRouteDefaultsReason(policy, defaults);
+      const reason =
+        directRouteOverlapReason(policy) ?? directRouteDefaultsReason(policy, defaults);
       if (reason !== undefined) {
         explain?.(reason);
       }
       return false;
     }
-    // OpenShell also accepts HEAD for a GET rule unless deny_rules explicitly blocks HEAD.
-    // Direct credential_source GET-only routes emit explicit HEAD deny_rules via
-    // openShellHostedPluginMethodLimits; check any remaining GET route against the Source's Template.
+    // OCC already intersected the requests with each Source Template. In OpenShell
+    // a denial wins across endpoints, so a narrower HEAD grant could be ineffective.
+    // Refuse that conflict on admission. Withdrawal must still compile saved policies.
     for (const route of credentialRoutes) {
+      const { deny_rules } = openShellCredentialMethodLimits(route);
       if (
-        (route.binding.consumer.kind !== "plugin" &&
-          route.binding.consumer.kind !== "credential_source") ||
-        route.protocol !== "rest" ||
-        !route.rules.some(({ allow }) => allow.method === "GET")
+        deny_rules &&
+        credentialRoutes.some(
+          (grant) =>
+            grant.protocol === "rest" &&
+            grant.binding.bindingRef === route.binding.bindingRef &&
+            grant.binary === route.binary &&
+            grant.host.toLowerCase() === route.host.toLowerCase() &&
+            grant.port === route.port &&
+            grant.rules.some(({ allow }) => allow.method === "HEAD") &&
+            deny_rules.some((deny) => pathCovered(grant.path, deny.path)),
+        )
       ) {
-        continue;
-      }
-      const { deny_rules } = openShellHostedPluginMethodLimits(route);
-      if (deny_rules) {
-        // A deny wins across matching endpoints, even when a narrower route grants HEAD.
-        // Only fresh admissions must reject this. Withdrawal still compiles saved policies.
-        if (
-          credentialRoutes.some(
-            (grant) =>
-              grant.protocol === "rest" &&
-              grant.binding.bindingRef === route.binding.bindingRef &&
-              grant.binary === route.binary &&
-              grant.host.toLowerCase() === route.host.toLowerCase() &&
-              grant.port === route.port &&
-              grant.rules.some(({ allow }) => allow.method === "HEAD") &&
-              deny_rules.some((deny) => pathCovered(grant.path, deny.path)),
-          )
-        ) {
-          return false;
-        }
-        continue;
-      }
-      const template = templates?.get(route.binding.sourceRef.id);
-      if (!template || !templateAllowsRouteMethod(template, route, "HEAD")) {
         return false;
       }
+    }
+    const workspaceReason = directRouteWorkspaceReason(policy, gatewayEndpoint);
+    if (workspaceReason !== undefined) {
+      explain?.(workspaceReason);
+      return false;
     }
     // TODO(1.0 strict policy): require HTTPS when native support is available.
     return true;
@@ -287,6 +340,10 @@ export function prepareOpenShellRepositorySource(
           (rule) => rule.repository === repository.repository && rule.createPullRequests,
         ),
     );
+    if (publish && selected.permissions.pull_requests !== "write") {
+      // Do not request PR Write for the entire token when only a subset permits it.
+      return undefined;
+    }
     const permissions = {
       metadata: "read",
       contents: write ? "write" : "read",
@@ -294,19 +351,29 @@ export function prepareOpenShellRepositorySource(
       ...(publish && { pull_requests: "write" }),
     };
     return {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
-      permissions,
+      scope: qualifyGitHubAppSourceScopeWithCeiling(
+        {
+          appId: registry.appId,
+          installationId: registry.githubInstallationId,
+          repositories: selected.repositories,
+          permissions,
+        },
+        ceiling,
+      ),
       resolveGrants(source) {
         if (!isDeepStrictEqual(source.scope.permissions, permissions)) {
           return undefined;
         }
-        const verified = selectedSourceRepositories(registry, {
-          namespaceId,
-          source,
-          bindings,
-          ceiling,
-        });
+        const verified = selectedSourceRepositories(
+          registry,
+          {
+            namespaceId,
+            source,
+            bindings,
+            ceiling,
+          },
+          selected,
+        );
         if (
           source.scope.repositories.length !== requested.length ||
           verified.length !== requested.length
@@ -321,7 +388,12 @@ export function prepareOpenShellRepositorySource(
           );
           return match ? [{ repository: match.repository.toLowerCase(), access }] : [];
         });
-        return grants.length === requested.length ? grants : undefined;
+        if (grants.length !== requested.length) {
+          return undefined;
+        }
+        return grants.sort((a, b) =>
+          a.repository < b.repository ? -1 : a.repository > b.repository ? 1 : 0,
+        );
       },
     };
   } catch {

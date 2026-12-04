@@ -185,9 +185,10 @@ during failed or pending reads.
 Stories simulate catalogs, Secret metadata, and policy. Test installation,
 access, enforcement, and live turns separately.
 
-In **Pages/Agent detail → Plugin Account Consent**, check Template, OAuth Client,
-and scopes. **Start Failed** and **Start Delayed** cover starting and canceling
-consent. Signed-in tests cover changing accounts during checks.
+**Plugin Account Consent** shows Template, OAuth Client, and scopes before
+attachment. **Start Failed** and **Start Delayed** cover failure and cancellation.
+[Browser tests](../../tests/browser/console-agent-plugin-approvers.test.ts) cover
+attachment, key order, sibling edits, undo, tab changes, and retries.
 
 In **Pages/Agent detail → Choose tools for a connected Slack account**, select
 an account and load tools. After the denial choose **Recheck access**. The

@@ -1570,7 +1570,7 @@ test(
     const credentialDeliveryRegistration = runtime.credentialDeliveryRegistration;
     assert.ok(credentialDeliveryRegistration);
     const sandbox = credentialDeliveryRegistration.require("sandbox");
-    const proxy = credentialDeliveryRegistration.require("credential_proxy_delivery");
+    const proxy = credentialDeliveryRegistration.require("credential_proxy");
     assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
     assert.equal(sandbox, runtime.sandboxDriver);
     const credentialSourceDelivery = credentialSourceDeliveryBinding(runtime);
@@ -1616,7 +1616,7 @@ test(
       await nativeController.activateTokenServiceInstance(owner.id, storeIdentity),
       instanceId,
     );
-    assert.equal(nativeController.selectedDriver("credential_proxy_delivery"), proxy);
+    assert.equal(nativeController.selectedDriver("credential_proxy"), proxy);
     const pluginDriver = new OCCPluginDriver();
     nativeController.installPluginDrivers([pluginDriver]);
     const nativeApp = createApp(nativeController);
@@ -3735,10 +3735,10 @@ test(
             namespaceId,
             name: "Box Linear Direct OAuth",
             connectionTemplateId: linearTemplateId,
+            credentialClientId: linearOAuthClient.id,
             consent: {
               kind: "connection_template",
               version: 1,
-              oauthClientId: linearOAuthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -3841,7 +3841,7 @@ test(
         );
         // Capture the API process's renewalAuthorizer before withWorker binds its ephemeral worker
         // pool onto the shared driver instance.
-        const boxProxy = box.controller.selectedDriver("credential_proxy_delivery");
+        const boxProxy = box.controller.selectedDriver("credential_proxy");
         const renewalAuthorizer = Reflect.get(boxProxy as object, "renewalAuthorizer") as
           | ((
               sourceRef: { kind: "credential_source"; namespaceId: string; id: string },
@@ -4456,14 +4456,8 @@ test(
         );
         const defaultOpenShellApp = createApp(defaultOpenShellController);
 
-        let lastAdmittedTemplates:
-          | ReadonlyMap<string, { readonly templateId: string; readonly version: number }>
-          | undefined;
         const admissionController = buildStagedController({
-          supportsCredentialDeployment: ({ templates }) => {
-            lastAdmittedTemplates = templates;
-            return true;
-          },
+          supportsCredentialDeployment: () => true,
         });
         assert.equal(
           await admissionController.activateTokenServiceInstance(owner.id, storeIdentity),
@@ -4581,10 +4575,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Billing OAuth Direct Source",
             connectionTemplateId: billingTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: billingTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4695,10 +4689,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Plugin-Only OAuth Source",
             connectionTemplateId: pluginOnlyOAuthTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: pluginOnlyOAuthTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4738,10 +4732,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Unverified OAuth Source",
             connectionTemplateId: unverifiedOAuthTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: unverifiedOAuthTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4818,10 +4812,10 @@ test(
             namespaceId: directNamespaceId,
             name: "MCP Discovery Source",
             connectionTemplateId: mcpTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: 1,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -5499,8 +5493,9 @@ test(
           200,
         );
 
-        // A refused direct route names its cause: the operator must learn which Source and host
-        // to change. Each Agent binds the model Source plus the direct Sources under test.
+        // A refused direct route names its cause using the binding's saved environment variable
+        // without exposing Source display names or Template destination hosts. Each Agent binds
+        // the model Source plus the direct Sources under test.
         const directSourceFor = async (name: string, host: string, path: string) => {
           const template = (
             await directRequest(
@@ -5517,11 +5512,10 @@ test(
           ).data;
           return createDirectStaticSource(name, { connectionTemplateId: template.id });
         };
-        const deployWithDirect = async (
+        const createAgentWithDirect = async (
           credentialSources: { sourceId: string; environment: string }[],
-          expectedStatus: number,
-        ) => {
-          const agent = (
+        ) =>
+          (
             await directRequest(
               "POST",
               `${directBase}/agents`,
@@ -5535,13 +5529,19 @@ test(
               201,
             )
           ).data;
-          return directRequest(
+        const deployWithDirect = async (
+          credentialSources: { sourceId: string; environment: string }[],
+          expectedStatus: number,
+        ) => {
+          const agent = await createAgentWithDirect(credentialSources);
+          const response = await directRequest(
             "POST",
             `${directBase}/agents/${agent.id}/deploy`,
             {},
             expectedStatus,
             defaultOpenShellApp,
           );
+          return { agent, response };
         };
         const crm = { sourceId: crmSource.id, environment: "CRM_API_TOKEN" };
         const contactsSource = await directSourceFor(
@@ -5555,13 +5555,20 @@ test(
           "/v2/**",
         );
         // OpenShell selects the credential by endpoint path, so the two Sources' paths must be
-        // disjoint on one host.
-        const overlappingPaths = await deployWithDirect(
+        // disjoint on one host and port.
+        const { agent: overlappingAgent, response: overlappingPaths } = await deployWithDirect(
           [crm, { sourceId: contactsSource.id, environment: "CRM_CONTACTS_TOKEN" }],
           409,
         );
-        for (const cause of ['"CRM Direct Source"', '"CRM Contacts Source"', "api.crm.example"]) {
+        for (const cause of ["CRM_API_TOKEN", "CRM_CONTACTS_TOKEN", "overlapping paths"]) {
           assert.ok(overlappingPaths.error.message.includes(cause), overlappingPaths.error.message);
+        }
+        for (const hidden of ["CRM Direct Source", "CRM Contacts Source", "api.crm.example"]) {
+          assert.equal(
+            overlappingPaths.error.message.includes(hidden),
+            false,
+            overlappingPaths.error.message,
+          );
         }
         // Disjoint paths on one host still deploy, beside the Installation default rule for
         // baseline.example.test, which reaches another host.
@@ -5570,19 +5577,22 @@ test(
           202,
         );
 
-        // The Sandbox keeps the Installation's Workspace route host for node enrollment, so a
-        // direct route there could never become ready.
+        // The Sandbox keeps the Installation's Workspace route host and port for node enrollment,
+        // so a direct route there could never become ready.
         const workspaceSource = await directSourceFor(
           "Workspace Host Source",
           "agents.example.test",
           "/v1/**",
         );
-        const workspace = await deployWithDirect(
+        const { agent: workspaceAgent, response: workspace } = await deployWithDirect(
           [{ sourceId: workspaceSource.id, environment: "WORKSPACE_TOKEN" }],
           409,
         );
-        for (const cause of ['"Workspace Host Source"', "agents.example.test", "Workspace route"]) {
+        for (const cause of ["WORKSPACE_TOKEN", "Workspace route"]) {
           assert.ok(workspace.error.message.includes(cause), workspace.error.message);
+        }
+        for (const hidden of ["Workspace Host Source", "agents.example.test"]) {
+          assert.equal(workspace.error.message.includes(hidden), false, workspace.error.message);
         }
 
         // An Installation default network rule already reaches baseline.example.test, so the
@@ -5592,13 +5602,20 @@ test(
           "baseline.example.test",
           "/v1/**",
         );
-        const shadowedByDefault = await deployWithDirect(
+        const { agent: baselineAgent, response: shadowedByDefault } = await deployWithDirect(
           [{ sourceId: baselineSource.id, environment: "BASELINE_TOKEN" }],
           409,
         );
-        for (const cause of ["Installation default", "baseline.example.test", "BASELINE_TOKEN"]) {
+        for (const cause of ["Installation default", "BASELINE_TOKEN"]) {
           assert.ok(
             shadowedByDefault.error.message.includes(cause),
+            shadowedByDefault.error.message,
+          );
+        }
+        for (const hidden of ["Baseline Host Source", "baseline.example.test"]) {
+          assert.equal(
+            shadowedByDefault.error.message.includes(hidden),
+            false,
             shadowedByDefault.error.message,
           );
         }
@@ -5608,15 +5625,143 @@ test(
           "api.wild.example.test",
           "/v1/**",
         );
-        const shadowedByWildcard = await deployWithDirect(
+        const { response: shadowedByWildcard } = await deployWithDirect(
           [{ sourceId: wildcardSource.id, environment: "WILDCARD_TOKEN" }],
           409,
         );
-        for (const cause of ["Installation default", "api.wild.example.test", "WILDCARD_TOKEN"]) {
+        for (const cause of ["Installation default", "WILDCARD_TOKEN"]) {
           assert.ok(
             shadowedByWildcard.error.message.includes(cause),
             shadowedByWildcard.error.message,
           );
+        }
+        for (const hidden of ["Wildcard Host Source", "api.wild.example.test"]) {
+          assert.equal(
+            shadowedByWildcard.error.message.includes(hidden),
+            false,
+            shadowedByWildcard.error.message,
+          );
+        }
+
+        // A delegated deployer with exact credential_source:operate (and without
+        // credential_source:read or Template administration) gets the same 409 diagnostics
+        // identified only by saved environment names, never leaking Source display names or hosts.
+        const operateOnlyRoleId = `role-${randomUUID()}`;
+        await pool.query(
+          "INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)",
+          [
+            operateOnlyRoleId,
+            "Direct operate-only deployer",
+            JSON.stringify([
+              { action: "deploy", resourceKind: "agent" },
+              { action: "read", resourceKind: "configuration" },
+              { action: "read", resourceKind: "namespace" },
+            ]),
+          ],
+        );
+        const sourceOperateOnlyRole = (
+          await directRequest(
+            "POST",
+            `${directBase}/iam/roles`,
+            {
+              name: "Exact direct source operate",
+              permissions: [{ action: "operate", resourceKind: "credential_source" }],
+            },
+            201,
+          )
+        ).data;
+        const deployerEmail = `direct-deployer-${randomUUID()}@example.test`;
+        const deployerPassword = randomUUID();
+        const deployerAccount = (
+          await directRequest(
+            "POST",
+            "/api/auth/accounts",
+            {
+              name: "Direct operate-only deployer",
+              email: deployerEmail,
+              password: deployerPassword,
+              roleId: operateOnlyRoleId,
+            },
+            201,
+            app,
+          )
+        ).data;
+        const deployerId: string = deployerAccount.principalId;
+        await pool.query(
+          "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+          [`binding-${randomUUID()}`, directNamespaceId, deployerId, operateOnlyRoleId],
+        );
+        for (const sourceId of [
+          modelSource.id,
+          crmSource.id,
+          contactsSource.id,
+          workspaceSource.id,
+          baselineSource.id,
+        ]) {
+          await directRequest(
+            "POST",
+            `${directBase}/iam/access-bindings`,
+            {
+              subjectKind: "identity",
+              subjectId: deployerId,
+              roleId: sourceOperateOnlyRole.id,
+              resourceKind: "credential_source",
+              resourceId: sourceId,
+            },
+            201,
+          );
+        }
+        const deployerSession = await signInToControllerApp(app, {
+          email: deployerEmail,
+          password: deployerPassword,
+        });
+        const deployerInject = (method: "GET" | "POST", url: string, payload?: object) =>
+          defaultOpenShellApp.inject({
+            method,
+            url,
+            headers: {
+              host: new URL(deployerSession.origin).host,
+              ...authenticatedHeaders(deployerSession),
+            },
+            ...(payload === undefined ? {} : { payload }),
+          });
+        // Confirm the deployer lacks credential_source:read and Template administration.
+        assert.equal(
+          (await deployerInject("GET", `${directBase}/credential-sources/${contactsSource.id}`))
+            .statusCode,
+          403,
+        );
+        assert.equal((await deployerInject("GET", "/connection-templates")).statusCode, 403);
+        for (const { agent, expected, hidden } of [
+          {
+            agent: overlappingAgent,
+            expected: ["CRM_API_TOKEN", "CRM_CONTACTS_TOKEN", "overlapping paths"],
+            hidden: ["CRM Direct Source", "CRM Contacts Source", "api.crm.example"],
+          },
+          {
+            agent: workspaceAgent,
+            expected: ["WORKSPACE_TOKEN", "Workspace route"],
+            hidden: ["Workspace Host Source", "agents.example.test"],
+          },
+          {
+            agent: baselineAgent,
+            expected: ["Installation default", "BASELINE_TOKEN"],
+            hidden: ["Baseline Host Source", "baseline.example.test"],
+          },
+        ]) {
+          const refused = await deployerInject(
+            "POST",
+            `${directBase}/agents/${agent.id}/deploy`,
+            {},
+          );
+          assert.equal(refused.statusCode, 409, refused.body);
+          const message: string = refused.json().error.message;
+          for (const token of expected) {
+            assert.ok(message.includes(token), message);
+          }
+          for (const secret of hidden) {
+            assert.equal(refused.body.includes(secret), false, refused.body);
+          }
         }
 
         // An explicitly unsupported Sandbox/Proxy pair fails closed cleanly (409), while default
@@ -6021,8 +6166,6 @@ test(
         const admittedOpenClaw = (
           await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202)
         ).data;
-        assert.equal(lastAdmittedTemplates?.get(crmSource.id)?.version, 2);
-        assert.equal(lastAdmittedTemplates?.get(billingSource.id)?.version, 2);
         const storedOpenClaw = await state.read((view) =>
           view.revisions.findRevision(directNamespaceId, openclawAgent.id, admittedOpenClaw.id),
         );
@@ -6503,10 +6646,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Ledger OAuth Direct Source",
             connectionTemplateId: ledgerTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: ledgerTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -6632,7 +6775,7 @@ test(
             destination: jsonLineDestination(deliveryLogs),
           }),
         });
-        const openShellProxy = openShellController.selectedDriver("credential_proxy_delivery");
+        const openShellProxy = openShellController.selectedDriver("credential_proxy");
         const sourceRevisionResolver = Reflect.get(
           openShellProxy as object,
           "sourceRevisionResolver",
@@ -7280,7 +7423,7 @@ test(
             };
             const config = stockBoxInstallation({ agentGrants: [agentGrant] });
             const other = await loadInstallationFile(race, config);
-            const capability = "credential_proxy_delivery";
+            const capability = "credential_proxy";
             const replacement = other?.credentialDeliveryRegistration?.require(capability);
             assert.ok(replacement);
             nativeController.registerDriver(replacement);
@@ -7331,7 +7474,7 @@ test(
           });
 
           // The same app admits the same request once the original delivery pair is restored.
-          assert.equal(nativeController.selectedDriver("credential_proxy_delivery"), proxy);
+          assert.equal(nativeController.selectedDriver("credential_proxy"), proxy);
           const revision = await deploy(agent.id, codexRoute);
           assert.equal((await deploymentEffects(source.id, agent)).work, 1);
           assert.deepEqual(revision.harness.configuration, {

@@ -197,6 +197,7 @@ export const RepositoryDescriptionsPending = story("createRepositoriesDescriptio
 export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharacters");
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
+export const AssignedGitHubRepositories = story("createAssignedGitHub");
 export const GitHubRepositoryGrants = {
   ...story("createGitHubRepositoryGrants"),
   name: "GitHub repository access",

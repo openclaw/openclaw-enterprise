@@ -1,15 +1,9 @@
 import { pluginCredentialRequests, selectedPluginBindings } from "./plugin-credential-bindings.ts";
 import { assertAgentConfiguration } from "./deployment-policy.ts";
-import { unchangedDriver, type RegisteredDriver } from "./driver-registry.ts";
 import {
-  assertSelectedRepositoryGrants,
   assertScopedRepositoryHistory,
   admitDeploymentRepositoryPolicy,
 } from "./repository-network-policy.ts";
-import {
-  computeRepositoryPolicyAdmission,
-  bindProtectedRepositoryPolicySandbox,
-} from "./deployment-policy.ts";
 import { validateRepositoryBrokerNetworkProxy } from "./repository-policy.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./sandbox-policy.ts";
@@ -25,7 +19,6 @@ import {
   isSourceProviderPresetId,
   modelProviderRequestApproved,
   normalizeOpenClawConfigEnvironmentKey,
-  pathCovered,
   sandboxNetworkGrantsWithinCeiling,
   validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
@@ -117,14 +110,13 @@ import {
   requireDedicatedGatewaySources,
   type createConfigurationOperations,
 } from "./configuration-operations.ts";
-import type { createCredentialEgressAdmission } from "./credential-egress-admission.ts";
 import { credentialSourceRef, isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import { secretOperation } from "./secret-operations.ts";
 import type {
   createDeploymentChannelChecks,
   PreparedDeploymentChannels,
 } from "./deployment-channels.ts";
-import { executionAdmissionFor, prepareComputeRevision } from "./deployment-revision.ts";
+import { prepareComputeRevision } from "./deployment-revision.ts";
 import {
   AgentDeletingError,
   ComputeGatewaySettingError,
@@ -132,6 +124,7 @@ import {
   DependencyUnavailableError,
   NamespaceNotReadyError,
   ResourceStateConflictError,
+  RepositoryPolicyDeploymentConflict,
   ScopeViolationError,
 } from "./errors.ts";
 import type { createHarnessAuthOperations } from "./harness-auth.ts";
@@ -206,8 +199,8 @@ export type SupportsCredentialDeployment = (input: {
   readonly sandbox: SandboxDriver;
   readonly proxy: CredentialProxyDriver;
   readonly policy: DeploymentPolicy;
-  /** Current Source Templates supplied at admission; required when native qualification depends on Template method bounds (for example OpenShell GET-implies-HEAD). */
-  readonly templates?: ReadonlyMap<string, ConnectionTemplateVersion>;
+  /** The Agent's Compute Gateway route endpoint, when the selected Compute Driver exposes one. */
+  readonly gatewayEndpoint?: string;
   /** Receives a refusal reason the Agent's owner can act on. The result alone decides support. */
   readonly explain?: (reason: string) => void;
 }) => boolean;
@@ -235,6 +228,9 @@ export interface DeploymentAdmissionDependencies {
     | "applyRepositoryStandingApproval"
     | "repositoryNetworkPolicyCeiling"
     | "repositoryGrantAuthority"
+    | "usesLiveGitHubPolicy"
+    | "reviewRepositoryAccess"
+    | "lockLiveReview"
     | "prepareRepositorySource"
   >;
   readonly prepareGitHubAppSource: ManagedCredentialSources["prepareDeploymentGitHubAppSource"];
@@ -248,9 +244,6 @@ export interface DeploymentAdmissionDependencies {
   >;
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
   readonly pluginDriver: (harnessId: string, byConfiguration: boolean) => PluginDriver;
-  readonly selection: (
-    capability: "compute" | "sandbox" | "credential_proxy",
-  ) => RegisteredDriver | undefined;
   readonly selectedCompute: () => ComputeDriver;
   readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly nativeWorkers: NativeWorkerSupportSource | undefined;
@@ -283,8 +276,6 @@ export interface DeploymentAdmissionDependencies {
   readonly validateComputeConfiguration: (values: Readonly<OpenClawConfigurationDocument>) => void;
   readonly timestamp: () => string;
   readonly nextIdentifier: (kind: ResourceKind) => string;
-  readonly egress: Pick<ReturnType<typeof createCredentialEgressAdmission>, "admitProxyPlan">;
-  readonly selectedProxyOwner: () => InstalledDriver;
   readonly selectedCredentialDeliveryOwner: () => InstalledDriver;
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
   readonly sandboxNetworkPolicyCeiling: readonly SandboxNetworkGrant[];
@@ -313,54 +304,6 @@ function stripPortFromRanges(
     }
   }
   return remaining;
-}
-
-function directRoutesOverlap(left: DeploymentRequestMatch, right: DeploymentRequestMatch): boolean {
-  const leftPath = left.requestPolicy?.path;
-  const rightPath = right.requestPolicy?.path;
-  return (
-    left.host.toLowerCase() === right.host.toLowerCase() &&
-    isDeepStrictEqual(left.ports, right.ports) &&
-    leftPath !== undefined &&
-    rightPath !== undefined &&
-    (pathCovered(leftPath, rightPath) || pathCovered(rightPath, leftPath))
-  );
-}
-
-// The OpenShell Sandbox adds a node enrollment rule for the Workspace route's host and port, on
-// every path unless the route is inspected, so a direct route there is admitted but never
-// confirmed ready. Refuse that host and port whatever the Template path, and name it.
-function refuseDirectWorkspaceRoute(
-  workspaceEndpoint: string | undefined,
-  policy: AgentRevision["credentialDeployment"],
-  directBindings: readonly DirectTemplateCredentialBinding[],
-): void {
-  if (workspaceEndpoint === undefined || policy === undefined) {
-    return;
-  }
-  const endpoint = new URL(workspaceEndpoint);
-  const host = endpoint.hostname.toLowerCase();
-  const port =
-    endpoint.port === "" ? (endpoint.protocol === "ws:" ? 80 : 443) : Number(endpoint.port);
-  for (const { source } of directBindings) {
-    const requests =
-      policy.injectionPolicies.find(
-        ({ bindingRef }) => bindingRef === `credential_source:${source.id}`,
-      )?.allowedRequests ?? [];
-    if (
-      requests.some(
-        (request) =>
-          "binary" in request &&
-          request.binary === ANY_EXECUTABLE &&
-          request.host.toLowerCase() === host &&
-          request.ports.some(({ from, to }) => from <= port && port <= to),
-      )
-    ) {
-      throw new ResourceStateConflictError(
-        `The direct credential Source ${JSON.stringify(source.name)} approves ${host}, the Installation's Workspace route host. Remove that host from its Template or remove the binding.`,
-      );
-    }
-  }
 }
 
 function expandEnvironmentNames(rawName: string): readonly string[] {
@@ -480,7 +423,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }
     try {
       const owner = dependencies.selectedCredentialDeliveryOwner();
-      const proxy = owner.require("credential_proxy_delivery");
+      const proxy = owner.require("credential_proxy");
       if (owner.require("sandbox") === sandbox) {
         return { owner, proxy, sandbox };
       }
@@ -717,7 +660,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
-  ): NonNullable<AgentRevision["credentialDeployment"]> {
+  ): {
+    readonly deployment: NonNullable<AgentRevision["credentialDeployment"]>;
+    readonly qualify: (gatewayEndpoint?: string) => void;
+  } {
     const wholeAgent = stagedModel?.agentGrant !== undefined;
     const dedupeMatches = (
       matches: readonly DeploymentRequestMatch[],
@@ -747,7 +693,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const agentCeiling: DeploymentRequestMatch[] = [];
     // Hosts whose saved exact additions lose port 443 to the direct credential routes.
     const replacedL4Port443 = new Set<string>();
-    const directRoutes: { name: string; requests: readonly DeploymentRequestMatch[] }[] = [];
     const directNetwork = new Set<DeploymentRequestMatch>();
     const environments = new Set<string>();
     function reserveEnvironment(name: string): void {
@@ -893,19 +838,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         for (const request of allowedNetworkRequests) {
           directNetwork.add(request);
         }
-        // OpenShell selects a credential by endpoint path, so two direct routes on one host and
-        // port need disjoint paths. The compile refuses the pair too, but only generically.
-        for (const earlier of directRoutes) {
-          const shared = allowedNetworkRequests.find((request) =>
-            earlier.requests.some((other) => directRoutesOverlap(request, other)),
-          );
-          if (shared) {
-            throw new ResourceStateConflictError(
-              `The direct credential Sources ${JSON.stringify(earlier.name)} and ${JSON.stringify(source.name)} approve overlapping paths on ${shared.host}. Make their Template paths disjoint or remove one binding.`,
-            );
-          }
-        }
-        directRoutes.push({ name: source.name, requests: allowedNetworkRequests });
       }
       // A public request must not share a destination with a direct route. The compile would
       // refuse the pair too, but only with its generic message; this check names the cause.
@@ -979,43 +911,54 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         };
       }),
     };
-    let supported = false;
-    let refusal: string | undefined;
+    const unsupportedMessage =
+      descriptions.size > 0 && directBindings.length > 0
+        ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin or credential source policy."
+        : descriptions.size > 0
+          ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy."
+          : directBindings.length > 0
+            ? "The selected Sandbox and Credential Proxy cannot enforce the credential source policy."
+            : "The staged model credential and network policy cannot be enforced.";
+    let withinCeiling = false;
     try {
-      supported =
-        sandboxNetworkGrantsWithinCeiling(
-          wholeAgent ? allowedNetwork : network.filter((request) => !directNetwork.has(request)),
-          wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
-        ) &&
-        dependencies.supportsCredentialDeployment?.({
-          sandbox: delivery.sandbox,
-          proxy: delivery.proxy,
-          policy,
-          templates,
-          explain: (reason) => {
-            refusal ??= reason;
-          },
-        }) === true;
-    } catch {
-      // Qualification failure has the same fixed admission refusal as an unsupported pair.
-    }
-    if (!supported) {
-      throw new ResourceStateConflictError(
-        refusal ??
-          (descriptions.size > 0 && directBindings.length > 0
-            ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin or credential source policy. On OpenShell, a Plugin Template that permits GET must also permit HEAD for the same host, port and path."
-            : descriptions.size > 0
-              ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path."
-              : directBindings.length > 0
-                ? "The selected Sandbox and Credential Proxy cannot enforce the credential source policy."
-                : "The staged model credential and network policy cannot be enforced."),
+      withinCeiling = sandboxNetworkGrantsWithinCeiling(
+        wholeAgent ? allowedNetwork : network.filter((request) => !directNetwork.has(request)),
+        wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
       );
+    } catch {
+      // Ceiling evaluation failure has the same fixed admission refusal as an unsupported pair.
     }
-    return immutableCopy({
-      ...policy,
-      driver: delivery.owner.ref,
-      proxyDriverId: delivery.proxy.id,
-    });
+    if (!withinCeiling) {
+      throw new ResourceStateConflictError(unsupportedMessage);
+    }
+    return {
+      deployment: immutableCopy({
+        ...policy,
+        driver: delivery.owner.ref,
+        proxyDriverId: delivery.proxy.id,
+      }),
+      qualify(gatewayEndpoint?: string) {
+        let supported = false;
+        let refusal: string | undefined;
+        try {
+          supported =
+            dependencies.supportsCredentialDeployment?.({
+              sandbox: delivery.sandbox,
+              proxy: delivery.proxy,
+              policy,
+              ...(gatewayEndpoint === undefined ? {} : { gatewayEndpoint }),
+              explain: (reason) => {
+                refusal ??= reason;
+              },
+            }) === true;
+        } catch {
+          // Qualification failure has the same fixed admission refusal as an unsupported pair.
+        }
+        if (!supported) {
+          throw new ResourceStateConflictError(refusal ?? unsupportedMessage);
+        }
+      },
+    };
   }
 
   function authorizeDeploymentConfiguration(
@@ -1250,8 +1193,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     return admitPreparedDeployment(request);
   }
 
-  async function prepareGitHubRepository(principalId: string, input: NormalizedDeploymentInput) {
-    const agent = await dependencies.transactions.read(async (state) => {
+  function deploymentGitHubAgent(principalId: string, input: NormalizedDeploymentInput) {
+    return dependencies.transactions.read(async (state) => {
       const candidate = await state.agents.findAgent(input.namespaceId, input.agentId);
       if (
         !candidate?.repositoryAccess?.githubAppClientId ||
@@ -1324,20 +1267,40 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       dependencies.ownedTokenServiceDriver(model.tokenServiceInstanceId);
       return candidate;
     });
-    const registration = agent && dependencies.repositoryPolicy.prepareRepositorySource(agent);
-    if (!agent || !registration) {
+  }
+
+  async function prepareGitHubRepository(principalId: string, input: NormalizedDeploymentInput) {
+    const agent = await deploymentGitHubAgent(principalId, input);
+    if (!agent?.repositoryAccess) {
       return undefined;
     }
-    const access = agent.repositoryAccess!;
+    const access = agent.repositoryAccess;
+    const live = dependencies.repositoryPolicy.usesLiveGitHubPolicy()
+      ? await dependencies.repositoryPolicy.reviewRepositoryAccess(
+          principalId,
+          agent.namespaceId,
+          access,
+          async () => {
+            const current = await deploymentGitHubAgent(principalId, input);
+            if (!isDeepStrictEqual(current?.repositoryAccess, access)) {
+              throw new ResourceStateConflictError(
+                "Review the Agent's current GitHub access before deploying.",
+              );
+            }
+          },
+        )
+      : undefined;
+    const registration = dependencies.repositoryPolicy.prepareRepositorySource(agent, live);
+    if (!registration) {
+      return undefined;
+    }
     const sourceId = await dependencies.prepareGitHubAppSource(principalId, agent.namespaceId, {
-      clientId: access.githubAppClientId!,
-      appId: registration.appId,
-      installationId: registration.installationId,
-      permissions: registration.permissions,
-      repositoryRefs: access.repositories.map(({ repositoryRef }) => repositoryRef),
+      credentialClientId: access.githubAppClientId!,
+      scope: registration.scope,
+      ...(live && { policyVersion: live.version }),
       matches: (source) => registration.resolveGrants(source) !== undefined,
     });
-    return { access, resolveGrants: registration.resolveGrants, sourceId };
+    return { access, resolveGrants: registration.resolveGrants, sourceId, live };
   }
 
   type AdmissionRequest = {
@@ -1376,6 +1339,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       };
       await dependencies.authority.authorize(principalId, "deploy", target);
       const namespace = await lockNamespace(state, input.namespaceId);
+      if (repository?.live) {
+        await dependencies.repositoryPolicy.lockLiveReview(
+          state,
+          namespace.id,
+          repository.access,
+          repository.live,
+        );
+      }
       // AccessBinding deletes hold this lock: authorize again so a revocation that committed
       // while this deploy waited stops it before it writes Agent grants.
       let authorization = await dependencies.authority.authorize(principalId, "deploy", target);
@@ -1498,9 +1469,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         throw new DependencyUnavailableError("The selected Harness descriptor is unavailable.");
       }
 
-      const computeSelection = dependencies.selection("compute");
-      const sandboxSelection = dependencies.selection("sandbox");
-      const proxySelection = dependencies.selection("credential_proxy");
       let compute: ComputeDriver;
       try {
         compute = dependencies.selectedCompute();
@@ -1814,6 +1782,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           stagedRepositorySource && repositoryGrants
             ? { source: stagedRepositorySource, grants: repositoryGrants }
             : undefined,
+          repository?.live,
         );
       const admittedRepository = admitRepository();
       const resolvedRepositoryCredentials = admittedRepository?.credentials;
@@ -1843,7 +1812,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         };
       }
       // PostgreSQL restamps createdAt on its own clock; the response carries the stored value.
-      // Legacy Repository session deadlines stay on this controller's clock.
+      // Independent Repository broker sessions use this controller's clock.
       const revisionId = dependencies.nextIdentifier("agent_revision");
       if (stagedCredential && policy !== undefined && policy.additions.length > 0) {
         await dependencies.authority.authorize(principalId, "read", {
@@ -1854,8 +1823,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       if (
         stagedCredential &&
-        ((repositoryCredentials !== undefined && stagedRepository === undefined) ||
-          credentialSources.some((source) => source.tokenServiceInstanceId === undefined))
+        repositoryCredentials !== undefined &&
+        stagedRepository === undefined
       ) {
         throw new ResourceStateConflictError(
           "Staged credential delivery cannot share an execution with other credential delivery.",
@@ -1884,7 +1853,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         admittedConfiguration,
         stagedModel?.preset.projection.environment,
       );
-      const credentialDeployment =
+      const admittedCredential =
         delivery === undefined
           ? undefined
           : admitCredentialPolicy(
@@ -1899,6 +1868,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               admittedSources.directBindings,
               reservedEnvironments,
             );
+      const credentialDeployment = admittedCredential?.deployment;
       if (driver && pluginState) {
         const stagedPluginIds = new Set(
           credentialDeployment?.bindings.flatMap(({ consumer }) =>
@@ -1912,73 +1882,35 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           stagedPluginIds,
         );
       }
-      let proxyAdmission: Awaited<ReturnType<typeof dependencies.egress.admitProxyPlan>>;
-      if (credentialDeployment === undefined) {
-        if (repositoryCredentials?.authorization === "credential_source") {
-          throw new ResourceStateConflictError(
-            "Repository Source access requires staged credential delivery.",
-          );
-        }
-        proxyAdmission = await dependencies.egress.admitProxyPlan(
-          state,
-          lockedAgent,
-          revisionId,
-          admittedConfiguration,
-          sandbox?.id,
-          repositoryCredentials,
-          revisionHarness.configuration,
-          policy?.repositoryNetworkPolicy === undefined ? undefined : admittedRepository?.nativeGit,
+      if (
+        credentialDeployment === undefined &&
+        repositoryCredentials?.authorization === "credential_source"
+      ) {
+        throw new ResourceStateConflictError(
+          "Repository Source access requires staged credential delivery.",
         );
       }
-      const egressPlan = proxyAdmission?.plan;
-      if (
-        (admittedRepository?.requiresNetworkPolicy ||
-          policy?.repositoryNetworkPolicy?.some((grant) => grant.apiLimits)) &&
-        (!repositoryGrants ||
-          (stagedRepository === undefined &&
-            egressPlan?.repositoryGitAuthorization !== "network-policy"))
-      ) {
+      if (stagedRepository === undefined && admittedRepository?.requiresNetworkPolicy) {
         throw new ResourceStateConflictError(
           "Repository restrictions require a saved native repository network policy.",
         );
       }
+      if (stagedRepository === undefined && repositoryGrants !== undefined) {
+        // A saved empty list withdraws every grant. Treating it as absent would restore access.
+        throw new RepositoryPolicyDeploymentConflict("incompatible_compute");
+      }
       const executionAdmission: ExecutionAdmission =
         credentialDeployment === undefined
-          ? executionAdmissionFor(egressPlan)
+          ? { version: 2, mode: "unprotected" }
           : { version: 8, mode: "standalone" };
       const execution = {
         executionAdmission,
-        ...(egressPlan === undefined ? {} : { egressPlan }),
         ...(credentialDeployment === undefined ? {} : { credentialDeployment }),
       };
       assertExecutionAdmission(execution);
-      try {
-        if (compute.validateExecutionAdmission === undefined) {
-          assertExecutionReleaseAllowed(execution);
-        } else {
-          const admission = { ...execution, harnessAuth, credentialSources, repositoryCredentials };
-          compute.validateExecutionAdmission(
-            admission,
-            delivery?.owner ?? (egressPlan && dependencies.selectedProxyOwner()),
-          );
-        }
-      } catch {
-        throw new DependencyUnavailableError(
-          "The selected Compute cannot admit this execution mode; protected release and old-reader fencing are unavailable.",
-        );
-      }
-      const protectedExecution = executionAdmission.mode === "protected";
-      const protectedSandbox =
-        protectedExecution && repositoryGrants !== undefined
-          ? bindProtectedRepositoryPolicySandbox(compute, sandbox)
-          : undefined;
-      if (protectedSandbox) {
-        assertSelectedRepositoryGrants(repositoryGrants, admittedRepository?.resolution);
-      }
       const policyScope = {
         repositoryCredentials: repositoryCredentials !== undefined,
         ...(dedicatedCodex &&
-          !protectedExecution &&
           (fixedPat || !hasEnabledPlugin) && {
             pluginArtifactConsumer: hostedAccountRequests?.length
               ? (credentialDeployment?.injectionPolicies.find(
@@ -1991,9 +1923,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         policy,
         principalId,
         lockedAgent,
-        revisionHarness,
         sandbox,
-        executionAdmission,
         policyScope,
         credentialDeployment !== undefined,
       );
@@ -2002,11 +1932,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         repositoryGrants,
         admittedRepository?.stagedPolicy?.ceiling ??
           dependencies.repositoryPolicy.repositoryNetworkPolicyCeiling,
-        protectedSandbox?.driver ?? sandbox,
+        sandbox,
         () =>
           admittedRepository?.stagedPolicy?.authority ??
           dependencies.repositoryPolicy.repositoryGrantAuthority(namespace.id),
-        "deploy",
         policyScope,
       );
       const gatewayProxyAdmission = await admitNetworkProxy(
@@ -2057,51 +1986,26 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         servicePrincipalId: lockedAgent.servicePrincipalId,
         createdAt,
       };
-      refuseDirectWorkspaceRoute(
-        compute.getGatewayEndpoint?.(revisionDraft),
-        credentialDeployment,
-        admittedSources.directBindings,
-      );
+      admittedCredential?.qualify(compute.getGatewayEndpoint?.(revisionDraft));
+      try {
+        if (compute.validateExecutionAdmission === undefined) {
+          assertExecutionReleaseAllowed(execution);
+        } else {
+          const admission = { ...execution, harnessAuth, credentialSources, repositoryCredentials };
+          compute.validateExecutionAdmission(admission, delivery?.owner);
+        }
+      } catch {
+        throw new DependencyUnavailableError(
+          "The selected Compute cannot admit this execution mode with the required credential delivery safeguards.",
+        );
+      }
       if (
         revisionDraft.gatewayManagedMode === true &&
         compute.supportsGatewayManagedMode !== true
       ) {
         throw new ConfigurationHarnessError(GATEWAY_MANAGED_MODE_UNSUPPORTED);
       }
-      const policyCompute =
-        sandboxPolicy?.repositoryNetworkPolicy === undefined || stagedRepository !== undefined
-          ? undefined
-          : computeRepositoryPolicyAdmission(compute, protectedSandbox);
-      const assertRepositoryNetworkPolicyDrivers = () => {
-        // State locks do not freeze the process-local Driver registrations.
-        if (
-          policyCompute &&
-          (computeSelection === undefined ||
-            dependencies.selection("compute") !== computeSelection ||
-            !unchangedDriver(computeSelection) ||
-            sandboxSelection === undefined ||
-            dependencies.selection("sandbox") !== sandboxSelection ||
-            !unchangedDriver(sandboxSelection) ||
-            (protectedSandbox &&
-              (proxySelection === undefined ||
-                dependencies.selection("credential_proxy") !== proxySelection ||
-                !unchangedDriver(proxySelection))) ||
-            !policyCompute.unchanged() ||
-            ownerUnchanged?.() === false)
-        ) {
-          throw new ResourceStateConflictError(
-            "The selected Drivers changed during repository network policy admission. Review the Installation's Driver selections before deploying.",
-          );
-        }
-        if (protectedSandbox && admittedRepository) {
-          const current = admitRepository();
-          assertSelectedRepositoryGrants(repositoryGrants, current?.resolution);
-          if (!isDeepStrictEqual(current?.credentials, admittedRepository.credentials)) {
-            throw new ResourceStateConflictError(
-              "The selected repository credentials changed during deployment.",
-            );
-          }
-        }
+      const assertRepositoryPolicyCurrent = () => {
         if (stagedRepository) {
           const current = admitRepository();
           if (
@@ -2115,20 +2019,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           }
         }
       };
-      if (policyCompute || stagedRepository) {
-        assertScopedRepositoryHistory(previous, stagedRepository !== undefined);
+      if (stagedRepository) {
+        assertScopedRepositoryHistory(previous, true);
       }
-      const policyAdmittedRevision = await policyCompute?.admit(
-        revisionDraft,
-        assertRepositoryNetworkPolicyDrivers,
-      );
-      const assertProvidersCurrent = () => {
-        proxyAdmission?.assertProvidersCurrent();
-        assertRepositoryNetworkPolicyDrivers();
-      };
       if (preview) {
         // The Channel caller starts validation under these locks and rolls back its unit.
-        return assertProvidersCurrent;
+        return assertRepositoryPolicyCurrent;
       }
       if (compute.requiresAgentRuntimeCredentials === true) {
         await ensureRuntimeCredentials(
@@ -2137,11 +2033,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           namespace,
           lockedAgent,
           previous.length,
-          assertProvidersCurrent,
+          assertRepositoryPolicyCurrent,
         );
       }
 
-      const candidate = policyAdmittedRevision ?? prepareComputeRevision(compute, revisionDraft);
+      const candidate = prepareComputeRevision(compute, revisionDraft);
       await admittedSources.assertTemplatesCurrent();
       if (gatewayTokenServiceInstanceId !== undefined) {
         requireGatewaySourceDelivery(compute, gatewayTokenServiceInstanceId);
@@ -2166,14 +2062,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           owner === undefined ||
           owner !== delivery.owner ||
           owner.require("sandbox") !== sandbox ||
-          owner.require("credential_proxy_delivery") !== delivery.proxy
+          owner.require("credential_proxy") !== delivery.proxy
         ) {
           throw new DependencyUnavailableError(
             "The staged credential enforcing Drivers changed during admission.",
           );
         }
       }
-      assertProvidersCurrent();
+      assertRepositoryPolicyCurrent();
       const revision = await state.revisions.createRevision(
         candidate,
         first?.digest,
