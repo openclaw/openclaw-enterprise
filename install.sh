@@ -292,19 +292,6 @@ print_start_hint() {
   printf "From a trusted OpenClaw Enterprise source checkout for %s, run:\n  PATH=%q:\"\$PATH\" occ dev up\n" "$1" "$2"
 }
 
-container_engine_ready() {
-  local docker_version=""
-  if command -v docker >/dev/null 2>&1; then
-    docker_version="$(docker --version 2>&1 || true)"
-    if printf '%s\n' "${docker_version}" | grep -i podman >/dev/null; then
-      command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1
-      return $?
-    fi
-    docker info >/dev/null 2>&1 && return 0
-  fi
-  command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1
-}
-
 main() {
   local version="${OCC_VERSION:-latest}" bin_dir=""
   local skip_tools=0 force_tools=0 no_start=0 no_open=0
@@ -398,17 +385,6 @@ main() {
     return 1
   fi
 
-  if ! container_engine_ready; then
-    printf 'error: No running container engine was detected.\nocc is already installed at %s/occ.\n' "${bin_dir}" >&2
-    if [[ "${os}" == "darwin" ]]; then
-      printf 'Install and start Docker Desktop, OrbStack, or Colima.\n' >&2
-    else
-      printf 'Install and start Docker Engine (for example: sudo systemctl start docker).\n' >&2
-    fi
-    print_start_hint "${version}" "${bin_dir}" >&2
-    exit 1
-  fi
-
   export PATH="${bin_dir}:${PATH:-}"
   local dev_up_args=() dev_up_help=""
   if [[ "${no_open}" -eq 0 ]]; then
@@ -422,4 +398,5 @@ main() {
   exec "${bin_dir}/occ" dev up ${dev_up_args[@]+"${dev_up_args[@]}"}
 }
 
-main "$@"
+# Parse the whole call before running it so a truncated pipe cannot drop the arguments.
+{ main "$@"; }

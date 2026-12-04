@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, open, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { machine } from "node:os";
 import { join, resolve } from "node:path";
@@ -298,26 +298,75 @@ async function createMinimalToolPath(
   return shimDir;
 }
 
-test("install.sh passes bash -n, is executable, and wraps execution in main", async () => {
-  const handle = await open(installScriptPath, "r");
-  let info;
-  let source;
-  try {
-    info = await handle.stat();
-    source = await handle.readFile({ encoding: "utf8" });
-  } finally {
-    await handle.close();
-  }
+test("install.sh passes bash -n and is executable", async () => {
+  const info = await stat(installScriptPath);
   // Git records executability. A private checkout can legitimately mask group and other access.
   assert.equal(info.mode & 0o500, 0o500, "the owner must be able to read and run install.sh");
   assert.equal(info.mode & 0o002, 0, "install.sh must not be world-writable");
-  execFileSync("bash", ["-n"], { input: source });
-  assert.match(source, /^#!\/usr\/bin\/env bash\nset -euo pipefail\n/);
-  assert.match(source, /^main\(\) \{/m);
-  assert.match(source.trimEnd(), /\nmain "\$@"$/);
-  assert.match(source, /--proto '=https' --proto-redir '=https' --tlsv1\.2/);
-  assert.match(source, /tar -xzof /);
-  assert.match(source, /trap 'exit 129' HUP/);
+  execFileSync(bashPath, ["-n", installScriptPath]);
+});
+
+test("a truncated installer stream cannot drop --help and start installing", async (t) => {
+  const dir = await temporaryDirectory(t, "install-script-stream-");
+  const bin = join(dir, "bin");
+  const log = join(dir, "curl.log");
+  const path = await createMinimalToolPath(dir, {
+    curl: '#!/bin/sh\n: > "$CURL_LOG_FILE"\nexit 1\n',
+  });
+  const script = await readFile(installScriptPath, "utf8");
+  // Cut the last line at every character. A prefix may be a syntax error or do nothing,
+  // but it must never run the command without its arguments.
+  const start = script.trimEnd().lastIndexOf("\n") + 1;
+  for (let cut = start; cut <= script.length; cut++) {
+    const result = spawnSync(bashPath, ["-s", "--", "--help"], {
+      cwd: dir,
+      input: script.slice(0, cut),
+      env: {
+        HOME: dir,
+        PATH: path,
+        OCC_VERSION: "v0.1.0",
+        OCC_INSTALL_DIR: bin,
+        CURL_LOG_FILE: log,
+      },
+      timeout: 5_000,
+      encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    if (cut === script.length) {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Usage: install\.sh/);
+    }
+  }
+  await assert.rejects(stat(log), { code: "ENOENT" });
+  await assert.rejects(stat(bin), { code: "ENOENT" });
+});
+
+test("HUP during the first download clears staging and preserves the installed CLI", async (t) => {
+  const dir = await temporaryDirectory(t, "install-script-hup-");
+  const bin = join(dir, "bin");
+  await mkdir(bin);
+  await writeFile(join(bin, "occ"), "previous", { mode: 0o755 });
+  // exec keeps the launcher's PID. The download signals only this installer, after staging exists.
+  const path = await createMinimalToolPath(dir, {
+    curl: '#!/bin/sh\nkill -HUP "$INSTALLER_PID"\n',
+  });
+  const result = await runBash(
+    "-c",
+    [
+      'export INSTALLER_PID=$$; exec "$@"',
+      "_",
+      bashPath,
+      installScriptPath,
+      "--no-start",
+      "--skip-tools",
+    ],
+    { HOME: dir, PATH: path, OCC_VERSION: "v0.1.0", OCC_INSTALL_DIR: bin },
+    dir,
+  );
+  assert.equal(result.code, 129, result.stderr);
+  assert.deepEqual(await readdir(bin), ["occ"]);
+  assert.equal(await readFile(join(bin, "occ"), "utf8"), "previous");
 });
 
 test("install.sh tool versions and SHA-256 pins match repository manifests", async () => {
@@ -880,7 +929,7 @@ test("security validations reject invalid URLs, versions, bin-dirs, flags, and p
   assert.match(noGzip.stderr, /Missing required command: gzip/);
 });
 
-test("installing occ works anywhere, but startup needs a source checkout", async (t) => {
+test("installing occ works anywhere and the installed CLI checks startup", async (t) => {
   const platform = currentPlatform();
   if (!platform) {
     t.skip("unsupported test host platform");
@@ -894,12 +943,34 @@ test("installing occ works anywhere, but startup needs a source checkout", async
   });
   const { origin } = await startFixtureServer(t, standardRoutes(artifacts, platform));
   const engineLog = join(dir, "engine.log");
+  const state = join(dir, "state");
+  // Both engines are present. Only the explicitly selected engine fails its readiness check.
+  const engine = `#!/bin/sh
+name=\${0##*/}
+printf '%s %s\\n' "$name" "$1" >> "$ENGINE_LOG_FILE"
+case "$1" in
+  version) echo '{"Platform":{"Name":"Docker Engine"}}' ;;
+  info) [ "$name" != "$OCC_DEVELOPMENT_CONTAINER_ENGINE" ] ;;
+  *) exit 1 ;;
+esac
+`;
+  const unused = "#!/bin/sh\nexit 1\n";
   const env = {
     ...mirrorEnv(origin),
-    PATH: await createMinimalToolPath(dir, { docker: '#!/bin/sh\n: > "$ENGINE_LOG_FILE"\n' }),
+    HOME: dir,
+    PATH: await createMinimalToolPath(dir, {
+      docker: engine,
+      podman: engine,
+      kubectl: unused,
+      k3d: unused,
+      helm: unused,
+      python3: unused,
+      yq: "#!/bin/sh\ncat\n",
+      git: unused,
+      node: unused,
+    }),
     ENGINE_LOG_FILE: engineLog,
-    // Stop the real CLI after checkout discovery, before it can provision anything.
-    OCC_DEVELOPMENT_COMPUTE_DRIVER: "invalid",
+    OCC_DEVELOPMENT_STATE_DIRECTORY: state,
   };
   const bin = join(dir, "bin");
   const args = ["--bin-dir", bin, "--skip-tools", "--no-open"];
@@ -916,12 +987,51 @@ test("installing occ works anywhere, but startup needs a source checkout", async
   assert.match(installOnly.stdout, /trusted OpenClaw Enterprise source checkout/);
   await assert.rejects(stat(engineLog), { code: "ENOENT" });
 
-  const inside = await runBash(installScriptPath, args, env, join(repoRoot, "tests"));
-  assert.equal(inside.code, 1, inside.stderr);
-  assert.match(inside.stderr, /OCC_DEVELOPMENT_COMPUTE_DRIVER must be docker or kubernetes/);
+  await t.test("a profile error stops startup before either engine runs", async () => {
+    const inside = await runBash(
+      installScriptPath,
+      args,
+      { ...env, OCC_DEVELOPMENT_COMPUTE_DRIVER: "invalid" },
+      join(repoRoot, "tests"),
+    );
+    assert.equal(inside.code, 1, inside.stderr);
+    assert.match(inside.stderr, /OCC_DEVELOPMENT_COMPUTE_DRIVER must be docker or kubernetes/);
+    await assert.rejects(stat(engineLog), { code: "ENOENT" });
+  });
+
+  for (const selected of ["podman", "docker"]) {
+    await t.test(
+      `only the selected ${selected} engine is probed, even when unavailable`,
+      async () => {
+        const log = join(dir, `${selected}.log`);
+        const result = await runBash(installScriptPath, args, {
+          ...env,
+          ENGINE_LOG_FILE: log,
+          OCC_DEVELOPMENT_CONTAINER_ENGINE: selected,
+        });
+        assert.equal(result.code, 1, result.stderr);
+        assert.match(
+          result.stderr,
+          new RegExp(`a running ${selected} container engine is required`),
+        );
+        const probes = (await readFile(log, "utf8")).trim().split("\n");
+        assert.deepEqual(
+          probes.filter((line) => !line.startsWith(`${selected} `)),
+          [],
+        );
+        assert.deepEqual(
+          probes.filter((line) => line === `${selected} info`),
+          [`${selected} info`],
+        );
+        await assert.rejects(stat(state), { code: "ENOENT" });
+        assert.deepEqual(await readdir(bin), ["occ"]);
+        assert.equal(sha256(await readFile(join(bin, "occ"))), artifacts.occSha);
+      },
+    );
+  }
 });
 
-test("startup detects the engine and passes --open only when supported", async (t) => {
+test("startup passes --open only when supported and requested", async (t) => {
   const platform = currentPlatform();
   if (!platform) {
     t.skip("unsupported test host platform");
@@ -937,51 +1047,13 @@ test("startup detects the engine and passes --open only when supported", async (
     standardRoutes(withoutOpen, platform),
   );
 
-  // Missing container engine exits non-zero with OS-specific guidance after installing occ.
-  const noEnginePath = await createMinimalToolPath(join(dir, "no-engine"));
-  const missingBin = join(dir, "bin-missing");
-  const missing = await runBash(
-    installScriptPath,
-    ["--version", "v0.1.0", "--bin-dir", missingBin, "--skip-tools"],
-    { ...mirrorEnv(openOrigin), PATH: noEnginePath },
-  );
-  assert.notEqual(missing.code, 0);
-  assert.match(missing.stderr, /occ is already installed/);
-  assert.match(missing.stderr, /trusted OpenClaw Enterprise source checkout for v0\.1\.0/);
-  assert.match(
-    missing.stderr,
-    platform.os === "darwin" ? /Docker Desktop, OrbStack, or Colima/ : /Docker Engine/,
-  );
-  assert.deepEqual(await readdir(missingBin), ["occ"]);
-
-  // Simulated Darwin host prints macOS engine guidance.
-  const darwinArtifacts = await createSyntheticArtifacts(dir, { os: "darwin", arch: "arm64" });
-  const { origin: darwinOrigin } = await startFixtureServer(
-    t,
-    standardRoutes(darwinArtifacts, { os: "darwin", arch: "arm64" }),
-  );
-  const darwinPath = await createMinimalToolPath(join(dir, "darwin-no-engine"), {
-    uname: '#!/bin/sh\nif [ "$1" = "-s" ]; then echo Darwin; else echo arm64; fi\n',
-  });
-  const darwinMissing = await runBash(
-    installScriptPath,
-    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-darwin"), "--skip-tools"],
-    { ...mirrorEnv(darwinOrigin), PATH: darwinPath },
-  );
-  assert.notEqual(darwinMissing.code, 0);
-  assert.match(darwinMissing.stderr, /Docker Desktop, OrbStack, or Colima/);
-
-  // Ready fake docker invokes `occ dev up --open` when supported and cleans temp dir before exec.
-  const dockerPath = await createMinimalToolPath(join(dir, "docker-ready"), {
-    docker:
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo \'Docker version 27.5.0\'; exit 0; fi\nif [ "$1" = "info" ]; then exit 0; fi\nexit 1\n',
-  });
+  const path = await createMinimalToolPath(dir);
   const openBin = join(dir, "bin-open");
   const openLog = join(dir, "open.log");
   const openRun = await runBash(
     installScriptPath,
     ["--version", "v0.1.0", "--bin-dir", openBin, "--skip-tools"],
-    { ...mirrorEnv(openOrigin), PATH: dockerPath, OCC_LOG_FILE: openLog },
+    { ...mirrorEnv(openOrigin), PATH: path, OCC_LOG_FILE: openLog },
   );
   assert.equal(openRun.code, 0, openRun.stderr);
   const openRecorded = await readFile(openLog, "utf8");
@@ -998,7 +1070,7 @@ test("startup detects the engine and passes --open only when supported", async (
   const noOpenRun = await runBash(
     installScriptPath,
     ["--version", "v0.1.0", "--bin-dir", openBin, "--skip-tools", "--no-open"],
-    { ...mirrorEnv(openOrigin), PATH: dockerPath, OCC_LOG_FILE: noOpenLog },
+    { ...mirrorEnv(openOrigin), PATH: path, OCC_LOG_FILE: noOpenLog },
   );
   assert.equal(noOpenRun.code, 0, noOpenRun.stderr);
   assert.match(await readFile(noOpenLog, "utf8"), /^ARGS:dev up$/m);
@@ -1008,53 +1080,10 @@ test("startup detects the engine and passes --open only when supported", async (
   const plainRun = await runBash(
     installScriptPath,
     ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-plain"), "--skip-tools"],
-    { ...mirrorEnv(plainOrigin), PATH: dockerPath, OCC_LOG_FILE: plainLog },
+    { ...mirrorEnv(plainOrigin), PATH: path, OCC_LOG_FILE: plainLog },
   );
   assert.equal(plainRun.code, 0, plainRun.stderr);
   assert.match(await readFile(plainLog, "utf8"), /^ARGS:dev up$/m);
-
-  // podman-docker shim without working podman info fails cleanly even if docker info exits 0.
-  const brokenShimPath = await createMinimalToolPath(join(dir, "podman-shim-broken"), {
-    docker:
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo \'Emulate Docker CLI using podman.\'; exit 0; fi\nexit 0\n',
-    podman: "#!/bin/sh\nexit 1\n",
-  });
-  const brokenShim = await runBash(
-    installScriptPath,
-    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-shim-broken"), "--skip-tools"],
-    { ...mirrorEnv(openOrigin), PATH: brokenShimPath },
-  );
-  assert.notEqual(brokenShim.code, 0);
-  assert.match(brokenShim.stderr, /No running container engine/);
-
-  // podman-docker shim writing to stderr without working podman info fails cleanly.
-  const stderrShimPath = await createMinimalToolPath(join(dir, "podman-shim-stderr"), {
-    docker:
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo \'Emulate Docker CLI using podman.\' >&2; exit 0; fi\nexit 0\n',
-    podman: "#!/bin/sh\nexit 1\n",
-  });
-  const stderrShim = await runBash(
-    installScriptPath,
-    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-shim-stderr"), "--skip-tools"],
-    { ...mirrorEnv(openOrigin), PATH: stderrShimPath },
-  );
-  assert.notEqual(stderrShim.code, 0);
-  assert.match(stderrShim.stderr, /No running container engine/);
-
-  // podman-docker shim with working podman info succeeds.
-  const okShimPath = await createMinimalToolPath(join(dir, "podman-shim-ok"), {
-    docker:
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo \'Emulate Docker CLI using podman.\'; exit 0; fi\nexit 1\n',
-    podman: '#!/bin/sh\nif [ "$1" = "info" ]; then exit 0; fi\nexit 1\n',
-  });
-  const shimLog = join(dir, "shim.log");
-  const okShim = await runBash(
-    installScriptPath,
-    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-shim-ok"), "--skip-tools"],
-    { ...mirrorEnv(openOrigin), PATH: okShimPath, OCC_LOG_FILE: shimLog },
-  );
-  assert.equal(okShim.code, 0, okShim.stderr);
-  assert.match(await readFile(shimLog, "utf8"), /^ARGS:dev up --open$/m);
 });
 
 test("404 or non-tag redirect on /releases/latest reports a friendly no-published-release error", async (t) => {

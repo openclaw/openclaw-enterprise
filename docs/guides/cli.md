@@ -11,9 +11,15 @@ To deploy through the browser, see [Create and deploy Agents in the console](../
 
 ## Install the CLI and start a local stack
 
-Start Docker or Podman and check the [local requirements](quickstart.md#requirements).
-Use a trusted OCE checkout at the release tag you want. From its root, replace
-`vX.Y.Z` with the tag and run the following command.
+Use a trusted OCE checkout at the release tag you want. Check its
+[local requirements](quickstart.md#requirements) and
+[Kubernetes tools and engine setup](deploy/local-kubernetes-development.md#start-the-profile).
+For native Linux Podman, follow that guide's rootful startup and cleanup
+commands. Keep the system `PATH` in its `sudo env` command.
+
+For Docker or a rootful Podman machine, start the engine as usual. If both are
+installed and you want Podman, run `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman`.
+Replace `vX.Y.Z` with your tag. Run the installer from the checkout root.
 
 ```bash
 bash ./install.sh --version vX.Y.Z --bin-dir "$HOME/.local/bin"
@@ -21,9 +27,15 @@ bash ./install.sh --version vX.Y.Z --bin-dir "$HOME/.local/bin"
 
 The script replaces `occ`, prepares `kubectl`, `k3d`, and `helm`, then runs
 `occ dev up`. Use `--no-open` to skip opening a browser on versions that support
-it. If startup fails after installation, the binaries stay installed. Fix the
-reported problem and run `PATH="$HOME/.local/bin:$PATH" occ dev up` from the
-matching checkout.
+it.
+
+For normal shutdown or recovery, run the printed cleanup command from the same
+checkout and account. Keep its state directory and environment settings. If it
+names `<checkout>/bin/occ`, substitute the installed CLI. In the example above,
+use `"$HOME/.local/bin/occ"` with `$HOME/.local/bin` on your `PATH`.
+
+If startup fails, the binaries stay installed. Complete any requested cleanup,
+fix the reported problem and retry with `PATH="$HOME/.local/bin:$PATH" occ dev up`.
 
 To install only the CLI from any directory, use
 `bash /path/to/install.sh --version vX.Y.Z --no-start --skip-tools`.
