@@ -991,12 +991,16 @@ case "$*" in
     fi
     ;;
   *' rollout status deployment/'*) printf 'native rollout output\\n' ;;
-  *'exec gateway-test --container gateway -- env NODE_OPTIONS=--max-old-space-size=384 node /app/openclaw.mjs doctor --lint --json --severity-min error'*)
-    if [[ "$DOCTOR_FAILURE" == "1" ]]; then
-      printf 'doctor found an error\\n' >&2
-      exit 53
-    fi
-    printf '%s\\n' '{"status":"ok"}'
+  *'exec gateway-test --container gateway -- /bin/sh -c '*'env NODE_OPTIONS=--max-old-space-size=384 node /app/openclaw.mjs doctor --lint --json --severity-min error'*)
+    while [[ "$1" != -- ]]; do shift; done
+    shift
+    exec "$1" "$2" "$3" "$4" "$5" /bin/sh -c '
+      if [ "$DOCTOR_FAILURE" = 1 ]; then
+        printf "doctor found an error\\n" >&2
+        exit 53
+      fi
+      printf "%s\\n" "{\\"ok\\":true,\\"checksRun\\":1,\\"checksSkipped\\":0,\\"findings\\":[]}"
+    '
     ;;
   *' create --raw /apis/authorization.k8s.io/v1/selfsubjectaccessreviews --filename -')
     PATH="$ORIGINAL_TOOL_PATH" exec jq '.status = {allowed: ((.spec.resourceAttributes == {
@@ -1328,7 +1332,7 @@ esac
   assert.equal((await readFile(runtimeCountCounter, "utf8")).trim(), "3");
   assert.match(
     await readFile(commandLog, "utf8"),
-    /exec gateway-test --container gateway -- env NODE_OPTIONS=--max-old-space-size=384 node \/app\/openclaw\.mjs doctor --lint --json --severity-min error/u,
+    /exec gateway-test --container gateway -- \/bin\/sh -c .+ OCC_DOCTOR_COMPLETE_[0-9a-f]{32} env NODE_OPTIONS=--max-old-space-size=384 node \/app\/openclaw\.mjs doctor --lint --json --severity-min error/u,
   );
   const journal = await readFile(readyEvidence + ".dispatch-state");
   await assertCompletedRunCannotResume(readyEvidence, ["runtime"], runtimeOptions);

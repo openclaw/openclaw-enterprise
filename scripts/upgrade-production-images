@@ -4112,13 +4112,35 @@ PYTHON
   printf '%s\n' "$free"
 }
 
-# Reports one failed Doctor command from its exit status and, separately, the
+# An exec stream can close without a remote exit status. Require the receipt
+# printed after Doctor exits zero and keep the original report bytes.
+verify_doctor_completion() {
+  python3 - "$1" "$2" <<'PYTHON'
+import json, sys
+
+receipt = b"\n" + sys.argv[2].encode("ascii") + b"\n"
+with open(sys.argv[1], "r+b") as report:
+    body, marker, remainder = report.read().rpartition(receipt)
+    if not marker or remainder:
+        sys.exit(1)
+    report.truncate(len(body))
+try:
+    result = json.loads(body)
+except (ValueError, RecursionError):
+    sys.exit(1)
+sys.exit(0 if isinstance(result, dict) and result.get("ok") is True else 1)
+PYTHON
+}
+
+# Reports a missing Doctor confirmation or a failed command and, separately, the
 # gateway container's restarts since it became Ready. A kill (status 137) alone
 # does not show an out-of-memory kill; only the container status names one.
 report_doctor_failure() {
   local status=$1 agent_id=$2 gateway_namespace=$3 gateway_name=$4 ready_gateway=$5 doctor_prefix=$6
   local gateway_state restarts reason
-  if ((status == 137)); then
+  if ((status == 0)); then
+    warn "OpenClaw Doctor returned no confirmed successful report in Agent $agent_id's gateway."
+  elif ((status == 137)); then
     warn "OpenClaw Doctor was killed (exit 137) in Agent $agent_id's gateway."
   elif ((status == 134)) && grep -q 'heap out of memory' "$doctor_prefix.error"; then
     # V8 aborts (SIGABRT, status 134) when Doctor reaches its heap cap.
@@ -4267,6 +4289,9 @@ if ((target_count > 0)); then
     # On a timeout, start no further Doctor. No Doctor is running then: each one
     # ends before the next starts, so the evidence lock outlasts all of them.
     [[ -z "$doctor_timeout" ]] || break
+    doctor_receipt="OCC_DOCTOR_COMPLETE_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    [[ "$doctor_receipt" =~ ^OCC_DOCTOR_COMPLETE_[0-9a-f]{32}$ ]] ||
+      die "could not generate an OpenClaw Doctor completion receipt."
     remaining_seconds=$((deadline - SECONDS))
     if ((remaining_seconds <= 0)); then
       doctor_timeout="OpenClaw Doctor did not run before the upgrade timeout."
@@ -4275,10 +4300,13 @@ if ((target_count > 0)); then
     doctor_status=0
     "${kube[@]}" --request-timeout="${remaining_seconds}s" \
       --namespace "$gateway_namespace" exec "$gateway_name" --container gateway -- \
+      /bin/sh -c 'receipt=$1; shift; "$@" && printf "\n%s\n" "$receipt"' doctor "$doctor_receipt" \
       env "NODE_OPTIONS=--max-old-space-size=$doctor_heap_mib" \
       node /app/openclaw.mjs doctor --lint --json --severity-min error \
       </dev/null >"$doctor_prefix.json" 2>"$doctor_prefix.error" || doctor_status=$?
-    ((doctor_status != 0)) || continue
+    if verify_doctor_completion "$doctor_prefix.json" "$doctor_receipt" && ((doctor_status == 0)); then
+      continue
+    fi
     doctor_failed=1
     report_doctor_failure "$doctor_status" "$agent_id" "$gateway_namespace" "$gateway_name" \
       "$target" "$doctor_prefix"
@@ -4311,7 +4339,7 @@ while IFS= read -r target; do
   done <<<"$ready_pods"
 done <"$doctor_targets"
 ((doctor_failed == 0)) ||
-  die "OpenClaw Doctor failed for at least one replacement gateway; inspect $evidence_dir/status/*.doctor.error."
+  die "OpenClaw Doctor failed for at least one replacement gateway; inspect $evidence_dir/status/*.doctor.json and *.doctor.error."
 ((pod_changed == 0)) ||
   die "at least one Agent's gateway or agent Pod did not stay on the same Ready Pod without restarts through OpenClaw Doctor, so the upgrade is not complete. Wait until each named Agent's revision Pods are Ready, then repeat the command with --resume and the same evidence directory; the resume runs Doctor again in the current gateway without new deployments."
 
