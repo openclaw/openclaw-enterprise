@@ -3752,6 +3752,14 @@ const boxGitOptions = {
 
 const boxGitCases = [
   [
+    "Strands Box refuses activation after direct Source withdrawal at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "withdraw", target: "direct" },
+  ],
+  [
+    "Strands Box accepts activation with direct Source at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "control", target: "direct" },
+  ],
+  [
     "Strands Box refuses activation after model Source withdrawal at SDK authentication",
     { kind: "downgrade", during: "activation", revoke: "withdraw", target: "model" },
   ],
@@ -4136,6 +4144,26 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     };
 
     // Bootstrap with a placeholder grant first so we can enroll Sources & save the Agent.
+    async function createDirectSource(
+      active: Awaited<ReturnType<typeof makeBoxRuntime>>,
+    ): Promise<string> {
+      const ghUserTemplate = await active.request("POST", "/connection-templates", {
+        namespaceId,
+        displayName: "GitHub User Direct API",
+        mode: "static",
+        destinations: [{ host: "api.github.com", port: 443, path: "/user", method: "GET" }],
+      });
+      assert.equal(ghUserTemplate.statusCode, 201, ghUserTemplate.body);
+      const ghUserSource = await active.request("POST", `${base}/credential-sources`, {
+        name: "GitHub User Direct Source",
+        type: "static",
+        connectionTemplateId: ghUserTemplate.json().data.id,
+        secret: `ghp-user-direct-${randomUUID()}`,
+      });
+      assert.equal(ghUserSource.statusCode, 201, ghUserSource.body);
+
+      return ghUserSource.json().data.id;
+    }
     const bootstrap = await makeBoxRuntime({
       profile: "openai-responses",
       agentId: randomUUID(),
@@ -4172,12 +4200,19 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       defaultProfile: "github-repository",
       repositories: [{ repositoryRef: "app", access }],
     });
+    const directSourceId =
+      "target" in scenario && scenario.target === "direct"
+        ? await createDirectSource(bootstrap)
+        : undefined;
     const agentRes = await bootstrap.request("POST", `${base}/agents`, {
       name: `Strands Box PR Agent ${randomUUID()}`,
       configurationId: configRes.json().data.id,
       executionMode: "dedicated",
       harnessAuth: { method: "credential_source", sourceId: modelSourceId },
-      credentialSources: [{ sourceId: modelSourceId }],
+      credentialSources: [
+        { sourceId: modelSourceId },
+        ...(directSourceId ? [{ sourceId: directSourceId, environment: "DIRECT_USER_TOKEN" }] : []),
+      ],
       repositoryAccess: repositoryAccess("write"),
     });
     assert.equal(agentRes.statusCode, 201, agentRes.body);
@@ -4292,6 +4327,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const deployment = revision.credentialDeployment;
     assert.ok(deployment);
     assert.deepEqual(deployment.bindings.map(({ consumer }) => consumer.kind).sort(), [
+      ...(directSourceId ? ["credential_source"] : []),
       "model",
       "repository",
     ]);
@@ -4322,7 +4358,16 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         ? permissions
         : { metadata: "read", contents: "write", pull_requests: "write" };
     assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, expectedPermissions);
-    const expected = [modelRoute, ...metadata, ...repository];
+    const directRoute = request("api.github.com", "GET", "/user");
+    const directBinding = deployment.bindings.find(
+      ({ consumer }) => consumer.kind === "credential_source",
+    );
+    const expected = [
+      modelRoute,
+      ...metadata,
+      ...(directSourceId ? [directRoute] : []),
+      ...repository,
+    ];
     assert.deepEqual(deployment.networkAccessPolicy.allowed, expected);
     const authenticated = (match: ReturnType<typeof request>) => ({
       ...match,
@@ -4331,6 +4376,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.deepEqual(deployment.injectionPolicies, [
       { bindingRef: "model", allowedRequests: [authenticated(modelRoute)] },
       { bindingRef: "repository", allowedRequests: repository.map(authenticated) },
+      ...(directBinding
+        ? [{ bindingRef: directBinding.bindingRef, allowedRequests: [authenticated(directRoute)] }]
+        : []),
     ]);
 
     // Stored revision passes Compute execution admission validation cleanly.
@@ -4421,7 +4469,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const seed = asRecord(JSON.parse(Buffer.from(payload, "base64").toString("utf8")));
         assert.ok(seed);
         const deliveries = seed.deliveries;
-        assert.ok(Array.isArray(deliveries) && deliveries.length === 2);
+        assert.ok(Array.isArray(deliveries) && deliveries.length === (directSourceId ? 3 : 2));
+        if (directSourceId) {
+          assert.ok(
+            deliveries.some((delivery) => asRecord(delivery)?.sourceId === directSourceId),
+            "direct Source must be in the prepared material",
+          );
+        }
         const [git, model] = [sourceId, modelSourceId].map((id) =>
           deliveries.map(asRecord).find((delivery) => delivery?.sourceId === id),
         );
@@ -4453,6 +4507,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             return;
           }
           if ("revoke" in scenario) {
+            if (directSourceId) {
+              assertSeed();
+            }
             const subjectId = scenario.revoke === "actor" ? deployer : revision.servicePrincipalId;
             const modelTarget = "target" in scenario && scenario.target === "model";
             const revokedId = modelTarget ? modelSourceId : sourceId;
@@ -4460,7 +4517,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             if (scenario.revoke === "withdraw") {
               const reply = await active.request(
                 "POST",
-                `${base}/agents/${agentId}/credential-sources/${modelSourceId}/withdraw`,
+                `${base}/agents/${agentId}/credential-sources/${directSourceId ?? modelSourceId}/withdraw`,
               );
               assert.equal(reply.statusCode, 202, reply.body);
               assert.equal(reply.json().data.state, "pending");
@@ -4599,7 +4656,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               assert.equal(harness.releaseCreates(), 1);
               return;
             }
-            assert.deepEqual(posts, [], "no SDK POST after loss of model Source authority");
+            assert.deepEqual(posts, [], "no SDK POST after loss of Source authority");
           }
           if (scenario.during === "queued" || scenario.during === "material") {
             assert.equal(harness.materialCreates(), 0, "stale repository material CREATE");
@@ -6047,20 +6104,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     await assertRenewal(false, "Pending Source withdrawal must block offline renewal");
 
     // Check direct API and repository coexistence through deployment admission.
-    const ghUserTemplate = await active.request("POST", "/connection-templates", {
-      namespaceId,
-      displayName: "GitHub User Direct API",
-      mode: "static",
-      destinations: [{ host: "api.github.com", port: 443, path: "/user", method: "GET" }],
-    });
-    assert.equal(ghUserTemplate.statusCode, 201, ghUserTemplate.body);
-    const ghUserSource = await active.request("POST", `${base}/credential-sources`, {
-      name: "GitHub User Direct Source",
-      type: "static",
-      connectionTemplateId: ghUserTemplate.json().data.id,
-      secret: `ghp-user-direct-${randomUUID()}`,
-    });
-    assert.equal(ghUserSource.statusCode, 201, ghUserSource.body);
+    const directId = await createDirectSource(active);
 
     // Clear the synthetic active revision from the offline renewal checks above so we can deploy
     // successor revisions exercising api.github.com:443 coexistence on Strands Box.
@@ -6152,7 +6196,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       configurationId: configRes.json().data.id,
       credentialSources: [
         { sourceId: modelSourceId },
-        { sourceId: ghUserSource.json().data.id, environment: "DIRECT_USER_TOKEN" },
+        { sourceId: directId, environment: "DIRECT_USER_TOKEN" },
       ],
     });
     assert.equal(patchDisjoint.statusCode, 200, patchDisjoint.body);
