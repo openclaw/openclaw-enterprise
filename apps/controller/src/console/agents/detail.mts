@@ -155,7 +155,10 @@ import {
   hasRequiredChannelCredentials,
   channelCredentialBlockReason,
 } from "./credentials.mjs";
-import { createConfigurationCredentialBindings } from "./configuration-credentials.mjs";
+import {
+  changeConfigurationBinding,
+  createConfigurationCredentialBindings,
+} from "./configuration-credentials.mjs";
 import {
   credentialOperateGrants,
   ensureCredentialOperateBinding,
@@ -8490,13 +8493,7 @@ export async function renderAgentDetail(
       excludedKeys: () => slackCredentialBindingKeys(parseEditor()),
       disabled: () => pending || outcomeUnknown || reloadRequired || configurationReadOnly(),
       onChange(key, binding) {
-        const next = { ...stagedSecretBindings };
-        if (binding) {
-          next[key] = binding;
-        } else {
-          delete next[key];
-        }
-        stagedSecretBindings = next;
+        stagedSecretBindings = changeConfigurationBinding(stagedSecretBindings, key, binding);
         feedbackLocked = false;
       },
       onStateChange: () => updateState(),
@@ -8545,13 +8542,7 @@ export async function renderAgentDetail(
           if (generation !== bindingGeneration || !editing || !context.isCurrent()) {
             return;
           }
-          const next = { ...stagedSecretBindings };
-          if (binding) {
-            next[key] = binding;
-          } else {
-            delete next[key];
-          }
-          stagedSecretBindings = next;
+          stagedSecretBindings = changeConfigurationBinding(stagedSecretBindings, key, binding);
           feedbackLocked = false;
           updateState();
         },
@@ -8703,6 +8694,9 @@ export async function renderAgentDetail(
         updateState();
         return;
       }
+      const nextBindings = sameValue(stagedSecretBindings, initialSecretBindings)
+        ? undefined
+        : stagedSecretBindings;
       pending = true;
       setStatusTone(feedback, null);
       feedback.setAttribute("role", "status");
@@ -8740,11 +8734,7 @@ export async function renderAgentDetail(
           return;
         }
         mutationStarted = true;
-        await saveConfigurationEdit(
-          freshConfig,
-          nextValues,
-          sameValue(stagedSecretBindings, initialSecretBindings) ? undefined : stagedSecretBindings,
-        );
+        await saveConfigurationEdit(freshConfig, nextValues, nextBindings);
         configurationSaved = true;
         clearReview();
         if (context.isCurrent()) {

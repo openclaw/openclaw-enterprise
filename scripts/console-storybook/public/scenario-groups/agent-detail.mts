@@ -1075,7 +1075,7 @@ export function createAgentDetailScenarios({
         actions: [
           click("Edit Configuration"),
           {
-            selector: "#configuration-credential-name",
+            selector: "#configuration-binding-environment",
             value: "WEB_FETCH_TOKEN",
           },
           click("Add binding"),
@@ -1102,7 +1102,7 @@ export function createAgentDetailScenarios({
         actions: [
           click("Edit Configuration"),
           {
-            selector: "#configuration-credential-name",
+            selector: "#configuration-binding-environment",
             value: "WEB_FETCH_TOKEN",
           },
           click("Add binding"),
@@ -1131,7 +1131,7 @@ export function createAgentDetailScenarios({
         actions: [
           click("Edit Configuration"),
           {
-            selector: "#configuration-credential-name",
+            selector: "#configuration-binding-environment",
             value: "WEB_FETCH_TOKEN",
           },
           click("Add binding"),

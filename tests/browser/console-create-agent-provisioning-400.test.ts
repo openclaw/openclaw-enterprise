@@ -875,15 +875,15 @@ test("dedicated Codex Configuration binds and replaces a Gateway Credential Sour
     await page.getByRole("button", { name: "Add binding", exact: true }).click();
     return page.getByLabel(`Credential Source for ${name}`, { exact: true });
   };
-  // Reserved model environments cannot be added as generic Gateway bindings or create a Source.
-  await page.getByLabel("Environment variable", { exact: true }).fill("OPENAI_API_KEY");
-  await page.getByRole("button", { name: "Add binding", exact: true }).click();
-  assert.equal(
-    await page.getByLabel("Credential Source for OPENAI_API_KEY", { exact: true }).count(),
-    0,
-  );
+  // The API reserves model destinations and rejects prototype keys anywhere in a request.
+  for (const blocked of ["OPENAI_API_KEY", "__proto__"]) {
+    await add(blocked);
+    assert.equal(await page.getByRole("button", { name: `Remove ${blocked} binding` }).count(), 0);
+  }
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 0);
 
+  // "name" must label its own picker, separate from the environment-name input.
+  await (await add("name")).selectOption(other.id);
   // Editing one binding must preserve an unrelated supported Configuration credential binding.
   await (await add("WEATHER_KEY")).selectOption(other.id);
   const hookPicker = await add("GW_HOOK_TOKEN");
@@ -909,6 +909,7 @@ test("dedicated Codex Configuration binds and replaces a Gateway Credential Sour
     delivery: { type: "env" },
   });
   const bindings = (source: typeof hook) => ({
+    name: asBinding(other),
     WEATHER_KEY: asBinding(other),
     GW_HOOK_TOKEN: asBinding(source),
   });
@@ -941,6 +942,7 @@ test("dedicated Codex Configuration binds and replaces a Gateway Credential Sour
     exact: true,
   });
   await waitForInputValue(detailPicker, hook.id);
+  await waitForInputValue(page.getByLabel("Credential Source for name", { exact: true }), other.id);
   const values = object(JSON.parse(await json.inputValue()));
   object(values.cron).enabled = false;
   await json.fill(JSON.stringify(values, null, 2));
@@ -950,6 +952,9 @@ test("dedicated Codex Configuration binds and replaces a Gateway Credential Sour
   );
   await detailPicker.focus();
   await detailPicker.selectOption(replacement.id);
+  // Removing an unbound row must unblock Save even when its name is inherited from Object.
+  await add("toString");
+  await page.getByRole("button", { name: "Remove toString binding" }).click();
   const replaced = responseTo(page, "PATCH", `${fixture.origin}${path}`);
   await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
   assert.equal((await replaced).status(), 200);

@@ -1634,7 +1634,7 @@ export const createAgentProvisioningScenarios = {
     actions: [
       ...managedOpenclawForm,
       tab("configuration"),
-      { selector: "#configuration-credential-name", value: "WEB_FETCH_TOKEN" },
+      { selector: "#configuration-binding-environment", value: "WEB_FETCH_TOKEN" },
       click("Add binding"),
       { selector: "#configuration-credential-WEB_FETCH_TOKEN", focus: true },
       {
@@ -1658,7 +1658,7 @@ export const createAgentProvisioningScenarios = {
     actions: [
       ...dedicatedOpenclawForm,
       tab("configuration"),
-      { selector: "#configuration-credential-name", value: "WEB_FETCH_TOKEN" },
+      { selector: "#configuration-binding-environment", value: "WEB_FETCH_TOKEN" },
       click("Add binding"),
       { selector: "#configuration-credential-WEB_FETCH_TOKEN", value: "new" },
       tab("basics"),

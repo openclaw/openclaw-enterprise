@@ -351,15 +351,37 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
   );
   await t.test(
     "Detail adds a signing reference and carries its Source through reload",
-    async () => {
+    async (scenario) => {
       await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration").href);
       await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
       await openAdvancedSettings(page);
+      // A pending generic enrollment loses this destination when the JSON assigns it to Slack.
+      const held = await holdRequests(
+        scenario,
+        page,
+        `${fixture.origin}/namespaces/${namespace.id}/credential-sources`,
+        {
+          method: "POST",
+          afterServer: true,
+          once: true,
+        },
+      );
+      await page.getByLabel("Environment variable", { exact: true }).fill("SLACK_SIGNING_SECRET");
+      await page.getByRole("button", { name: "Add binding", exact: true }).click();
+      const field = "Credential Source for SLACK_SIGNING_SECRET";
+      await page.getByLabel(field, { exact: true }).selectOption("new");
+      await page.getByLabel(`${field} Source name`).fill("Other signing credential");
+      await page.getByLabel(`${field} value`).fill(randomUUID());
+      await page.getByRole("button", { name: "Create credential", exact: true }).click();
+      assert.equal((await held.requested)?.status(), 201);
       const editor = page.getByLabel("Configuration JSON", { exact: true });
       const editedValues = JSON.parse(await editor.inputValue());
       editedValues.channels.slack.accounts.ops.signingSecret = "${SLACK_SIGNING_SECRET}";
       await editor.fill(JSON.stringify(editedValues, null, 2));
       await page.locator("#slack-binding-slack-signing-secret").selectOption(signing.id);
+      const save = page.getByRole("button", { name: "Save Configuration", exact: true });
+      assert.equal(await save.isDisabled(), true);
+      held.release();
       const current = await fixture.request("GET", configurationPath);
       const otherEditor = await fixture.request("PATCH", configurationPath, {
         body: {
@@ -375,7 +397,7 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
       const patchesBefore = requests.filter(
         ({ method, path }) => method === "PATCH" && path === configurationPath,
       ).length;
-      await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+      await save.click();
       const reload = page.getByRole("button", { name: "Reload draft", exact: true });
       await reload.waitFor();
       assert.equal(

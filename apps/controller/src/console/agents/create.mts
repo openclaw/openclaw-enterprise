@@ -77,7 +77,10 @@ import {
   secretMetadata,
 } from "./secret-picker.mjs";
 import { createNetworkProxyFields, type NetworkProxyDraft } from "./network-proxy.mjs";
-import { createConfigurationCredentialBindings } from "./configuration-credentials.mjs";
+import {
+  changeConfigurationBinding,
+  createConfigurationCredentialBindings,
+} from "./configuration-credentials.mjs";
 import { workspaceFileProblem } from "./workspace.mjs";
 import { namespaceNameProblem } from "../namespaces.mjs";
 import {
@@ -2732,13 +2735,11 @@ function renderAgentForm(
     excludedKeys: () => slackCredentialBindingKeys(parseObject(configuration)),
     disabled: () => pending || outcomeUnknown || Boolean(savedConfiguration),
     onChange(key, binding) {
-      const next = { ...configurationSecretBindings };
-      if (binding) {
-        next[key] = binding;
-      } else {
-        delete next[key];
-      }
-      configurationSecretBindings = next;
+      configurationSecretBindings = changeConfigurationBinding(
+        configurationSecretBindings,
+        key,
+        binding,
+      );
       edited = true;
       configurationError.clear();
     },
@@ -3192,13 +3193,9 @@ function renderAgentForm(
                 configurationSecretBindings[key] ?? null,
               );
             }
-            const next = { ...configurationSecretBindings };
-            if (binding) {
-              next[key] = binding;
-            } else {
-              delete next[key];
-            }
-            updateConfigurationBindings(next);
+            updateConfigurationBindings(
+              changeConfigurationBinding(configurationSecretBindings, key, binding),
+            );
             configurationError.clear();
             updateControls();
           },
