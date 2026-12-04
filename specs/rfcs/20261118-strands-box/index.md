@@ -142,13 +142,14 @@ Pair `StrandsBoxSandboxDriver` and `StrandsBoxCredentialProxyDriver` for
 GitHub App installation tokens, and approved Connection Template static or OAuth Bearer Sources.
 Refuse personal access tokens, interactive login, and WebSocket credential delivery. The optional
 [receiver profile](strands-box-held-launch.md#receiver-profile-for-the-split-pod) applies only to
-the bundled split Pod driver.
+the bundled split Pod driver. The shared Sandbox interface stays unchanged.
 
 #### Proposed amendment for Dedicated model credentials
 
 Use Credential Proxy for production Dedicated models. The
 [original stock pilot](../20261130-box-managed-source.md) allowed one fixed OpenAI
-route. Compile requests and placeholders from the admitted `DeploymentPolicy`. For example, a new Responses endpoint must match
+route. Compile requests and placeholders from the admitted `DeploymentPolicy`.
+For example, a new Responses endpoint must match
 the model Source's Connection Template and the Installation's endpoint list. OCC
 checks both before admitting a new revision. Editing the URL alone grants nothing.
 
@@ -176,7 +177,8 @@ checks both before admitting a new revision. Editing the URL alone grants nothin
   interactive login inside Box and WebSocket credential delivery.
 
 **Check access before release.** A grant can change while Box verifies launch
-material. Pass a Worker callback, `authorizeStagedRelease`, through
+material. This amendment extends the activation input. Pass the Worker
+callback `authorizeStagedRelease` through
 `ComputeRevisionContext` to `SandboxDriver.activateStagedHarness`. It is
 optional for other profiles. Before issuing a new release, managed stock Box
 must call it after checking the target and material. The Worker rechecks the
@@ -189,7 +191,7 @@ operations. Revocation after release follows the existing withdrawal procedure.
 
 Keep the ARM64 `--receive-container` launcher for development with masked procfs
 and a test Responses endpoint. **Codex and its tools can read and copy the key.**
-A network allowlist cannot confine how they use it. Use a disposable test key.
+They can copy it beyond the network controls. Use a disposable test key.
 Keep the stock launcher separate. Never switch launchers or fall back to a
 direct key if proxy delivery fails.
 
