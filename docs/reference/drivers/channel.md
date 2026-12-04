@@ -85,11 +85,14 @@ exact Agent or Configuration. For admission, it checks the caller's permission
 to create or deploy the Agent. Both operations require `operate` on the exact
 Credential Source in the same Namespace.
 
-OCC requires a ready static Source and a supported TokenService and Compute
-pair. The bundled path uses OCC TokenService and Kubernetes Compute. Deployment
-requires a Dedicated Agent for this delivery path. OCC checks authority before
-resolution and checks it again with Source ownership, readiness, and delivery
-eligibility before provider access. A failed check stops the request.
+Lookup and validation require a ready static Source and Kubernetes Compute.
+Use OCC TokenService or configure [OpenShell operator access](kubernetes-compute/gateway-credentials.md#openshell-operator-access).
+Deploy these bindings to a Dedicated Agent. An
+[authenticated upstream proxy](../agents/network-proxy.md) still uses a Namespace Secret.
+
+OCC checks permissions before reading the Source. Before contacting the
+provider, OCC rechecks permissions, Source ownership, readiness, and delivery
+eligibility. A failed check stops the request.
 
 The Driver receives the value in process. OCC excludes it from API responses,
 audit events, and Console scripts. Provider permissions do not grant OCC access.

@@ -21,10 +21,7 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import {
-  gatewayStartupSourceDelivery,
-  installTokenServiceDriver,
-} from "../../apps/controller/src/composition/token-service.ts";
+import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import {
   MANAGED_BY,
@@ -51,6 +48,7 @@ import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
+import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
@@ -59,15 +57,14 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
-import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
+import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 import {
   createCredentialSourceRevisionCases,
+  gatewaySourceWorkerFixture,
   removeSourceGrant,
 } from "./postgres-worker-credential-scenarios.ts";
 
@@ -76,154 +73,8 @@ import {
 const cases = createCredentialSourceRevisionCases(import.meta.url);
 after(cases.cleanup);
 
-async function gatewaySourceWorkerFixture(
-  fixture: RevisionFixture,
-  context: TestContext,
-  options: { channelRuntime?: boolean } = {},
-) {
-  const compute = createTestKubernetesComputeDriver(fixture.compute.id, {
-    gatewayRuntime: true,
-    ...(options.channelRuntime === undefined ? {} : { channelRuntime: options.channelRuntime }),
-    privateStatus: true,
-  });
-  const installation = createInstallationDriverConfiguration();
-  installation.drivers.compute.id = compute.id;
-  Object.assign(installation.drivers, {
-    token_service: { id: "occ", configuration: {} },
-  });
-  const loaded = await loadInstallationFile(context, installation);
-  assert.ok(loaded);
-  const { core, driver: secretDriver } = useInstallationSecretDriver(fixture.controller);
-  core.secretUid = randomUUID();
-  const runtime = {
-    ...loaded,
-    computeDriver: compute,
-    secretDriver,
-    installation: {
-      ...loaded.installation,
-      drivers: {
-        ...loaded.installation.drivers,
-        secret: { ...loaded.installation.drivers.secret, id: secretDriver.id },
-      },
-    },
-  };
-  const controller = new OpenClawController(fixture.installation, {
-    state: fixture.state,
-    ...installationControllerOptions(runtime.installation),
-    gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
-    recordOperations: true,
-  });
-  for (const capability of ["iam", "configuration"] as const) {
-    const driver = fixture.controller.selectedDriver(capability);
-    controller.registerDriver(driver);
-    controller.selectDriver(capability, driver.id);
-  }
-  for (const driver of [compute, secretDriver]) {
-    controller.registerDriver(driver);
-    controller.selectDriver(driver.capability, driver.id);
-  }
-  await installTokenServiceDriver(controller, runtime, fixture.state);
-  assert.ok(controller.selectedDriver("token_service") instanceof OCCTokenServiceDriver);
-
-  const namespaceId = fixture.namespace.id;
-  const namespace = core.addNamespace(namespaceId);
-  const namespaceObject = core.namespaces.get(namespace);
-  assert.ok(namespaceObject);
-  const placeholder = { id: "pending" };
-  const transport = createDedicatedDeployKubernetesFixture(
-    {
-      namespace,
-      gatewayName: "pending",
-      state: { gatewayAppliesBinding: false },
-      revision: placeholder,
-      sandboxDriver: undefined,
-      clock: undefined,
-    },
-    (save) => {
-      save({ apiVersion: "v1", kind: "Namespace", ...namespaceObject });
-      for (const policy of (compute as unknown as FixtureDriver).networkPolicies(
-        { namespaceId },
-        { name: namespace, plane: "control" },
-      )) {
-        save(policy);
-      }
-    },
-  );
-  const stagedWrites: string[] = [];
-  const createSecret = transport.clients.core.createNamespacedSecret!;
-  Reflect.set(
-    compute,
-    "apiClients",
-    Promise.resolve({
-      ...transport.clients,
-      core: {
-        ...transport.clients.core,
-        listNamespace: core.listNamespace.bind(core),
-        async createNamespacedSecret(request: Parameters<typeof createSecret>[0]) {
-          if (request.body.metadata.name.startsWith("gateway-secrets-")) {
-            stagedWrites.push(request.body.metadata.name);
-          }
-          return createSecret(request);
-        },
-        async listNamespacedPod() {
-          return { items: [] };
-        },
-      },
-      apps: {
-        ...transport.clients.apps,
-        async listNamespacedDeployment() {
-          return { items: [] };
-        },
-      },
-      version: {
-        async getCode() {
-          return { gitVersion: "v1.35.0" };
-        },
-      },
-    }),
-  );
-
-  const beforeEnrollment = new Set(core.secrets.keys());
-  const enroll = (secret: string = randomUUID()) =>
-    controller.createManagedCredentialSource(
-      fixture.actor.id,
-      namespaceId,
-      {
-        type: "static",
-        name: `Gateway startup ${randomUUID()}`,
-        lifecycleConfig: { settings: {} },
-        providerPreset: "openai",
-        secret,
-      },
-      (ref, phase) => ({
-        ...auditEvent(
-          fixture.installation.id,
-          namespaceId,
-          fixture.actor.id,
-          "openclaw.credential_sources.create",
-          ref,
-        ),
-        ...(phase ? { details: { phase } } : {}),
-      }),
-    );
-  return {
-    compute,
-    controller,
-    core,
-    runtime,
-    transport,
-    namespaceId,
-    namespace,
-    placeholder,
-    stagedWrites,
-    enroll,
-    beforeEnrollment,
-  };
-}
-
-async function slackChannelSourceFixture(fixture: RevisionFixture, context: TestContext) {
-  const { controller, compute, core, enroll, namespaceId, beforeEnrollment } =
-    await gatewaySourceWorkerFixture(fixture, context, { channelRuntime: true });
+async function enrollSlack(worker: Awaited<ReturnType<typeof gatewaySourceWorkerFixture>>) {
+  const { controller, core, enroll, beforeEnrollment } = worker;
   const configurationDriver = createTestConfigurationDriver({
     id: `slack-configuration-${randomUUID()}`,
     exact: true,
@@ -239,15 +90,10 @@ async function slackChannelSourceFixture(fixture: RevisionFixture, context: Test
   }) satisfies typeof fetch);
   controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
 
-  const bot = await enroll(`xoxb-${randomUUID()}`);
-  const app = await enroll(`xapp-${randomUUID()}`);
+  const bot = await enroll(`xoxb-${randomUUID()}`, null);
+  const app = await enroll(`xapp-${randomUUID()}`, null);
   const custodyKeys = [...core.secrets.keys()].filter((key) => !beforeEnrollment.has(key));
   assert.equal(custodyKeys.length, 2);
-  const model = await controller.createSecret(fixture.actor.id, {
-    namespaceId,
-    name: `Harness PAT ${randomUUID()}`,
-    value: randomUUID(),
-  });
   const configuration = {
     kind: "agent" as const,
     values: {
@@ -265,6 +111,19 @@ async function slackChannelSourceFixture(fixture: RevisionFixture, context: Test
       SLACK_BOT_TOKEN: { source: bot.ref },
     },
   };
+  return { configurationDriver, channel, effects, bot, app, custodyKeys, configuration };
+}
+
+async function slackChannelSourceFixture(fixture: RevisionFixture, context: TestContext) {
+  const worker = await gatewaySourceWorkerFixture(fixture, context, { channelRuntime: true });
+  const { controller, core, namespaceId } = worker;
+  const { configurationDriver, effects, bot, app, custodyKeys, configuration } =
+    await enrollSlack(worker);
+  const model = await controller.createSecret(fixture.actor.id, {
+    namespaceId,
+    name: `Harness PAT ${randomUUID()}`,
+    value: randomUUID(),
+  });
   const harnessAuth = { method: "codex_pat" as const, source: model.ref };
   const callerId = `slack-source-caller-${randomUUID()}`;
   await fixture.copyActorGrants(callerId, { withoutActions: ["operate", "create"] });
@@ -344,9 +203,7 @@ async function slackChannelSourceFixture(fixture: RevisionFixture, context: Test
     },
   );
   return {
-    controller,
-    compute,
-    namespaceId,
+    ...worker,
     bot,
     model,
     configuration,
@@ -456,14 +313,7 @@ cases.revisionTest(
       headers,
     } = await authenticatedSourceOperator(fixture, controller);
     try {
-      await fixture.observerPool.query(
-        `INSERT INTO occ.iam_access_bindings
-           (id, namespace_id, identity_subject_id, role_id, resource_kind, resource_id)
-         SELECT 'binding-' || gen_random_uuid(), namespace_id, $1, role_id,
-                resource_kind, resource_id
-         FROM occ.iam_access_bindings WHERE identity_subject_id = $2`,
-        [apiCallerId, fixture.actor.id],
-      );
+      await copyProvisioningActorBindings(fixture, apiCallerId);
       // Old public Secret bindings must fail at provisioning admission before custody or Slack.
       const legacyBinding = await api.inject({
         method: "POST",
@@ -505,7 +355,7 @@ cases.revisionTest(
       assert.equal(refused.json().error.code, "RESOURCE_CONFLICT");
       assert.equal(
         refused.json().error.message,
-        "Guided Agent provisioning does not support managed credential sources. Create the Agent directly instead.",
+        "The Harness credential source has no permitted model provider preset.",
       );
       assert.deepEqual(effects, { providerCalls: 0, botCustodyReads: 0, appCustodyReads: 0 });
       // Dedicated OpenClaw without a provisioning Sandbox is already known to be impossible.
@@ -547,7 +397,7 @@ cases.revisionTest(
     controller.selectDriver("compute", otherCompute.id);
     try {
       await assert.rejects(controller.provisionAgent(callerId, request()), {
-        message: "The selected Compute and TokenService do not support Gateway Source delivery.",
+        message: /do not support Gateway Source delivery/,
       });
       assert.deepEqual(effects, { providerCalls: 0, botCustodyReads: 0, appCustodyReads: 0 });
     } finally {
@@ -1968,7 +1818,7 @@ async function grantOperator(
     namespaceId,
     permissions: [{ action, resourceKind }],
   });
-  await controller.createIAMAccessBinding(actorId, {
+  return controller.createIAMAccessBinding(actorId, {
     namespaceId,
     subjectKind: "identity",
     subjectId: principalId,
@@ -1977,6 +1827,207 @@ async function grantOperator(
     resourceId,
   });
 }
+
+async function copyProvisioningActorBindings(fixture: RevisionFixture, principalId: string) {
+  await fixture.observerPool.query(
+    `INSERT INTO occ.iam_access_bindings
+       (id, namespace_id, identity_subject_id, role_id, resource_kind, resource_id)
+     SELECT 'binding-' || gen_random_uuid(), namespace_id, $1, role_id,
+            resource_kind, resource_id FROM occ.iam_access_bindings WHERE identity_subject_id = $2`,
+    [principalId, fixture.actor.id],
+  );
+}
+
+cases.revisionTest(
+  "queued model provisioning rechecks the caller grant on replay and the Template before Worker effects",
+  async (fixture, context) => {
+    const worker = await gatewaySourceWorkerFixture(fixture, context, { paired: "occ" });
+    const { controller, compute, runtime, namespaceId } = worker;
+    const {
+      configuration,
+      configurationDriver,
+      channel,
+      effects,
+      bot,
+      app: slackApp,
+    } = await enrollSlack(worker);
+    const { app, headers, principalId } = await authenticatedSourceOperator(fixture, controller);
+    context.after(() => app.close());
+    await copyProvisioningActorBindings(fixture, principalId);
+    const route = { method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" };
+    const template = await app.inject({
+      method: "POST",
+      url: "/connection-templates",
+      headers,
+      payload: { displayName: "Model", namespaceId, mode: "static", destinations: [route] },
+    });
+    assert.equal(template.statusCode, 201, template.body);
+    const connectionTemplateId = template.json().data.id;
+    const model = await app.inject({
+      method: "POST",
+      url: `/namespaces/${namespaceId}/credential-sources`,
+      headers,
+      payload: { name: "Model", type: "static", connectionTemplateId, secret: randomUUID() },
+    });
+    assert.equal(model.statusCode, 201, model.body);
+    const sourceId = model.json().data.id;
+    const caller = randomUUID();
+    await fixture.copyActorGrants(caller, { withoutActions: ["operate"] });
+    const grant = (id: string) =>
+      grantOperator(
+        controller,
+        fixture.actor.id,
+        namespaceId,
+        caller,
+        "operate",
+        "credential_source",
+        id,
+      );
+    await grant(bot.id);
+    await grant(slackApp.id);
+    const access = await grant(sourceId);
+    const request = {
+      namespaceId,
+      requestId: `req_${randomUUID()}`,
+      name: "Queued model",
+      executionMode: "dedicated" as const,
+      configuration,
+      harnessAuth: { method: "credential_source" as const, sourceId },
+    };
+    const { provisioning } = await controller.provisionAgent(caller, request);
+    await controller.deleteIAMAccessBinding(fixture.actor.id, namespaceId, access.id);
+    await assert.rejects(controller.provisionAgent(caller, request), {
+      name: "AuthorizationDeniedError",
+    });
+    const jobs = await fixture.observerPool.query(
+      "SELECT work_id FROM occ.agent_provisioning_work WHERE namespace_id = $1",
+      [namespaceId],
+    );
+    assert.deepEqual(jobs.rows, [{ work_id: provisioning.workId }]);
+    assert.equal(effects.providerCalls, 1);
+    await grant(sourceId);
+
+    // The caller is authorized again, but the administrator removed the admitted route.
+    const changed = await app.inject({
+      method: "PATCH",
+      url: `/connection-templates/${connectionTemplateId}`,
+      headers,
+      payload: { mode: "static", destinations: [{ ...route, path: "/v1/other" }] },
+    });
+    assert.equal(changed.statusCode, 200, changed.body);
+    await fixture.start(compute, {
+      transformDrivers: () => ({
+        ...runtime,
+        configurationDriver,
+        channelDrivers: [{ provider: "slack", driver: channel }],
+      }),
+    });
+    const status = await waitFor("refusal before provisioning effects", async () => {
+      const result = await controller.getAgentProvisioning(
+        caller,
+        namespaceId,
+        provisioning.workId,
+      );
+      return result.provisioning.status === "failed" ? result.provisioning : undefined;
+    });
+    assert.equal(status.error?.code, "PROVISIONING_REJECTED");
+    assert.equal(status.phase, "admitted");
+    assert.equal(status.configurationId, undefined);
+    assert.equal(status.agentId, undefined);
+  },
+);
+
+cases.revisionTest(
+  "guided provisioning admits a dedicated model Source through the Worker handoff",
+  async (fixture, context) => {
+    const worker = await gatewaySourceWorkerFixture(fixture, context, { paired: "occ" });
+    const { controller, compute, runtime, namespaceId, enroll, core } = worker;
+    const { channel, configuration, configurationDriver, effects } = await enrollSlack(worker);
+    const before = new Set(core.secrets.keys());
+    const model = await enroll(randomUUID(), "codex-pat");
+    const modelKey = [...core.secrets.keys()].find((key) => !before.has(key));
+    assert.ok(modelKey);
+    const read = core.readNamespacedSecret.bind(core);
+    let modelRead = false;
+    context.mock.method(
+      core,
+      "readNamespacedSecret",
+      (input: { namespace: string; name: string }) => {
+        modelRead ||= `${input.namespace}/${input.name}` === modelKey;
+        return read(input);
+      },
+    );
+    const { app, headers, principalId } = await authenticatedSourceOperator(fixture, controller);
+    context.after(() => app.close());
+    await copyProvisioningActorBindings(fixture, principalId);
+    // Control only external provisioning and readiness. OCC and the Worker own the handoff.
+    const transport = createRuntimeComputeDriver();
+    context.mock.method(compute, "preflight", async () => ({ warnings: [] }));
+    context.mock.method(
+      compute,
+      "getAgentRuntimeCredentialStatus",
+      transport.getAgentRuntimeCredentialStatus,
+    );
+    context.mock.method(
+      compute,
+      "provisionAgentRuntimeCredentials",
+      transport.provisionAgentRuntimeCredentials,
+    );
+    context.mock.method(compute, "prepareRevision", async (revision: AgentRevision) => ({
+      ...(await fixture.compute.prepareRevision(revision)),
+      ready: false,
+      pendingReason: "CREDENTIAL_ACTIVATION_PENDING",
+    }));
+    await fixture.start(compute, {
+      transformDrivers: () => ({
+        ...runtime,
+        configurationDriver,
+        channelDrivers: [{ provider: "slack", driver: channel }],
+      }),
+    });
+    const harnessAuth = { method: "credential_source", sourceId: model.id };
+    const accepted = await app.inject({
+      method: "POST",
+      url: `/namespaces/${namespaceId}/agents/provision`,
+      headers,
+      payload: {
+        requestId: `req_${randomUUID()}`,
+        name: `Guided model Source ${randomUUID()}`,
+        executionMode: "dedicated",
+        harnessAuth,
+        configuration,
+      },
+    });
+    assert.equal(accepted.statusCode, 202, accepted.body);
+    const { workId } = accepted.json().data.provisioning;
+    assert.ok(workId);
+
+    // The regular Worker must use ordinary deployment admission to save the first revision.
+    const revision = await waitFor("guided Source deployment admission", () =>
+      fixture.state.read(async (view) => {
+        const record = await view.provisioning.findByWorkId(workId);
+        assert.notEqual(record?.status, "failed", JSON.stringify(record?.progress));
+        return record?.agentId && record.revisionId
+          ? view.revisions.findRevision(namespaceId, record.agentId, record.revisionId)
+          : undefined;
+      }),
+    );
+    assert.deepEqual(revision.credentialDeployment?.bindings[0]?.sourceRef, model.ref);
+    assert.deepEqual(revision.harnessAuth, {
+      ...harnessAuth,
+      sourceType: "static",
+      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+    });
+    for (const key of ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"] as const) {
+      assert.deepEqual(
+        revision.secretBindings?.[key]?.source,
+        configuration.secretBindings[key].source,
+      );
+    }
+    assert.ok(effects.providerCalls > 0, "the approved Slack bot reaches controlled auth.test");
+    assert.equal(modelRead, false, "provisioning and admission use only model Source metadata");
+  },
+);
 
 cases.revisionTest(
   "the Worker activates an eligible OAuth grant but refuses expired custody without renewing it",

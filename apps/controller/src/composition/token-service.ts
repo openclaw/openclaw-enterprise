@@ -62,18 +62,22 @@ import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Current composition qualification; other owners and Compute transports require separate proof. */
+/** The selected TokenService must be able to read the bound value for Compute. */
 export function gatewayStartupSourceDelivery(
   drivers: InstallationRuntimeDrivers | undefined,
 ): (compute: ComputeDriver, owner: TokenServiceDriver) => boolean {
-  return (compute, owner) =>
-    drivers !== undefined &&
-    compute === drivers.computeDriver &&
-    compute instanceof KubernetesComputeDriver &&
-    owner instanceof OCCTokenServiceDriver &&
-    owner.id === drivers.installation.drivers.token_service?.id &&
-    drivers.installation.drivers.token_service?.implementation ===
-      OCCTokenServiceDriver.implementation;
+  return (compute, owner) => {
+    const selection = drivers?.installation.drivers.token_service;
+    return (
+      compute === drivers?.computeDriver &&
+      compute instanceof KubernetesComputeDriver &&
+      owner.id === selection?.id &&
+      owner.implementation === selection.implementation &&
+      (owner instanceof OCCTokenServiceDriver ||
+        (owner instanceof OpenShellTokenServiceDriver &&
+          drivers.openShellTokenServiceBackend?.client.hasOperatorTls === true))
+    );
+  };
 }
 
 /** The marker belongs to the selected Secret Driver's private store ownership. */

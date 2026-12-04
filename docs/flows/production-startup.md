@@ -8,8 +8,7 @@ last_updated_session: authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21
 
 ## Overview
 
-Helm initializes OCE from approved inputs and protected storage. Authenticate
-`/installation` with the service key after private API/worker readiness.
+After Helm starts the private API and Worker, check `/installation` with the service key.
 
 ## Entry Points
 
@@ -124,11 +123,11 @@ them. Editing retained files does not rotate credentials.
 kubeconfig/chart/values, checks release states and syncs intent and its directory.
 A failed stdout notice names and preserves intent; dispatch stops. Otherwise the
 CLI syncs the unknown marker before Helm. `observeInstallationJob` records the
-first recognized, attempt-matched install Job UID. Report errors leave Helm's
-outcome unchanged and never replay install.
+first recognized, attempt-matched Job UID. Reporting errors preserve Helm's
+outcome and never replay install.
 
-Template failures add [offline-render guidance](../guides/deploy/production-handoff.md#record-the-initialization-job-for-handoff).
-Helm stderr is bounded to 4 MiB in memory; raw diagnostics are not printed or saved.
+Template failures link to [offline rendering](../guides/deploy/production-handoff.md#record-the-initialization-job-for-handoff).
+The CLI caps Helm stderr at 4 MiB in memory only.
 
 `deploy/helm/openclaw-enterprise/templates/bootstrap-networkpolicies.yaml:1`
 installs isolation before the Job; it and later policies grant configured
@@ -144,27 +143,27 @@ checks routing, ports and peer labels. See [routing opt-out](../guides/deploy/wo
 and [refused values](../guides/deploy/production-upgrade-recovery.md#correct-values-the-candidate-refuses).
 
 Helm runs `deploy/helm/openclaw-enterprise/files/check-installation.mjs`
-(generated from `deploy/helm/src/check-installation.ts`) before migration, bootstrap
-and API rollout. `files/migrate-selected-image.cjs` validates the image's
-`db:migrate:production` entry and forwards arguments in-process. Flagged modes
-require `NODE_ENV=production`. Bare legacy entries permit only unflagged apply.
-`formatStartupConfigurationFailure` and `configurationLogDetails` report
-up to 32 fields without values.
+(from `deploy/helm/src/check-installation.ts`) before migration, bootstrap and
+rollout. `files/migrate-selected-image.cjs` validates `db:migrate:production`
+and forwards arguments in-process. Flags require `NODE_ENV=production`.
+Legacy entries accept only unflagged apply. `formatStartupConfigurationFailure`
+and `configurationLogDetails` report up to 32 field names.
 
-[`loadInstallationConfiguration`](../../apps/controller/src/composition/installation-config.ts)
-checks Sandbox–Proxy compatibility. Admin Settings lists the selected Proxy.
-[OpenShell custody](../reference/credential-sources/openshell.md) requires
-Kubernetes Compute and a matching Backend with a fixed authenticated HTTPS
-endpoint. Helm mounts optional operator credentials only in the API.
-[TokenService](../../apps/controller/src/composition/token-service.ts) verifies
-Gateway store identity at activation.
+[Startup](../../apps/controller/src/composition/installation-config.ts)
+checks Sandbox–Proxy compatibility. Admin Settings lists the Proxy.
+[OpenShell custody](../reference/credential-sources/openshell.md) requires the pair,
+Kubernetes Compute and a matching fixed authenticated HTTPS Backend. Helm shares
+the optional operator Secret across API and Worker. Startup and the hook require
+matching mount and `operatorTls` paths or neither. The hook reads paths only.
+[Activation](../../apps/controller/src/composition/token-service.ts) checks Gateway store identity.
 
-`openclaw.listenerEnv` passes routing settings to the hook, API and worker.
+`openclaw.listenerEnv` supplies routing settings.
 `requireChartGatewayRouting` reports mismatched fields without values.
-For bundled Strands Box, startup checks the chart settings for worker ReplicaSet
-reads and TCP 18791 egress. Live access needs separate verification.
+Strands Box checks configured Worker ReplicaSet reads and TCP 18791 egress.
+Verify live access.
 
-The hook validates its name and distinct database Secret keys; both database containers can mount the CA ([production settings](../reference/settings/production.md)).
+The hook validates its name and distinct database Secret keys. Both database
+containers can mount the [CA](../reference/settings/production.md).
 
 For [handoff](../guides/deploy/production-handoff.md#resume-an-installation-in-progress),
 `internal/occcli/installation_doctor.go:installationHandoffCommand` verifies the receipt
@@ -377,7 +376,11 @@ The shell initializes the missing annotation, patches with UID and
 
 - 2026-12-04 10:31: Detect changing EKS addresses. (authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 
+- 2026-12-04 08:58: Check the shared OpenShell operator mount against the Installation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
+
 - 2026-12-04 03:56: Trace explicit Credential Proxy selection at startup and in Settings. (authoring-run/8cc81560-2f25-4ca5-b651-205fec48df7c - 8fa2842552a1948a5d3674f6ffe26c266adefb6f)
+
+- 2026-12-04 01:17: Check Worker operator paths. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)
 
 - 2026-12-04 01:03: Limit the optional operator mount to the API. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - b9b83ef05096adbafbcdc8f7ef968019850d6aef)
 
