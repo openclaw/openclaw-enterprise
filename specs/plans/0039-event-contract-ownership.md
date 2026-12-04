@@ -218,6 +218,12 @@ the usage counter matched, and concurrent authenticated Installation reads succe
 These were individual local runs with synthetic Agent IDs and a paced queue; they do
 not establish live runtime coverage, production performance, or quota defaults.
 
+A repeat at `4e7f30e9` registered 1,000 Agents and paced 6,000 simulated
+observations. Table and index growth was 6.34 MiB with capture off and 43.23 MiB
+with capture on, including 30.43 MiB of encrypted payload. The measured p95
+Installation read rose from 17.5 ms to 21 ms. This was not 1,000 running Agents
+and does not measure live model or channel load.
+
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]

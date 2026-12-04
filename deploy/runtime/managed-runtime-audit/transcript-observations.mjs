@@ -100,7 +100,7 @@ export function createTranscriptCapture(sink) {
     }
     const entry = entryFor(key);
     discard(entry[slot]);
-    const prepared = sink.prepareCapture(items);
+    const prepared = sink.prepareCapture(items, true);
     entry[slot] = prepared ? { event, prepared } : undefined;
   }
   return {

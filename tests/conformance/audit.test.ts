@@ -1190,6 +1190,7 @@ test("an unqualified result cannot be assigned when a tool call has two native a
 test("transcript capture fences reopened runs and excludes ambiguous linked input", () => {
   const held = new Map<string, unknown>();
   const emitted: { event: Record<string, unknown>; items: unknown }[] = [];
+  let drops = 0;
   const capture = createTranscriptCapture({
     prepareCapture(items: unknown) {
       const id = randomUUID();
@@ -1203,7 +1204,9 @@ test("transcript capture fences reopened runs and excludes ambiguous linked inpu
       emitted.push({ event, items: held.get(handle.id) });
       held.delete(handle.id);
     },
-    reportCaptureDrop() {},
+    reportCaptureDrop() {
+      drops++;
+    },
   });
   const sessionId = randomUUID();
   const runId = randomUUID();
@@ -1230,7 +1233,54 @@ test("transcript capture fences reopened runs and excludes ambiguous linked inpu
     [["agent.message.saved", "successful-generation"]],
   );
   assert.equal(held.size, 0);
+  const beforeEviction = drops;
+  for (let i = 0; i < 65; i++)
+    capture.input(sessionId, randomUUID(), `question-${i}`, { content: "bounded" });
+  assert.equal(held.size, 64);
+  assert.equal(drops, beforeEviction + 1, "forced eviction reports the lost question");
   capture.close();
+});
+
+test("an actively owned encrypted question survives a long turn under the runtime queue bounds", async (t) => {
+  const deliveries: Record<string, unknown>[] = [];
+  const { openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, body) => {
+      if (path === "/internal/runtime-audit/content") {
+        deliveries.push(body);
+        return 202;
+      }
+      return 204;
+    },
+    { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+  );
+  const sink = await openRevisionSink("rev_long_turn", randomBytes(32).toString("base64url"));
+  await waitUntil("initial runtime policy", () => sink.captureStatus()?.enabled === true);
+  const transcript = createTranscriptCapture(sink);
+  const sessionId = randomUUID();
+  const runId = randomUUID();
+  transcript.start(sessionId, runId);
+  transcript.input(sessionId, runId, "question", { content: "long turn question" });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.timers.tick(31_000);
+  const ticker = setInterval(() => t.mock.timers.tick(100), 100);
+  t.after(() => clearInterval(ticker));
+  assert.equal(sink.captureStatus(), undefined);
+  await waitUntil(
+    "policy refresh after thirty seconds",
+    () => sink.captureStatus()?.enabled === true,
+    { timeoutMs: 8_000 },
+  );
+  transcript.settle(sessionId, runId, "succeeded", "linked");
+  await waitUntil("held question delivery", () => deliveries.length === 1);
+  assert.deepEqual((deliveries[0]?.items as { kind: string; value: string }[])[0], {
+    kind: "message_input",
+    value: "long turn question",
+  });
+  clearInterval(ticker);
+  t.mock.timers.reset();
+  transcript.close();
+  await sink.close();
 });
 
 test("runtime preparation keeps a short prompt when model history exceeds the serialized budget", () => {

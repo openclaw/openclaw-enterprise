@@ -133,7 +133,9 @@ content uses the effective capture policy and separate encrypted delivery.
 `transcript-observations.mjs:createTranscriptCapture` observes linked committed
 user rows only with conversation access. It projects visible text blocks and
 approved attachment details, excluding reasoning and unknown fields. It seals
-input and reply candidates in a bounded volatile buffer. Terminal linkage must
+input and reply candidates in a bounded volatile buffer. The active owner keeps
+its encrypted question past the generic held-item timeout; forced eviction
+reports loss and never extends the item or byte bounds. Terminal linkage must
 still be unique before input publication; a reopened run resets settlement. The
 recorder emits `agent.message.saved` only after the execution owner confirms
 success for the same run. It never reports a saved reply as channel delivery.
@@ -174,6 +176,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 14:24: Retain actively owned questions for long turns under fixed queue bounds. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 186fd069)
 
 - 2026-12-04 14:20: Reconcile exact runtime HTTPS replay across a policy change. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 4e7f30e9)
 

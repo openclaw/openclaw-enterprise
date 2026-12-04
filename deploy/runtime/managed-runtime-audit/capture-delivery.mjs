@@ -66,7 +66,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
     refreshing = true;
     try {
       for (const [id, item] of held)
-        if (Date.now() - item.at > 30_000) {
+        if (!item.owned && Date.now() - item.at > 30_000) {
           held.delete(id);
           heldBytes -= item.value.length;
           gap(true);
@@ -220,7 +220,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
       return Date.now() - policyAt <= POLICY_MAX_AGE_MS ? policy : undefined;
     },
     prepare,
-    prepareHeld(items) {
+    prepareHeld(items, owned = false) {
       const free = MAX_QUEUE_BYTES - bytes - heldBytes;
       if (stop.signal.aborted || pending.length + held.size >= MAX_QUEUE_ITEMS || free < 8192) {
         gap(true, Math.max(1, Math.min(items.length, 16)));
@@ -237,7 +237,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
       }
       const value = seal(text);
       const id = randomUUID();
-      held.set(id, { value, at: Date.now() });
+      held.set(id, { value, at: Date.now(), owned });
       heldBytes += value.length;
       return { id };
     },

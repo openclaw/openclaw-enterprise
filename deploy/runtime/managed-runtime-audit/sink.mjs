@@ -551,8 +551,8 @@ export function createAuditDelivery(destination, ca, token, directory) {
       }
     },
     deferCapture,
-    prepareCapture(items) {
-      return capture.prepareHeld(items);
+    prepareCapture(items, owned = false) {
+      return capture.prepareHeld(items, owned);
     },
     discardCapture(prepared) {
       capture.abandonHeld(prepared);
