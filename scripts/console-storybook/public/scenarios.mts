@@ -1705,17 +1705,23 @@ const authoredScenarios = {
     name: "Retry a failed read",
     path: `${revision}&tab=workspace`,
     deployed: true,
-    rules: [0, 2000].map((delayMs) => ({
+    rules: [
+      { delayMs: 0, requestId: "req_52f40667-1b5c-4149-ae67-a5c2bdad905c" },
+      { delayMs: 2000, requestId: "req_72f1f1f5-745e-4565-af7c-4cce11c881d1" },
+    ].map(({ delayMs, requestId }) => ({
       suffix: "/workspace/files/AGENTS.md",
       method: "GET",
       status: 503,
+      code: "DEPENDENCY_UNAVAILABLE",
       once: true,
       delayMs,
+      requestId,
     })),
     description:
-      "AGENTS.md fails to load. The first retry takes two seconds and fails again. The next succeeds.",
+      "AGENTS.md fails to load. Retry takes two seconds and fails with a different request ID. The next retry succeeds.",
     steps: [
-      "Tab to Retry and press Enter. Press Enter again while the read is pending. The button keeps focus and the file stays in place when the read fails.",
+      "Tab to Retry and press Enter. Press Enter again while the read is pending. Retry keeps focus and does not start another read.",
+      "While the reply is pending, scroll to the bottom. When the error returns, check that the full request ID is readable and the editor and actions stay in place.",
       "Press Enter once more. The file loads and focus moves to its tab, or to the Workspace file picker on a phone.",
     ],
   } satisfies LocalScenario,

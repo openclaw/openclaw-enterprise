@@ -8,6 +8,7 @@ This record preserves the dated changes to the Console Agent editing flow. See t
 
 ## Changelog
 
+- 2026-12-03 12:59: Guard direct grants. (authoring-run/490234e1-0459-40a1-a651-2a7bb20e748b - 02eab1431fb911bed892db6b636d98df20497915)
 - 2026-12-03 09:57: Keep focus on the saved plugin checkbox when its name loads. (authoring-run/2843eebf-3600-483e-b02d-b052743946d5 - 15ce5c6f7227f1926d85cb358372ef2f9fd0e706)
 - 2026-12-03 08:19: Preserve pending plugin load. (authoring-run/61e3aebc-6430-4e52-853a-60647b5d584f - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
 - 2026-11-30 14:02: Protect proxy drafts. (authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67 - e49236002a17ef0283e34cef99c6c966cd7a58b1)
