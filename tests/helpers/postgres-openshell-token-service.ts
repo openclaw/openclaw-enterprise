@@ -155,7 +155,7 @@ export async function createPostgresOpenShellTokenService(
   options: Options & { startGitHubIssuer?: typeof startOpenShellGitHubIssuer } = {},
 ) {
   const { drivers, startup, connection } = await prepareController(t, options);
-  const { controller, inject, principal, backend, occSecretStorage } = connection;
+  const { controller, inject, principal, backend, occSecretStorage, state } = connection;
   await controller.applyIAMConfiguration();
   const createdNamespace = await inject("POST", "/namespaces", {
     name: `OpenShell custody proof ${randomUUID()}`,
@@ -186,7 +186,7 @@ export async function createPostgresOpenShellTokenService(
           },
         }),
     },
-    connection.state,
+    state,
     github ? { githubAppIssuerOptions: github.issuerOptions } : {},
   );
   const owner = controller.selectedDriver("token_service");
