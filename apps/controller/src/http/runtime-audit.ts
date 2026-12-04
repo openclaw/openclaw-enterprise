@@ -78,7 +78,7 @@ const runtimeContentKinds: Partial<
   "agent.model_response.observed": ["model_response"],
   "agent.message.received": ["message_input", "attachment_details"],
   "agent.message.sent": ["message_output"],
-  "agent.message.saved": ["message_output"],
+  "agent.message.saved": ["message_output", "attachment_details"],
   "agent.channel_message.edited": ["channel_message_edit", "attachment_details"],
   "agent.channel_message.failed": ["message_output"],
 };

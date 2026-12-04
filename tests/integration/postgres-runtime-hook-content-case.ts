@@ -56,7 +56,19 @@ export async function checkRuntimeHookContent(
   );
   const transcriptRun = randomUUID();
   const transcript = createTranscriptCapture(sink);
-  transcript.input(sessionId, transcriptRun, "user-committed", { content: "saved user marker" });
+  transcript.input(sessionId, transcriptRun, "user-committed", {
+    content: [
+      { type: "text", text: "saved user marker", unknown: "hidden field" },
+      { type: "thinking", thinking: "hidden reasoning" },
+      {
+        type: "attachment",
+        filename: "safe.txt",
+        bytes: "private bytes",
+        url: "https://private.test/file",
+      },
+      { type: "unknown", text: "unknown hidden content" },
+    ],
+  });
   transcript.update({
     target: { sessionId },
     messageId: "intermediate",
@@ -76,11 +88,14 @@ export async function checkRuntimeHookContent(
     message: {
       role: "assistant",
       stopReason: "stop",
-      content: "saved answer marker",
+      content: [
+        { type: "text", text: "saved answer marker" },
+        { type: "thinking", thinking: "hidden reasoning" },
+      ],
       __openclaw: { runId: transcriptRun },
     },
   });
-  transcript.settle(sessionId, transcriptRun, "succeeded");
+  transcript.settle(sessionId, transcriptRun, "succeeded", "linked");
   observeChannelHook(
     sink,
     "sent",
@@ -119,7 +134,7 @@ export async function checkRuntimeHookContent(
             [agentId],
           )
         ).rows[0].n,
-      ) === 10,
+      ) === 11,
   );
   const page = await fixture.inject("GET", base + "?projectionVersion=6");
   assert.equal(page.statusCode, 200, page.body);
@@ -196,7 +211,7 @@ export async function checkRuntimeHookContent(
   for (const [provenance, kind, marker, messageId] of [
     ["committed_user_message", "message_input", "saved user marker", "user-committed"],
     ["committed_assistant_reply", "message_output", "saved answer marker", "reply-committed"],
-  ]) {
+  ] as const) {
     const row = rows.find(
       (e: { details: { provenance?: string } }) => e.details.provenance === provenance,
     );
@@ -206,7 +221,20 @@ export async function checkRuntimeHookContent(
     const d = row.content.find((item: { kind: string }) => item.kind === kind);
     const read = await fixture.inject("GET", `${base}/${row.id}/content/${d.ref}`);
     assert.equal(read.statusCode, 200, read.body);
-    assert.equal(read.json().data.content, marker);
+    assert.match(read.json().data.content, new RegExp(marker));
+    assert.doesNotMatch(
+      read.json().data.content,
+      /hidden reasoning|hidden field|unknown hidden|private bytes|private\.test/u,
+    );
+    if (provenance === "committed_user_message") {
+      const attachment = row.content.find(
+        (item: { kind: string }) => item.kind === "attachment_details",
+      );
+      const details = await fixture.inject("GET", `${base}/${row.id}/content/${attachment.ref}`);
+      assert.equal(details.statusCode, 200, details.body);
+      assert.match(details.json().data.content, /safe\.txt/u);
+      assert.doesNotMatch(details.json().data.content, /private bytes|private\.test/u);
+    }
   }
   assert.ok(
     !rows.some((e: { details: { messageId?: string } }) => e.details.messageId === "intermediate"),

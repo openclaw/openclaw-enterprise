@@ -99,6 +99,8 @@ function recordInput({ inputs, sink, transcript }, { target, messageId, message 
   remember(inputs, key, { messageId, status }, maxTrackedTurns);
   if (!previous && status === "linked") {
     transcript?.input(target.sessionId, runId, messageId, message);
+  } else if (status !== "linked") {
+    transcript?.invalidateInput(target.sessionId, runId);
   }
 }
 
@@ -155,6 +157,7 @@ function recordLifecycle({ sessionId, runId, ts, data }) {
     ...(occurredAt ? { occurredAt } : {}),
   };
   if (started) {
+    transcript?.start(sessionId, runId);
     sink.emit({ action: "openclaw.runtime.turn.started", ...identity });
     return;
   }
@@ -166,7 +169,7 @@ function recordLifecycle({ sessionId, runId, ts, data }) {
     ...identity,
     outcome,
   });
-  transcript?.settle(sessionId, runId, outcome);
+  transcript?.settle(sessionId, runId, outcome, input?.status);
 }
 
 function recordModel(

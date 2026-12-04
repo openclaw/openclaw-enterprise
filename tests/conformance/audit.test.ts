@@ -54,6 +54,7 @@ import {
   type GuardianEvent,
 } from "../../deploy/runtime/managed-runtime-audit/tools.ts";
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
+import { createTranscriptCapture } from "../../deploy/runtime/managed-runtime-audit/transcript-observations.mjs";
 import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
@@ -1184,6 +1185,52 @@ test("an unqualified result cannot be assigned when a tool call has two native a
     });
   }
   assert.equal(links.length, 3, "each result is observed once at call granularity");
+});
+
+test("transcript capture fences reopened runs and excludes ambiguous linked input", () => {
+  const held = new Map<string, unknown>();
+  const emitted: { event: Record<string, unknown>; items: unknown }[] = [];
+  const capture = createTranscriptCapture({
+    prepareCapture(items: unknown) {
+      const id = randomUUID();
+      held.set(id, items);
+      return { id };
+    },
+    discardCapture(handle: { id: string }) {
+      held.delete(handle.id);
+    },
+    emitPrepared(event: Record<string, unknown>, handle: { id: string }) {
+      emitted.push({ event, items: held.get(handle.id) });
+      held.delete(handle.id);
+    },
+    reportCaptureDrop() {},
+  });
+  const sessionId = randomUUID();
+  const runId = randomUUID();
+  const reply = (id: string) =>
+    capture.update({
+      target: { sessionId },
+      runId,
+      messageId: id,
+      message: { role: "assistant", stopReason: "stop", content: id, __openclaw: { runId } },
+    });
+  capture.start(sessionId, runId);
+  reply("failed-generation");
+  capture.settle(sessionId, runId, "failed", "unknown");
+  capture.start(sessionId, runId);
+  capture.input(sessionId, runId, "ambiguous-user", { content: "must not publish" });
+  capture.invalidateInput(sessionId, runId);
+  reply("successful-generation");
+  capture.settle(sessionId, runId, "succeeded", "multiple_inputs");
+  capture.start(sessionId, runId);
+  reply("failed-after-success");
+  capture.settle(sessionId, runId, "failed", "unknown");
+  assert.deepEqual(
+    emitted.map(({ event }) => [event.action, event.messageId]),
+    [["agent.message.saved", "successful-generation"]],
+  );
+  assert.equal(held.size, 0);
+  capture.close();
 });
 
 test("runtime preparation keeps a short prompt when model history exceeds the serialized budget", () => {
