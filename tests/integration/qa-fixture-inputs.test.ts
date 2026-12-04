@@ -413,6 +413,16 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   );
   assert.throws(() => validateQaInputs(scratch, {}), /OPENAI_KEY_FILE is required/);
 
+  // Excluding Git for a missing Codex permission profile must keep independent QA work.
+  const withoutProfile = selectQaMatrix({
+    ...scratchInput,
+    OCC_TEST_QA_SCENARIOS: "git-write,scratch-volume",
+    OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: "0",
+  });
+  assert.ok(withoutProfile.scratchVolume);
+  assert.equal(withoutProfile.repository, false);
+  assert.equal(withoutProfile.exclusions.length, 1);
+
   const oidcSelection = {
     OCC_TEST_QA_SCENARIOS: "oidc-agent-chat",
     OCC_TEST_QA_PRESET: "OpenClaw",
@@ -473,26 +483,15 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
       }),
     /OPENAI_KEY_FILE is required/,
   );
+  const resources = selectQaMatrix({
+    OCC_TEST_QA_SCENARIOS: "openshell-template-resources",
+    OCC_TEST_QA_INSTALLATION: "kubernetes",
+    OCC_TEST_QA_PRESET: "Codex",
+  });
+  assert.ok(resources.templateResources);
+  assert.ok(resources.cells.every((cell) => cell.scenarios.length === 0));
+  assert.throws(() => validateQaInputs(resources, {}), /RESOURCES_INPUT_FILE/);
   const full = selectQaMatrix({});
-  for (const scenario of ["openshell-provider-replacement", "openshell-git-replacement"]) {
-    const replacement = selectQaMatrix({
-      OCC_TEST_QA_SCENARIOS: scenario,
-      OCC_TEST_QA_INSTALLATION: "kubernetes",
-      OCC_TEST_QA_PRESET: "Codex",
-    });
-    assert.equal(replacement.providerReplacement || replacement.gitReplacement, true);
-    assert.ok(replacement.cells.every((cell) => cell.scenarios.length === 0));
-    assert.throws(() => validateQaInputs(replacement, {}), /REPLACEMENT_INPUT_FILE/);
-    const withoutProfile = selectQaMatrix({
-      OCC_TEST_QA_SCENARIOS: `git-write,${scenario}`,
-      OCC_TEST_QA_INSTALLATION: "kubernetes",
-      OCC_TEST_QA_PRESET: "Codex",
-      OCC_TEST_QA_CUSTOM_PERMISSION_PROFILES: "0",
-    });
-    assert.equal(withoutProfile.providerReplacement, scenario === "openshell-provider-replacement");
-    assert.equal(withoutProfile.gitReplacement, scenario === "openshell-git-replacement");
-    assert.equal(withoutProfile.exclusions.length, 1);
-  }
   assert.equal(full.scope, "full");
   // An equally sized selection still omits default coverage if it substitutes a manual scenario.
   assert.equal(

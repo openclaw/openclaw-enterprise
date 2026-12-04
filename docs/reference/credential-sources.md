@@ -6,9 +6,10 @@ Template. For applications with a registered Client, the Source references
 that Client for renewal. The Client’s private credential stays out of Agents.
 
 The Source API controls access and returns metadata. Credential-free reads
-use Sandbox network access. Credential Design 1.0 retires the
+use Sandbox network access. The
 [protected metadata Source](credential-sources/protected-repository-metadata.md)
-pending code removal.
+is retired.
+
 [Runtime Secret placement](drivers/kubernetes-compute/storage-and-credentials.md#runtime-credentials)
 covers Channel and Gateway Secret delivery. An authorized caller can also select a ready static OCC-owned Source for a dedicated Kubernetes Gateway through [Configuration secret bindings](configuration/secrets.md#secret-bindings), independently of any Proxy binding.
 

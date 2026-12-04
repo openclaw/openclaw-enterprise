@@ -1,29 +1,30 @@
 ---
 created: "2026-10-14"
-updated: 2026-11-19
-last_updated_session: authoring-run/8062b878-7f8a-4aa8-a012-826e230839f4
+updated: 2026-12-03
+last_updated_session: authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62
 ---
 
 # Protected credential request flow
 
+This page records behavior and verification on earlier releases of the retired
+protected egress implementation. Use [Credential Design 1.0](https://github.com/openclaw/openclaw-enterprise/tree/main/specs/rfcs/20261124-credential-design-1-0) for the current design.
+
 ## Overview
 
-This flow records the deprecated legacy credential-egress Driver. Its protected
-metadata and repository exchanges remain in the code but are retired from the
-Credential 1.0 design and pending removal. An ordinary credential-free metadata
-GET uses an admitted Sandbox network rule and returns the upstream response. It
-does not use a Source, response filter, or request-time OpenClaw Control Plane
-(OCC) exchange. Native Credential Proxy delivery also does not use this flow. See the [legacy supervisor cutoff](../reference/credential-sources/protected-inference.md#execution-admission-cutoff)
+The legacy credential-egress Driver and its protected metadata and repository
+exchanges are retired. An ordinary credential-free metadata GET uses an
+admitted Sandbox network rule and returns the upstream response. In earlier
+releases, OpenClaw Control Plane (OCC) authorized each protected exchange. See the
+[legacy supervisor cutoff](../reference/credential-sources/protected-inference.md#execution-admission-cutoff)
 and [threat model](../reference/security/credential-proxy.md).
 
 ## Entry Points
 
 - Deployment establishes a [source route](../reference/credential-sources.md#bind-a-source-to-an-agent);
   current enforcement evidence is required.
-- The supervisor opens
-  `HttpInstallationExchange.Exchange`, for credential resolution, send
-  authorization and response release
-  (`apps/controller/src/backends/openshell/supervisor-middleware/authority.ts:createOpenShellEgressAuthority`).
+- The supervisor opened `HttpInstallationExchange.Exchange` for credential
+  resolution, send authorization and response release. See
+  [`openshell-authority.ts:createOpenShellEgressAuthority`](https://github.com/openclaw/openclaw-enterprise/blob/0799a22b596b49dda05ec8fbd99237fff49a997f/apps/controller/src/drivers/sandbox/openshell-middleware/openshell-authority.ts#L158).
 
 ## Flow
 
@@ -45,7 +46,7 @@ For an admitted `credential-free-repository-metadata` route to repository `12345
 ```
 
 The sender withholds ID `67890` even if GitHub returns it under the same name.
-The [metadata adapter](../../apps/controller/src/drivers/egress-proxy/github-metadata.ts)
+The [metadata adapter](https://github.com/openclaw/openclaw-enterprise/blob/67865414220f9d67820f165fe932fe23df025322/apps/controller/src/drivers/egress-proxy/github-metadata.ts)
 defines the request and response checks.
 
 ```mermaid
@@ -148,9 +149,9 @@ its supervisor with 32 random bytes. Up to 1,024 openings, 256 per Sandbox, wait
 for acceptance, closure or a 30-second deadline. The owner rechecks the bearer,
 gateway-signed `exchange_key` and supervisor Ed25519 signature over
 `openshell-exchange-v1`, zero byte, challenge and binary opening. Request JSON
-cannot supply a key; bearer-only calls refuse. Online authorization
-(`apps/controller/src/backends/openshell/supervisor-middleware/online-authority.ts:createOpenShellOnlineHttpAuthority`)
-has the same capacity limits.
+cannot supply a key; bearer-only calls refuse. The
+[online authorization handler](https://github.com/openclaw/openclaw-enterprise/blob/0799a22b596b49dda05ec8fbd99237fff49a997f/apps/controller/src/drivers/sandbox/openshell-middleware/openshell-online-authority.ts#L225)
+used the same capacity limits.
 
 Before awaiting work, the adapter copies the request and binds a private capability
 to the stream. Credential Proxy bounds body size, reserves capacity and copies
@@ -333,6 +334,8 @@ Caller refusals stay generic.
 None.
 
 ## Changelog
+
+- 2026-12-03 16:36: Link the retired exchanges to their implementation before removal. (authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62 - 7ec128c324a6908da0f182cba1022a9318cbd559)
 
 - 2026-11-19 10:37: Check admitted provider identity. (authoring-run/8062b878-7f8a-4aa8-a012-826e230839f4 - 6ff25175b)
 - 2026-11-19 09:31: Check static source lifecycles. (authoring-run/176872aa-dcf6-4c9b-9f11-31d19a4c5dcf - d3749595bd)

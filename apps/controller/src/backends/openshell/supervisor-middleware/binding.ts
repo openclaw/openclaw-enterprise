@@ -1,32 +1,29 @@
 import { readFile } from "node:fs/promises";
-import type { Server } from "@grpc/grpc-js";
-import type { LegacyEgressProxyDriver, EgressRef } from "@openclaw-enterprise/contracts";
-import type { EgressAuthorityConfiguration } from "../../../composition/egress-authority.ts";
-import { OpenShellEgressIdentity } from "./identity.ts";
+import { fileURLToPath } from "node:url";
+import {
+  loadPackageDefinition,
+  ServerCredentials,
+  type Server,
+  type ServiceDefinition,
+} from "@grpc/grpc-js";
+import { loadSync } from "@grpc/proto-loader";
+import type { TlsListenerConfiguration } from "../../../composition/installation-fields.ts";
 
-export async function bindOpenShellExchange(
-  configuration: EgressAuthorityConfiguration,
-  sender: EgressRef,
-  createCredentialProxy: Parameters<NonNullable<LegacyEgressProxyDriver["bindExchange"]>>[0],
-) {
-  const { createOpenShellEgressAuthority } = await import("./authority.ts");
-  return bindOpenShellMiddleware(configuration, (publicKey) => {
-    const identity = new OpenShellEgressIdentity({
-      issuer: configuration.issuer,
-      audience: configuration.audience,
-      keyId: configuration.keyId,
-      publicKey,
-      sender,
-    });
-    return createOpenShellEgressAuthority(identity, { createCredentialProxy });
-  });
+export function loadOpenShellMiddleware(): ServiceDefinition {
+  const definition = loadSync(
+    fileURLToPath(new URL("./proto/supervisor_middleware.proto", import.meta.url)),
+    { keepCase: true, longs: String, enums: Number, defaults: false, oneofs: true },
+  );
+  const loaded = loadPackageDefinition(definition) as unknown as {
+    openshell: { middleware: { v1: { SupervisorMiddleware: { service: ServiceDefinition } } } };
+  };
+  return loaded.openshell.middleware.v1.SupervisorMiddleware.service;
 }
 
 export async function bindOpenShellMiddleware(
-  configuration: EgressAuthorityConfiguration,
+  configuration: TlsListenerConfiguration,
   createServer: (publicKey: Buffer) => Server,
 ) {
-  const { bindOpenShellEgressAuthority } = await import("./authority.ts");
   const [certificate, privateKey, publicKey] = await Promise.all([
     readFile(configuration.certificatePath),
     readFile(configuration.privateKeyPath),
@@ -34,7 +31,7 @@ export async function bindOpenShellMiddleware(
   ]);
   const server = createServer(publicKey);
   try {
-    await bindOpenShellEgressAuthority(
+    await bindTls(
       server,
       `${configuration.host.includes(":") ? `[${configuration.host}]` : configuration.host}:${configuration.port}`,
       certificate,
@@ -47,4 +44,23 @@ export async function bindOpenShellMiddleware(
     privateKey.fill(0);
   }
   return { close: () => server.forceShutdown() };
+}
+
+/** TLS is mandatory even on loopback; the JWT authenticates the supervisor separately. */
+function bindTls(
+  server: Server,
+  address: string,
+  certificate: Buffer,
+  privateKey: Buffer,
+): Promise<number> {
+  const credentials = ServerCredentials.createSsl(
+    null,
+    [{ cert_chain: certificate, private_key: privateKey }],
+    false,
+  );
+  return new Promise((resolve, reject) =>
+    server.bindAsync(address, credentials, (error, port) =>
+      error ? reject(error) : resolve(port),
+    ),
+  );
 }
