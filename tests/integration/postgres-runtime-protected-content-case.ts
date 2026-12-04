@@ -52,6 +52,7 @@ export async function checkRuntimeProtectedContent(
   );
   const lock = new pg.Client({ connectionString: migrationUrl });
   await lock.connect();
+  let outageTrigger = false;
   try {
     await waitUntil(
       "the runtime's policy refresh",
@@ -282,8 +283,65 @@ export async function checkRuntimeProtectedContent(
       fixture.state.auditDelivery.health().lostContentItems,
       health.lostContentItems + 1,
     );
+    // The metadata spool must recover independently after this exact request's
+    // protected write exhausts its bounded retries. The call result remains usable.
+    const outageCall = randomUUID();
+    const outageAt = new Date().toISOString();
+    await lock.query(`CREATE FUNCTION occ.test_runtime_request_outage() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.action='openclaw.runtime.tool_call.requested' AND NEW.details->>'toolCallId'='${outageCall}'
+        THEN RAISE EXCEPTION 'runtime audit fixture unavailable'; END IF; RETURN NEW; END $$`);
+    await lock.query(
+      "CREATE TRIGGER test_runtime_request_outage BEFORE INSERT ON occ.audit_events FOR EACH ROW EXECUTE FUNCTION occ.test_runtime_request_outage()",
+    );
+    outageTrigger = true;
+    const beforeLoss = fixture.state.auditDelivery.health().lostEvents;
+    const outageTracker = createToolAudit(sink);
+    await outageTracker.beforeToolCall(
+      { toolName: "read", toolCallId: outageCall, params: { path: "/tmp/delayed" } },
+      context,
+    );
+    outageTracker.afterToolCall(
+      { toolName: "read", toolCallId: outageCall, result: "outage result marker" },
+      context,
+    );
+    await waitUntil(
+      "the exact runtime request write to exhaust",
+      () => fixture.state.auditDelivery.health().lostEvents === beforeLoss + 1,
+    );
+    let affected: string | undefined;
+    await waitUntil("the singleton runtime request gap", async () => {
+      const result = await fixture.pool.query(
+        "SELECT details->>'affectedEventId' AS id FROM occ.audit_events WHERE action='audit.collection_gap.observed' AND occurred_at >= $1::timestamptz AND details->>'lostEventCount'='1' AND details->>'affectedEventId' IS NOT NULL ORDER BY occurred_at DESC LIMIT 1",
+        [outageAt],
+      );
+      affected = result.rows[0]?.id;
+      return typeof affected === "string";
+    });
+    await lock.query("DROP TRIGGER test_runtime_request_outage ON occ.audit_events");
+    await lock.query("DROP FUNCTION occ.test_runtime_request_outage()");
+    outageTrigger = false;
+    await waitUntil(
+      "the metadata spool to recover the same request",
+      async () => {
+        const record = await fixture.pool.query(
+          "SELECT id FROM occ.audit_events WHERE action='openclaw.runtime.tool_call.requested' AND details->>'toolCallId'=$1",
+          [outageCall],
+        );
+        return record.rows[0]?.id === affected;
+      },
+      { timeoutMs: 20_000 },
+    );
+    const resultRow = await fixture.pool.query(
+      "SELECT d.original_status FROM occ.audit_events e JOIN occ.audit_content_descriptors d ON d.event_id=e.id WHERE e.action='agent.tool_call.result_observed' AND e.details->>'toolCallId'=$1 AND d.kind='tool_result'",
+      [outageCall],
+    );
+    assert.deepEqual(resultRow.rows, [{ original_status: "captured" }]);
   } finally {
     await lock.query("ROLLBACK").catch(() => {});
+    if (outageTrigger) {
+      await lock.query("DROP TRIGGER IF EXISTS test_runtime_request_outage ON occ.audit_events");
+      await lock.query("DROP FUNCTION IF EXISTS occ.test_runtime_request_outage()");
+    }
     await lock.end();
     await sink.close();
     await rm(directory, { recursive: true, force: true });
