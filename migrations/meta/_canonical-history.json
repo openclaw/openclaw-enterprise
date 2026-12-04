@@ -929,6 +929,14 @@
       "tag": "0118_async_audit_work_progress",
       "breakpoints": true,
       "sha256": "a2042e5265f94eba89c1a202bb07fe3757ac9a17b81f2af9d2f23316100a4f3c"
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1787000000119,
+      "tag": "0119_protected_audit_content",
+      "breakpoints": true,
+      "sha256": "7652e5f4db53e588f79d559326af47463879b1abd9e57b4518da7bfbc848d853"
     }
   ],
   "initialSchemaStates": {
@@ -1344,10 +1352,19 @@
       "6c4485732c504b4c892291f883a0a19cd6ef18235171f22f5269cc142abf3b1e",
       "a6a769d17b9c68276924c072e59d3734a5133c726037004cd4ef6a011644643b",
       "bb2de0d118c680ab463695a543cca2d520028cf319be76700b5755f5544b5507"
+    ],
+    "00f90d36df5ac8e20502d50c92b869c1bf2e510af38561d2c828d37ec91e3d7e": [
+      "03539e7f97b3eac3b344e7689a680a4d8c2f1de3123b383435ab7a0907acaa28",
+      "21cc58b51cfa8d17377a17edc5d3c3c8c4ab557317a55496dbd6e7ef14373a65",
+      "370187a44ef563145774559f59d864f72931d1ac08f7d35967adc05eda54d90e",
+      "4362cf5d07f1fffc20820579b274bd5e0618d5c9b344bba5ab5d7697021d273b",
+      "4d8ea4dfda855bad074545286de9abd720b04e612572145f75d06bd8e8ed902d",
+      "a2f290ef59803581406eba933041d2a3acedb21da80dbaa2035a8f556b3c1e3c",
+      "f935626dcdb2eac26cf625b9ba9ee77228ab867cc42d72cd20dbb0f22706e7df"
     ]
   },
   "catalogs": {
-    "completed": "bc2a1f2bd09309959570dbe39116172c4115d0b8f6ae0dff454b3490abb38903",
+    "completed": "00f90d36df5ac8e20502d50c92b869c1bf2e510af38561d2c828d37ec91e3d7e",
     "empty": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "prePresetsMain": "7fe2e7ccc13ce974d03137b5117752ff03e7c001d2916d50c300ddbdf826207a",
     "main": "bd490d16dd23ec1ea722bb370155e9454fb52187bd2b16cd8a0fe277e3e41bde",
@@ -1438,7 +1455,8 @@
     "preGitHubSourceLifecycle": "8633e8a96ef5b03071a51ec94cb471bfacc3a59440a8a65be9bf84b9eac705c8",
     "preGitHubDiscovery": "20081d7697deb5f6c9c8e2767020016cd79c1e5ca21ed26c33c954425b4a640f",
     "preLegacyProxySourceRetirement": "0647048203cac80b9703a1c80c90d9ce15f9f4a9b5080ed9b4ba4f3bee9ab589",
-    "preAsyncAuditWorkProgress": "2de1b46ff2d3a9ceddf980a2f389de729080f6cc7c1e8d04af6b65a388b71b54"
+    "preAsyncAuditWorkProgress": "2de1b46ff2d3a9ceddf980a2f389de729080f6cc7c1e8d04af6b65a388b71b54",
+    "preProtectedAuditContent": "bc2a1f2bd09309959570dbe39116172c4115d0b8f6ae0dff454b3490abb38903"
   },
   "ledgerCatalogs": {
     "initialized": "62946da6b1fc2b06df09e97dda4cf1831f170a2f3d5ff35a9f107af206c425dc",

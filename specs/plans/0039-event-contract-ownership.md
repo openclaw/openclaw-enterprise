@@ -184,5 +184,8 @@ review and workload evidence. No export service or customer infrastructure is re
 M4 contract progress: the backend defines protected content descriptors and a single opt-in Installation policy with explicit retention and capacity bounds. Storage, independent content authorization, lifecycle enforcement, and producer coverage remain required before enablement.
 
 The protected-content primitive bounds input processing, strips attachment payloads
-and links recursively, and rejects unsupported retention timestamps. It is not yet
-wired to capture or policy endpoints.
+and links recursively, and rejects unsupported retention timestamps. PostgreSQL
+has opt-in policy, separately encrypted payload storage, aggregate metadata and
+descriptor capacity, and bounded expiry primitives. The writer, policy endpoints,
+retrieval authorization, and runtime producers remain unfinished; capture cannot
+be enabled yet.

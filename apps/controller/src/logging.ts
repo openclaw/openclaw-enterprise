@@ -470,6 +470,7 @@ function sanitizedEvent(
       "failedDeliveries",
       "lostEvents",
       "unconfirmedEvents",
+      "lostContentItems",
     ]) {
       const value = event[key];
       if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {

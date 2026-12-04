@@ -5,7 +5,9 @@ import {
   AuditWriteFailure,
   BackgroundAuditDelivery,
   type BackgroundAuditDeliveryOptions,
+  type SealedAuditContent,
 } from "@openclaw-enterprise/audit";
+import { appendProtectedAuditContent } from "./postgres-audit-content.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
   isCanonicalRepositoryNetworkPolicy,
@@ -2013,7 +2015,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     const auditWriteTimeoutMs = options.auditWriteTimeoutMs;
     this.auditDelivery = new BackgroundAuditDelivery({
       ...options.auditDelivery,
-      write: async (event, signal) => {
+      write: async (event, signal, content) => {
         let client: PostgresClient;
         try {
           client = await checkoutAuditClient(this.auditPool, signal);
@@ -2082,12 +2084,16 @@ export class PostgresPlatformState implements PlatformStateStore {
             };
           }
           await appendAuditRow(client, evidence);
+          const lostContent = await appendProtectedAuditContent(client, evidence, content);
           committing = true;
           const committed = await client.query("COMMIT");
           if ((committed as { command?: unknown }).command !== "COMMIT") {
             throw new Error("Audit commit was not acknowledged");
           }
           committing = false;
+          for (let i = 0; i < lostContent; i++) {
+            this.auditDelivery.recordContentLoss("AUDIT_CONTENT_UNAVAILABLE");
+          }
         } catch (error) {
           const uncertain =
             committing && (transportError !== undefined || commitOutcomeUnknown(error));
@@ -2118,6 +2124,11 @@ export class PostgresPlatformState implements PlatformStateStore {
       },
     });
     this.auditSink = { append: async (event) => this.auditDelivery.enqueue(event) };
+  }
+
+  /** Metadata and sealed sidecars are bounded and delivered independently of work. */
+  observeProtectedAudit(event: AuditEvent, content: readonly SealedAuditContent[]): void {
+    this.auditDelivery.enqueue(event, content);
   }
 
   setBootstrapNativeIAM(state: PersistedNativeIAMState): void {

@@ -1560,6 +1560,7 @@ export const auditEvents = occSchema.table(
     details: jsonb("details").$type<Record<string, unknown>>(),
   },
   (table) => [
+    index("audit_events_retention_idx").on(table.occurredAt, table.id),
     index("audit_events_work_attempt_idx")
       .on(sql`(${table.details}->>'workId')`, table.occurredAt.desc(), table.id.desc())
       .where(
@@ -1635,6 +1636,165 @@ export const auditEvents = occSchema.table(
     check(
       "audit_events_details_object",
       sql`${table.details} IS NULL OR jsonb_typeof(${table.details}) = 'object'`,
+    ),
+  ],
+);
+
+export const installationAuditCapturePolicy = occSchema.table(
+  "installation_audit_capture_policy",
+  {
+    installationId: text("installation_id")
+      .primaryKey()
+      .references(() => installation.id),
+    version: uuid("version").notNull(),
+    enabled: boolean("enabled").notNull(),
+    allowNamespaceOverride: boolean("allow_namespace_override").notNull(),
+    allowAuditDeletion: boolean("allow_audit_deletion").notNull(),
+    contentRetentionDays: integer("content_retention_days"),
+    maxItemBytes: integer("max_item_bytes"),
+    capacityBytes: bigint("capacity_bytes", { mode: "number" }),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    check(
+      "installation_audit_capture_bounds",
+      sql`(NOT ${t.enabled} AND ${t.contentRetentionDays} IS NULL AND ${t.maxItemBytes} IS NULL AND ${t.capacityBytes} IS NULL) OR (${t.enabled} AND ${t.contentRetentionDays} IS NOT NULL AND ${t.maxItemBytes} IS NOT NULL AND ${t.capacityBytes} IS NOT NULL AND ${t.contentRetentionDays} BETWEEN 1 AND 3652424 AND ${t.maxItemBytes} BETWEEN 1 AND 8388608 AND ${t.capacityBytes} BETWEEN ${t.maxItemBytes} + 28 AND 9007199254740991 AND ${t.updatedAt} + make_interval(days => ${t.contentRetentionDays}) < '10000-01-01'::timestamptz)`,
+    ),
+    check("installation_audit_capture_time", sql`isfinite(${t.updatedAt})`),
+  ],
+);
+
+export const namespaceAuditCapturePolicy = occSchema.table("namespace_audit_capture_policy", {
+  namespaceId: text("namespace_id")
+    .primaryKey()
+    .references(() => namespaces.id, { onDelete: "cascade" }),
+  installationId: text("installation_id")
+    .notNull()
+    .references(() => installation.id),
+  version: uuid("version").notNull(),
+  enabled: boolean("enabled").notNull(),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .default(sql`clock_timestamp()`),
+});
+
+export const auditContentUsage = occSchema.table(
+  "audit_content_usage",
+  {
+    installationId: text("installation_id")
+      .primaryKey()
+      .references(() => installation.id),
+    usedBytes: bigint("used_bytes", { mode: "number" }).notNull().default(0),
+  },
+  (t) => [check("audit_content_usage_used_bytes_check", sql`${t.usedBytes} >= 0`)],
+);
+
+export const auditContentDescriptors = occSchema.table(
+  "audit_content_descriptors",
+  {
+    eventId: text("event_id")
+      .notNull()
+      .references(() => auditEvents.id),
+    ordinal: smallint("ordinal").notNull(),
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    kind: text("kind").notNull(),
+    originalStatus: text("original_status").notNull(),
+    policyVersion: text("policy_version").notNull(),
+    ref: uuid("ref").unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    removalReason: text("removal_reason"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.eventId, t.ordinal] }),
+    index("audit_content_descriptors_expiry_idx")
+      .on(t.expiresAt, t.eventId, t.ordinal)
+      .where(sql`${t.ref} IS NOT NULL AND ${t.removedAt} IS NULL`),
+    check("audit_content_descriptors_ordinal_check", sql`${t.ordinal} BETWEEN 0 AND 15`),
+    check(
+      "audit_content_descriptors_kind_check",
+      sql`${t.kind} IN ('message_input','message_output','http_message_list','model_request','model_response','model_error','tool_arguments','tool_result','review_explanation','channel_message_edit','attachment_details')`,
+    ),
+    check(
+      "audit_content_descriptors_original_status_check",
+      sql`${t.originalStatus} IN ('captured','truncated','redacted','disabled','unavailable')`,
+    ),
+    check(
+      "audit_content_descriptors_policy_version_check",
+      sql`length(${t.policyVersion}) BETWEEN 1 AND 100`,
+    ),
+    check(
+      "audit_content_descriptors_removal_reason_check",
+      sql`${t.removalReason} IN ('expired','deleted')`,
+    ),
+    check(
+      "audit_content_descriptor_reference",
+      sql`(${t.originalStatus} IN ('captured','truncated') AND ${t.ref} IS NOT NULL AND ${t.expiresAt} IS NOT NULL) OR (${t.originalStatus} = 'redacted' AND ((${t.ref} IS NULL AND ${t.expiresAt} IS NULL) OR (${t.ref} IS NOT NULL AND ${t.expiresAt} IS NOT NULL))) OR (${t.originalStatus} IN ('disabled','unavailable') AND ${t.ref} IS NULL AND ${t.expiresAt} IS NULL)`,
+    ),
+    check(
+      "audit_content_descriptor_removal",
+      sql`(${t.removedAt} IS NULL) = (${t.removalReason} IS NULL)`,
+    ),
+    check(
+      "audit_content_descriptor_expiry",
+      sql`${t.expiresAt} IS NULL OR (isfinite(${t.expiresAt}) AND ${t.expiresAt} < '10000-01-01'::timestamptz)`,
+    ),
+  ],
+);
+
+export const auditContentPayloads = occSchema.table(
+  "audit_content_payloads",
+  {
+    ref: uuid("ref")
+      .primaryKey()
+      .references(() => auditContentDescriptors.ref),
+    installationId: text("installation_id")
+      .notNull()
+      .references(() => installation.id),
+    keyId: text("key_id").notNull(),
+    mediaType: text("media_type").notNull(),
+    sealed: customType<{ data: Buffer }>({ dataType: () => "bytea" })("sealed").notNull(),
+    storedBytes: integer("stored_bytes").generatedAlwaysAs(sql`octet_length(sealed)`),
+  },
+  (t) => [
+    check("audit_content_payloads_key_id_check", sql`length(${t.keyId}) BETWEEN 1 AND 100`),
+    check(
+      "audit_content_payloads_media_type_check",
+      sql`${t.mediaType} IN ('text/plain','application/json')`,
+    ),
+    check(
+      "audit_content_payloads_sealed_check",
+      sql`octet_length(${t.sealed}) BETWEEN 28 AND 8388636`,
+    ),
+  ],
+);
+
+export const auditMetadataRetentionPolicy = occSchema.table(
+  "audit_metadata_retention_policy",
+  {
+    installationId: text("installation_id")
+      .primaryKey()
+      .references(() => installation.id),
+    version: uuid("version").notNull(),
+    retentionDays: integer("retention_days").notNull(),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    check(
+      "audit_metadata_retention_policy_retention_days_check",
+      sql`${t.retentionDays} BETWEEN 1 AND 3652424`,
+    ),
+    check(
+      "audit_metadata_retention_time",
+      sql`isfinite(${t.updatedAt}) AND ${t.updatedAt} + make_interval(days => ${t.retentionDays}) < '10000-01-01'::timestamptz`,
     ),
   ],
 );

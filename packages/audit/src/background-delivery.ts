@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AuditEvent } from "@openclaw-enterprise/contracts";
+import type { SealedAuditContent } from "./protected-content.ts";
 
 export interface AuditDeliveryHealth {
   readonly state: "healthy" | "delayed" | "gap";
@@ -10,6 +11,7 @@ export interface AuditDeliveryHealth {
   readonly lostEvents: number;
   /** A write may have committed, but no acknowledgement establishes its outcome. */
   readonly unconfirmedEvents: number;
+  readonly lostContentItems: number;
   readonly firstFailureAt?: string;
   readonly lastFailureAt?: string;
   readonly reasonCode?: string;
@@ -26,7 +28,11 @@ export class AuditWriteFailure extends Error {
 }
 
 export interface BackgroundAuditDeliveryOptions {
-  readonly write: (event: AuditEvent, signal: AbortSignal) => Promise<void>;
+  readonly write: (
+    event: AuditEvent,
+    signal: AbortSignal,
+    content?: readonly SealedAuditContent[],
+  ) => Promise<void>;
   readonly report?: (health: AuditDeliveryHealth) => void;
   readonly maxEvents?: number;
   readonly maxBytes?: number;
@@ -40,10 +46,12 @@ interface Incident {
   reasons: Set<string>;
   lost: number;
   unconfirmed: number;
+  contentLost: number;
 }
 interface PendingEvent {
   readonly event: AuditEvent;
   readonly bytes: number;
+  readonly content?: readonly SealedAuditContent[];
   attempts: number;
   uncertain: boolean;
   readonly gap?: Incident;
@@ -58,6 +66,7 @@ export class BackgroundAuditDelivery {
   private failedDeliveries = 0;
   private lostEvents = 0;
   private unconfirmedEvents = 0;
+  private lostContentItems = 0;
   private incident: Incident | undefined;
   private gapQueued = false;
   private retryGap: PendingEvent | undefined;
@@ -76,7 +85,8 @@ export class BackgroundAuditDelivery {
   constructor(options: BackgroundAuditDeliveryOptions) {
     this.options = options;
     this.maxEvents = options.maxEvents ?? 1024;
-    this.maxBytes = options.maxBytes ?? 8 * 1024 * 1024;
+    // Eight MiB of plaintext becomes roughly eleven MiB in the sealed envelope.
+    this.maxBytes = options.maxBytes ?? 12 * 1024 * 1024;
     this.maxAttempts = options.maxAttempts ?? 3;
     this.retryDelayMs = options.retryDelayMs ?? 250;
     for (const value of [this.maxEvents, this.maxBytes, this.maxAttempts, this.retryDelayMs]) {
@@ -86,15 +96,66 @@ export class BackgroundAuditDelivery {
     }
   }
 
-  enqueue(event: AuditEvent): void {
+  enqueue(event: AuditEvent, content?: readonly SealedAuditContent[]): void {
+    if (content?.length) {
+      let estimate = 0;
+      let valid = content.length <= 16;
+      if (valid) {
+        for (const item of content) {
+          if (typeof item?.sealed !== "string") {
+            valid = false;
+            break;
+          }
+          estimate += item.sealed.length + 1024;
+          if (estimate > this.maxBytes - this.bytes) {
+            valid = false;
+            break;
+          }
+        }
+      }
+      if (!valid) {
+        this.contentFallback(event, content.length, "AUDIT_CONTENT_QUEUE_FULL");
+        return;
+      }
+    }
     let bytes: number;
     let copy: AuditEvent;
+    let sealed: readonly SealedAuditContent[] | undefined;
     try {
-      const encoded = JSON.stringify(event);
-      bytes = Buffer.byteLength(encoded);
-      copy = JSON.parse(encoded) as AuditEvent;
+      const encodedEvent = JSON.stringify(event);
+      bytes = Buffer.byteLength(encodedEvent);
+      copy = JSON.parse(encodedEvent) as AuditEvent;
+      if (content?.length) {
+        if (
+          content.some((item) => {
+            if (
+              !("ref" in item.descriptor) ||
+              !item.descriptor.ref ||
+              !/^[A-Za-z0-9+/]+={0,2}$/u.test(item.sealed)
+            ) {
+              return true;
+            }
+            const decoded = Buffer.from(item.sealed, "base64");
+            return (
+              decoded.length < 28 ||
+              decoded.length > 8_388_636 ||
+              decoded.toString("base64") !== item.sealed
+            );
+          })
+        ) {
+          this.contentFallback(event, content.length, "AUDIT_CONTENT_INVALID");
+          return;
+        }
+        const encodedContent = JSON.stringify(content);
+        bytes += Buffer.byteLength(encodedContent);
+        sealed = JSON.parse(encodedContent) as SealedAuditContent[];
+      }
     } catch {
-      this.failure("AUDIT_EVENT_INVALID", "lost");
+      if (content?.length) {
+        this.contentFallback(event, content.length, "AUDIT_CONTENT_INVALID");
+      } else {
+        this.failure("AUDIT_EVENT_INVALID", "lost");
+      }
       return;
     }
     if (
@@ -102,25 +163,58 @@ export class BackgroundAuditDelivery {
       this.pending.length >= this.maxEvents ||
       bytes > this.maxBytes - this.bytes
     ) {
-      this.failure("AUDIT_QUEUE_FULL", "lost");
+      if (content?.length) {
+        this.contentFallback(event, content.length, "AUDIT_CONTENT_QUEUE_FULL");
+      } else {
+        this.failure(this.closed ? "AUDIT_DELIVERY_CLOSED" : "AUDIT_QUEUE_FULL", "lost");
+      }
       return;
     }
-    this.pending.push({ event: copy, bytes, attempts: 0, uncertain: false });
+    this.pending.push({
+      event: copy,
+      bytes,
+      ...(sealed ? { content: sealed } : {}),
+      attempts: 0,
+      uncertain: false,
+    });
     this.bytes += bytes;
     if (!this.active && !this.timer) {
       void this.deliver();
     }
   }
 
+  private contentFallback(event: AuditEvent, count: number, code: string): void {
+    this.recordContentLoss(code, count);
+    const content =
+      event.content && event.content.length <= 16
+        ? event.content.map((descriptor) =>
+            "ref" in descriptor && descriptor.ref
+              ? {
+                  kind: descriptor.kind,
+                  status: "unavailable" as const,
+                  capturePolicyVersion: descriptor.capturePolicyVersion,
+                }
+              : descriptor,
+          )
+        : undefined;
+    const { content: _original, ...metadata } = event;
+    this.enqueue(content ? { ...metadata, content } : metadata);
+  }
+
   health(): AuditDeliveryHealth {
     return Object.freeze({
       state:
-        this.lostEvents || this.unconfirmedEvents ? "gap" : this.reasonCode ? "delayed" : "healthy",
+        this.lostEvents || this.unconfirmedEvents || this.lostContentItems
+          ? "gap"
+          : this.reasonCode
+            ? "delayed"
+            : "healthy",
       queuedEvents: this.pending.length + (this.retryGap ? 1 : 0),
       queuedBytes: this.bytes + (this.retryGap?.bytes ?? 0),
       failedDeliveries: this.failedDeliveries,
       lostEvents: this.lostEvents,
       unconfirmedEvents: this.unconfirmedEvents,
+      lostContentItems: this.lostContentItems,
       ...(this.incident
         ? { firstFailureAt: this.incident.first, lastFailureAt: this.incident.last }
         : {}),
@@ -140,10 +234,27 @@ export class BackgroundAuditDelivery {
     this.failure(code, "unconfirmed");
   }
 
-  private failure(code: string, disposition: "failed" | "lost" | "unconfirmed"): void {
+  recordContentLoss(code: string, count = 1): void {
+    if (Number.isSafeInteger(count) && count > 0) {
+      this.failure(code, "contentLost", count);
+    }
+  }
+
+  private failure(
+    code: string,
+    disposition: "failed" | "lost" | "unconfirmed" | "contentLost",
+    count = 1,
+  ): void {
     const now = new Date().toISOString();
     const reason = /^AUDIT_[A-Z0-9_]{1,58}$/.test(code) ? code : "AUDIT_WRITER_UNAVAILABLE";
-    this.incident ??= { first: now, last: now, reasons: new Set(), lost: 0, unconfirmed: 0 };
+    this.incident ??= {
+      first: now,
+      last: now,
+      reasons: new Set(),
+      lost: 0,
+      unconfirmed: 0,
+      contentLost: 0,
+    };
     this.incident.last = now;
     this.incident.reasons.add(reason);
     this.reasonCode = reason;
@@ -157,6 +268,10 @@ export class BackgroundAuditDelivery {
     if (disposition === "unconfirmed") {
       this.unconfirmedEvents++;
       this.incident.unconfirmed++;
+    }
+    if (disposition === "contentLost") {
+      this.lostContentItems += count;
+      this.incident.contentLost += count;
     }
     const health = this.health();
     const reportKey = `${health.state}:${reason}`;
@@ -191,7 +306,7 @@ export class BackgroundAuditDelivery {
     let delay = 0;
     try {
       item.attempts++;
-      await this.options.write(item.event, controller.signal);
+      await this.options.write(item.event, controller.signal, item.content);
       if (this.closed || this.pending[0] !== item) {
         return;
       }
@@ -204,6 +319,7 @@ export class BackgroundAuditDelivery {
         this.incident &&
         !this.incident.lost &&
         !this.incident.unconfirmed &&
+        !this.incident.contentLost &&
         !this.pending.length
       ) {
         this.incident = undefined;
@@ -271,6 +387,7 @@ export class BackgroundAuditDelivery {
           reasons: new Set([...prior.reasons, ...current.reasons]),
           lost: prior.lost + current.lost,
           unconfirmed: prior.unconfirmed + current.unconfirmed,
+          contentLost: prior.contentLost + current.contentLost,
         }
       : prior;
   }
@@ -297,7 +414,7 @@ export class BackgroundAuditDelivery {
       return;
     }
     const incident = this.incident;
-    if (!incident || !(incident.lost || incident.unconfirmed)) {
+    if (!incident || !(incident.lost || incident.unconfirmed || incident.contentLost)) {
       return;
     }
     const reasons = [...incident.reasons].sort();
@@ -321,6 +438,7 @@ export class BackgroundAuditDelivery {
         reasonCodes: reasons,
         ...(incident.lost ? { lostEventCount: incident.lost } : {}),
         ...(incident.unconfirmed ? { unconfirmedEventCount: incident.unconfirmed } : {}),
+        ...(incident.contentLost ? { lostContentItemCount: incident.contentLost } : {}),
         countAccuracy: incident.unconfirmed ? "unknown" : "exact",
         coverage: "partial",
       },

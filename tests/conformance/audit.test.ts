@@ -2336,6 +2336,45 @@ test("gap-only failures back off independently while healthy events continue", a
   await queue.close();
 });
 
+test("oversized sealed sidecars preserve metadata without serializing content", async () => {
+  const written: AuditEvent[] = [];
+  const queue = new BackgroundAuditDelivery({
+    maxBytes: 4096,
+    write: async (event) => {
+      written.push(event);
+    },
+  });
+  const descriptor = (kind: "message_input" | "tool_result") => ({
+    kind,
+    status: "captured" as const,
+    capturePolicyVersion: "v1",
+    ref: randomUUID(),
+  });
+  const descriptors = [descriptor("message_input"), descriptor("tool_result")];
+  const sidecars = descriptors.map((item) => ({
+    descriptor: item,
+    keyId: "key",
+    sealed: "A".repeat(8_000_000),
+    expiresAt: "2030-01-01T00:00:00.000Z",
+    mediaType: "text/plain" as const,
+    toJSON() {
+      throw new Error("oversized sidecar must not be serialized");
+    },
+  }));
+  queue.enqueue({ ...deliveryEvent("content-overflow"), content: descriptors }, sidecars);
+  await queue.close();
+  assert.deepEqual(
+    written.find((event) => event.id === "content-overflow")?.content,
+    descriptors.map(({ kind, capturePolicyVersion }) => ({
+      kind,
+      capturePolicyVersion,
+      status: "unavailable",
+    })),
+  );
+  assert.equal(queue.health().lostContentItems, 2);
+  assert.equal(queue.health().lostEvents, 0);
+});
+
 test("transaction-local audit overflow follows rollback, unknown commit, and confirmed commit", async () => {
   let commit: "ok" | "unknown" = "ok";
   const client = {

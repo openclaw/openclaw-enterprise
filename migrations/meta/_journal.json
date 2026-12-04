@@ -813,6 +813,13 @@
       "when": 1787000000118,
       "tag": "0118_async_audit_work_progress",
       "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1787000000119,
+      "tag": "0119_protected_audit_content",
+      "breakpoints": true
     }
   ]
 }

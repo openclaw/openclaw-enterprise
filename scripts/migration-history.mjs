@@ -226,6 +226,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 115 && completedCount > 115) {
     return "preAsyncAuditWorkProgress";
   }
+  if (count === 116 && completedCount > 116) {
+    return "preProtectedAuditContent";
+  }
   if (count === completedCount) {
     return "completed";
   }

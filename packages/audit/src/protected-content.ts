@@ -50,7 +50,7 @@ export function validateInstallationAuditCapturePolicy(
     policy.maxItemBytes < 1 ||
     policy.maxItemBytes > 8_388_608 ||
     !Number.isSafeInteger(policy.capacityBytes) ||
-    policy.capacityBytes < policy.maxItemBytes
+    policy.capacityBytes < policy.maxItemBytes + 28
   ) {
     throw new RangeError("Audit content capacity must cover a supported item.");
   }

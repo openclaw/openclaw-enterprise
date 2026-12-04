@@ -169,14 +169,15 @@ log text.
 
 ## Manage audit storage
 
-OCC retains audit rows after resource deletion. The application role can only
-insert rows; it cannot update, delete, or truncate them.
+OCC retains audit rows after resource deletion. The application role cannot
+directly update, delete, or truncate ledger rows. An explicitly configured
+metadata retention policy permits bounded privileged expiry; without that policy,
+metadata remains indefinitely, preserving the installation's existing behavior.
 
-PostgreSQL limits each Control Plane request, HTTP chat, work, disclosure, and
-runtime event to 8 KiB of JSON. By default, PostgreSQL stops new records of
-these types at 1 GiB of total `occ.audit_events` table and index size (other
-event types can still grow the table, and concurrent writes can push usage
-slightly past the limit). Gateway runtime events stop earlier at 90 % of the
+PostgreSQL limits each metadata event to 8 KiB of JSON. By default, PostgreSQL
+stops new metadata at 1 GiB of combined ledger and content-descriptor table and
+index size. Concurrent writes can push usage slightly past the limit. Gateway
+runtime events and content descriptors stop earlier at 90 % of the
 limit (`gateway_runtime_audit_headroom`) so control-plane events retain
 headroom; [OpenShell network decisions](openshell-audit.md) stop at 75 % of
 the limit. The Gateway [retries](#recover-delayed-runtime-events) its events.
@@ -184,13 +185,18 @@ the limit. The Gateway [retries](#recover-delayed-runtime-events) its events.
 Check capacity before enabling Control Plane audit and while it runs:
 
 ```sql
-SELECT pg_total_relation_size('occ.audit_events') AS used_bytes,
+SELECT occ.audit_metadata_used_bytes() AS used_bytes,
        occ.control_plane_audit_max_bytes() AS max_bytes,
        occ.control_plane_audit_capacity_available() AS accepts_new_events;
 ```
 
 `accepts_new_events` checks the 100 % limit (`max_bytes`), whereas Gateway
 runtime audit stops at 90 % of `max_bytes` (`gateway_runtime_audit_headroom`).
+Encrypted content has a separate explicit quota. Expiry never removes unexpired
+content to make room, and metadata expiry skips events whose content is still
+within retention. Deleting rows does not necessarily shrink PostgreSQL relation
+files; normal vacuum and disk monitoring remain necessary, and backups follow
+their own lifecycle.
 Capacity limits apply to evidence writers. When a tier is full, the Gateway
 queue retries within its bounds and OCC reports delayed or missing records;
 permitted Agent work, send receipts, evidence reads, and worker claims continue.
