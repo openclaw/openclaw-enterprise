@@ -106,11 +106,10 @@ every staged Source for the same execution. Sandbox renders the Box configuratio
 Box applies the [route and credential rules](strands-box-agent-policy.md#policy-and-credential-boundary)
 and sends directly over verified TLS. GitHub enforces ref rules.
 
-TokenService renews GitHub App and OAuth tokens. The Worker updates the delivery copy.
-Box reads replacements through the local `credsd://` bridge. Static credentials stay
-fixed for the run. During
-[pending withdrawal](strands-box-held-launch.md#withdraw-with-stop), a valid cached credential can
-still authorize a new send.
+TokenService renews GitHub App and OAuth tokens. Credential Proxy updates the delivery copy.
+Box reads replacements through the local `credsd://` bridge. Static credentials stay fixed for
+the run. During [pending withdrawal](strands-box-held-launch.md#withdraw-with-stop), a valid
+cached credential can still authorize a new send.
 
 ## Interface changes
 
