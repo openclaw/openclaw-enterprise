@@ -7241,20 +7241,12 @@ html:has(#create-agent-form) {
   text-decoration: underline dotted;
   text-underline-offset: 3px;
 }
-.configuration-row-body > .configuration-segments {
-  width: fit-content;
-}
 /* Off shows a dark knob, so an unset switch still reads as a switch when dimmed. */
 .configuration-switch:not(:checked)::before {
   background: var(--color-border-strong);
 }
 .configuration-switch.is-default {
   opacity: 0.6;
-}
-.configuration-setting-json {
-  display: block;
-  width: calc(100% - var(--space-2));
-  min-height: 80px;
 }
 .configuration-chips {
   display: flex;
@@ -7296,12 +7288,6 @@ html:has(#create-agent-form) {
   padding: 0;
   color: var(--muted);
   line-height: 1;
-}
-.configuration-secret {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 260px));
-  gap: var(--space-2);
-  min-width: 0;
 }
 .configuration-entry-add {
   display: flex;

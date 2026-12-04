@@ -83,7 +83,9 @@ Configuration on their next deployment.
    **Save Configuration**.
 
 The form does not show the `channels` and `plugins` settings; use the
-**Channels** and **Plugins** tabs or the JSON view. If the document has a
+**Channels** and **Plugins** tabs or the JSON view. A setting that the form
+cannot show as a control has an **Edit in JSON** button, for example a Secret
+reference. If the document has a
 setting that the schema does not have, the form names it above the sections and
 keeps it. Select **Open JSON** to edit that setting. The form does not check a
 value against the schema: the save applies the same checks as a JSON edit. JSON

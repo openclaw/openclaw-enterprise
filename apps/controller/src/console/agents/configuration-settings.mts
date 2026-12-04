@@ -61,9 +61,6 @@ type Kind =
   | "group"
   | "map"
   | "objlist"
-  | "variant"
-  | "choiceobj"
-  | "shortlong"
   | "json";
 /** One setting, or one level of settings, of the schema. */
 interface Field {
@@ -163,9 +160,7 @@ const INLINE: ReadonlySet<Kind> = new Set([
   "string",
   "text",
   "secret",
-  "variant",
-  "choiceobj",
-  "shortlong",
+  "json",
 ]);
 // Search offers at most this many matches.
 const SEARCH_LIMIT = 20;
@@ -235,16 +230,6 @@ function entrySchema(node: SchemaNode): SchemaNode | undefined {
   return node.patternProperties ? Object.values(node.patternProperties)[0] : undefined;
 }
 
-// The property whose fixed value tells object branches apart ("kind", "type", ...).
-function discriminator(branches: readonly SchemaNode[]): string | undefined {
-  if (branches.length < 2 || !branches.every((branch) => branch.properties)) {
-    return undefined;
-  }
-  return Object.keys(branches[0]?.properties ?? {}).find((key) =>
-    branches.every((branch) => constOf(branch.properties?.[key]) !== undefined),
-  );
-}
-
 // One kind per schema shape; each kind has its own control below.
 function kindOf(node: SchemaNode | undefined): Kind {
   if (!node || typeof node !== "object") {
@@ -276,7 +261,7 @@ function kindOf(node: SchemaNode | undefined): Kind {
       if (["string", "number", "text", "enum"].includes(item)) {
         return "list";
       }
-      return ["group", "variant", "map"].includes(item) ? "objlist" : "json";
+      return ["group", "map"].includes(item) ? "objlist" : "json";
     }
     case "object":
       if (isStrictGroup(node)) {
@@ -304,29 +289,14 @@ function unionKind(branches: readonly SchemaNode[]): Kind {
   if (branches.every((branch) => SCALARS.has(String(typeOf(branch))))) {
     return "text";
   }
+  // Text or an object: the form edits the text. A Secret reference is the one such object that
+  // marks its text as a secret. An object value, and any other mix of shapes, is edited as JSON.
   const objects = branches.filter((branch) => typeOf(branch) === "object");
   const text = branches.find((branch) => typeOf(branch) === "string");
-  const others = branches.filter((branch) => typeOf(branch) !== "object");
-  if (
-    objects.length === 1 &&
-    objects[0]?.properties &&
-    others.length > 0 &&
-    others.every((branch) => typeOf(branch) === "boolean" || constOf(branch) !== undefined)
-  ) {
-    return "choiceobj";
-  }
-  if (
-    text &&
-    objects.length > 0 &&
-    objects.every((branch) => constOf(branch.properties?.source) !== undefined)
-  ) {
-    return "secret";
-  }
-  if (!text && objects.length === branches.length && discriminator(objects)) {
-    return "variant";
-  }
-  if (branches.length === 2 && text && objects.length === 1 && objects[0]?.properties) {
-    return "shortlong";
+  if (text && objects.length > 0 && objects.length === branches.length - 1) {
+    return objects.every((branch) => constOf(branch.properties?.source) !== undefined)
+      ? "secret"
+      : "string";
   }
   if (branches.length === 2 && text && branches.some((branch) => typeOf(branch) === "array")) {
     return "list";
@@ -499,7 +469,7 @@ function shortLabel(label: string, context: string | undefined) {
 }
 
 const plural = (count: number, one: string, many: string) =>
-  count === 0 ? "None" : `${count} ${count === 1 ? one : many}`;
+  count === 0 ? `No ${many}` : `${count} ${count === 1 ? one : many}`;
 
 // The settings an object or list sets, counted through nested objects.
 function countSet(value: unknown): number {
@@ -1128,14 +1098,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
   function segments(
     id: string,
     label: string,
-    choices: readonly {
-      label: string;
-      pressed: boolean;
-      marked?: boolean;
-      /** Why the choice cannot be picked now. */
-      unavailable?: string;
-      pick: () => void;
-    }[],
+    choices: readonly { label: string; pressed: boolean; marked?: boolean; pick: () => void }[],
   ) {
     return element(
       "div",
@@ -1144,9 +1107,8 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         button(choice.label, choice.pick, {
           id: `${id}-${i}`,
           "aria-pressed": String(choice.pressed),
-          disabled: readOnly || !!choice.unavailable,
+          disabled: readOnly,
           ...(choice.marked ? { className: "is-default", title: "The default" } : {}),
-          ...(choice.unavailable ? { title: choice.unavailable } : {}),
         }),
       ),
     );
@@ -1163,7 +1125,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         const at = values.findIndex((option) => option === value);
         if (
           values.length <= 3 &&
-          values.every((option) => display(option).length <= 10) &&
+          values.every((option) => display(option).length <= 12) &&
           (value === undefined || at >= 0)
         ) {
           return segments(
@@ -1218,12 +1180,13 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         return input;
       }
       case "string":
+      case "secret":
       case "text": {
         const input = textInput(
           id,
           value,
           placeholder(field),
-          hintOf(field)?.sensitive ? "password" : "text",
+          kind === "secret" || hintOf(field)?.sensitive ? "password" : "text",
         );
         input.addEventListener("change", () => {
           const raw = input.value;
@@ -1234,8 +1197,16 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         });
         return input;
       }
-      default:
-        return jsonBox(field, value);
+      default: {
+        // No control fits this shape, so the row sends the reader to the JSON view. The row's
+        // label points at the button, so the button names both.
+        const action = readOnly ? "View in JSON" : "Edit in JSON";
+        return button(action, options.onRequestJson, {
+          tone: "link",
+          id,
+          "aria-label": `${action}: ${label}`,
+        });
+      }
     }
   }
 
@@ -1289,7 +1260,8 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
       list: listId,
       autocomplete: "off",
       spellcheck: "false",
-      placeholder: items.length ? "Add…" : placeholder(field),
+      // An empty list still reads as a list, not as one text value.
+      placeholder: "Add a value…",
     });
     const itemType = typeOf(node.items ?? {});
     function addItem() {
@@ -1331,32 +1303,6 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
   }
 
   // The last resort: the setting's own JSON.
-  function jsonBox(field: Field, value: unknown) {
-    const box = element("textarea", {
-      id: idOf(field.path),
-      className: "configuration-editor configuration-setting-json",
-      rows: "4",
-      spellcheck: "false",
-      placeholder: `${placeholder(field)} · JSON`,
-      readonly: readOnly,
-    });
-    box.value = value === undefined ? "" : JSON.stringify(value, null, 2);
-    box.addEventListener("change", () => {
-      const raw = box.value.trim();
-      if (raw === "") {
-        commit(field.path, undefined);
-        return;
-      }
-      try {
-        commit(field.path, JSON.parse(raw));
-      } catch {
-        setFieldError(box, "Enter valid JSON.");
-      }
-    });
-    return box;
-  }
-
-  // The rows of one level: its common and set settings, then the rest behind one disclosure.
   function levelRows(parent: Field, fields: readonly Field[]): Node[] {
     const context = parent.context ?? parent.label;
     const rowOf = (field: Field) => settingRow(field, { context });
@@ -1454,7 +1400,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
       control: readOnly
         ? null
         : button(
-            "Add",
+            "Add entry",
             () => {
               toggled.set(key, true);
               toggled.set(addKey, true);
@@ -1485,7 +1431,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
       control: readOnly
         ? null
         : button(
-            "Add",
+            "Add item",
             () => {
               const now = listAt(path);
               const itemPath = [...path, String(now.length)];
@@ -1512,195 +1458,6 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     };
   }
 
-  // Object branches told apart by one fixed property: choose the kind, then its settings.
-  function variantParts(field: Field, value: unknown): RowParts {
-    const { node, path } = field;
-    const branches = alts(node);
-    const key = discriminator(branches) ?? "";
-    const chosen = isRecord(value) ? value[key] : undefined;
-    const choices = branches.map((option) => constOf(option.properties?.[key]));
-    // A value that leaves the kind out is of the kind that does not require it.
-    const at =
-      chosen === undefined && isRecord(value)
-        ? branches.findIndex((option) => !option.required?.includes(key))
-        : choices.findIndex((choice) => choice === chosen);
-    const branch = branches[at];
-    const picker = select(
-      idOf(path),
-      [
-        { value: "", label: placeholder(field), selected: !branch && chosen === undefined },
-        ...currentChoice(!!branch, chosen),
-        ...choices.map((choice, i) => ({
-          value: String(i),
-          label: display(choice),
-          selected: i === at,
-        })),
-      ],
-      (choice) => {
-        // The new kind keeps the settings it has too, and the keys no kind describes. The
-        // settings of the old kind alone do not carry over.
-        const next = choice === "" ? undefined : branches[Number(choice)];
-        const now = getAt(current, path);
-        const kept = isRecord(now)
-          ? Object.fromEntries(
-              Object.entries(now).filter(
-                ([name]) =>
-                  name !== key &&
-                  (next?.properties?.[name] ||
-                    !branches.some((option) => option.properties?.[name])),
-              ),
-            )
-          : {};
-        const cleared = Object.keys(kept).length ? kept : undefined;
-        forget(path);
-        toggled.set(pathKey(path), choice !== "");
-        commit(path, next ? { ...kept, [key]: choices[Number(choice)] } : cleared);
-      },
-    );
-    return { control: picker, body: branch ? () => groupRows(field, branch, key) : undefined };
-  }
-
-  // On / Off / a fixed value / Custom settings: a boolean or constant, or an object of settings.
-  function choiceParts(field: Field, value: unknown): RowParts {
-    const { path } = field;
-    const branches = alts(field.node);
-    const object = branches.find((branch) => typeOf(branch) === "object") ?? {};
-    const hasBoolean = branches.some((branch) => typeOf(branch) === "boolean");
-    const constants = branches.map(constOf).filter((x) => x !== undefined);
-    const custom = isRecord(value);
-    const index = constants.findIndex((x) => x === value);
-    const known =
-      value === undefined || custom || index >= 0 || (hasBoolean && typeof value === "boolean");
-    const picker = select(
-      idOf(path),
-      [
-        { value: "", label: placeholder(field), selected: value === undefined },
-        ...currentChoice(known, value),
-        ...(hasBoolean
-          ? [
-              { value: "true", label: "On", selected: value === true },
-              { value: "false", label: "Off", selected: value === false },
-            ]
-          : []),
-        ...constants.map((constant, i) => ({
-          value: `c:${i}`,
-          label: display(constant),
-          selected: i === index,
-        })),
-        { value: "custom", label: "Custom settings…", selected: custom },
-      ],
-      (choice) => {
-        const chosen: Record<string, unknown> = {
-          "": undefined,
-          true: true,
-          false: false,
-          custom: {},
-        };
-        toggled.set(pathKey(path), choice === "custom");
-        commit(path, choice in chosen ? chosen[choice] : constants[Number(choice.slice(2))]);
-      },
-    );
-    return { control: picker, body: custom ? () => groupRows(field, object) : undefined };
-  }
-
-  // Simple (a string) or Detailed (an object whose first text setting holds the simple value).
-  function shortLongParts(field: Field, value: unknown, label: string): RowParts {
-    const { path } = field;
-    const object = alts(field.node).find((branch) => typeOf(branch) === "object") ?? {};
-    const detailed = isRecord(value);
-    const first = Object.entries(object.properties ?? {}).find(
-      ([, child]) => typeOf(child) === "string",
-    )?.[0];
-    // Simple holds the first text setting alone, so it is offered while nothing else is set.
-    const more = detailed && Object.keys(value).some((name) => name !== first);
-    const form = (long: boolean) => ({
-      label: long ? "Detailed" : "Simple",
-      pressed: long === detailed,
-      ...(!long && more ? { unavailable: "Reset the other settings first." } : {}),
-      pick() {
-        if (long && !detailed) {
-          commit(path, typeof value === "string" && value && first ? { [first]: value } : {});
-        } else if (!long && detailed) {
-          const simple = first ? value[first] : undefined;
-          commit(path, typeof simple === "string" ? simple : undefined);
-        }
-      },
-    });
-    return {
-      control: detailed
-        ? null
-        : control({ ...field, node: { type: "string" } }, value, "string", label),
-      summary: detailed ? groupSummary(value) || "Detailed" : "",
-      body: () => [
-        segments(idOf(path, "-form"), `${label} form`, [form(false), form(true)]),
-        ...(detailed ? groupRows(field, object) : []),
-      ],
-    };
-  }
-
-  // Text, or a Secret reference {source, provider, id} OpenClaw resolves at runtime.
-  function secretParts(field: Field, value: unknown, label: string): RowParts {
-    const { path } = field;
-    const id = idOf(path);
-    const reference = isRecord(value) ? value : null;
-    const sources = alts(field.node)
-      .filter((branch) => typeOf(branch) === "object")
-      .map((branch) => String(constOf(branch.properties?.source)));
-    const mode = () =>
-      select(
-        `${id}-mode`,
-        [
-          { value: "text", label: "Text value", selected: !reference },
-          ...sources.map((source) => ({
-            value: source,
-            label: `Secret reference (${source})`,
-            selected: reference?.source === source,
-          })),
-        ],
-        (choice) =>
-          commit(
-            path,
-            choice === "text" ? undefined : { source: choice, provider: "default", id: "" },
-          ),
-        { "aria-label": `${label} value type` },
-      );
-    if (!reference) {
-      const input = textInput(
-        id,
-        typeof value === "string" ? value : undefined,
-        placeholder(field),
-        "password",
-      );
-      input.addEventListener("change", () =>
-        commit(path, input.value === "" ? undefined : input.value),
-      );
-      return {
-        control: input,
-        body: sources.length
-          ? () => [element("div", { className: "configuration-secret" }, mode())]
-          : undefined,
-      };
-    }
-    return {
-      summary: `${display(reference.source)}: ${display(reference.id) || "…"}`,
-      body() {
-        const provider = textInput(`${id}-provider`, reference.provider, "provider");
-        provider.setAttribute("aria-label", "Provider");
-        provider.addEventListener("change", () =>
-          commit([...path, "provider"], provider.value || undefined),
-        );
-        const key = textInput(
-          `${id}-id`,
-          reference.id,
-          reference.source === "env" ? "ENV_VAR_NAME" : "id",
-        );
-        key.setAttribute("aria-label", "ID");
-        key.addEventListener("change", () => commit([...path, "id"], key.value));
-        return [element("div", { className: "configuration-secret" }, mode(), provider, key)];
-      },
-    };
-  }
-
   function rowParts(field: Field, value: unknown, kind: Kind, label: string): RowParts {
     switch (kind) {
       case "group":
@@ -1709,14 +1466,6 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         return mapParts(field, value, label);
       case "objlist":
         return listParts(field, value, label);
-      case "variant":
-        return variantParts(field, value);
-      case "choiceobj":
-        return choiceParts(field, value);
-      case "shortlong":
-        return shortLongParts(field, value, label);
-      case "secret":
-        return secretParts(field, value, label);
       case "list": {
         // A couple of short values fit the row; more wait behind the chevron.
         const items = Array.isArray(value) ? value : value === undefined ? [] : [value];
@@ -1727,11 +1476,6 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
               body: () => [chips(field, value)],
             };
       }
-      case "json":
-        return {
-          summary: value === undefined ? "" : JSON.stringify(value),
-          body: () => [jsonBox(field, value)],
-        };
       default:
         return { control: control(field, value, kind, label) };
     }
@@ -1750,8 +1494,14 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     const { path } = field;
     const value = getAt(current, path);
     const natural = kindOf(field.node);
-    // A group-typed value that is not an object shows as its JSON.
-    const kind = natural === "group" && value !== undefined && !isRecord(value) ? "json" : natural;
+    // A value of another shape than its control (a group that is not an object, text that is a
+    // Secret reference or another object) is edited as JSON, so the control cannot replace it.
+    const structured = typeof value === "object" && value !== null;
+    const kind =
+      value !== undefined &&
+      (natural === "group" ? !isRecord(value) : structured && INLINE.has(natural))
+        ? "json"
+        : natural;
     const id = idOf(path);
     const key = pathKey(path);
     const label = shown.title ?? shortLabel(field.label, shown.context);

@@ -330,31 +330,47 @@ test("Settings keeps what a reader typed when the next click changes the same li
   assert.equal(await typed("42"), 42);
 });
 
-test("a value that leaves out its kind shows that kind's settings, and a kind change keeps the shared ones", async (t) => {
-  // The pinned runtime's tools.github is one of two kinds. "oauth" is the kind that may be left
-  // out, so this document is an oauth profile.
+test("a setting with no form control sends the reader to the JSON, and the form keeps its value", async (t) => {
+  // The form has the controls of OpenClaw's own Control UI. tools.github is one of two kinds of
+  // object, and the Gateway token here is a Secret reference: neither has a control.
   const github = { profileId: "profile-v1", gitAuthor: { name: "Agent" } };
-  const { page, values } = await openDraft(t, "Settings kind", { tools: { github } });
+  const token = { source: "env", provider: "default", id: "GATEWAY_TOKEN" };
+  const { page, values } = await openDraft(t, "Settings structured", { tools: { github } });
+  const document = {
+    ...values,
+    gateway: { ...(values.gateway as object), auth: { token } },
+    tools: { github },
+  };
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await jsonEditor(page).fill(JSON.stringify(document));
   await viewButton(page, "Settings").click();
   const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+
+  // A text setting that holds an object offers no text box, which would replace the object.
+  await search.fill("gateway token");
+  await search.press("Enter");
+  const tokenRow = settingRow(page, "gateway.auth.token");
+  await tokenRow.getByRole("button", { name: "Edit in JSON: Token", exact: true }).waitFor();
+  assert.equal(await tokenRow.getByRole("textbox").count(), 0);
+
+  // Another change in the form keeps both values.
+  await search.fill("log level");
+  await search.press("Enter");
+  await settingRow(page, "logging.level").getByRole("combobox").selectOption({ label: "debug" });
+
   await search.fill("github cli identity");
   await search.press("Enter");
-  const kind = settingRow(page, "tools.github").getByRole("combobox").first();
-  assert.equal(await kind.locator("option:checked").textContent(), "oauth");
-  await settingRow(page, "tools.github").locator(".configuration-row-toggle").first().click();
+  await settingRow(page, "tools.github")
+    .getByRole("button", { name: /^Edit in JSON: / })
+    .click();
+  assert.equal(await viewButton(page, "JSON").getAttribute("aria-pressed"), "true");
   assert.equal(
-    await settingRow(page, "tools.github.profileId").getByRole("textbox").inputValue(),
-    "profile-v1",
+    await jsonEditor(page).evaluate((editor) => editor === globalThis.document.activeElement),
+    true,
   );
-
-  // Both kinds have profileId and gitAuthor, so the other kind keeps them.
-  await kind.selectOption({ label: "app-installation" });
-  await settingRow(page, "tools.github.profileId").getByRole("textbox").waitFor();
-  await viewButton(page, "JSON").click();
   assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), {
-    ...values,
-    tools: { github: { ...github, kind: "app-installation" } },
+    ...document,
+    logging: { level: "debug" },
   });
 });
 
