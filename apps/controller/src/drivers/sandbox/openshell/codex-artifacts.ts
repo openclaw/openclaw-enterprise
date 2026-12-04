@@ -1,7 +1,7 @@
 import { isIP } from "node:net";
 
 import { ConfigurationValidationError } from "@openclaw-enterprise/contracts";
-import type { AgentRevision, OpenClawConfigurationDocument } from "@openclaw-enterprise/contracts";
+import type { OpenClawConfigurationDocument } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy } from "@openclaw-enterprise/utils";
 
 import { AGENT_POLICY_PREFIX } from "./policy.ts";
@@ -19,7 +19,7 @@ function refuse(): never {
       path: "/policy/codexArtifactRuleNames",
       code: "INVALID_VALUE",
       message:
-        "Protected Codex artifacts require the exact declared credential-free, inspected, read-only rules.",
+        "Codex artifacts require the exact declared credential-free, inspected, read-only rules.",
     },
   ]);
 }
@@ -148,57 +148,4 @@ export function qualifyOpenShellCodexArtifactRules(
     refuse();
   }
   return qualifiedMap(Object.fromEntries(names.map((name) => [name, defaults[name]!])));
-}
-
-/** Both paired compilers consume immutable admission, never current Installation defaults. */
-export function openShellProtectedCodexArtifacts(
-  revision: Readonly<AgentRevision> | undefined,
-): Readonly<OpenClawConfigurationDocument> {
-  const snapshot = revision?.sandboxPolicy;
-  const nativeGit = revision?.executionAdmission.version === 9;
-  if (nativeGit && !snapshot?.repositoryNetworkPolicy?.grants.length) {
-    refuse();
-  }
-  if (revision === undefined || snapshot === undefined) {
-    return {};
-  }
-  const keys = ["driverId", "implementation", "version", "defaults", "additions"];
-  if (Object.hasOwn(snapshot, "repositoryNetworkPolicy")) {
-    keys.push("repositoryNetworkPolicy");
-    if (
-      snapshot.repositoryNetworkPolicy === undefined ||
-      (nativeGit
-        ? revision.egressPlan?.repositoryGitAuthorization !== "network-policy"
-        : revision.executionAdmission.version !== 5 ||
-          revision.egressPlan?.repositoryGitAuthorization !== "online-request") ||
-      !revision.repositoryCredentials?.bindings.length ||
-      !revision.repositoryCredentials.bindings.every(
-        ({ profile }) => profile === "github-repository",
-      )
-    ) {
-      refuse();
-    }
-  }
-  exactKeys(snapshot, keys);
-  if (
-    revision.executionAdmission.mode !== "protected" ||
-    revision.harness.id !== "codex" ||
-    revision.harness.mode !== "dedicated" ||
-    !revision.egressPlan?.repositoryGit ||
-    revision.repositoryCredentials === undefined ||
-    !Array.isArray(revision.repositoryCredentials.bindings) ||
-    revision.repositoryCredentials.bindings.length === 0 ||
-    typeof snapshot.driverId !== "string" ||
-    snapshot.driverId.length === 0 ||
-    snapshot.driverId !== revision.sandboxDriverId ||
-    snapshot.driverId !== revision.egressPlan.sandboxDriverId ||
-    snapshot.implementation !== "openshell" ||
-    !Number.isSafeInteger(snapshot.version) ||
-    snapshot.version < 1 ||
-    !Array.isArray(snapshot.additions) ||
-    snapshot.additions.length !== 0
-  ) {
-    refuse();
-  }
-  return qualifiedMap(snapshot.defaults);
 }

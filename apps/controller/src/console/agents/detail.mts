@@ -12,6 +12,7 @@ import type {
   SecretBindings,
   SecretMetadata,
   RepositoryNetworkGrant,
+  RepositoryRevisionStateSchema,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
 import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
@@ -1092,6 +1093,7 @@ export async function renderAgentDetail(
     agent.executionMode === "dedicated" && configuredHarnessId(values) === "codex";
   const hasRepositoryPermissions = (values: OpenClawConfigurationDocument) =>
     isDedicatedCodex(values) &&
+    !agent.repositoryAccess?.githubInstallationId &&
     repositorySelections(agent.repositoryAccess).some(
       ({ profile }) => profile === "github-repository",
     );
@@ -7631,9 +7633,23 @@ export async function renderAgentDetail(
         );
       }
     } else {
+      // Read exact Git grants from the HTTP revision snapshot. The current draft
+      // can already name a different repository or access level.
+      type RevisionAccess = AgentRevision["repositoryCredentials"] &
+        Pick<Static<typeof RepositoryRevisionStateSchema>, "grants">;
+      const admitted: RevisionAccess | undefined = draft
+        ? undefined
+        : snapshot.repositoryCredentials;
       const repositoryBindings = draft
         ? repositorySelections(agent.repositoryAccess)
-        : snapshot.repositoryCredentials?.bindings;
+        : admitted?.bindings;
+      const repositoryLabels =
+        admitted?.grants?.map(({ repository, access }) => `${repository} · ${gitLabel(access)}`) ??
+        repositoryBindings?.map((binding) =>
+          draft
+            ? draftRepositorySummary(binding)
+            : `${binding.repositoryRef} · ${repositoryProfile(binding.profile)?.label ?? "Unknown access level"}`,
+        );
       const snapshotDirectSources = draft
         ? []
         : directCredentialSourceBindings(snapshot.credentialSources);
@@ -7646,12 +7662,7 @@ export async function renderAgentDetail(
         ["Backend (experimental)", draft ? agent.backendId : snapshot.backendId],
         [
           draft && reviewRepositories ? "Repository credential profiles" : "Repository access",
-          repositoryBindings
-            ?.map(
-              (binding) =>
-                `${binding.repositoryRef} · ${draft ? draftRepositoryLabel(binding) : (repositoryProfile(binding.profile)?.label ?? "Unknown access level")}`,
-            )
-            .join(", ") || (draft ? "None selected" : "None"),
+          repositoryLabels?.join(", ") || (draft ? "None selected" : "None"),
         ],
         [
           "Harness authentication",
@@ -7739,6 +7750,7 @@ export async function renderAgentDetail(
           snapshotHeading ?? element("h2", {}, "Configuration draft"),
           summary(values, details),
           !(draft && (reviewRepositories || agent.repositoryAccess?.githubAppClientId)) &&
+            !admitted?.grants &&
             repositoryBindings?.some((binding) => repositoryProfile(binding.profile)?.writes)
             ? element("p", { className: "hint repository-write-access" }, repositoryWriteAccessHelp)
             : null,
@@ -7831,19 +7843,19 @@ export async function renderAgentDetail(
     return holder;
   }
 
-  function draftRepositoryLabel(binding: { repositoryRef: string; profile: string }) {
+  function gitLabel(access: "read" | "write") {
+    return access === "write" ? "Read/write Git" : "Read-only Git";
+  }
+  function draftRepositorySummary(binding: { repositoryRef: string; profile: string }) {
     const selected = agent.repositoryAccess?.githubAppClientId
       ? agent.repositoryAccess.repositories.find(
           ({ repositoryRef }) => repositoryRef === binding.repositoryRef,
         )
       : undefined;
-    if (selected?.access === "write") {
-      return "Read/write Git";
-    }
-    if (selected?.access === "read") {
-      return "Read-only Git";
-    }
-    return repositoryProfile(binding.profile)?.label ?? "Unknown access level";
+    const label = selected?.access
+      ? gitLabel(selected.access)
+      : (repositoryProfile(binding.profile)?.label ?? "Unknown access level");
+    return `${selected?.repository ?? binding.repositoryRef} · ${label}`;
   }
 
   function repositoryAccessSummary(reason: string) {
@@ -7863,9 +7875,7 @@ export async function renderAgentDetail(
         ? element(
             "ul",
             { className: "repository-access-summary" },
-            ...bindings.map((binding) =>
-              element("li", {}, `${binding.repositoryRef} · ${draftRepositoryLabel(binding)}`),
-            ),
+            ...bindings.map((binding) => element("li", {}, draftRepositorySummary(binding))),
           )
         : null,
       !agent.repositoryAccess?.githubAppClientId &&
@@ -7931,7 +7941,7 @@ export async function renderAgentDetail(
         !dirty ||
         !fields?.isSettled() ||
         fields.blocksCreate() ||
-        (fields.bindings().length > 0 && !fields.hasValidSelection());
+        ((fields.bindings().length > 0 || fields.scoped()) && !fields.hasValidSelection());
       if (save.getAttribute("aria-busy") !== String(pending)) {
         save.setAttribute("aria-busy", String(pending));
       }
