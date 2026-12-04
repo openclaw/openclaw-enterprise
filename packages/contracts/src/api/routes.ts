@@ -545,7 +545,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       body: InstallationAuditCapturePolicySchema,
-      response: { 200: InstallationAuditPolicyResponse, ...mutationErrors, 501: ErrorResponseRef },
+      response: { 200: InstallationAuditPolicyResponse, ...createErrors, 501: ErrorResponseRef },
     },
   },
   {
@@ -578,7 +578,7 @@ export const occApiRoutes = [
       params: NamespaceParams,
       querystring: EmptyQuery,
       body: NamespaceAuditCapturePolicySchema,
-      response: { 200: NamespaceAuditPolicyResponse, ...mutationErrors, 501: ErrorResponseRef },
+      response: { 200: NamespaceAuditPolicyResponse, ...createErrors, 501: ErrorResponseRef },
     },
   },
   {
