@@ -229,30 +229,29 @@ listener exposes no admission or close endpoint. Control bodies may be at most
 
 ### Recover an admission
 
-Before dispatch, the CLI prints a nonsecret `X-Admission-Id` (13-digit Unix
-timestamp in milliseconds, a hyphen and a lowercase UUIDv4). A new ID must be
-under 60 seconds old and cannot be future-dated. HTTP 201 returns the bearer
-once. Repeating the same admission with the same ID can recover status (HTTP
-200), but never another bearer. Conflicting requests fail. If a response is
-lost, keep the admission ID and inspect the original owner before requesting
-replacement material.
+The Worker saves the attempt before it asks the broker to open a session.
+The broker checks the ID and request against that attempt through the Worker's
+private receipt socket. It refuses new admissions if the journal is unavailable.
+The Worker checks `durableAdmissionVersion: 1` for readiness and new attempts.
+Recovery, closure and runtime retirement can proceed without that version check.
 
-For platform admission the worker requires `durableAdmissionVersion: 1` before
-new attempts and readiness. Checking this version does not inspect the journal.
-Recovery, closure and runtime retirement can proceed without that check.
+The Worker sends the saved ID in `X-Admission-Id` (a 13-digit Unix timestamp in
+milliseconds, a hyphen and a lowercase UUIDv4). A new ID must be under 60 seconds
+old and cannot be future-dated. HTTP 201 returns the bearer once. If a response
+is lost, inspect the original owner. Repeating the same admission can recover
+status (HTTP 200). It cannot return another bearer. Conflicting requests fail.
 
-For a new session, pass `operator open --request-json` a private file with
-`durationSeconds`, `profile`, `namespaceId`, `repositoryRef`, `expectedBinding`,
-`deadlineWallMs` and `preparedOnly: true`. Omit `durableAdmission` from the file.
-The CLI adds `durableAdmission: true` to the `POST /v1/sessions` body.
+If you use `operator open` for recovery, supply the original `--admission-id`.
+Otherwise the CLI generates an ID that the Worker does not recognize. Pass
+`--request-json` a private file with the saved `durationSeconds`, `profile`,
+`namespaceId`, `repositoryRef`, `expectedBinding` and `deadlineWallMs`.
+Keep `preparedOnly: true` for a prepared attempt. Omit `durableAdmission` from
+the file. The CLI adds it to the control request.
 
-The broker reserves the original attempt through the Worker's private receipt
-socket before releasing the bearer. The Worker
-can look up the attempt with `recoverOnly: true` without opening a session.
-If no admission exists, recovery can record that the attempt must never open
-a session. For an existing session, disposal remains unknown until the
-original broker records a terminal receipt. If the journal is unavailable,
-the broker refuses new admissions.
+Set `recoverOnly: true` to prevent the request from opening a session. If the
+broker has no admission, recovery can permanently close that attempt to new
+admission. For an existing session, disposal remains unknown until the original
+broker records a terminal receipt.
 
 The broker can return `overloaded` when it tracks twice the session limit in
 admission records. Restart loses local records. The Worker can still read
