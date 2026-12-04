@@ -225,6 +225,7 @@ test("IAM decision reasons must be strings before an installation-admin read", a
       return "https://metrics.example.test";
     },
   });
+  assert.equal(protectedReads, 0, "startup must not read the protected observability setting");
   t.after(() => app.close());
   const session = await signInToControllerApp(app, authFixture);
   const read = () =>
@@ -348,17 +349,18 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
     };
 
     let heldFirst = false;
-    const iam = new NativeIAMDriver({
-      loadNativeIAMState: async () => {
-        if (
-          !heldFirst &&
-          holdFirstHandler !== undefined &&
-          recorded.some((event) => event.action === API_REQUEST_AUDIT_ACTIONS.admitted)
-        ) {
+    class DrainIAM extends NativeIAMDriver {
+      override async authorize(request: Parameters<IAMDriver["authorize"]>[0]) {
+        if (!heldFirst && holdFirstHandler !== undefined && request.resource.kind === "namespace") {
           heldFirst = true;
           firstHandlerEntered?.();
           await holdFirstHandler;
         }
+        return super.authorize(request);
+      }
+    }
+    const iam = new DrainIAM({
+      loadNativeIAMState: async () => {
         return {
           identities: [principal],
           groups: [],
@@ -538,16 +540,6 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
 
       // Now finish req1 completely while req2's 503 result audit is still in flight.
       releaseFirst.resolve();
-      await waitFor(
-        "first request 200 result audit",
-        () =>
-          scenario.recorded.find(
-            (event) =>
-              event.action === API_REQUEST_AUDIT_ACTIONS.result &&
-              event.details?.statusCode === 200,
-          ),
-        { timeoutMs: 5_000 },
-      );
 
       // State must remain open and audit_drain_finished must wait for the in-flight 503 audit.
       await new Promise((resolve) => setImmediate(resolve));
@@ -568,7 +560,13 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
       const events = scenario.drainEvents();
       assert.equal(events.length, 2);
       assert.equal(events[1]?.event, "http.audit_drain_finished");
-      assert.equal(events[1]?.outcome, "recorded");
+      assert.equal(events[1]?.outcome, "queued");
+      assert.ok(
+        scenario.recorded.some(
+          (event) =>
+            event.action === API_REQUEST_AUDIT_ACTIONS.result && event.details?.statusCode === 200,
+        ),
+      );
       const req2Id = held503Event.requestId;
       assert.deepEqual(
         scenario.recorded
@@ -622,14 +620,15 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
       // without invoking onClose done() again or emitting a duplicate audit_drain_finished event.
       releaseSecond.resolve();
       await waitFor(
-        "late 503 audit failure log",
+        "late 503 audit delivery loss",
         () =>
           scenario.logs
             .map(requireLogRecord)
             .find(
               (entry) =>
-                entry.event === "http.audit_append_failed" &&
-                entry.action === API_REQUEST_AUDIT_ACTIONS.result,
+                entry.event === "audit.delivery_health" &&
+                entry.reasonCode === "AUDIT_DELIVERY_CLOSED" &&
+                Number(entry.lostEvents) > 0,
             ),
         { timeoutMs: 5_000 },
       );
@@ -682,16 +681,6 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
       releaseSecond.resolve();
       const held503Event = await audit503Started.promise;
       releaseFirst.resolve();
-      await waitFor(
-        "first request 200 result audit",
-        () =>
-          scenario.recorded.find(
-            (event) =>
-              event.action === API_REQUEST_AUDIT_ACTIONS.result &&
-              event.details?.statusCode === 200,
-          ),
-        { timeoutMs: 5_000 },
-      );
 
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(scenario.isStateClosed(), false);
@@ -706,6 +695,42 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
       assert.equal(events[1]?.requestId, held503Event.requestId);
     },
   );
+
+  await t.test("bounds shutdown when a result writer cannot settle", async () => {
+    const scenario = await startDrainApp();
+    const started = Promise.withResolvers<AuditEvent>();
+    const release = Promise.withResolvers<void>();
+    scenario.setResultAppendGate(
+      (event) =>
+        event.action === API_REQUEST_AUDIT_ACTIONS.result && event.details?.statusCode === 401,
+      release.promise,
+      (event) => started.resolve(event),
+    );
+    const response = await fetch(`${scenario.endpoint}/namespaces/${allowedNamespace}`);
+    assert.equal(response.status, 401, "a blocked audit writer must not delay the response");
+    const event = await started.promise;
+    const before = performance.now();
+    await scenario.app.close();
+    assert.ok(performance.now() - before < 2_000, "audit shutdown exceeded its deadline");
+    assert.equal(scenario.isStateClosed(), true);
+    const health = scenario.logs
+      .map(requireLogRecord)
+      .find(
+        (entry) =>
+          entry.event === "audit.delivery_health" && entry.reasonCode === "AUDIT_SHUTDOWN_TIMEOUT",
+      );
+    assert.equal(health?.unconfirmedEvents, 1);
+    assert.equal(health?.lostEvents, 0);
+    const finished = scenario.drainEvents().at(-1);
+    assert.equal(finished?.outcome, "reconcile");
+    assert.equal(finished?.requestId, event.requestId);
+    release.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(
+      scenario.recorded.some((item) => item.id === event.id),
+      false,
+    );
+  });
 
   await t.test(
     "holds State open for an early-rejected 401 result audit already in flight at shutdown",
@@ -740,7 +765,7 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
       const events = scenario.drainEvents();
       assert.equal(events.length, 2);
       assert.equal(events[1]?.event, "http.audit_drain_finished");
-      assert.equal(events[1]?.outcome, "recorded");
+      assert.equal(events[1]?.outcome, "queued");
       assert.deepEqual(
         scenario.recorded
           .filter((event) => event.requestId === held401Event.requestId)

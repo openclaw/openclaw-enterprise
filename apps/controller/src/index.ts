@@ -612,6 +612,8 @@ function requestAuditDrain(routes: FastifyInstance) {
         reconcile?: { requestId: string; code: Uncertain };
       }
     | undefined;
+  let announced = false;
+  let reported = false;
 
   function report(level: "info" | "warn", event: Record<string, unknown>) {
     try {
@@ -630,6 +632,7 @@ function requestAuditDrain(routes: FastifyInstance) {
       }
       closing = { done, finished: false, started: performance.now() };
       const [requestId, operationId] = first.value;
+      announced = true;
       report("info", {
         event: "http.audit_drain_started",
         pending: pending.size,
@@ -671,16 +674,38 @@ function requestAuditDrain(routes: FastifyInstance) {
       }
       if (pending.size === 0) {
         closing.finished = true;
-        const event = {
-          event: "http.audit_drain_finished",
-          durationMs: Math.round(performance.now() - closing.started),
-        };
-        if (closing.reconcile !== undefined) {
-          report("warn", { ...event, outcome: "reconcile", ...closing.reconcile });
-        } else {
-          report("info", { ...event, outcome: "queued" });
-        }
         closing.done();
+      }
+    },
+    backgroundStart(event: AuditEvent | undefined, count: number) {
+      if (!announced && closing && event && count > 0) {
+        announced = true;
+        report("info", {
+          event: "http.audit_drain_started",
+          pending: count,
+          requestId: event.requestId,
+          operationId: event.details?.operationId,
+        });
+      }
+    },
+    backgroundFinish(unsettled: AuditEvent | undefined) {
+      if (!announced || !closing || reported) {
+        return;
+      }
+      reported = true;
+      const event = {
+        event: "http.audit_drain_finished",
+        durationMs: Math.round(performance.now() - closing.started),
+      };
+      const reconcile =
+        closing.reconcile ??
+        (unsettled
+          ? { requestId: unsettled.requestId, code: "AUDIT_RESULT_UNCONFIRMED" as const }
+          : undefined);
+      if (reconcile) {
+        report("warn", { ...event, outcome: "reconcile", ...reconcile });
+      } else {
+        report("info", { ...event, outcome: "queued" });
       }
     },
   };
@@ -742,11 +767,15 @@ function agentChatDrain(routes: FastifyInstance) {
 
 export function createFastifyApp(options: ControllerAppOptions): FastifyInstance {
   const deliveries = new Map<AuditSink, BackgroundAuditDelivery>();
+  const pendingResults = new Map<string, AuditEvent>();
   const backgroundSink = (sink: AuditSink): AuditSink => {
     let delivery = deliveries.get(sink);
     if (delivery === undefined) {
       delivery = new BackgroundAuditDelivery({
-        write: (event) => sink.append(event),
+        write: async (event) => {
+          await sink.append(event);
+          pendingResults.delete(event.id);
+        },
         report: (health) => {
           try {
             options.logger?.warn({ event: "audit.delivery_health", ...health });
@@ -757,15 +786,29 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       });
       deliveries.set(sink, delivery);
     }
-    return { append: async (event) => delivery.enqueue(event) };
+    return {
+      append: async (event) => {
+        if (event.action === API_REQUEST_AUDIT_ACTIONS.result && pendingResults.size < 1024) {
+          pendingResults.set(event.id, event);
+        }
+        delivery.enqueue(event);
+      },
+    };
   };
-  options = {
-    ...options,
-    auditSink: backgroundSink(options.auditSink),
-    ...(options.durableRequestAuditSink === undefined
-      ? {}
-      : { durableRequestAuditSink: backgroundSink(options.durableRequestAuditSink) }),
+  const descriptors: Record<string, PropertyDescriptor> = Object.getOwnPropertyDescriptors(options);
+  descriptors.auditSink = {
+    value: backgroundSink(options.auditSink),
+    enumerable: true,
+    configurable: true,
   };
+  if (options.durableRequestAuditSink !== undefined) {
+    descriptors.durableRequestAuditSink = {
+      value: backgroundSink(options.durableRequestAuditSink),
+      enumerable: true,
+      configurable: true,
+    };
+  }
+  options = Object.create(Object.getPrototypeOf(options), descriptors) as ControllerAppOptions;
   const readManagedMcpToolNames = (
     endpoint: string,
     accessToken: string,
@@ -899,8 +942,14 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     openResponses.add(response);
     response.once("close", () => openResponses.delete(response));
   });
-  app.addHook("onClose", async () => {
-    await Promise.all([...deliveries.values()].map((delivery) => delivery.close()));
+  // Child scopes close before composition's root State hook. Register this child
+  // before the request/chat drains so producers finish before their queues close.
+  void app.register(async (scope) => {
+    scope.addHook("onClose", async () => {
+      drain?.backgroundStart(pendingResults.values().next().value, pendingResults.size);
+      await Promise.all([...deliveries.values()].map((delivery) => delivery.close()));
+      drain?.backgroundFinish(pendingResults.values().next().value);
+    });
   });
   app.addHook("preClose", async () => {
     for (const response of openResponses) {
