@@ -119,10 +119,11 @@ remain distinct observations. `tools.ts` keeps the known-duplicate attempt
 guard while missing observation scope or failed delivery cannot block a new
 call. Legacy `openclaw.runtime.tool_attempt.admitted` records remain readable.
 
-`PreparedRepositoryGitStore` and `postgresEgressSendReceipts` keep durable send
-receipts and their business fences. After a confirmed receipt transition they
-attempt `repository_send` or `egress_send` observations separately. Evidence
-failure cannot revoke a permitted receipt or trigger a second send.
+`PreparedRepositoryGitStore` keeps durable Repository broker send receipts and their
+business fences. After a confirmed receipt transition it attempts a `repository_send`
+observation separately. Evidence failure cannot revoke a permitted receipt or
+trigger a second send. Earlier `egress_send` records came from the retired Proxy;
+the native Credential Proxy does not issue those receipts.
 
 ## Debugging and Verification
 
@@ -142,6 +143,8 @@ failure cannot revoke a permitted receipt or trigger a second send.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04: Preserve the distinction between Repository broker receipts and retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb)
 
 - 2026-12-03 16:26: Trace independent asynchronous delivery, worker recovery State, exact disclosure authorization, tool policy, and receipt observations. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - ed4ef832)
 

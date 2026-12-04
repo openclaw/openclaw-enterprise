@@ -243,18 +243,25 @@ export function pluginConnectionControl(
           const updateConnect = () => {
             connect.disabled = !selectedClient || selectedScopes === null;
           };
-          function showSetup(template: OAuthTemplate, message: string) {
-            status.textContent = message;
-            if (context.installationAdmin === true) {
+          function showSetup(template: OAuthTemplate, problem?: string) {
+            const admin = context.installationAdmin === true;
+            status.textContent =
+              problem ??
+              (admin
+                ? `No eligible OAuth client. Choose Register client on the ${template.displayName} row, then refresh here.`
+                : "No eligible OAuth client. Ask an Installation administrator to register one for this issuer and token URL.");
+            if (admin) {
               const settings = new URL(`/console/${connectionTemplatesPage}`, location.origin);
               settings.searchParams.set("namespace", context.namespaceId);
-              settings.searchParams.set("edit", template.id);
-              const edit = element(
+              if (problem) {
+                settings.searchParams.set("edit", template.id);
+              }
+              const link = element(
                 "a",
                 { href: settings.href, target: "_blank", rel: "noopener noreferrer" },
-                "Edit connection template",
+                problem ? "Edit connection template" : "Open connection templates",
               );
-              clientArea.append(element("p", {}, edit));
+              clientArea.append(element("p", {}, link));
             }
             clientArea.append(refresh());
           }
@@ -292,10 +299,7 @@ export function pluginConnectionControl(
                 return;
               }
               if (!Array.isArray(clients) || !clients.length) {
-                showSetup(
-                  template,
-                  "No eligible OAuth client is registered for this template. Ask an Installation administrator to register one for its issuer and token URL.",
-                );
+                showSetup(template);
                 return;
               }
               const clientPicker = element(

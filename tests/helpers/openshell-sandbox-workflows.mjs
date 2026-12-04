@@ -87,7 +87,7 @@ import {
 } from "../helpers/envoy-workspace-gateway.mjs";
 import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.ts";
 import { issueServingCertificate } from "./keycloak-issuer-material.ts";
-import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.mjs";
+import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.ts";
 import {
   pollReplacementActivation,
   redeployOpenShellReplacement,
@@ -2283,7 +2283,7 @@ async function prepareProductionInstallation(
       const registration = loaded.credentialDeliveryRegistration;
       assert.equal(loaded.installation.drivers.token_service?.id, "occ");
       assert.equal(registration?.require("sandbox"), loaded.sandboxDriver);
-      assert.equal(registration?.require("credential_proxy_delivery").id, loaded.sandboxDriver.id);
+      assert.equal(registration?.require("credential_proxy").id, loaded.sandboxDriver.id);
       createSandboxDriver.observeBundledSandbox(loaded.sandboxDriver);
     }
     return loaded;
