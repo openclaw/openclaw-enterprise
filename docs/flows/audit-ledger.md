@@ -89,7 +89,9 @@ bounded Installation and Namespace snapshots in the background. It separately
 refreshes recently used Namespaces outside the startup prefix, and treats an
 unknown or expired policy as unavailable. The writer rechecks the effective
 policy version; a matching committed descriptor completes an exact replay even
-if the policy changed after the first commit.
+if the policy changed after the first commit. If a quota rejection committed but
+its acknowledgement was lost, the delivery retry reconciles the unavailable
+descriptor and reports that content loss once.
 
 ### 4. Worker safety depends on work State
 
@@ -167,6 +169,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 14:07: Reconcile content loss after an uncertain writer COMMIT. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 643191f9)
 
 - 2026-12-04 14:02: Attribute singleton delivery gaps to validated opaque event IDs. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 3eaab4a8)
 

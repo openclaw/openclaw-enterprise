@@ -77,6 +77,7 @@ export async function appendProtectedAuditContent(
   client: PostgresQueryClient,
   event: AuditEvent,
   content: readonly SealedAuditContent[] = [],
+  recoverCommittedLoss = false,
 ): Promise<number> {
   const descriptors = event.content ?? [];
   if (!descriptors.length && !content.length) {
@@ -177,6 +178,9 @@ export async function appendProtectedAuditContent(
         ) {
           // A committed disposition is authoritative on an exact delivery retry,
           // even if policy changed after the first COMMIT acknowledgement was lost.
+          if (recoverCommittedLoss && row.original_status === "unavailable") {
+            lost++;
+          }
           await client.query("RELEASE SAVEPOINT audit_content_item");
           continue;
         }

@@ -2166,8 +2166,13 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.queueOptions = Object.freeze({ ...(options.workQueue ?? {}) });
     this.bootstrapNativeIAM = options.bootstrapNativeIAM;
     const auditWriteTimeoutMs = options.auditWriteTimeoutMs;
+    const uncertainContentWrites = new Set<string>();
     this.auditDelivery = new BackgroundAuditDelivery({
       ...options.auditDelivery,
+      onDisposition: (event, outcome) => {
+        uncertainContentWrites.delete(event.id);
+        options.auditDelivery?.onDisposition?.(event, outcome);
+      },
       write: async (event, signal, content) => {
         let client: PostgresClient;
         try {
@@ -2178,6 +2183,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         let discard = false;
         let released = false;
         let committing = false;
+        let lostContent = 0;
         let transportError: Error | undefined;
         const release = (destroy: boolean) => {
           if (!released) {
@@ -2224,8 +2230,13 @@ export class PostgresPlatformState implements PlatformStateStore {
               [["lock_timeout", 100]],
             );
           }
-          const lostContent = retained
-            ? await appendProtectedAuditContent(client, evidence, content)
+          lostContent = retained
+            ? await appendProtectedAuditContent(
+                client,
+                evidence,
+                content,
+                uncertainContentWrites.has(event.id),
+              )
             : 0;
           committing = true;
           const committed = await client.query("COMMIT");
@@ -2233,12 +2244,16 @@ export class PostgresPlatformState implements PlatformStateStore {
             throw new Error("Audit commit was not acknowledged");
           }
           committing = false;
+          uncertainContentWrites.delete(event.id);
           for (let i = 0; i < lostContent; i++) {
             this.auditDelivery.recordContentLoss("AUDIT_CONTENT_UNAVAILABLE");
           }
         } catch (error) {
           const uncertain =
             committing && (transportError !== undefined || commitOutcomeUnknown(error));
+          if (uncertain && lostContent > 0) {
+            uncertainContentWrites.add(event.id);
+          }
           discard ||= transportError !== undefined || queryAbandonedByClient(error) || committing;
           if (!discard && !released) {
             try {
