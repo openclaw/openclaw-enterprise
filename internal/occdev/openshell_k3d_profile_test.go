@@ -119,8 +119,8 @@ func TestKubernetesOnlyClusterPinsItsNodeAndKeepsVerifiedImages(t *testing.T) {
 		}
 		return args[index+1]
 	}
-	if value("--image") != openShellK3sImage || !strings.Contains(openShellK3sImage, "@sha256:") {
-		t.Fatalf("the k3d node must use the digest-pinned OpenShell k3s image: %v", args)
+	if value("--image") != pinnedDevelopmentK3sImage || !strings.Contains(pinnedDevelopmentK3sImage, "@sha256:") {
+		t.Fatalf("the k3d node must use the digest-pinned development k3s image: %v", args)
 	}
 	// A failed node must not leave cluster creation waiting without a deadline.
 	if value("--timeout") != "41s" {

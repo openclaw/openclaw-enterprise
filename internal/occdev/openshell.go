@@ -30,7 +30,6 @@ const (
 	openShellBoundaryRoleLabel      = "openshell.ai/boundary-role"
 	openShellSupervisorRole         = "supervisor"
 	openShellNodePort               = 30051
-	openShellK3sImage               = "docker.io/rancher/k3s:v1.36.4-k3s1@sha256:edad48e12bf81c3a09ac1c05c0c0ffaaa22145980b989d6fae84543a76b83657"
 	openShellGatewayImage           = "quay.io/ai-openshell/gateway:0.1.11@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e"
 	openShellSandboxImage           = "quay.io/ai-openshell/sandbox:0.1.11@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae"
 	openShellSupervisorImage        = "quay.io/ai-openshell/supervisor:0.1.11@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820"

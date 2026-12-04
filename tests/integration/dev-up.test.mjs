@@ -315,11 +315,7 @@ test("dev-up rejects OpenShell when Kubernetes Compute is not selected", async (
 registerStackRollbackCases(kubernetesFixture);
 
 test("Kubernetes-only dev-up stops and rolls back when the node resolver refuses queries", async (t) => {
-  const fixture = await kubernetesFixture(t, "node-dns-refused");
-  fixture.env.OCC_DEVELOPMENT_CONTROL_PLANE = "kubernetes";
-  fixture.env.OCC_DEVELOPMENT_SANDBOX_DRIVER = "none";
-  fixture.env.DEV_UP_EXISTING_CONTROLLER_IMAGE = "1";
-  fixture.env.DEV_UP_EXISTING_RUNTIME_IMAGE = "1";
+  const fixture = await kubernetesOnlyFixture(t, "node-dns-refused");
   const result = await runDevUp([], fixture.env);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /cannot resolve registry-1\.docker\.io/);
@@ -333,14 +329,152 @@ test("Kubernetes-only dev-up stops and rolls back when the node resolver refuses
 /**
  * @param {import("node:test").TestContext} t
  * @param {LifecycleScenario} scenario
+ * @param {Parameters<typeof createFixture>[1]} [options]
  */
-async function kubernetesOnlyFixture(t, scenario) {
-  const fixture = await kubernetesFixture(t, scenario);
+async function kubernetesOnlyFixture(t, scenario, options) {
+  const fixture = await kubernetesFixture(t, scenario, options);
   fixture.env.OCC_DEVELOPMENT_CONTROL_PLANE = "kubernetes";
   fixture.env.OCC_DEVELOPMENT_SANDBOX_DRIVER = "none";
   fixture.env.DEV_UP_EXISTING_CONTROLLER_IMAGE = "1";
   fixture.env.DEV_UP_EXISTING_RUNTIME_IMAGE = "1";
   return fixture;
+}
+
+/** @type {Parameters<typeof createFixture>[1]} */
+const dockerDesktopFixture = {
+  developmentHostOS: "darwin",
+  dockerDesktopResolvConf: "nameserver 127.0.0.11\nnameserver 192.168.65.7",
+};
+const desktopK3sImage = "registry.example.test/development/k3s:fixture";
+
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {"compose" | "kubernetes"} controlPlane
+ * @param {LifecycleScenario} scenario
+ * @param {Parameters<typeof createFixture>[1]} [options]
+ */
+async function dockerDesktopProfileFixture(t, controlPlane, scenario, options = {}) {
+  const merged = { ...dockerDesktopFixture, ...options };
+  const fixture =
+    controlPlane === "compose"
+      ? await kubernetesFixture(t, scenario, merged)
+      : await kubernetesOnlyFixture(t, scenario, merged);
+  delete fixture.env.OCC_DEVELOPMENT_K3D_DNS_RESOLVER;
+  return fixture;
+}
+
+/** @param {Awaited<ReturnType<typeof kubernetesFixture>>} fixture */
+async function dockerDesktopStartup(fixture) {
+  const commands = await readJsonLines(fixture.env.SAFETY_LOG);
+  const probeAt = commands.findIndex(
+    ({ command, args }) =>
+      command === "docker" && args[0] === "run" && args.at(-1) === "/etc/resolv.conf",
+  );
+  const createAt = commands.findIndex(
+    ({ command, args }) => command === "k3d" && args[0] === "cluster" && args[1] === "create",
+  );
+  const dnsAt = commands.findIndex(
+    ({ command, args }) => command === "docker" && args[0] === "exec" && args[2] === "nslookup",
+  );
+  assert.ok(probeAt >= 0 && createAt > probeAt && dnsAt > createAt);
+  const clusterArgs = commands[createAt].args;
+  const imageGcArgs = clusterArgs.filter((arg) => arg.startsWith("--kubelet-arg=image-gc-"));
+  assert.deepEqual(imageGcArgs.sort(), [
+    "--kubelet-arg=image-gc-high-threshold=100@server:*",
+    "--kubelet-arg=image-gc-low-threshold=99@server:*",
+  ]);
+  for (const arg of imageGcArgs) {
+    assert.equal(clusterArgs[clusterArgs.indexOf(arg) - 1], "--k3s-arg");
+  }
+  const imageAt = clusterArgs.indexOf("--image");
+  assert.ok(imageAt >= 0);
+  const nodeImage = clusterArgs[imageAt + 1];
+  const probeLabel = commands[probeAt].args[3];
+  assert.match(probeLabel, /^org\.openclaw\.dev\.dns-probe=[A-Z2-7]{26,}$/);
+  assert.deepEqual(commands[probeAt].args, [
+    "run",
+    "--rm",
+    "--label",
+    probeLabel,
+    "--network",
+    "bridge",
+    "--entrypoint",
+    "cat",
+    nodeImage,
+    "/etc/resolv.conf",
+  ]);
+  const resolverFile = join(fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY, "node-resolv.conf");
+  const mountAt = clusterArgs.indexOf(resolverFile + ":/etc/resolv.conf:ro@server:0");
+  assert.ok(mountAt > 0 && clusterArgs[mountAt - 1] === "--volume");
+  const importAt = commands.findIndex(
+    ({ command, args }) => command === "k3d" && args[0] === "image" && args[1] === "import",
+  );
+  return { dnsAt, importAt, nodeImage };
+}
+
+test("Compose Kubernetes dev-up uses the selected image to probe Docker Desktop DNS before runtime import", async (t) => {
+  const fixture = await dockerDesktopProfileFixture(t, "compose", "success");
+  fixture.env.OCC_DEVELOPMENT_K3S_IMAGE = desktopK3sImage;
+  const result = await fixture.start();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Docker Desktop's default-bridge DNS resolver 192\.168\.65\.7/);
+  const { dnsAt, importAt, nodeImage } = await dockerDesktopStartup(fixture);
+  assert.equal(nodeImage, desktopK3sImage);
+  assert.ok(importAt > dnsAt);
+  assert.equal(
+    await readFile(join(fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY, "node-resolv.conf"), "utf8"),
+    "nameserver 192.168.65.7\n",
+  );
+  assert.equal((await runDevDown(fixture.env)).status, 0);
+});
+
+test("Kubernetes dev-up on macOS Docker Desktop warns when the bridge probe has no usable IPv4 nameserver", async (t) => {
+  const fixture = await dockerDesktopProfileFixture(t, "compose", "success", {
+    dockerDesktopResolvConf: "nameserver 2001:db8::53",
+  });
+  const result = await fixture.start();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /no usable IPv4 nameserver/);
+  assert.match(result.stderr, /keeping k3d's default/);
+  assert.match(result.stderr, /OCC_DEVELOPMENT_K3D_DNS_RESOLVER/);
+  assert.match(result.stdout, /Reading Docker Desktop's default-bridge DNS resolver/);
+  assert.doesNotMatch(result.stdout, /Using Docker Desktop's default-bridge DNS resolver/);
+  const commands = await readJsonLines(fixture.env.SAFETY_LOG);
+  const clusterCreate = commands.find(
+    ({ command, args }) => command === "k3d" && args[0] === "cluster" && args[1] === "create",
+  );
+  assert.ok(clusterCreate);
+  assert.equal(
+    clusterCreate.args.some((argument) => argument.includes(":/etc/resolv.conf:ro@server:0")),
+    false,
+  );
+  assert.equal((await runDevDown(fixture.env)).status, 0);
+});
+
+for (const controlPlane of ["compose", "kubernetes"]) {
+  test(`${controlPlane} dev-up rolls back before runtime import when automatic Docker Desktop DNS refuses`, async (t) => {
+    const fixture = await dockerDesktopProfileFixture(t, controlPlane, "node-dns-refused");
+    fixture.env.OCC_DEVELOPMENT_K3S_IMAGE = desktopK3sImage;
+    const result =
+      controlPlane === "compose" ? await fixture.start() : await runDevUp([], fixture.env);
+    assert.equal(result.error, undefined);
+    assert.equal(result.signal, null);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Docker Desktop's default-bridge resolver 192\.168\.65\.7/);
+    assert.match(result.stderr, /OCC_DEVELOPMENT_K3D_DNS_RESOLVER is unset/);
+    const { importAt, nodeImage } = await dockerDesktopStartup(fixture);
+    if (controlPlane === "compose") {
+      assert.equal(nodeImage, desktopK3sImage);
+    } else {
+      assert.match(nodeImage, /^docker\.io\/rancher\/k3s:/);
+    }
+    assert.equal(importAt, -1);
+    await assert.rejects(stat(fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY), { code: "ENOENT" });
+    assert.deepEqual(JSON.parse(await readFile(fixture.env.DEV_UP_RESOURCE_STATE, "utf8")), {
+      clusters: ["occ-dev-unrelated"],
+      compose: false,
+    });
+  });
 }
 
 test("Kubernetes-only dev-up names a Docker stack holding its API port before creating anything", async (t) => {

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-04 09:05"
-last_updated_session: "authoring-run/51513e81-f845-439f-94a1-b24357e173eb"
+updated: "2026-12-04 23:24"
+last_updated_session: "authoring-run/7627110d-ebed-4602-b216-a762e1f03e56"
 ---
 
 # Compose development startup
@@ -199,9 +199,15 @@ Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 `internal/occdev/host_ports_k3d.go:checkDevelopmentHostPorts` matches TCP
 bindings overlapping exact `127.0.0.1` (and wildcards), falls back to
 `io.podman.compose.project`, and restricts the Docker stack hint to
-`dockerDevelopmentComposeProject`. Both profiles honor an IPv4 node resolver
-(Linux Docker selects the first glibc nameserver) without changing host DNS;
-`internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` fails on refused DNS.
+`dockerDevelopmentComposeProject`. Both profiles honor explicit IPv4 node resolvers without changing host DNS.
+`k3d` skips discovery. Without an override,
+`internal/occdev/node_dns_k3d.go:automaticDevelopmentResolver` selects Linux Docker's
+upstream or Docker Desktop's bridge resolver on macOS. Failed discovery keeps k3d's
+default. Both Docker Desktop probes bound pipe waits. If the container probe fails
+or is cancelled, the launcher gets two seconds to find its labelled container and
+remove it by ID. If cleanup is uncertain, it prints the lookup command.
+`internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` stops either profile
+on refusal before runtime import.
 For local registries, `internal/occdev/registry_k3d.go` treats Docker 29's
 `"invalid IP"` as unset and uses map membership (`registryNetworkAttached`) when
 disconnecting stopped containers.
@@ -427,6 +433,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 23:24: Keep Docker Desktop resolver discovery and bounded cleanup alongside the current startup checks. (authoring-run/7627110d-ebed-4602-b216-a762e1f03e56 - 31adf0a7f5dea144c03b449e10a1447ce345c8fd)
 
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 

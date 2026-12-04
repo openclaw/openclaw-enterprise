@@ -45,27 +45,38 @@ const defaultRuntimeImage = "openclaw-enterprise-runtime:quickstart";
 // Callers isolate scenario environments in fixture.env and leave the parent PATH,
 // cwd and provider executables unchanged. Reuse discovery, never scenario renders.
 let configurationProvider: ReturnType<typeof composeConfigurationProvider> | undefined;
-let cliBuild: Promise<string> | undefined;
-let cliDirectory: string | undefined;
+const cliBuilds = new Map<string, Promise<string>>();
+const cliDirectories: string[] = [];
 after(async () => {
-  if (cliDirectory) {
+  for (const cliDirectory of cliDirectories) {
     await rm(cliDirectory, { recursive: true, force: true });
   }
 });
 
-function developmentCli() {
-  cliBuild ??= (async () => {
+// A prepared native CLI cannot exercise the macOS resolver branch on Linux.
+function developmentCli(hostOS = "") {
+  const existing = cliBuilds.get(hostOS);
+  if (existing) {
+    return existing;
+  }
+  const cliBuild = (async () => {
     const prepared = process.env.OCC_TEST_DEV_UP_CLI;
-    if (prepared !== undefined) {
+    if (!hostOS && prepared !== undefined) {
       assert.ok(isAbsolute(prepared), "OCC_TEST_DEV_UP_CLI must be an absolute path");
       assert.ok((await lstat(prepared)).isFile(), "OCC_TEST_DEV_UP_CLI must name a regular file");
       await access(prepared, constants.X_OK);
       return prepared;
     }
     const directory = await mkdtemp(join(tmpdir(), "openclaw-dev-cli-"));
-    cliDirectory = directory;
+    cliDirectories.push(directory);
     const executable = join(directory, "occ");
-    const build = spawnSync("go", ["build", "-o", executable, "./cmd/occ"], {
+    const ldflags = hostOS
+      ? [
+          "-ldflags",
+          `-X github.com/openclaw/openclaw-enterprise/internal/occdev.developmentHostOS=${hostOS}`,
+        ]
+      : [];
+    const build = spawnSync("go", ["build", ...ldflags, "-o", executable, "./cmd/occ"], {
       cwd: repository,
       encoding: "utf8",
       env: process.env,
@@ -77,6 +88,7 @@ function developmentCli() {
     );
     return executable;
   })();
+  cliBuilds.set(hostOS, cliBuild);
   return cliBuild;
 }
 
@@ -100,6 +112,8 @@ type StartupScenario =
   | "postgres-volume-exists"
   | "invalid-compose-yaml";
 interface FixtureOptions {
+  developmentHostOS?: "darwin";
+  dockerDesktopResolvConf?: string;
   engine?: ContainerEngine;
   scenario?: StartupScenario;
   dockerAlias?: boolean;
@@ -529,6 +543,17 @@ function lifecycleCommand(
           },
         }),
       );
+    } else if (args[0] === "info" && args.includes("{{.OperatingSystem}}")) {
+      output(
+        fake.options.dockerDesktopResolvConf === undefined ? "Docker Engine" : "Docker Desktop",
+      );
+    } else if (
+      args[0] === "run" &&
+      args.at(-1) === "/etc/resolv.conf" &&
+      args.includes("bridge") &&
+      fake.options.dockerDesktopResolvConf !== undefined
+    ) {
+      output(fake.options.dockerDesktopResolvConf);
     } else if (args[0] === "info") {
       output("/var/lib/docker");
     } else if (args[0] === "network" && args[1] === "inspect" && args[2] === "k3d-occ-dev-owned") {
@@ -771,7 +796,7 @@ async function createFixture(t: TestContext, options: FixtureOptions = {}) {
   const engine = options.engine ?? "docker";
   const engineLog = join(directory, `${engine}.log`);
   const provider = (configurationProvider ??= composeConfigurationProvider());
-  const cli = await developmentCli();
+  const cli = await developmentCli(options.developmentHostOS);
   let podmanSocket = "/run/user/501/podman/podman.sock";
   if (engine === "podman" && options.macosPodmanMachine === undefined) {
     podmanSocket = join(directory, "podman.sock");
