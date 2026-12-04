@@ -605,15 +605,27 @@ test(
       const saved = await pool.query(
         `SELECT state,
            EXISTS (SELECT 1 FROM occ.iam_access_bindings
-             WHERE resource_id=$1 AND identity_subject_id=$2) AS owned,
-           EXISTS (SELECT 1 FROM occ.audit_events WHERE resource_id=$1
-             AND action='openclaw.namespaces.connections.complete' AND outcome='success') AS audited
+             WHERE resource_id=$1 AND identity_subject_id=$2) AS owned
          FROM occ.credential_sources WHERE id=$1`,
         [id, principal.id],
       );
-      assert.deepEqual(saved.rows, [
-        { state: retire ? "deleting" : "ready", owned: !retire, audited: !retire },
-      ]);
+      assert.deepEqual(saved.rows, [{ state: retire ? "deleting" : "ready", owned: !retire }]);
+      const successCount = async () =>
+        (
+          await pool.query(
+            `SELECT id FROM occ.audit_events WHERE resource_id=$1
+             AND action='openclaw.namespaces.connections.complete' AND outcome='success'`,
+            [id],
+          )
+        ).rows.length;
+      if (!retire) {
+        await waitUntil("consent completion record", async () => (await successCount()) > 0);
+      }
+      await waitUntil(
+        "consent observations to settle",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
+      assert.equal(await successCount(), retire ? 0 : 1);
       await state.transact(({ credentialSources }) =>
         credentialSources.deleteCredentialSource(namespaceId, id),
       );
