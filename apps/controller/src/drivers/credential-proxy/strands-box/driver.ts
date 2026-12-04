@@ -25,7 +25,6 @@ import {
   ActivationPendingError,
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
-  PostgresCommitOutcomeUnknownError,
   ResourceStateConflictError,
 } from "@openclaw-enterprise/occ";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
@@ -388,7 +387,7 @@ async function createMaterial(
   }
   const create = requireGuardedCreate(target.client);
   // Keep Worker failures separate from an SDK rejection, even if the transaction
-  // fails after starting the write. The SDK may wrap a refusal from the inner fence.
+  // fails after starting the write. The SDK may wrap a refusal at POST dispatch.
   let refused: { error: unknown } | undefined;
   let posted = false;
   try {
@@ -410,9 +409,7 @@ async function createMaterial(
       try {
         outcome = await dispatch(guarded);
       } catch (error) {
-        if (!refused || error instanceof PostgresCommitOutcomeUnknownError) {
-          refused = { error };
-        }
+        refused = { error };
         throw error;
       }
       if (!outcome.ok) {

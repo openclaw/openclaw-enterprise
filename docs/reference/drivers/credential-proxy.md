@@ -65,6 +65,29 @@ an exact scheme or username.
 | <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                          |
 | <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService notifies the Proxy of an update for one Source. With no delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies.       |
 
+<a id="startup-write-dispatch"></a>
+
+**Startup write dispatch**
+
+The Worker supplies `dispatchStagedWrite` to Credential Proxy through
+`CredentialDeploymentContext`. Compute passes the callback from
+`ComputeRevisionContext` to Sandbox activation. Box requires it to create
+the initial material Secret or the first release ConfigMap. If the callback
+is absent, Box refuses the write.
+
+1. Before Kubernetes SDK discovery or authentication, call `dispatchStagedWrite`
+   with a no-op and wait for the Worker transaction to commit. If it fails,
+   do not start the SDK request.
+2. After authentication, call it again. The Worker locks and rechecks authority
+   for the claim, Namespace, Agent, revision and prepared Sources. Start the POST
+   synchronously inside the supplied function and return its promise. Deferring
+   the send would release the locks before the write starts. The Worker waits
+   for the response after leaving the transaction.
+
+Propagate authority and transaction failures. If the SDK loses a reply, read
+and verify the exact owned object before adopting it. Adoption does not send
+a new CREATE. The callback cannot cancel a POST that has already started.
+
 OCC currently registers native delivery with Sandbox; independent composition is
 planned. OpenShell prepares admitted HTTP and managed MCP projections with a
 Provider per projection. See [current support and limits](../credential-sources.md#implementation-status).

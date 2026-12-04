@@ -641,6 +641,7 @@ export async function attachStagedBoxKubernetesHarness(
     async observeStagedCreate(
       during: "sdk-auth" | "stored" | "release-auth",
       change: () => Promise<void>,
+      onSdkStart?: () => void,
     ) {
       const release = during === "release-auth";
       const kind = release ? "ConfigMap" : "Secret";
@@ -734,12 +735,17 @@ export async function attachStagedBoxKubernetesHarness(
       t.mock.method(
         objects,
         "createAtDispatch",
-        (ref: KubernetesObject, dispatch: DispatchWrite) =>
-          ref.kind === kind &&
-          ref.metadata?.name === name &&
-          ref.metadata.namespace === kubernetesNamespace
-            ? client.createAtDispatch(structuredClone(ref), dispatch)
-            : guarded(ref, dispatch),
+        (ref: KubernetesObject, dispatch: DispatchWrite) => {
+          if (
+            ref.kind === kind &&
+            ref.metadata?.name === name &&
+            ref.metadata.namespace === kubernetesNamespace
+          ) {
+            onSdkStart?.();
+            return client.createAtDispatch(structuredClone(ref), dispatch);
+          }
+          return guarded(ref, dispatch);
+        },
       );
       return posts;
     },

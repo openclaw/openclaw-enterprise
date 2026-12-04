@@ -569,6 +569,39 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       kubernetes.createAtDispatch = createAtDispatch;
     });
   }
+  async function checkFailedPrepare(
+    resourceKey: string,
+    run: (dispatch: typeof allowStagedWrite) => Promise<unknown>,
+  ) {
+    for (const failure of [
+      new DependencyUnavailableError("Worker transaction rolled back"),
+      new PostgresCommitOutcomeUnknownError(),
+    ]) {
+      const kind = resourceKey.split("/")[0];
+      await t.test(`${kind} skips SDK CREATE on prepare ${failure.name}`, async (t) => {
+        t.after(() => {
+          resources.delete(resourceKey);
+        });
+        const sdk = t.mock.method(kubernetes, "createAtDispatch");
+        let fences = 0;
+        // Fail only the prepare transaction after its callback has started.
+        // A fresh POST check would succeed if the SDK had already been started.
+        const dispatch = async <T>(send: () => Promise<T>) => {
+          const first = ++fences === 1;
+          const pending = send();
+          if (first) {
+            await pending.catch(() => {});
+            throw failure;
+          }
+          return pending;
+        };
+        await assert.rejects(run(dispatch), (error) => error === failure);
+        assert.equal(sdk.mock.callCount(), 0);
+        assert.equal(fences, 1);
+        assert.equal(resources.has(resourceKey), false);
+      });
+    }
+  }
   await t.test("new material refuses a create-only client", async (t) => {
     removeGuardedCreate(t);
     const before = pairedWrites;
@@ -603,23 +636,18 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       assert.equal(resources.has(materialKey), false);
     });
   }
-  for (const { name, inner, outer, lost } of [
+  await checkFailedPrepare(materialKey, (dispatchStagedWrite) =>
+    proxy.configureDeployment({ ...context, dispatchStagedWrite }, push),
+  );
+  for (const { name, failure, lost } of [
     {
       name: "stops material adoption after a Worker rollback despite a stored Secret",
-      inner: new DependencyUnavailableError("Worker transaction rolled back"),
-      outer: undefined,
+      failure: new DependencyUnavailableError("Worker transaction rolled back"),
       lost: false,
     },
     {
-      name: "preserves an unknown inner commit despite a lost SDK reply and outer refusal",
-      inner: new PostgresCommitOutcomeUnknownError(),
-      outer: new DependencyUnavailableError("Worker ownership lost"),
-      lost: true,
-    },
-    {
-      name: "preserves an unknown outer commit despite a lost SDK reply and inner refusal",
-      inner: new DependencyUnavailableError("Worker ownership lost"),
-      outer: new PostgresCommitOutcomeUnknownError(),
+      name: "preserves an unknown POST commit despite a lost SDK reply",
+      failure: new PostgresCommitOutcomeUnknownError(),
       lost: true,
     },
   ]) {
@@ -641,18 +669,17 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       // Like the Worker, wait for an already-started effect to settle before
       // raising the transaction error, even when that effect itself failed.
       const dispatchStagedWrite = async <T>(send: () => Promise<T>) => {
-        const failure = ++fences === 1 ? outer : inner;
+        const post = ++fences === 2;
         const pending = send();
-        if (failure) {
+        if (post) {
           await pending.catch(() => {});
           throw failure;
         }
         return pending;
       };
-      const expectedError = outer instanceof PostgresCommitOutcomeUnknownError ? outer : inner;
       await assert.rejects(
         proxy.configureDeployment({ ...context, dispatchStagedWrite }, push),
-        (error) => error === expectedError,
+        (error) => error === failure,
       );
       assert.equal(fences, 2);
       assert.equal(writes, 1);
@@ -804,6 +831,9 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     assert.equal(pairedWrites, before);
     assert.equal(resources.has(releaseKey), false);
   });
+  await checkFailedPrepare(releaseKey, (dispatchStagedWrite) =>
+    driver.activateStagedHarness({ ...context, dispatchStagedWrite }),
+  );
   await checkDispatch(releaseKey, (signal) => driver.activateStagedHarness({ ...context, signal }));
   await t.test("an owner change during verification blocks release", async (t) => {
     const replacement = new OCCTokenServiceDriver(

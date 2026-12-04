@@ -58,11 +58,15 @@ export function requireGuardedCreate(
   if (!create) {
     throw new Error("The Kubernetes client does not support guarded CREATE.");
   }
-  // Check both before SDK discovery and at POST dispatch, after asynchronous authentication.
-  return <T extends KubernetesObject>(
+  return async <T extends KubernetesObject>(
     resource: T,
     dispatch: <R>(send: () => Promise<R>, stage: "prepare" | "post") => Promise<R>,
-  ) => dispatch(() => create(resource, (send) => dispatch(send, "post")), "prepare");
+  ) => {
+    // Wait for the authority transaction to commit before starting SDK discovery.
+    // After asynchronous authentication, start the POST under fresh authority.
+    await dispatch(async () => {}, "prepare");
+    return create(resource, (send) => dispatch(send, "post"));
+  };
 }
 
 export async function createKubernetesClientConfiguration(

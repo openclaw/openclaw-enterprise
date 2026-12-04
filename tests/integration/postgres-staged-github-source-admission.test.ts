@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
@@ -51,12 +52,14 @@ import {
   type AgentRevision,
   type ComputeAgentBinding,
   type ComputeRevisionContext,
+  type CredentialDeploymentContext,
   type CredentialSource,
   type PrivateSecretStore,
 } from "../../packages/contracts/src/index.ts";
 import {
   ActivationPendingError,
   OpenClawController,
+  PostgresPlatformState,
   ResourceStateConflictError,
 } from "../../packages/occ/src/index.ts";
 import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
@@ -4612,6 +4615,14 @@ const boxGitCases = [
     { kind: "recheck", during: "release-auth", change: "revoke-actor-model" },
   ],
   [
+    "Strands Box refuses the material POST when its prepare transaction rolls back",
+    { kind: "recheck", during: "sdk-auth", change: "rollback-prepare" },
+  ],
+  [
+    "Strands Box refuses the release POST when its prepare transaction rolls back",
+    { kind: "recheck", during: "release-auth", change: "rollback-prepare" },
+  ],
+  [
     "Strands Box sends one authenticated release POST when model authority is retained",
     { kind: "recheck", during: "release-auth", change: "retain-actor-model" },
   ],
@@ -5291,7 +5302,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const deploy = async () => {
       if (
         scenario.kind !== "recheck" ||
-        (scenario.change !== "revoke-actor-model" && scenario.change !== "retain-actor-model")
+        (scenario.change !== "revoke-actor-model" &&
+          scenario.change !== "retain-actor-model" &&
+          scenario.change !== "rollback-prepare")
       ) {
         return active.request("POST", `${agentPath}/deploy`, {});
       }
@@ -5573,6 +5586,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       const settledAfterChange = callbackGate<Readonly<Record<string, unknown>>>(
         "Worker settled after staged authority change",
       );
+      let draining: Promise<void> | undefined;
       const worker =
         liveWorker ??
         makeWorker((event) => {
@@ -5581,9 +5595,174 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             event.event === "worker.completed" &&
             event.workId === `agent_revision:${revisionId}:reconcile`
           ) {
+            if (scenario.kind === "recheck" && scenario.change === "rollback-prepare") {
+              // Isolate this attempt. A later, authorized retry could legitimately write.
+              draining = worker.stopLoop();
+              void draining.catch(() => {});
+            }
             settledAfterChange.resolve(event);
           }
         });
+      if (scenario.kind === "recheck" && scenario.change === "rollback-prepare") {
+        const releasing = scenario.during === "release-auth";
+        const workKey = `agent_revision:${revisionId}:reconcile`;
+        const grants = async () =>
+          (await state.read((view) => view.iamPolicy.listAccessBindings(namespaceId))).filter(
+            (entry) =>
+              entry.subjectId === delegateDeployer &&
+              entry.resourceKind === "credential_source" &&
+              entry.resourceId === modelSourceId,
+          );
+        const before = await grants();
+        assert.equal(before.length, 1);
+        const authenticated = callbackGate("authenticated SDK request before prepare rollback");
+        const resumeAuth = callbackGate("prepare rollback before resuming SDK authentication");
+        let sdkStarted = false;
+        const posts = await harness.observeStagedCreate(
+          scenario.during,
+          async () => {
+            authenticated.resolve();
+            await resumeAuth.reached();
+          },
+          () => {
+            sdkStarted = true;
+          },
+        );
+
+        // Tag the first write fence of the exact Driver and revision. The later POST
+        // fence, ordinary custody reads and the Worker's other transactions run normally.
+        const prepare = new AsyncLocalStorage<boolean>();
+        type Dispatch = NonNullable<CredentialDeploymentContext["dispatchStagedWrite"]>;
+        const markPrepare = (dispatch: Dispatch | undefined): Dispatch => {
+          assert.ok(dispatch);
+          return (send) => prepare.run(true, () => dispatch(send));
+        };
+        if (releasing) {
+          const activate = sandbox.activateStagedHarness.bind(sandbox);
+          t.mock.method(
+            sandbox,
+            "activateStagedHarness",
+            (context: Parameters<typeof activate>[0]) =>
+              activate(
+                context.revision.id === revisionId
+                  ? { ...context, dispatchStagedWrite: markPrepare(context.dispatchStagedWrite) }
+                  : context,
+              ),
+          );
+        } else {
+          const proxy = active.boxed.selectedDriver("credential_proxy");
+          const configure = proxy.configureDeployment.bind(proxy);
+          t.mock.method(
+            proxy,
+            "configureDeployment",
+            (context: Parameters<typeof configure>[0], input: Parameters<typeof configure>[1]) =>
+              configure(
+                context.revision.id === revisionId
+                  ? { ...context, dispatchStagedWrite: markPrepare(context.dispatchStagedWrite) }
+                  : context,
+                input,
+              ),
+          );
+        }
+
+        const workerState: unknown = Reflect.get(worker, "state");
+        assert.ok(workerState instanceof PostgresPlatformState);
+        const transact = workerState.transactWithQueue.bind(workerState);
+        let verifiedRollback = false;
+        let faultFailure: unknown;
+        t.mock.method(
+          workerState,
+          "transactWithQueue",
+          async (...[work, options]: Parameters<typeof transact>) => {
+            if (!prepare.getStore() || changed) {
+              return transact(work, options);
+            }
+            changed = true;
+            let claimToken: string | undefined;
+            let xid: string | undefined;
+            try {
+              return await transact(async (unit, queue) => {
+                await work(unit, queue);
+                const claimed = await queue.findWork(workKey);
+                assert.ok(claimed?.claimToken && claimed.leaseActive);
+                claimToken = claimed.claimToken;
+                const id = await workerState.queryInTransaction(
+                  unit,
+                  "SELECT pg_current_xact_id()::text AS xid",
+                );
+                xid = (id.rows[0] as { xid: string }).xid;
+                if (releasing) {
+                  assertSeed();
+                  assert.equal(release(), undefined);
+                }
+                // The old implementation has already started discovery. Only in that
+                // case wait for authentication. A completed checkpoint starts no SDK.
+                if (sdkStarted) {
+                  await authenticated.reached();
+                }
+                assert.deepEqual(posts, []);
+                // Fail a real statement after the Worker's decision and heartbeat.
+                // The transaction owner must roll back before the SDK is unblocked.
+                await workerState.queryInTransaction(unit, "SELECT 1 / 0");
+                assert.fail("the prepare transaction should have failed");
+              }, options);
+            } catch (error) {
+              try {
+                assert.equal(
+                  asRecord(error)?.code,
+                  "22012",
+                  "expected PostgreSQL division by zero",
+                );
+                assert.ok(xid && claimToken);
+                const rolledBack = await pool.query("SELECT pg_xact_status($1::xid8) AS status", [
+                  xid,
+                ]);
+                assert.equal(rolledBack.rows[0]?.status, "aborted");
+                const live = await state.read((view) => view.operations.findWork(workKey));
+                assert.ok(live?.leaseActive && live.claimToken === claimToken);
+                assert.deepEqual(
+                  await grants(),
+                  before,
+                  "the original model grant must still exist",
+                );
+                verifiedRollback = true;
+              } catch (verificationError) {
+                faultFailure = verificationError;
+              }
+              throw error;
+            } finally {
+              resumeAuth.resolve();
+            }
+          },
+        );
+        try {
+          await worker.start();
+          const settled = await settledAfterChange.reached();
+          await draining;
+          if (faultFailure) {
+            throw faultFailure;
+          }
+          assert.ok(verifiedRollback, "the selected prepare transaction must really roll back");
+          assert.equal(settled.revisionId, revisionId);
+          assert.notEqual(settled.outcome, "success");
+          assert.deepEqual(
+            posts,
+            [],
+            `no authenticated ${releasing ? "release" : "material"} POST after prepare rollback`,
+          );
+          assert.equal(harness.materialCreates(), releasing ? 1 : 0);
+          assert.equal(harness.releaseCreates(), 0);
+          assert.equal(release(), undefined);
+          if (!releasing) {
+            assert.equal(materialUid(), undefined);
+          }
+          assert.equal(sdkStarted, false, "the failed checkpoint must prevent SDK preparation");
+        } finally {
+          resumeAuth.resolve();
+          await worker.stop();
+        }
+        return;
+      }
       if (scenario.kind === "recheck") {
         const triggerChange = async () => {
           if (changed) {
