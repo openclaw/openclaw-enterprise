@@ -290,7 +290,7 @@ caller can read and counts the rest.
 The Kubernetes Secret Driver checks ownership and sends DELETE with the stored UID and
 current resource version. OCC removes the PostgreSQL record after the Driver confirms
 absence. If a finalizer delays deletion, OCC returns `503` and keeps the record.
-Retry after the finalizer clears. OCC also retains the record if ownership changes.
+The Driver refuses updates and new projections while deletion is pending. Retry after the finalizer clears. OCC also retains the record if ownership changes.
 
 Gateway replacement leaves the Namespace Secret in storage. To revoke its use immediately,
 stop the workloads or revoke the credential at its issuer.

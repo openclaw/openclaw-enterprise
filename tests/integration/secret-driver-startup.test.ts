@@ -266,10 +266,27 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
   // A new private owner can establish its own marker, but live source custody
   // still prevents selecting a replacement TokenService instance.
   await assert.rejects(start("secret-b"), /still has registrations/);
+  // Kubernetes can start deleting a value while the catalog still shows a ready Source.
+  const previous = [...core.secrets].find(([, value]) =>
+    value.metadata.annotations?.["openclaw.dev/private-secret-id"]?.includes(
+      JSON.stringify(source.id),
+    ),
+  );
+  assert.ok(previous);
+  previous[1].metadata.deletionTimestamp = new Date();
+  await assert.rejects(
+    owner.resolveCredential(sourceInstance, AbortSignal.timeout(5_000)),
+    /being deleted/,
+  );
+
+  // Once the backend object disappears, retirement must not create a replacement.
   await state.transact(({ credentialSources }) =>
     credentialSources.markCredentialSourceDeleting(namespaceId, source.id),
   );
+  core.secrets.delete(previous[0]);
+  const creates = core.calls.createNamespacedSecret;
   await owner.removeSource(sourceInstance, AbortSignal.timeout(5_000));
+  assert.equal(core.calls.createNamespacedSecret, creates);
 
   const replacement = await start("secret-b");
   assert.notEqual(replacement.currentTokenServiceInstanceId(), initialInstance);

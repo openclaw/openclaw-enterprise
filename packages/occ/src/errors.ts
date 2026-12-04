@@ -284,6 +284,10 @@ export class RuntimeDiagnosticsTransportError extends DependencyUnavailableError
  */
 export class PersistedStateInvalidError extends DependencyUnavailableError {}
 
+export class SecretBackendUnavailableError extends DependencyUnavailableError {}
+/** The storage address is absent. An unknown read or write outcome must not report absence. */
+export class SecretBackendMissingError extends SecretBackendUnavailableError {}
+
 /**
  * A Secret the selected Secret Driver cannot serve, typically one stored through a driver the
  * Installation no longer selects. Each subclass is raised only after the caller's grant and the

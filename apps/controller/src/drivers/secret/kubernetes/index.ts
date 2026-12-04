@@ -19,7 +19,8 @@ import type {
   SecretIdentity,
 } from "@openclaw-enterprise/contracts";
 import {
-  DependencyUnavailableError,
+  SecretBackendMissingError,
+  SecretBackendUnavailableError,
   ResourceConflictError,
   ScopeViolationError,
 } from "@openclaw-enterprise/occ";
@@ -49,9 +50,8 @@ interface KubernetesSecretDriverSelection {
 
 export class SecretValidationError extends ScopeViolationError {}
 export class SecretOwnershipError extends ScopeViolationError {}
-export class SecretBackendUnavailableError extends DependencyUnavailableError {}
+export { SecretBackendUnavailableError };
 export class SecretConflictError extends ResourceConflictError {}
-class SecretBackendMissingError extends SecretBackendUnavailableError {}
 // A request refused before it was sent: the API write's deadline left too little time.
 class SecretRequestNotSentError extends SecretBackendUnavailableError {}
 
@@ -122,7 +122,15 @@ function validateBackendRef(reference: SecretBackendRef): void {
   }
 }
 
+// Deletion retries must still be able to check ownership and the exact Kubernetes UID.
+function requireUsable(observed: V1Secret): void {
+  if (observed.metadata?.deletionTimestamp) {
+    throw new SecretBackendUnavailableError("The Kubernetes Secret is being deleted.");
+  }
+}
+
 function decodedValue(observed: V1Secret): string {
+  requireUsable(observed);
   const encoded = observed.data?.[SECRET_KEY];
   try {
     if (
@@ -476,6 +484,7 @@ export class KubernetesSecretDriver implements SecretDriver {
     existing: V1Secret,
     value: string,
   ): Promise<void> {
+    requireUsable(existing);
     const client = await this.core();
     const address = this.storageAddress(secret);
     const metadata = existing.metadata;
@@ -539,7 +548,8 @@ export class KubernetesSecretDriver implements SecretDriver {
   }
 
   async resolve(secret: Secret): Promise<SecretBackendRef> {
-    const { reference } = await this.readNamespaceSecret(secret);
+    const { observed, reference } = await this.readNamespaceSecret(secret);
+    requireUsable(observed);
     return reference;
   }
 

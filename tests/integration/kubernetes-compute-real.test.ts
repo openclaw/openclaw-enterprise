@@ -564,43 +564,88 @@ test(
     const cleanupRecord = await readCleanupRecord();
     assert.ok(cleanupRecord);
     const cleanupBackend = cleanupRecord.backendRef;
-    const deleteCleanupFixture = () =>
-      app.inject({
-        method: "DELETE",
-        url: cleanupPath,
-        headers: {
-          ...authenticatedHeaders(session),
-          origin: authBaseURL,
-          host: new URL(authBaseURL).host,
-        },
-      });
-    const patchCleanupFinalizers = (finalizers: readonly string[]) =>
-      kubectl(
-        "patch",
-        "secret",
-        cleanupBackend.name,
-        "--namespace",
-        cleanupBackend.namespaceName,
-        "--type=merge",
-        "-p",
-        JSON.stringify({ metadata: { finalizers } }),
-      );
-    await patchCleanupFinalizers(["openclaw.dev/test-hold-secret-deletion"]);
-    try {
-      const refused = await deleteCleanupFixture();
-      assert.equal(refused.statusCode, 503);
-      const held = await resource("secret", cleanupBackend.name, cleanupBackend.namespaceName);
-      assert.equal(held.metadata.uid, cleanupBackend.uid);
-      assert.ok(held.metadata.deletionTimestamp, "Kubernetes accepted the exact DELETE");
-      assert.deepEqual(await readCleanupRecord(), cleanupRecord);
-    } finally {
-      await patchCleanupFinalizers([]);
+    async function checkHeldDelete(
+      url: string,
+      namespace: string,
+      name: string,
+      check: (held: ResourceByKind["secret"]) => Promise<void>,
+    ) {
+      const remove = () =>
+        app.inject({
+          method: "DELETE",
+          url,
+          headers: {
+            ...authenticatedHeaders(session),
+            origin: authBaseURL,
+            host: new URL(authBaseURL).host,
+          },
+        });
+      const setFinalizers = (finalizers: string[]) =>
+        kubectl(
+          "patch",
+          "secret",
+          name,
+          "--namespace",
+          namespace,
+          "--type=merge",
+          "-p",
+          JSON.stringify({ metadata: { finalizers } }),
+        );
+      await setFinalizers(["openclaw.dev/test-hold-secret-deletion"]);
+      try {
+        assert.equal((await remove()).statusCode, 503);
+        const held = await resource("secret", name, namespace);
+        assert.ok(held.metadata.deletionTimestamp, "Kubernetes accepted the exact DELETE");
+        await check(held);
+      } finally {
+        await setFinalizers([]);
+      }
+      await waitFor("held test Secret to disappear", () => missing("secret", name, namespace));
+      assert.equal((await remove()).statusCode, 204);
     }
-    await waitFor("held test Secret to disappear", () =>
-      missing("secret", cleanupBackend.name, cleanupBackend.namespaceName),
+    await checkHeldDelete(
+      cleanupPath,
+      cleanupBackend.namespaceName,
+      cleanupBackend.name,
+      async (held) => {
+        assert.equal(held.metadata.uid, cleanupBackend.uid);
+        assert.deepEqual(await readCleanupRecord(), cleanupRecord);
+        assert.equal((await request("PATCH", cleanupPath, { value: randomUUID() })).status, 503);
+        await assert.rejects(apiDrivers.secretDriver.resolve(cleanupRecord), /being deleted/);
+      },
     );
-    assert.equal((await deleteCleanupFixture()).statusCode, 204);
     assert.equal(await readCleanupRecord(), undefined);
+
+    // Static retirement must erase the usable value even while Kubernetes holds the object.
+    const sourceCollection = `/namespaces/${primaryNamespaceId}/credential-sources`;
+    const registered = await request<CredentialSourceResponse>("POST", sourceCollection, {
+      name: "held Source deletion",
+      type: "static",
+      secret: randomUUID(),
+    });
+    assert.equal(registered.status, 201, JSON.stringify(registered.error));
+    assert.ok(registered.data);
+    const sourceId = registered.data.id;
+    const backing = (await resources("secrets", installationSecretNamespace)).find(({ metadata }) =>
+      metadata.annotations?.["openclaw.dev/private-secret-id"]?.includes(JSON.stringify(sourceId)),
+    );
+    assert.ok(backing);
+    const readSource = () =>
+      state.read((view) =>
+        view.credentialSources.findCredentialSource(primaryNamespaceId, sourceId),
+      );
+    await checkHeldDelete(
+      `${sourceCollection}/${sourceId}`,
+      installationSecretNamespace,
+      backing.metadata.name,
+      async (held) => {
+        assert.equal((await readSource())?.state, "deleting");
+        assert.ok(
+          Buffer.from(held.data.value!, "base64").toString() === JSON.stringify({ removed: true }),
+        );
+      },
+    );
+    assert.equal(await readSource(), undefined);
 
     // The caller can operate each Agent's Secrets, so its deploy gives the Agent's
     // ServicePrincipal operate on exactly those Secrets (RFC-0026). A deploy by a caller who
