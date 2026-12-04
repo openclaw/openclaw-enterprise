@@ -8,8 +8,8 @@ contract.
 
 ## Choose the path before changing an installation
 
-- For managed model Sources, select OCC or OpenShell TokenService and an OpenShell
-  Sandbox registration that supplies native Credential Proxy delivery.
+- For managed model Sources, select OCC or OpenShell TokenService, the
+  OpenShell Sandbox, and its [Credential Proxy](../reference/drivers/selection.md#select-a-credential-proxy).
 - For [OpenShell custody](../reference/credential-sources/openshell.md),
   give OCC exclusive control of each Workspace. Leave its member list empty and
   restrict Platform Admin and operator access separately.

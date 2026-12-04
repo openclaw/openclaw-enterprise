@@ -746,6 +746,10 @@ function createOpenShellSandboxConfiguration({
 
 export function createOpenShellTokenServiceInstallationConfiguration(options) {
   const installation = createOpenShellSandboxConfiguration(options);
+  installation.drivers.credential_proxy = {
+    id: installation.drivers.sandbox.id,
+    implementation: "openshell",
+  };
   installation.drivers.token_service = { id: "occ", configuration: {} };
   return installation;
 }

@@ -71,8 +71,7 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
   if (
     !(sandbox instanceof OpenShellSandboxDriver) ||
     !(proxy instanceof OpenShellCredentialProxyDriver) ||
-    sandbox.id !== proxy.id ||
-    sandbox.implementation !== proxy.implementation ||
+    !proxy.isPairedWith(sandbox) ||
     typeof sandbox.provisionStagedHarness !== "function" ||
     typeof sandbox.prepareStagedHarness !== "function" ||
     typeof sandbox.activateStagedHarness !== "function" ||

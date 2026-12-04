@@ -329,16 +329,10 @@ export class DriverRegistry {
 
   selectedCredentialDeliveryOwner(): InstalledDriver {
     const delivery = this.selections.get("credential_proxy");
-    const sandbox = this.selections.get("sandbox");
     const owner = delivery?.owner;
-    if (
-      !owner ||
-      owner !== sandbox?.owner ||
-      owner.require("sandbox") !== sandbox.driver ||
-      owner.require("credential_proxy") !== delivery.driver
-    ) {
+    if (!owner || owner.require("credential_proxy") !== delivery.driver) {
       throw new DriverSelectionError(
-        "Credential delivery and Sandbox must come from the same registered Driver.",
+        "Credential delivery requires its selected Driver registration.",
       );
     }
     return owner;

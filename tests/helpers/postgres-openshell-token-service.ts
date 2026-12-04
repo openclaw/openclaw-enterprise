@@ -67,7 +67,6 @@ export async function createPostgresOpenShellTokenService(
   };
   const ownerId = "openshell";
   const installationFixture = createCredentialProxyInstallationConfiguration();
-  const { configuration, iam, compute, secret, sandbox } = installationFixture.drivers;
   const directory = await temporaryDirectory(t, "oce-openshell-token-service-");
   const startupPath = join(directory, "installation.yaml");
   await writeFile(
@@ -76,18 +75,14 @@ export async function createPostgresOpenShellTokenService(
       occ: installationFixture.occ,
       presets: { includeDefaults: false },
       drivers: {
-        configuration,
-        iam,
-        compute,
-        secret,
-        sandbox,
+        ...installationFixture.drivers,
         token_service: { id: ownerId, configuration: {} },
       },
       backend: [
         {
           type: "openshell",
           id: "openshell-token-service-gateway",
-          drivers: { sandbox: sandbox.id, token_service: ownerId },
+          drivers: { sandbox: installationFixture.drivers.sandbox.id, token_service: ownerId },
           configuration: {
             endpoint: endpoint.origin,
             ...(options.operatorTls && { operatorTls }),

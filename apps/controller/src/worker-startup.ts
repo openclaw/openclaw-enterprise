@@ -128,6 +128,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
   let receiptServer: Awaited<ReturnType<typeof startRepositoryReceiptServer>> | undefined;
   let preparedRepositoryGit: Awaited<ReturnType<typeof startPreparedGitHubGitOwner>> | undefined;
   let credentialDeliveryRegistration: InstalledDriver | undefined;
+  let sandboxRegistration: InstalledDriver | undefined;
   async function closeMetrics() {
     metricsClosing ??= (async () => {
       try {
@@ -241,6 +242,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       },
     });
     credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
+    sandboxRegistration = drivers?.sandboxRegistration;
     let computeDriver: ComputeDriver | undefined;
     if (drivers === undefined && mode === "development") {
       const { createDevelopmentDockerComputeDriver } =
@@ -358,9 +360,9 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       // The Worker owns credential delivery after startup. Close the registration here if startup failed first.
       await worker.stop().catch(() => {});
     } else {
-      await closeResources(credentialDeliveryRegistration, { close: () => pool?.end() }).catch(
-        () => {},
-      );
+      await closeResources(credentialDeliveryRegistration, sandboxRegistration, {
+        close: () => pool?.end(),
+      }).catch(() => {});
     }
     let logger: OccLogger;
     try {

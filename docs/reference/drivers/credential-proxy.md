@@ -128,9 +128,10 @@ activation stays pending until the next rotation or repair rewrites that copy.
 
 ## Configuration
 
-Select TokenService and the bundled OpenShell Sandbox. Its registration supplies
-`credential_proxy` automatically. Startup rejects the old
-`drivers.credential_proxy` setting. See [supported selections](selection.md#supported-selections).
+Select TokenService, a compatible Sandbox, and an explicit
+[`drivers.credential_proxy` implementation](selection.md#select-a-credential-proxy).
+Bundled OpenShell can serve both capabilities from one registration and shares
+the configured OpenShell Backend across them.
 
 ## Limits
 

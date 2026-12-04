@@ -147,7 +147,11 @@ export async function composeProduction(
   });
 
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(config.drivers.credentialDeliveryRegistration, database);
+    closeResources(
+      config.drivers.credentialDeliveryRegistration,
+      config.drivers.sandboxRegistration,
+      database,
+    );
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);

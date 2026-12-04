@@ -706,17 +706,18 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       throw new Error("Managed Sandbox requires current policy observation.");
     }
     const { policy } = await client.getPolicyStatus(request, signal);
+    const deployment = revision.credentialDeployment;
     const staged =
       revision.executionAdmission.mode === "standalone" &&
       revision.executionAdmission.version === 8 &&
       revision.sandboxDriverId === this.id &&
-      revision.credentialDeployment?.proxyDriverId === this.id;
+      deployment !== undefined;
     const stagedRepository =
       staged &&
-      revision.credentialDeployment.bindings.some(
+      deployment.bindings.some(
         (binding) =>
           binding.consumer.kind === "repository" &&
-          bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
+          bindingUsesHeader(deployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
     const digest = sandbox.annotations[POLICY_BASELINE];

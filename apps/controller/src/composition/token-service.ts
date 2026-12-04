@@ -118,13 +118,19 @@ export async function installTokenServiceDriver(
     return;
   }
   const delivery = drivers.credentialDeliveryRegistration?.require("credential_proxy");
+  const sandbox = drivers.sandboxDriver;
   const githubApp = drivers.repositoryRegistry && {
     registry: drivers.repositoryRegistry,
     repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
   };
   if (selection.implementation === OpenShellTokenServiceDriver.implementation) {
     const backend = drivers.openShellTokenServiceBackend;
-    if (!backend || !(delivery instanceof OpenShellCredentialProxyDriver)) {
+    if (
+      !backend ||
+      sandbox === undefined ||
+      !(delivery instanceof OpenShellCredentialProxyDriver) ||
+      !delivery.isPairedWith(sandbox)
+    ) {
       throw new Error("The OpenShell TokenService requires its paired native Credential Proxy.");
     }
     const storeIdentity = await OpenShellTokenServiceDriver.readStoreIdentity(
@@ -228,11 +234,14 @@ export async function installTokenServiceDriver(
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
   if (delivery instanceof StrandsBoxCredentialProxyDriver) {
-    const sandbox = drivers.credentialDeliveryRegistration!.require("sandbox");
-    const grant = sandbox instanceof StrandsBoxSandboxDriver && sandbox.agentResponsesGrant;
-    if (!grant) {
+    if (
+      !(sandbox instanceof StrandsBoxSandboxDriver) ||
+      !sandbox.agentResponsesGrant ||
+      !delivery.isPairedWith(sandbox)
+    ) {
       throw new DependencyUnavailableError("The selected delivery pair has no Agent grant.");
     }
+    const grant = sandbox.agentResponsesGrant;
     owner.bindStaticUpdateGuard(async (sourceRef, agents, signal, revisions) => {
       if (kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace) {
         const agent = await agents.findAgent(sourceRef.namespaceId, grant.agentId);
@@ -359,7 +368,7 @@ export async function installTokenServiceDriver(
           revision?.servicePrincipalId !== agent.servicePrincipalId ||
           revision.executionAdmission.version !== 8 ||
           revision.executionAdmission.mode !== "standalone" ||
-          revision.sandboxDriverId !== delivery.id ||
+          revision.sandboxDriverId !== sandbox.id ||
           deployment?.proxyDriverId !== delivery.id ||
           !isDeepStrictEqual(deployment.driver, drivers.credentialDeliveryRegistration?.ref) ||
           deployment.bindings.some(
@@ -433,6 +442,10 @@ export async function installTokenServiceDriver(
     }
   }
   if (delivery instanceof OpenShellCredentialProxyDriver) {
+    if (sandbox === undefined || !delivery.isPairedWith(sandbox)) {
+      throw new DependencyUnavailableError("The selected OpenShell delivery pair is unavailable.");
+    }
+    const sandboxId = sandbox.id;
     const { OpenShellCredentialDeliveryRefusedError } =
       await import("../drivers/credential-proxy/openshell/pushed-provider.ts");
     delivery.bindSourceVersionResolver((sourceRef, signal) =>
@@ -518,7 +531,7 @@ export async function installTokenServiceDriver(
             candidateRevision?.servicePrincipalId !== candidateAgent.servicePrincipalId ||
             candidateRevision.executionAdmission.version !== 8 ||
             candidateRevision.executionAdmission.mode !== "standalone" ||
-            candidateRevision.sandboxDriverId !== deliveryId ||
+            candidateRevision.sandboxDriverId !== sandboxId ||
             candidateDeployment?.proxyDriverId !== deliveryId ||
             // A Driver configuration change does not withdraw a running revision's authority.
             !sameStagedDriverAcrossConfiguration(candidateDeployment.driver, deliveryDriverRef) ||

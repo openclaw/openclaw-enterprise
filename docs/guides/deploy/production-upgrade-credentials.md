@@ -19,14 +19,15 @@ Complete, cancel, or let pending Codex device logins expire. Revoke older
 ServiceAccount-issued PATs through their original release before migration.
 
 Remove `credential_gateway` and `credential_refresh` from the Installation and
-OpenShell Backend configuration. Remove the retired `drivers.credential_proxy`
-setting from the Installation. The image upgrade helper rejects these Driver
+OpenShell Backend configuration. Remove the retired protected sender
+configuration under `drivers.credential_proxy`. The image upgrade helper rejects these Driver
 changes. Review and rehearse a coordinated upgrade with the target chart,
 controller, and Installation settings. Use the [Installation-change guide](production-installation-changes.md)
 for Secret and checksum handling only; do not apply its old-controller upgrade
 unchanged. Follow the [controller upgrade safeguards](production-upgrade.md#upgrade-the-control-plane).
-Select [TokenService and a Sandbox that provides Credential Proxy](../../reference/drivers/selection.md#supported-selections),
-such as OpenShell or Strands Box. OCC registers the paired proxy automatically.
+Select TokenService, Sandbox, and a
+[compatible Credential Proxy implementation](../../reference/drivers/selection.md#select-a-credential-proxy),
+such as OpenShell or Strands Box.
 Include the required model provider endpoints (such as `api.openai.com:443`) for each
 exact Harness binary (for example, the architecture-specific Codex binary or
 `/usr/local/bin/node` for OpenClaw) in [`sandboxNetworkPolicyCeiling`](../../reference/sandbox-policies.md);

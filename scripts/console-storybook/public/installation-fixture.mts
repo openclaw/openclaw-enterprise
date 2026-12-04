@@ -149,6 +149,21 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
         actions: {},
       },
       {
+        capability: "credential_proxy",
+        driverId: "openshell-proxy",
+        implementation: "openshell",
+        scope: "installation",
+        key: "startup",
+        binding: "installation-startup",
+        configurationSchema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {},
+        },
+        startupConfiguration: {},
+        actions: {},
+      },
+      {
         capability: "iam",
         driverId: "native-iam",
         implementation: "native",

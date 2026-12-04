@@ -273,17 +273,19 @@ function withCredentialDeliveryRegistration(
       assert.fail("Shutdown does not remove deployments.");
     },
   };
+  const registration = new InstalledDriver(selection, {
+    capabilities: { sandbox, credential_proxy: proxy },
+    close,
+  });
   return {
     ...runtime,
     installation: {
       ...runtime.installation,
-      drivers: { ...runtime.installation.drivers, sandbox: selection },
+      drivers: { ...runtime.installation.drivers, sandbox: selection, credential_proxy: selection },
     },
     sandboxDriver: sandbox,
-    credentialDeliveryRegistration: new InstalledDriver(selection, {
-      capabilities: { sandbox, credential_proxy: proxy },
-      close,
-    }),
+    sandboxRegistration: registration,
+    credentialDeliveryRegistration: registration,
   };
 }
 

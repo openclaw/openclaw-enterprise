@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: 2026-12-04
-last_updated_session: authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4
+last_updated_session: authoring-run/8cc81560-2f25-4ca5-b651-205fec48df7c
 ---
 
 # Production Startup Flow
@@ -149,10 +149,12 @@ require `NODE_ENV=production`. Bare legacy entries permit only unflagged apply.
 `formatStartupConfigurationFailure` and `configurationLogDetails` report
 up to 32 fields without values.
 
-For [OpenShell custody](../reference/credential-sources/openshell.md),
 [`loadInstallationConfiguration`](../../apps/controller/src/composition/installation-config.ts)
-requires Kubernetes Compute, the paired Sandbox and Proxy, and a matching Backend
-with a fixed authenticated HTTPS endpoint. The chart's `deployments.yaml` mounts
+validates compatible Sandbox and Credential Proxy selections. The API shows
+the selected Proxy in the Installation administrator's Settings.
+For [OpenShell custody](../reference/credential-sources/openshell.md), startup
+also requires Kubernetes Compute and a matching Backend with a fixed
+authenticated HTTPS endpoint. The chart's `deployments.yaml` mounts
 optional operator credentials only in the API. At activation,
 [`token-service.ts`](../../apps/controller/src/composition/token-service.ts)
 checks the Gateway store identity.
@@ -372,6 +374,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 03:56: Trace explicit Credential Proxy selection at startup and in Settings. (authoring-run/8cc81560-2f25-4ca5-b651-205fec48df7c - 8fa2842552a1948a5d3674f6ffe26c266adefb6f)
 
 - 2026-12-04 01:03: Limit the optional operator mount to the API. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - b9b83ef05096adbafbcdc8f7ef968019850d6aef)
 

@@ -1408,6 +1408,7 @@ export class ControllerWorker {
   private provisioningController: OpenClawController | undefined;
   private gatewayStartupOwner: TokenServiceDriver | undefined;
   private readonly sandbox: SandboxDriver | undefined;
+  private readonly sandboxRegistration: InstalledDriver | undefined;
   private connectionRevocationCursor: string | undefined;
   private connectionRevocationScanAfter = 0;
   private authenticationStateCleanup: Promise<void> | undefined;
@@ -1565,17 +1566,9 @@ export class ControllerWorker {
       throw new Error("The selected Configuration Driver exposes invalid lifecycle hooks.");
     }
     this.credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
+    this.sandboxRegistration = drivers?.sandboxRegistration;
     this.tokenServiceDrivers = drivers;
-    this.sandbox =
-      this.credentialDeliveryRegistration?.require("sandbox") ??
-      drivers?.sandboxDriver ??
-      options.sandboxDriver;
-    if (
-      this.credentialDeliveryRegistration !== undefined &&
-      this.credentialDeliveryRegistration.require("sandbox") !== this.sandbox
-    ) {
-      throw new Error("Staged credential delivery requires the selected Sandbox owner.");
-    }
+    this.sandbox = drivers?.sandboxDriver ?? options.sandboxDriver;
     if (
       (drivers?.installation.drivers.sandbox === undefined) !==
       (drivers?.sandboxDriver === undefined)
@@ -1719,19 +1712,19 @@ export class ControllerWorker {
             provisioningOptions,
             this.repositoryAdmission,
           );
-    const sandboxOwner = this.credentialDeliveryRegistration;
     const selectedSandboxDrivers = {
       sandboxDriver: this.sandbox,
+      sandboxRegistration: this.sandboxRegistration,
       credentialDeliveryRegistration: this.credentialDeliveryRegistration,
     };
-    if (sandboxOwner !== undefined) {
+    if (this.sandboxRegistration !== undefined) {
       installSelectedSandboxDrivers(provisioning, selectedSandboxDrivers);
     }
     if (this.configuration !== undefined) {
       provisioning.registerDriver(this.configuration);
       provisioning.selectDriver(this.configuration.capability, this.configuration.id);
     }
-    if (sandboxOwner === undefined) {
+    if (this.sandboxRegistration === undefined) {
       installSelectedSandboxDrivers(provisioning, selectedSandboxDrivers);
     }
     for (const driver of [
@@ -1806,7 +1799,7 @@ export class ControllerWorker {
     this.closing = true;
     await this.stopLoop();
     // A failed credential delivery close must not leave the database pool open.
-    await closeResources(this.credentialDeliveryRegistration, this.state);
+    await closeResources(this.credentialDeliveryRegistration, this.sandboxRegistration, this.state);
     this.emit({ event: "worker.stopped" });
   }
 
@@ -2117,10 +2110,14 @@ export class ControllerWorker {
     if (this.configuration?.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(this.configuration);
     }
-    const owner = this.credentialDeliveryRegistration;
+    const owner = this.sandboxRegistration;
     const lifecycle = owner ? owner.lifecycleDriver : this.sandbox;
     if (lifecycle?.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(lifecycle);
+    }
+    const proxyOwner = this.credentialDeliveryRegistration;
+    if (proxyOwner !== owner && proxyOwner?.lifecycleDriver !== undefined) {
+      lifecycleDrivers.push(proxyOwner.lifecycleDriver);
     }
     if (iam.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(iam);

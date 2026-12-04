@@ -115,11 +115,9 @@ For Gateway configuration, size limits and supported credentials, see the
 ## Deploy an Agent with the source
 
 Use the TokenService that enrolled the Source. This example uses an OpenShell
-Sandbox registration that supplies the paired `credential_proxy` capability.
+Sandbox and an [explicit Credential Proxy selection](../drivers/selection.md#select-a-credential-proxy).
 For OpenShell custody, follow the [Installation setup](openshell.md#configure-the-installation).
-Startup rejects the retired `drivers.credential_proxy` setting. See
-[current support](../credential-sources.md#implementation-status) and
-[supported Driver selections](../drivers/selection.md#supported-selections).
+See [current support](../credential-sources.md#implementation-status) for delivery limits.
 
 This example covers dedicated OpenClaw. Codex requires a separate Configuration; see [implementation status](../credential-sources.md#implementation-status) for coverage.
 

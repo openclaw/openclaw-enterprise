@@ -203,7 +203,7 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
   const model = policy.bindings.find(({ consumer }) => consumer.kind === "model");
   return (
     grant !== undefined &&
-    sandbox.id === proxy.id &&
+    proxy.isPairedWith(sandbox) &&
     model?.sourceRef.id === grant.sourceId &&
     policy.bindings.every(
       ({ sourceRef }) => kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace,

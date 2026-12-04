@@ -19,6 +19,7 @@ import {
   type DeploymentCredentialBinding,
   type Namespace,
   type ResolvedCredential,
+  type SandboxDriver,
   type TokenServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -533,6 +534,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     );
     this.id = sandbox.id;
     this.implementation = sandbox.implementation;
+  }
+
+  isPairedWith(sandbox: SandboxDriver): boolean {
+    return sandbox === this.sandbox && this.isPaired();
   }
 
   bindProjectionVerifier(verify: VerifyProjection) {

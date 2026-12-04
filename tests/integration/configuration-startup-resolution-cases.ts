@@ -684,6 +684,7 @@ export function registerStartupDriverResolutionCases(
     const drivers = {
       ...base.drivers,
       sandbox: { id, package: id, configuration: {} },
+      credential_proxy: { id, implementation: `${id}@1.0.0` },
       token_service: { id: "occ", configuration: {} },
     };
     await t.test("missing ServiceAccount admin key", async (t) => {
@@ -722,6 +723,42 @@ export function registerStartupDriverResolutionCases(
         "startup must attempt cleanup and preserve the pool error",
       );
     });
+  });
+
+  test("production startup selects only an explicit compatible Credential Proxy", async (t) => {
+    const base = credentialProxyInstallation();
+    const { credential_proxy: proxy, ...withoutProxy } = base.drivers;
+    const load = async (drivers: Readonly<Record<string, unknown>>) =>
+      loadInstallationConfiguration({
+        mode: "production",
+        environment: { OCC_CONFIG_PATH: await fixture(t, { ...base, drivers }) },
+      });
+
+    // Sandbox and OCC TokenService can run without selecting credential delivery.
+    const sandboxOnly = await load(withoutProxy);
+    assert.equal(sandboxOnly?.sandboxDriver?.id, base.drivers.sandbox.id);
+    assert.equal(sandboxOnly?.credentialDeliveryRegistration, undefined);
+
+    const distinct = await load({
+      ...withoutProxy,
+      credential_proxy: { ...proxy, id: "openshell-proxy" },
+    });
+    assert.ok(distinct);
+    assert.equal(distinct.sandboxDriver?.id, base.drivers.sandbox.id);
+    assert.deepEqual(distinct.credentialDeliveryRegistration?.capabilities, ["credential_proxy"]);
+    assert.equal(
+      distinct.credentialDeliveryRegistration?.require("credential_proxy").id,
+      "openshell-proxy",
+    );
+
+    // A valid implementation name is incompatible with this configured Sandbox.
+    await assert.rejects(
+      load({
+        ...withoutProxy,
+        credential_proxy: { id: "strands-box-sandbox", implementation: "strands-box" },
+      }),
+      /drivers\.credential_proxy is incompatible with the selected Sandbox/,
+    );
   });
 
   test("OpenShell TokenService requires its paired Sandbox, Proxy and Gateway in production", async (t) => {

@@ -175,7 +175,7 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 		}
 	}
 	// Default Gateway authentication must not opt into static-inference authority.
-	if strings.Contains(text, "credential_proxy:") || strings.Contains(text, "insecureTransport:") ||
+	if strings.Contains(text, "insecureTransport:") ||
 		!strings.Contains(text, "mode: mtls") || !strings.Contains(text, "rootCertificatePath: /etc/openclaw/openshell/ca.crt") {
 		t.Fatal("expected authenticated Gateway without static inference")
 	}
@@ -186,10 +186,15 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 
 	var installation struct {
 		Drivers struct {
+			CredentialProxy struct {
+				ID             string `yaml:"id"`
+				Implementation string `yaml:"implementation"`
+			} `yaml:"credential_proxy"`
 			TokenService struct {
 				ID string `yaml:"id"`
 			} `yaml:"token_service"`
 			Sandbox struct {
+				ID            string `yaml:"id"`
 				Configuration struct {
 					StartupDelayMs *int `yaml:"startupDelayMs"`
 					Gateway        struct {
@@ -224,6 +229,10 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	}
 	if installation.Drivers.TokenService.ID != "occ" || strings.Contains(text, "credential_gateway:") {
 		t.Fatal("the local OpenShell profile must use OCC TokenService for Source enrollment")
+	}
+	proxy := installation.Drivers.CredentialProxy
+	if proxy.ID != installation.Drivers.Sandbox.ID || proxy.Implementation != "openshell" {
+		t.Fatalf("expected the local profile to select the bundled OpenShell Credential Proxy: %+v", proxy)
 	}
 	// Only OpenShell supervisors may use the tenant callback egress rule.
 	if len(sandbox.Gateway.NetworkPolicyResources) == 0 || !reflect.DeepEqual(

@@ -326,11 +326,7 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
             "A staged credential deployment requires a selected Credential Proxy.",
           );
         }
-        if (dependencies.selectedCredentialDeliveryOwner().require("sandbox") !== sandbox) {
-          throw new ResourceStateConflictError(
-            "A staged credential deployment requires its selected Sandbox owner.",
-          );
-        }
+        dependencies.selectedCredentialDeliveryOwner();
       } else {
         throw new ResourceStateConflictError("Harness credentials require a TokenService Source.");
       }

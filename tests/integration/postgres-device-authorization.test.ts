@@ -546,7 +546,10 @@ test(
       ports: [{ from: 443, to: 443 }],
     };
     const installation = buildSandboxInstallation();
-    Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
+    Object.assign(installation.drivers, {
+      credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: "occ", configuration: {} },
+    });
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, { gatewayRouting });
     const runtime = await loadInstallationFile(t, installation, {

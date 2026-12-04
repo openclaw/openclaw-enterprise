@@ -667,7 +667,7 @@ export function createControllerComposition(
   const agentCredentialRetry = createAgentCredentialRetry({
     transactions,
     authority,
-    proxy: () => publicController.selectedDriver("credential_proxy"),
+    proxyOwner: () => drivers.selectedCredentialDeliveryOwner(),
     tokenService: (instanceId) => managedCredentialSources.ownedTokenServiceDriver(instanceId),
     timeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
   });
@@ -1048,13 +1048,7 @@ export function createControllerComposition(
     if (builtInRepository !== undefined) {
       selected.repo = builtInRepository;
     }
-    validateSelectedBackendDrivers(
-      backends,
-      selected,
-      drivers.hasSelection("credential_proxy")
-        ? drivers.selectedCredentialDeliveryOwner()
-        : undefined,
-    );
+    validateSelectedBackendDrivers(backends, selected);
   }
   function getInstallationDeploymentInventory(
     principalId: string,

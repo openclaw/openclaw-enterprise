@@ -421,9 +421,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     try {
       const owner = dependencies.selectedCredentialDeliveryOwner();
       const proxy = owner.require("credential_proxy");
-      if (owner.require("sandbox") === sandbox) {
-        return { owner, proxy, sandbox };
-      }
+      return { owner, proxy, sandbox };
     } catch {
       // Report a fixed admission refusal when the selected enforcing pair is unavailable.
     }
@@ -2013,7 +2011,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         if (
           owner === undefined ||
           owner !== delivery.owner ||
-          owner.require("sandbox") !== sandbox ||
+          dependencies.sandboxDriver() !== delivery.sandbox ||
           owner.require("credential_proxy") !== delivery.proxy
         ) {
           throw new DependencyUnavailableError(

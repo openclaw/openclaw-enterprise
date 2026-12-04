@@ -496,6 +496,10 @@
         "sandboxNamePrefix": "os"
       }
     },
+    "credential_proxy": {
+      "id": "openshell-sandbox",
+      "implementation": "openshell"
+    },
     "token_service": {
       "id": "occ",
       "configuration": {}

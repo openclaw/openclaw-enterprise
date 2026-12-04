@@ -131,7 +131,7 @@ export async function composePostgresDevelopment(
   });
 
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(drivers?.credentialDeliveryRegistration, database);
+    closeResources(drivers?.credentialDeliveryRegistration, drivers?.sandboxRegistration, database);
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);

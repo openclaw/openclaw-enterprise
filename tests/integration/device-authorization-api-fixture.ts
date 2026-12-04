@@ -67,7 +67,10 @@ export async function createFixture(
   let runtime: Awaited<ReturnType<typeof loadInstallationFile>> = undefined;
   if (native) {
     const configuration = buildSandboxInstallation();
-    Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+    Object.assign(configuration.drivers, {
+      credential_proxy: { id: configuration.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: "occ", configuration: {} },
+    });
     if (ceiling !== undefined) {
       Reflect.deleteProperty(configuration.drivers.compute.configuration.network, "gatewayClients");
       Object.assign(configuration.drivers.compute.configuration, { gatewayRouting });

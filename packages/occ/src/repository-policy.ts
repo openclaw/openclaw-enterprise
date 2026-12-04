@@ -760,7 +760,6 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       const proxy = owner.require("credential_proxy");
       return (
         sandbox !== undefined &&
-        owner.require("sandbox") === sandbox &&
         dependencies.repositoryCredentialAdmission !== undefined &&
         dependencies.supportsStagedRepositoryRecipient?.({ compute, sandbox, proxy, harness }) ===
           true

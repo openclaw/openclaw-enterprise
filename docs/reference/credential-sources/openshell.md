@@ -30,16 +30,16 @@ and Plugin limits.
 
 ## Configure the Installation
 
-Start with Kubernetes Compute and the bundled OpenShell Sandbox. OCC registers
-the paired Credential Proxy automatically. Startup rejects the retired
-`drivers.credential_proxy` setting. Give the API and Worker the same Installation
-configuration.
+Use Kubernetes Compute and the bundled OpenShell Sandbox. Give the API and
+Worker the same Installation configuration.
 
 If you already have credentials, plan the switch first. Changing the selection
 does not move them. Existing registrations can prevent activation of another
 TokenService or store. Keep access to the original store for retirement.
 
 1. Set Installation `drivers.token_service` to `{ id: openshell, configuration: {} }`.
+   Select the [OpenShell Credential Proxy](../drivers/selection.md#select-a-credential-proxy)
+   for the configured OpenShell Sandbox.
 2. In the [OpenShell Backend](../backends.md#openshell-gateway), keep
    `drivers.sandbox` set to the selected Sandbox ID and add `drivers.token_service: openshell`.
    Use a fixed HTTPS `endpoint` with management mTLS or a bearer token file.

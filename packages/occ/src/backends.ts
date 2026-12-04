@@ -1,4 +1,3 @@
-import type { InstalledDriver } from "./installed-driver.ts";
 import { isAbsolute } from "node:path";
 import { isIP } from "node:net";
 import type {
@@ -514,7 +513,6 @@ export function resolveAgentBackendId(
 export function validateSelectedBackendDrivers(
   backends: readonly BackendDefinition[],
   selected: Readonly<Partial<Record<DriverCapability, Driver>>>,
-  proxyOwner?: InstalledDriver,
 ): void {
   const requires = (capability: DriverCapability, id: string, label: string): void => {
     const driver = selected[capability];
@@ -533,17 +531,6 @@ export function validateSelectedBackendDrivers(
         requires("token_service", backend.drivers.token_service, "TokenService Driver");
       }
     }
-  }
-  const proxy = selected.credential_proxy;
-  if (
-    proxy !== undefined &&
-    (!proxyOwner ||
-      proxyOwner.require("credential_proxy") !== proxy ||
-      proxyOwner.require("sandbox") !== selected.sandbox)
-  ) {
-    throw new DriverSelectionError(
-      "The selected Credential Proxy Driver and Sandbox must come from the same registered Driver.",
-    );
   }
 }
 

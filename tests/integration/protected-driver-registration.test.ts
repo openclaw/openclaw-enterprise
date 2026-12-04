@@ -92,7 +92,7 @@ test("an external raw Sandbox can define its own capabilities field", async (t) 
     });
   }
   await assert.rejects(load(true, true), {
-    message: /legacy drivers.credential_proxy startup setting is retired/,
+    message: /drivers\.credential_proxy\.implementation/,
   });
 });
 
@@ -109,6 +109,7 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
   const load = async (
     options: {
       tokenService?: boolean;
+      selectProxy?: boolean;
       legacyProxy?: boolean;
       contract?: "complete" | "missing-method" | "foreign-identity" | "raw-no-cleanup";
     } = {},
@@ -124,7 +125,11 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
           ...((options.tokenService ?? true) && {
             token_service: { id: "occ", configuration: {} },
           }),
-          ...(options.legacyProxy && { credential_proxy: { id, configuration: {} } }),
+          ...(options.selectProxy !== false && {
+            credential_proxy: options.legacyProxy
+              ? { id, configuration: {} }
+              : { id, implementation: `${id}@1.0.0` },
+          }),
         },
       }),
     );
@@ -220,21 +225,29 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
   await worker.stop();
   assert.equal(observations.closed, 1, "Worker shutdown closes its selected delivery package");
 
-  await assert.rejects(load({ tokenService: false }), /requires drivers.token_service/);
-  // A requested legacy capability cannot be silently replaced by delivery.
   await assert.rejects(
-    load({ legacyProxy: true }),
-    /legacy drivers.credential_proxy startup setting is retired/,
+    load({ tokenService: false }),
+    /drivers\.credential_proxy requires drivers\.sandbox and drivers\.token_service/,
   );
+  // A requested legacy capability cannot be silently replaced by delivery.
+  await assert.rejects(load({ legacyProxy: true }), /drivers\.credential_proxy\.implementation/);
   await assert.rejects(load({ contract: "missing-method" }), /exact selected capability contracts/);
   await assert.rejects(
     load({ contract: "foreign-identity" }),
     /exact selected capability contracts/,
   );
-  assert.equal(observations.closed, 4, "each refused package registration closes");
+  assert.equal(observations.closed, 3, "each rejected package result closes");
   // Valid nested capabilities cannot rescue a malformed raw Sandbox. Its close also throws.
   await assert.rejects(load({ contract: "raw-no-cleanup" }), {
     message: "drivers.sandbox factory returned an invalid Driver contract.",
   });
-  assert.equal(observations.closed, 5);
+  assert.equal(observations.closed, 4);
+
+  // An installed package may return both views, but only the selected Sandbox is installed.
+  const withoutProxy = await load({ selectProxy: false });
+  assert.equal(withoutProxy.sandboxDriver?.id, id);
+  const sandboxOwner = withoutProxy.sandboxRegistration;
+  assert.ok(sandboxOwner);
+  t.after(() => sandboxOwner.close());
+  assert.equal(withoutProxy.credentialDeliveryRegistration, undefined);
 });

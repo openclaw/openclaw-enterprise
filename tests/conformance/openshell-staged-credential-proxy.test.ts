@@ -3128,7 +3128,7 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
     backend: f.backend,
   });
   const proxy = new OpenShellCredentialProxyDriver({
-    id: sandbox.id,
+    id: "openshell-delivery",
     implementation: sandbox.implementation,
     backend: f.backend,
     sandbox,
@@ -3139,8 +3139,8 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
   );
   const deployment = f.context.revision.credentialDeployment;
   const owner = new InstalledDriver(
-    { id: sandbox.id, implementation: sandbox.implementation, configuration: sandboxOptions },
-    { capabilities: { sandbox, credential_proxy: proxy } },
+    { id: proxy.id, implementation: proxy.implementation, configuration: sandboxOptions },
+    { capabilities: { credential_proxy: proxy } },
   );
   const compute = new KubernetesComputeDriver(
     routedOptions({
@@ -3218,6 +3218,7 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
     credentialDeployment: {
       ...deployment,
       driver: owner.ref,
+      proxyDriverId: proxy.id,
       networkAccessPolicy: { allowed: [request, ...gitRequests] },
       bindings: [binding, git],
       injectionPolicies: [

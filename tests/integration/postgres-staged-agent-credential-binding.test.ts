@@ -1563,16 +1563,18 @@ test(
       installation,
       computeId: controller.selectedDriver("compute").id,
       tokenServiceId: "occ",
+      proxyId: "openshell-delivery",
       core,
       gatewayClient: nativeTransport.client,
     });
     const admissionClients = Reflect.get(runtime.computeDriver, "apiClients");
     const credentialDeliveryRegistration = runtime.credentialDeliveryRegistration;
     assert.ok(credentialDeliveryRegistration);
-    const sandbox = credentialDeliveryRegistration.require("sandbox");
+    const sandbox = runtime.sandboxDriver;
+    assert.ok(sandbox);
     const proxy = credentialDeliveryRegistration.require("credential_proxy");
     assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
-    assert.equal(sandbox, runtime.sandboxDriver);
+    assert.notEqual(proxy.id, sandbox.id);
     const credentialSourceDelivery = credentialSourceDeliveryBinding(runtime);
     assert.ok(credentialSourceDelivery);
     function selectedController(drivers: typeof runtime, tokenServiceId?: string) {
@@ -2215,7 +2217,12 @@ test(
     const revision = await nativeController.transact((unit) =>
       unit.revisions.findRevision(namespaceId, dedicatedId, admittedRevision.id),
     );
-    assert.equal(revision?.executionAdmission.version, 8);
+    assert.ok(revision);
+    assert.equal(revision.executionAdmission.version, 8);
+    // Persist the distinct installed identities so Worker startup and cleanup resolve each owner.
+    assert.equal(revision.sandboxDriverId, sandbox.id);
+    assert.equal(revision.credentialDeployment?.proxyDriverId, proxy.id);
+    assert.deepEqual(revision.credentialDeployment?.driver, credentialDeliveryRegistration.ref);
     assert.deepEqual(revision?.credentialDeployment?.injectionPolicies, [
       {
         bindingRef: "model",
@@ -3018,6 +3025,9 @@ test(
         sandboxNetworkPolicyCeiling,
         drivers: {
           ...installation.drivers,
+          credential_proxy: agentGrants?.length
+            ? { id: "strands-box-sandbox", implementation: "strands-box" }
+            : undefined,
           ...(providerHarness && {
             compute: {
               ...installation.drivers.compute,

@@ -124,6 +124,7 @@ export function createCredentialProxyInstallationConfiguration() {
     drivers: {
       ...configuration.drivers,
       sandbox,
+      credential_proxy: { id: sandbox.id, implementation: "openshell" },
       token_service: { id: "occ", configuration: {} },
     },
   };

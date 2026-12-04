@@ -1,21 +1,27 @@
 import type { SandboxDriver } from "@openclaw-enterprise/contracts";
 import type { InstalledDriver, OpenClawController } from "@openclaw-enterprise/occ";
 
-/** Install the selected Sandbox and its credential delivery view when available. */
+/** Select Sandbox and Credential Proxy views, registering a shared owner once. */
 export function installSelectedSandboxDrivers(
   controller: OpenClawController,
   drivers: {
     readonly sandboxDriver?: SandboxDriver | undefined;
+    readonly sandboxRegistration?: InstalledDriver | undefined;
     readonly credentialDeliveryRegistration?: InstalledDriver | undefined;
   },
 ): void {
-  if (drivers.credentialDeliveryRegistration !== undefined) {
-    controller.installDriver(drivers.credentialDeliveryRegistration, [
-      "sandbox",
-      "credential_proxy",
-    ]);
+  const sandbox = drivers.sandboxRegistration;
+  const proxy = drivers.credentialDeliveryRegistration;
+  if (sandbox !== undefined) {
+    controller.installDriver(
+      sandbox,
+      sandbox === proxy ? ["sandbox", "credential_proxy"] : ["sandbox"],
+    );
   } else if (drivers.sandboxDriver !== undefined) {
     controller.registerDriver(drivers.sandboxDriver);
     controller.selectDriver("sandbox", drivers.sandboxDriver.id);
+  }
+  if (proxy !== undefined && proxy !== sandbox) {
+    controller.installDriver(proxy, ["credential_proxy"]);
   }
 }

@@ -281,6 +281,7 @@ test(
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
+      credential_proxy: { id: "openshell-repository-delivery", implementation: "openshell" },
       token_service: { id: "occ", configuration: {} },
     });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
@@ -552,6 +553,11 @@ test(
     };
     const runtime = await loadRuntime();
     assert.ok(runtime.repositoryRegistry);
+    assert.notEqual(
+      runtime.credentialDeliveryRegistration?.ref.id,
+      runtime.sandboxDriver?.id,
+      "native Repository admission uses a separate Credential Proxy registration",
+    );
     const delivery = credentialSourceDeliveryBinding(runtime);
     assert.ok(delivery);
     let admissionTime: Date | undefined;
@@ -3319,6 +3325,7 @@ test(
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
+      credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
       token_service: { id: "occ", configuration: {} },
     });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
@@ -4115,6 +4122,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             id: controller.selectedDriver("compute").id,
           },
           token_service: { id: "occ", configuration: {} },
+          credential_proxy: { id: "strands-box-sandbox", implementation: "strands-box" },
           sandbox: {
             id: "strands-box-sandbox",
             configuration: {
@@ -6118,6 +6126,7 @@ test(
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
+      credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
       token_service: { id: "occ", configuration: {} },
     });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
