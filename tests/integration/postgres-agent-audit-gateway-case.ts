@@ -691,7 +691,14 @@ export async function checkGatewayAudit(
     requestId: `req_${randomUUID()}`,
     details: { ...terminal.details, completionIdHash: unmatchedHash },
   };
+  const expectRecorded = (id: string) =>
+    waitUntil(
+      "the chat observation to reach PostgreSQL",
+      async () =>
+        (await pool.query("SELECT 1 FROM occ.audit_events WHERE id = $1", [id])).rowCount === 1,
+    );
   await state.auditSink.append(unmatched);
+  await expectRecorded(unmatched.id);
   const unmatchedEvent = (await input.readPage(revision.agentId)).events.find(
     (entry) => entry.id === unmatched.id,
   );
@@ -699,6 +706,7 @@ export async function checkGatewayAudit(
   assert.equal(unmatchedEvent.completionIdHash, unmatchedHash);
   assert.equal(unmatchedEvent.turnId, undefined);
   await state.auditSink.append(terminal);
+  await expectRecorded(terminal.id);
   const pending = (await input.readPage(revision.agentId)).events.find(
     (entry) => entry.event === "http_chat" && entry.requestId === requestId,
   );

@@ -1270,11 +1270,14 @@ function openShellGitCase(mode: "configured" | "live") {
       });
       assert.equal(observed.statusCode, 409, observed.body);
       assert.equal(observed.json().error.code, "RESOURCE_CONFLICT");
-      const discovery = await pool.query(
-        `SELECT outcome FROM occ.audit_events WHERE actor_id=$1 AND details->>'credentialClientId'=$2
+      const discovery = await waitFor("credential client discovery record", async () => {
+        const result = await pool.query(
+          `SELECT outcome FROM occ.audit_events WHERE actor_id=$1 AND details->>'credentialClientId'=$2
           AND action='openclaw.credential_clients.github_app.discover'`,
-        [editor.id, clientId],
-      );
+          [editor.id, clientId],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      });
       assert.deepEqual(discovery.rows, [{ outcome: "success" }]);
       assert.equal(
         (await state.read((view) => view.operations.findWork(key)))?.actorId,

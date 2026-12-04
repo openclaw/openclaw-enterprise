@@ -104,25 +104,28 @@ async function assertCancellationAudit(
   requestId: string,
 ) {
   const workId = target.admitted.data.provisioning.workId;
-  const audit = await fixture.pool.query<{
-    actor_id: string | null;
-    kind: string;
-    outcome: string;
-    resource_kind: string;
-    resource_id: string;
-    namespace_id: string | null;
-    source: string | null;
-    request_id: string | null;
-    details: unknown;
-  }>(
-    `SELECT actor_id, kind, outcome, resource_kind, resource_id, namespace_id,
+  const audit = await waitFor("original provisioning cancellation record", async () => {
+    const result = await fixture.pool.query<{
+      actor_id: string | null;
+      kind: string;
+      outcome: string;
+      resource_kind: string;
+      resource_id: string;
+      namespace_id: string | null;
+      source: string | null;
+      request_id: string | null;
+      details: unknown;
+    }>(
+      `SELECT actor_id, kind, outcome, resource_kind, resource_id, namespace_id,
             details->'__occAuditMetadata'->>'source' AS source,
             details->'__occAuditMetadata'->>'requestId' AS request_id,
             details - '__occAuditMetadata' AS details
      FROM occ.audit_events
      WHERE action = 'openclaw.agents.provision.cancelled' AND details->>'workId' = $1`,
-    [workId],
-  );
+      [workId],
+    );
+    return result.rows.length > 0 ? result : undefined;
+  });
   assert.deepEqual(audit.rows, [
     {
       actor_id: await fixture.administratorPrincipalId(),

@@ -1015,11 +1015,14 @@ test(
     );
     assert.equal(await resolve(), enrollmentMaterial);
     await waitForAudit();
-    const denialAudit = await pool.query(
-      `SELECT kind,outcome FROM occ.audit_events
+    const denialAudit = await waitFor("source update denial record", async () => {
+      const result = await pool.query(
+        `SELECT kind,outcome FROM occ.audit_events
        WHERE action='openclaw.credential_sources.update' AND resource_id=$1 AND actor_id=$2`,
-      [sourceId, authorId],
-    );
+        [sourceId, authorId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
     assert.deepEqual(denialAudit.rows, [{ kind: "authorization_denial", outcome: "denied" }]);
     const updateRole = await inject("POST", `${base}/iam/roles`, {
       name: "Exact source updater",

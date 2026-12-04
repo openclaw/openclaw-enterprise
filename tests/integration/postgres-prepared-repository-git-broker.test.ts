@@ -1081,13 +1081,16 @@ async function withdrawRepositoryBinding(
   const replayResult = object(replay);
   assert.equal(replayResult.status, 200, JSON.stringify(replayResult.error));
   // Only the request that queued withdrawal is linked to this job.
-  const events = await pool.query<Record<string, unknown>>(
-    `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id, actor_id,
+  const events = await waitFor("original withdrawal queue record", async () => {
+    const result = await pool.query<Record<string, unknown>>(
+      `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id, actor_id,
             resource_kind, resource_id, namespace_id, details->>'agentId' AS agent_id
      FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
        AND details->>'workId' = $1`,
-    [workId],
-  );
+      [workId],
+    );
+    return result.rows.length > 0 ? result : undefined;
+  });
   assert.deepEqual(events.rows, [
     {
       request_id: requestId,
@@ -1585,12 +1588,15 @@ for (const mode of [
     }
     // A retry reads the same receipt, including when the provider reply was lost.
     // The policy decision proves authorization and links to that receipt's independent result.
-    const { rows } = await pool.query(
-      `SELECT a.details - '__occAuditMetadata' AS details, a.outcome, r.receipt_id FROM occ.audit_events a
+    const { rows } = await waitFor("draft authorization and receipt", async () => {
+      const result = await pool.query(
+        `SELECT a.details - '__occAuditMetadata' AS details, a.outcome, r.receipt_id FROM occ.audit_events a
        LEFT JOIN occ.prepared_repository_draft_pulls r ON r.operation_id::text = a.details->>'operationId'
        WHERE a.resource_id=$1 AND a.action='openclaw.runtime.policy.decided' AND a.details->>'operationId'=$2`,
-      [agent.id, operationId],
-    );
+        [agent.id, operationId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
     assert.equal(rows.length, 1);
     assert.ok(rows[0].receipt_id);
     assert.equal(rows[0].outcome, "success");

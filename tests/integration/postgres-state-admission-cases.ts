@@ -359,14 +359,24 @@ export async function persistNamespaceLifecycle(context: TestContext): Promise<v
   assert.ok(Check(NamespaceListResponse.properties.data, listed.data));
   assert.ok(listed.data.every(({ id }) => id !== namespaceId));
 
-  const audits = await pool.query<{
-    kind: string;
-    action: string;
-    outcome: string;
-    details: unknown;
-  }>("SELECT kind, action, outcome, details FROM occ.audit_events WHERE resource_id = $1", [
-    namespaceId,
-  ]);
+  const audits = await waitFor("namespace lifecycle and driver records", async () => {
+    const result = await pool.query<{
+      kind: string;
+      action: string;
+      outcome: string;
+      details: unknown;
+    }>("SELECT kind, action, outcome, details FROM occ.audit_events WHERE resource_id = $1", [
+      namespaceId,
+    ]);
+    return result.rows.filter(
+      ({ kind, action }) => kind === "mutation" && action.startsWith("openclaw.namespaces."),
+    ).length >= 6 &&
+      result.rows.filter(({ kind }) => kind === "api_request").length >= 3 &&
+      result.rows.filter(({ action }) => action === "openclaw.controller_work.queued").length >=
+        lifecycleWork.rows.length
+      ? result
+      : undefined;
+  });
   const namespaceAudits = audits.rows
     .filter(({ kind, action }) => kind === "mutation" && action.startsWith("openclaw.namespaces."))
     .map(({ action, details }) => {
@@ -402,7 +412,7 @@ export async function persistNamespaceLifecycle(context: TestContext): Promise<v
       outcome: "complete",
     })),
   );
-  // Each HTTP write commits a queued record with the exact job ID and the same request ID.
+  // Each admitted HTTP write produces a queued record with the exact job ID and the same request ID.
   const queued = audits.rows.filter(({ action }) => action === "openclaw.controller_work.queued");
   assert.equal(queued.length, lifecycleWork.rowCount);
   for (const { idempotency_key: workId, namespace_target: target } of lifecycleWork.rows) {

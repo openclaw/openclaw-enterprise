@@ -605,18 +605,21 @@ export function registerHandoffAdmissionCases() {
         assert.deepEqual(work.rows, [
           { state: "failed_permanent", reason_code: "REVISION_STOPPED" },
         ]);
-        const audit = await fixture.pool.query<{
-          kind: string;
-          outcome: string;
-          code: string | null;
-        }>(
-          `SELECT kind, outcome, details->>'code' AS code
+        const audit = await waitFor("stopped provisioning failure record", async () => {
+          const result = await fixture.pool.query<{
+            kind: string;
+            outcome: string;
+            code: string | null;
+          }>(
+            `SELECT kind, outcome, details->>'code' AS code
            FROM occ.audit_events
            WHERE namespace_id = $1
              AND action = 'openclaw.agents.provision.failure'
              AND details->>'workId' = $2`,
-          [namespace.id, admitted.data.provisioning.workId],
-        );
+            [namespace.id, admitted.data.provisioning.workId],
+          );
+          return result.rows.length ? result : undefined;
+        });
         assert.deepEqual(audit.rows, [
           { kind: "mutation", outcome: "failure", code: "REVISION_STOPPED" },
         ]);
