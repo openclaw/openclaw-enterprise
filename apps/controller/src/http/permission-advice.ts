@@ -182,10 +182,11 @@ async function getAgentCallerPermissions({
     (await Promise.all(grants.map(([action, resource]) => decide(action, resource)))).every(
       Boolean,
     );
-  // Both save paths check Source access. Only readers who can make a save
-  // can learn which of the current bindings they would need to replace.
+  // An editor can replace a denied binding. A deployer needs access to every
+  // saved binding. Both must be able to read the Configuration to see names.
+  const mayReportDeniedBindings = configurationRead && (configurationUpdate || deploy);
   const boundSources: [string, ResourceRef][] =
-    configurationRead && (configurationUpdate || update)
+    mayReportDeniedBindings || (configurationRead && update)
       ? Object.entries(
           await controller.getConfigurationSecretBindingSources(
             actorId,
@@ -198,18 +199,17 @@ async function getAgentCallerPermissions({
     "operate",
     source,
   ]);
-  const configurationSecretsOperateDeniedBindings =
-    configurationUpdate && configurationRead
-      ? (
-          await Promise.all(
-            boundSources.map(async ([name, source]) =>
-              (await decide("operate", source)) ? [] : [name],
-            ),
-          )
+  const configurationSecretsOperateDeniedBindings = mayReportDeniedBindings
+    ? (
+        await Promise.all(
+          boundSources.map(async ([name, source]) =>
+            (await decide("operate", source)) ? [] : [name],
+          ),
         )
-          .flat()
-          .sort()
-      : [];
+      )
+        .flat()
+        .sort()
+    : [];
   const configurationSecretsOperate =
     configurationUpdate &&
     configurationRead &&

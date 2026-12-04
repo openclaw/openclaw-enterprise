@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-03
-last_updated_session: authoring-run/6fedb47a-5ebf-4066-bfe6-67cd61395ce8
+updated: 2026-12-05
+last_updated_session: authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e
 ---
 
 # Console Agent editing and runtime requests
@@ -106,10 +106,8 @@ versions retain results.
 `succeeded`, `failed`, or `unknown` diagnostics without changing deployment status.
 Its bodyless POST requires Agent `read`/`operate` and exact Agent revision `read`.
 **Deploy new version** admits the saved draft's Configuration and plugins.
-**Edit current Configuration** never copies historical values. Missing `operate`
-on a bound Secret disables deployment. Permissions list readable Secrets lacking
-`operate` and count the rest without names (D756). After deployment, versions outside the newest page
-appear unreadable until an audited read (D758).
+**Edit current Configuration** never copies historical values. Versions outside
+the newest page appear unreadable until an audited read (D758).
 
 On Save, `parseEditor(true)` preserves invalid JSON. Keep the caret at the reported
 syntax error. Show the message alongside it when space permits. Reduce oversized
@@ -264,10 +262,15 @@ prior saved-binding success and identify the failed read, without names or ident
 No write or grant starts on denied preflight. Transient reads and PATCH refusals keep their
 contextual recovery. Lifecycle polling remains separately owned.
 
-Deployment also authorizes the caller's Secret `operate` on a direct Harness Secret. When the
-Agent's `permissions/secrets` answer lists one, Deploy is disabled with a note naming it; a
-generic deploy `403` rereads the answer and names them in its alert. A caller with Agent
-`deploy` but neither update gets an answer only on the Secrets the draft binds.
+The Console disables Deploy when permission checks find a missing `operate`
+grant. The Agent's [permission response](../../reference/api.md#get-namespacesnamespaceidagentsagentidpermissions)
+names denied Source bindings for callers who can read the Configuration and
+either update it or deploy the Agent. Deploy checks each bound Source again.
+Deployment requires neither draft editing nor Source metadata read access.
+
+For direct Harness Secrets, `permissions/secrets` names readable Secrets and
+counts hidden ones (D756). After a generic deployment `403`, the Console
+checks that answer again and shows any missing grant in the alert.
 
 **Operator-managed credentials** saves `{ "method": "runtime" }` without a source,
 requiring readable version history and an unchanged draft. API authorization and
@@ -328,6 +331,6 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
-- 2026-12-03 23:35: Refresh records after a failure on the same Agent revision. (authoring-run/6fedb47a-5ebf-4066-bfe6-67cd61395ce8 - 762b10ba1f48ac148a2da36b0c9ecafe8b6d858f)
+- 2026-12-05 06:50: Explain missing Source grants for deployers. (authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e - d28836c1a813a5f2b1c36c0bc7a9fd781a21aaef)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.

@@ -757,8 +757,12 @@ test("caller permission summaries report primary IAM decisions without authorizi
   assert.deepEqual(after.data, before.data, "denied deployment created no revision");
 });
 
-test("Configuration permission advice names each denied Source binding and matches the actual save", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+test("Configuration permission advice names each denied Source binding and matches save and deployment", async (t) => {
+  const fixture = await createConsoleAppFixture(t, {
+    stateOwnedIAM: true,
+    gatewayStartupSourceDelivery: (compute: { id: string }, owner: unknown) =>
+      compute.id === "console-compute" && owner instanceof OCCTokenServiceDriver,
+  });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Per-binding answer", { ready: true });
   const shared = await fixture.createStaticSource(namespace.id, "Shared token", "shared-value");
@@ -775,12 +779,14 @@ test("Configuration permission advice names each denied Source binding and match
   const agent = await fixture.createAgent(
     namespace.id,
     "Per-binding agent",
-    {},
+    createHarnessConfiguration("codex", "gpt-4.1"),
     {
+      executionMode: "dedicated",
       secretBindings: bindings,
     },
   );
-  const permissionsPath = `/namespaces/${namespace.id}/agents/${agent.id}/permissions`;
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const permissionsPath = `${agentPath}/permissions`;
   const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
   const member = await fixture.createNamespaceMember("per-binding-answer", namespace.id, [
     ["read", "namespace"],
@@ -789,14 +795,20 @@ test("Configuration permission advice names each denied Source binding and match
     ["read", "configuration"],
   ]);
   const session = await fixture.signIn(member.credentials);
-  const answer = async () =>
+  const answer = async (callerSession = session) =>
     checkedResponse(
       fixture,
-      await fixture.request("GET", permissionsPath, { session }),
+      await fixture.request("GET", permissionsPath, { session: callerSession }),
       AgentCallerPermissionsResponse,
     ).data;
-  const grant = (id: string, action: PermissionAction, kind: ResourceKind, resourceId: string) =>
-    grantRole(fixture.policy, member.principal.id, {
+  const grant = (
+    id: string,
+    action: PermissionAction,
+    kind: ResourceKind,
+    resourceId: string,
+    principal = member.principal,
+  ) =>
+    grantRole(fixture.policy, principal.id, {
       id: `role-${id}`,
       bindingId: `binding-${id}`,
       namespaceId: namespace.id,
@@ -846,6 +858,30 @@ test("Configuration permission advice names each denied Source binding and match
   const operable = await answer();
   assert.equal(operable.configurationSecretsOperate, true);
   assert.deepEqual(operable.configurationSecretsOperateDeniedBindings, []);
+
+  // A deployer needs no edit or Source read grants. Configuration read reveals
+  // which bindings block deployment, and one exact Source grant unlocks all aliases.
+  const deployer = await fixture.createNamespaceMember("binding-deployer", namespace.id, [
+    ["read", "namespace"],
+    ["read", "agent"],
+    ["deploy", "agent"],
+    ["operate", "secret"],
+  ]);
+  const caller = await fixture.signIn(deployer.credentials);
+  const deploy = () => fixture.request("POST", `${agentPath}/deploy`, { session: caller });
+  assert.deepEqual((await answer(caller)).configurationSecretsOperateDeniedBindings, []);
+  grant("deploy-read", "read", "configuration", agent.configurationId, deployer.principal);
+  assert.deepEqual(
+    (await answer(caller)).configurationSecretsOperateDeniedBindings,
+    Object.keys(replaced).sort(),
+  );
+  assertApiError(await deploy(), 403, "FORBIDDEN");
+  grant("deploy-source", "operate", "credential_source", own.id, deployer.principal);
+  const allowed = await answer(caller);
+  assert.deepEqual(allowed.configurationSecretsOperateDeniedBindings, []);
+  assert.equal(allowed.configurationSecretsOperate, false);
+  const accepted = await deploy();
+  assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
 });
 
 // A signed-in member of `namespace` holding `grants` across it, plus read on each of the
