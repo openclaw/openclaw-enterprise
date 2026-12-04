@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import Type from "typebox";
 import { Check } from "typebox/value";
 import { prepareReleaseChart } from "../../scripts/ci/prepare-release-chart.ts";
+import { smokeSlotNames } from "../../scripts/ci/first-agent-smoke/process.ts";
 import { registryImage } from "../../scripts/ci/fixture-support-images.ts";
 import { withEnvironment } from "../helpers/environment.ts";
 import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
@@ -179,6 +183,132 @@ async function inspectTag(registry: string, repo: string, tag: string, expected:
     assert.equal(config.architecture, descriptor.platform.architecture);
   }
 }
+
+test(
+  "the retained smoke controller verifies after its registry is gone",
+  {
+    skip: process.env.OCC_TEST_CONTAINER_REGISTRY !== "1",
+  },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "smoke-controller-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const revision = "a".repeat(40);
+    const tar = Buffer.alloc(1024); // The two zero blocks that terminate an empty tar.
+    const layer = gzipSync(tar);
+    const layerType = "application/vnd.oci.image.layer.v1.tar+gzip";
+    const config = Buffer.from(
+      JSON.stringify({
+        architecture: "amd64",
+        os: "linux",
+        rootfs: { type: "layers", diff_ids: [sha256(tar)] },
+        config: {
+          Labels: {
+            "org.opencontainers.image.revision": revision,
+            "org.opencontainers.image.source": "https://github.com/openclaw/openclaw-enterprise",
+          },
+        },
+      }),
+    );
+    const manifest = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        mediaType: manifestMediaType,
+        layers: [{ mediaType: layerType, size: layer.length, digest: sha256(layer) }],
+        config: { mediaType: configMediaType, size: config.length, digest: sha256(config) },
+      }),
+    );
+    // Serve immutable registry responses. Real Skopeo copies the original manifest and config.
+    const base = "/v2/oce-smoke/controller/";
+    const responses = new Map([
+      [base + "manifests/" + sha256(manifest), { bytes: manifest, type: manifestMediaType }],
+      [base + "blobs/" + sha256(config), { bytes: config, type: configMediaType }],
+      [base + "blobs/" + sha256(layer), { bytes: layer, type: layerType }],
+    ]);
+    const server = createServer((req, res) => {
+      if (req.url === "/v2/") {
+        res.end("{}");
+        return;
+      }
+      const item = responses.get(req.url ?? "");
+      if (!item) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.setHeader("content-type", item.type);
+      res.setHeader("docker-content-digest", sha256(item.bytes));
+      res.end(item.bytes);
+    });
+    t.after(() => {
+      server.close();
+    });
+    // A smoke slot fixes its loopback port. Claim only an unused one for this fixture.
+    let slot = 31;
+    for (; slot > 0; slot--) {
+      const [, port] = smokeSlotNames(String(slot)).registry.split(":");
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(Number(port), "127.0.0.1", () => {
+            server.removeListener("error", reject);
+            resolve();
+          });
+        });
+        break;
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "EADDRINUSE")) {
+          throw error;
+        }
+      }
+    }
+    assert.ok(server.listening, "No free smoke slot");
+    const layout = join(directory, "layout");
+    const invoke = (command: string, overrides: NodeJS.ProcessEnv = {}) =>
+      promisify(execFile)(
+        process.execPath,
+        ["scripts/ci/first-agent-smoke/controller-artifact.ts", command, layout],
+        {
+          env: {
+            ...process.env,
+            OCC_FIRST_AGENT_SMOKE_SLOT: String(slot),
+            GITHUB_EVENT_NAME: "push",
+            GITHUB_WORKFLOW_REF:
+              "openclaw/openclaw-enterprise/.github/workflows/ci.yml@refs/heads/main",
+            GITHUB_WORKFLOW_SHA: revision,
+            GITHUB_SHA: revision,
+            GITHUB_RUN_ID: "123",
+            GITHUB_RUN_ATTEMPT: "1",
+            IMAGE_DIGEST: sha256(manifest),
+            ...overrides,
+          },
+        },
+      );
+    await assert.rejects(invoke("retain", { GITHUB_EVENT_NAME: "pull_request" }), /pull_request/);
+    await invoke("retain");
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const blob = (bytes: Buffer) => join(layout, "blobs/sha256", sha256(bytes).slice(7));
+    assert.deepEqual(await readFile(blob(manifest)), manifest);
+    await invoke("verify");
+    await assert.rejects(invoke("verify", { GITHUB_RUN_ATTEMPT: "2" }), /Smoke receipt mismatch/);
+    await assert.rejects(
+      invoke("verify", { GITHUB_SHA: "b".repeat(40) }),
+      /Controller revision mismatch/,
+    );
+    await assert.rejects(
+      invoke("verify", { IMAGE_DIGEST: sha256(config) }),
+      /Build output digest mismatch/,
+    );
+    const receiptLink = join(directory, "linked-receipt");
+    await link(join(layout, "smoke.json"), receiptLink);
+    await assert.rejects(invoke("verify"), /regular smoke receipt without links/);
+    await rm(receiptLink);
+    const unrelated = Buffer.from("unreferenced fixture material");
+    await writeFile(blob(unrelated), unrelated);
+    await assert.rejects(invoke("verify"), /Unreferenced smoke controller blob/);
+    await rm(blob(unrelated));
+    await writeFile(blob(layer), Buffer.alloc(layer.length));
+    await assert.rejects(invoke("verify"), /OCI blob digest mismatch/);
+  },
+);
 
 test(
   "registry publication recovers interrupted image, chart and alias transfers from the original bytes",

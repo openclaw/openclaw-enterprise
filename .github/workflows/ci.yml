@@ -513,6 +513,8 @@ jobs:
       contents: read
       actions: read
     name: First Agent Smoke
+    env:
+      OCC_CI_RETAIN_SMOKE_CONTROLLER: ${{ github.event_name == 'push' && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' }}
     needs: [impact, runtime-artifact]
     if: ${{ needs.impact.outputs.mode == 'full' }}
     # Local Setup refuses gateway trust unless NetworkPolicies are enforced,
@@ -572,6 +574,28 @@ jobs:
             core.setSecret(token);
             core.setOutput('token', token);
             core.setOutput('url', url);
+            if (process.env.OCC_CI_RETAIN_SMOKE_CONTROLLER === 'true') {
+              // Run creation precedes this job, even on reruns. Anchor the server's elapsed
+              // time to this VM's uptime before the request, charging the lookup and rounding.
+              try {
+                const sampled = Math.floor(require('node:os').uptime());
+                const { data, headers } = await github.rest.actions.getWorkflowRun({
+                  ...context.repo, run_id: context.runId, headers: { 'cache-control': 'no-cache' },
+                  request: { signal: AbortSignal.timeout(5000) },
+                });
+                const created = Date.parse(data.created_at);
+                const served = Date.parse(headers.date);
+                if (data.id === context.runId && data.head_sha === context.sha &&
+                    new Date(created).toISOString().replace('.000Z', 'Z') === data.created_at &&
+                    new Date(served).toUTCString() === headers.date && served >= created &&
+                    Math.abs(Date.now() - served) <= 5000 && Number(headers.age ?? 0) === 0) {
+                  const deadline = sampled + 40 * 60 - Math.ceil((served - created) / 1000) - 1;
+                  core.exportVariable('OCC_CI_SMOKE_CONTROLLER_DEADLINE', String(deadline));
+                }
+              } catch {
+                core.notice('Run timing unavailable. Skipping optional controller retention.');
+              }
+            }
       - name: Download shared runtime image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -636,6 +660,36 @@ jobs:
           path: ${{ runner.temp }}/first-agent-smoke-timing-v2.json
           if-no-files-found: ignore
           retention-days: 7
+      - name: Retain the controller selected by First Agent Smoke
+        id: retain-controller
+        if: ${{ github.event_name == 'push' && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && steps.smoke.outcome == 'success' && steps.smoke.outputs['controller-digest'] != '' }}
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          IMAGE_DIGEST: ${{ steps.smoke.outputs['controller-digest'] }}
+        run: |
+          if ! node scripts/ci/first-agent-smoke/controller-artifact.ts has-time; then
+            echo 'Skipping optional controller retention: insufficient or unknown time.'
+            exit 0
+          fi
+          bash scripts/ci/setup-registry-transport.sh first-agent-smoke
+          node scripts/ci/first-agent-smoke/controller-artifact.ts retain "$RUNNER_TEMP/smoke-controller"
+          echo 'retained=true' >> "$GITHUB_OUTPUT"
+      - name: Upload the verified smoke controller
+        if: ${{ steps.retain-controller.outcome == 'success' && steps.retain-controller.outputs.retained == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: first-agent-smoke-controller-amd64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/smoke-controller/oci-layout
+            ${{ runner.temp }}/smoke-controller/index.json
+            ${{ runner.temp }}/smoke-controller/blobs/sha256/*
+            ${{ runner.temp }}/smoke-controller/smoke.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   ci-required:
     name: CI Required

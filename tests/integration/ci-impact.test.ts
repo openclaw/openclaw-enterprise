@@ -26,6 +26,7 @@ import {
 } from "../helpers/child-processes.ts";
 import { expectedFullLanes, passingGateNeeds } from "../helpers/ci-expected-coverage.ts";
 import { fileTemporaryDirectory, temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
+import { hasControllerTime } from "../../scripts/ci/first-agent-smoke/images.ts";
 import { checkArguments, classify, respond } from "../../scripts/ci/impact.ts";
 
 function present<T>(value: T | null | undefined): T {
@@ -3961,6 +3962,151 @@ test("the checked-in suite index and manifests support test-only selection", asy
   const handoffShallow = await shallowBootstrap(handoff);
   const handoffLanes = ["checks-baseline-2", "k3d-fixture-configuration"];
   await settle([handoff.expectTests(handoffLanes), handoffShallow.expectTests(handoffLanes)]);
+});
+
+test("smoke retention charges queue time, the lookup and the full optional budget to the job", async () => {
+  const job = present(loadYaml(".github/workflows/ci.yml").jobs["first-agent-smoke"]);
+  const sample = text(present(job.steps.find(({ id }) => id === "image-cache")).with.script);
+  const created = "2026-12-04T07:48:21Z";
+  const served = Date.parse(created) + 10 * 60_000;
+  const sha = "a".repeat(40);
+  async function deadline(createdAt: string, date: string, age = 0) {
+    let bound: string | undefined;
+    // Execute the actual Actions script with an inert server clock and a runner boot clock.
+    await runInNewContext(`(async () => { ${sample} })()`, {
+      process: {
+        env: {
+          ACTIONS_RUNTIME_TOKEN: "fixture",
+          ACTIONS_RESULTS_URL: "fixture",
+          OCC_CI_RETAIN_SMOKE_CONTROLLER: "true",
+        },
+      },
+      context: { repo: { owner: "openclaw", repo: "openclaw-enterprise" }, runId: 123, sha },
+      github: {
+        rest: {
+          actions: {
+            getWorkflowRun: async () => ({
+              data: { id: 123, head_sha: sha, created_at: createdAt },
+              headers: { date, age: String(age) },
+            }),
+          },
+        },
+      },
+      core: {
+        setSecret() {},
+        setOutput() {},
+        notice() {},
+        exportVariable(name: string, value: string) {
+          if (name === "OCC_CI_SMOKE_CONTROLLER_DEADLINE") {
+            bound = value;
+          }
+        },
+      },
+      require: () => ({ uptime: () => 1000.75 }),
+      Date: class extends Date {
+        static override now() {
+          return served;
+        }
+      },
+      AbortSignal,
+    });
+    return bound;
+  }
+  const date = new Date(served).toUTCString();
+  const bound = await deadline(created, date);
+  const copy = present(job.steps.find(({ id }) => id === "retain-controller"));
+  const upload = present(
+    job.steps.find(({ name }) => name === "Upload the verified smoke controller"),
+  );
+  const needed =
+    (numberValue(record(copy)["timeout-minutes"]) +
+      numberValue(record(upload)["timeout-minutes"]) +
+      3) *
+    60;
+  const lastStart = 1000 + numberValue(job["timeout-minutes"]) * 60 - 600 - 1 - needed;
+  assert.equal(hasControllerTime(bound, 1005), true);
+  assert.equal(hasControllerTime(bound, lastStart), true);
+  assert.equal(hasControllerTime(bound, lastStart + 0.01), false);
+  assert.equal(hasControllerTime(await deadline("2026-12-01T00:00:00Z", date), 1005), false);
+  assert.equal(await deadline("unknown", date), undefined);
+  assert.equal(await deadline(created, "no date"), undefined);
+  assert.equal(
+    await deadline(new Date(served + 1000).toISOString().replace(".000Z", "Z"), date),
+    undefined,
+  );
+  assert.equal(await deadline(created, date, 30), undefined);
+  assert.equal(hasControllerTime("NaN", 1005), false);
+});
+
+test("smoke retention skips registry setup and upload when its time bound is unknown", (t) => {
+  const job = present(loadYaml(".github/workflows/ci.yml").jobs["first-agent-smoke"]);
+  const stage = present(job.steps.find(({ id }) => id === "retain-controller"));
+  const directory = temporaryDirectorySync(t, "smoke-budget-");
+  const trap = join(directory, "bash");
+  writeFileSync(trap, "#!/bin/sh\nexit 73\n", { mode: 0o700 });
+  const output = join(directory, "output");
+  writeFileSync(output, "");
+  // The actual workflow shell must decline before invoking the registry setup command.
+  const result = spawnSync("/bin/bash", ["--norc", "-e", "-c", present(stage.run)], {
+    cwd: repositoryRoot,
+    env: {
+      HOME: directory,
+      PATH: directory + ":" + dirname(process.execPath),
+      GITHUB_OUTPUT: output,
+    },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(output, "utf8"), "");
+  const upload = present(
+    job.steps.find(({ name }) => name === "Upload the verified smoke controller"),
+  );
+  const condition = present(upload.if)
+    .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+    .replaceAll("steps.retain-controller", 'steps["retain-controller"]');
+  for (const [outcome, retained, expected] of [
+    ["success", "", false],
+    ["failure", "true", false],
+    ["success", "true", true],
+  ] as const) {
+    assert.equal(
+      evaluateInContext(condition, {
+        steps: { "retain-controller": { outcome, outputs: { retained } } },
+      }),
+      expected,
+    );
+  }
+});
+
+test("only a successful canonical main smoke can retain its controller", () => {
+  const job = present(loadYaml(".github/workflows/ci.yml").jobs["first-agent-smoke"]);
+  const stage = present(job.steps.find(({ id }) => id === "retain-controller"));
+  const evaluate = (expression: string, context: object) =>
+    evaluateInContext(expression.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), context);
+  const main = {
+    event_name: "push",
+    repository: "openclaw/openclaw-enterprise",
+    ref: "refs/heads/main",
+  };
+  const digest = "sha256:" + "a".repeat(64);
+  for (const [github, outcome, selected, enabled, retain] of [
+    [main, "success", digest, true, true],
+    [main, "failure", digest, true, false],
+    [main, "success", "", true, false],
+    [{ ...main, event_name: "pull_request" }, "success", digest, false, false],
+    [{ ...main, event_name: "workflow_dispatch" }, "success", digest, false, false],
+    [{ ...main, repository: "fork/openclaw-enterprise" }, "success", digest, false, false],
+    [{ ...main, ref: "refs/heads/other" }, "success", digest, false, false],
+  ] as const) {
+    assert.equal(evaluate(present(job.env.OCC_CI_RETAIN_SMOKE_CONTROLLER), { github }), enabled);
+    assert.equal(
+      evaluate(present(stage.if), {
+        github,
+        steps: { smoke: { outcome, outputs: { "controller-digest": selected } } },
+      }),
+      retain,
+    );
+  }
 });
 
 test("shared runtime DAG selects only image consumers while other checks stay independent", async (t) => {
