@@ -49,6 +49,7 @@ import {
   ANY_EXECUTABLE,
   isNativeStagedRepositoryRevision,
   type AgentRevision,
+  type ComputeAgentBinding,
   type ComputeRevisionContext,
   type CredentialSource,
   type PrivateSecretStore,
@@ -5916,16 +5917,21 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           await liveWorker.stop();
           stopLiveWorker = undefined;
 
-          const bindStacks: string[] = [];
-          const bindAgentSpy = t.mock.fn(async () => {
-            bindStacks.push(new Error("bindAgent called").stack ?? "");
-          });
+          let targetBinds = 0;
+          const bindAgentSpy = async ({ namespace, agent }: ComputeAgentBinding) => {
+            if (namespace.id === namespaceId && agent.id === agentId) {
+              targetBinds++;
+            }
+          };
           assert.ok(Reflect.set(active.runtime.computeDriver, "bindAgent", bindAgentSpy));
           t.after(() => {
             Reflect.deleteProperty(active.runtime.computeDriver, "bindAgent");
           });
           let revokedDeploy = false;
           const baseDrivers = withInstallationSecret(active.runtime, driver);
+          const completed = callbackGate<{ drained: Promise<void>; code: unknown }>(
+            "denied maintenance commit",
+          );
           const maintenanceWorker = createControllerWorker({
             pool: new pg.Pool({ connectionString: databaseUrl }),
             drivers: {
@@ -5958,7 +5964,17 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock },
             pollIntervalMs: 15,
             maxAttempts: 5,
-            emit() {},
+            emit(event) {
+              if (
+                event.event === "worker.completed" &&
+                event.workId === due.rows[0]!.idempotency_key
+              ) {
+                // Stop taking claims before retirement can legitimately bind this same Agent.
+                const drained = maintenanceWorker.stopLoop();
+                void drained.catch(() => {});
+                completed.resolve({ drained, code: event.code });
+              }
+            },
           });
           const due = await pool.query<{ idempotency_key: string }>(
             `UPDATE occ.controller_work SET available_at=clock_timestamp()
@@ -5970,6 +5986,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assert.equal(due.rowCount, 1);
           try {
             await maintenanceWorker.start();
+            const pass = await completed.reached();
+            await pass.drained;
+            assert.equal(pass.code, "AUTHORIZATION_DENIED");
             const denied = await settled(due.rows[0]!.idempotency_key);
             assert.ok(revokedDeploy, "expected deployer IAM revocation before bindAgent fence");
             assert.equal(denied.state, "failed_permanent");
@@ -5978,11 +5997,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               "AUTHORIZATION_DENIED",
               "bindAgent IAM denial must not be swallowed into COMPUTE_BINDING_INCOMPLETE",
             );
-            assert.equal(
-              bindAgentSpy.mock.callCount(),
-              0,
-              `bindAgent should be fenced (live=${Boolean(active.runtime.repositoryAdmission?.live)}, repoCreds=${Boolean(revision.repositoryCredentials)}, stacks=${bindStacks.join("\n---\n")})`,
-            );
+            assert.equal(targetBinds, 0, "the denied maintenance pass must not bind the Agent");
             const events = await state.transact((unit) => unit.audit.list());
             const auditDenial = events.find(
               (event) =>
