@@ -183,7 +183,6 @@ type ModelCredentialAuthority =
 interface PreparedModelCredentialDeployment {
   readonly agentGrant: ReturnType<AgentModelGrant>;
   readonly source: Readonly<CredentialSource>;
-  readonly authority: ModelCredentialAuthority;
   readonly preset: ModelCredentialPreset;
   readonly hostedAccountRequests?: ReturnType<NonNullable<PluginDriver["hostedAccountRequests"]>>;
   readonly owner: InstalledDriver;
@@ -513,7 +512,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         "The frozen Harness model route does not match the admitted source preset.",
       );
     }
-    return { source, authority, preset, agentGrant, ...delivery };
+    return { source, preset, agentGrant, ...delivery };
   }
 
   function prepareHarnessDeployment(
