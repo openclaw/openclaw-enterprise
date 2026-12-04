@@ -94,42 +94,45 @@ Recovery must advance exactly one revision and preserve the completed initialize
 Job, Pod, and committed migration history. The test leaves Helm storage and hooks
 intact. It fails if Helm finishes before interruption.
 
-Both archive return modes use chart resource defaults. Compare timings on fresh clusters
-with matching image digests and resource limits. Earlier fixture limits were
-1 CPU and 1 GiB. `proof.json` records CPU and memory limits from Kubernetes for
-the previous, candidate, and returned API and worker containers, with `null`
-for absent limits.
+Compare fresh clusters with matching image digests and limits. Archive returns use
+chart defaults. Earlier fixtures used 1 CPU and 1 GiB.
+
+Compare the previous, candidate, and returned controller observations in
+`proof.json` with the UTC HTTP samples.
+
+- Initializer Jobs record UID, creation, start, and completion. Optional
+  `containerTimings` records Pod UID and start and finish times for
+  `installation-check`, `migration`, and `bootstrap`. Compare container runtimes
+  and gaps between them. Kubernetes can report both ends in the same second.
+  Migration includes more than SQL. Count a retained Job (`retainedFromCandidate: true`) once.
+- API and worker Pods record UID, limits (`null` if absent), creation, container
+  start, and last `Ready=True` transition. Optional `apiStartup` gives total
+  (`startupMs`) and phase durations (`phasesMs`) from the API's `listening` log
+  when Pod and container identities match across the read.
+
+Missing times are unknown. Clocks can differ. These observations cannot establish
+uninterrupted service or exact downtime.
 
 After the candidate acknowledges the new Agent, the previous image’s migrator
 must report completed history on the candidate database. If this check fails,
 the rehearsal stops before the return measurement or writer shutdown.
 
-The archive taken before the upgrade
-must omit the candidate's acknowledged draft. The archive taken after the write
-must contain it. The previous controller must accept the restored migration
-history. After the return, both OCC components must use the restored database.
-OCC must return both drafts and their acknowledged saved settings, including
-execution mode, with the original service key. Metadata-only responses with
-unreadable settings fail the rehearsal. OCC must also deny an anonymous read
-of the Installation.
+The pre-upgrade archive must omit the acknowledged draft. The post-write archive
+must contain it. The previous controller must accept restored history. Both OCC
+components must use the restored database after return. With the original service
+key, OCC must return both drafts with their saved settings, including execution
+mode. Metadata alone fails. Anonymous Installation reads must be denied.
 
-See `proof.json` for completed checks and timings and `return-progress.json` for
-the last phase started. Both are in the private evidence directory reported by
-the test.
+`return-progress.json` records the last phase started.
 
 The test samples authenticated HTTPS `GET /installation` before, during, and after
-the forward upgrade and the return to the previous version, including when either
-action fails. The return window starts before the candidate writers stop and covers
-archive restoration, the migration compatibility check, and Helm rollback through
-Installation verification. The anonymous-access and saved Agent checks run
-separately after the return window. Each request has a five-second deadline. During
-each action, requests run serially on a nominal one-second cadence, with at least
-one second between actual starts.
-Slow requests, evidence writes, and late timer wakes can leave slots unprobed;
-the sampler does not replay those slots. The evidence includes timestamps,
-request durations, received HTTP status even for invalid response bodies,
-and outcomes. Only
-HTTP 200 with the original Installation ID counts as a successful observation.
+each action, even on failure. The archive return window covers writer shutdown,
+restore, migration checks, and Helm rollback through Installation verification.
+Anonymous access and saved Agent checks follow. Requests run serially at least
+one second apart during each action, with a five-second deadline. Slow requests,
+writes, or late timers can skip slots. The sampler records timestamps, durations,
+outcomes, and HTTP status even for invalid bodies. Only HTTP 200 with the original
+Installation ID counts as success.
 A successful sample includes `requestId` when the `x-request-id` header and
 `meta.requestId` match and have the controller’s request ID format. The client omits
 the ID if it contains a known protected value. To identify the serving Pod, find
@@ -146,14 +149,11 @@ Response bodies and credentials are omitted. If recording fails, the test report
 the write failure alongside any upgrade failure, preserving the upgrade as the
 primary cause.
 
-Each completed observation also updates the corresponding
-`forward-api-availability.json` or `return-api-availability.json` file in the
-private evidence directory by atomic replacement. If the runner stops, this file retains the
-last saved observations. `upgradeSucceeded: null` means the action has not been
-recorded as finished; do not infer success or recovery from an incomplete file.
-A final boolean records whether the measured action succeeded, independently of
-the observed HTTP results. Process interruption does not add an `after` sample.
-This protects completed writes against process termination, not host or disk loss.
+Each completed observation atomically replaces `forward-api-availability.json`
+or `return-api-availability.json`. The last saved observations survive process
+termination. Host or disk loss can still destroy them. `upgradeSucceeded` records
+action success independently of HTTP results. A null value leaves the outcome
+unknown. Interruption does not add an `after` sample.
 
 In receipt version 2, `nominalIntervalMs` replaces the old sleep interval
 (`intervalAfterResponseMs` is null). Compare `cadence.probedSlots` with
@@ -195,8 +195,11 @@ records when the helper observed the action finish, including an exact slot
 boundary. The last in-flight request and the final read can finish later.
 The final file write and time after the last response are outside coverage.
 
-Timed phases show elapsed milliseconds. `OBSERVED` summarizes action duration,
-request counts, the longest successful-response gap and unprobed slots.
+Timed phases show elapsed milliseconds. `OBSERVED` reports action duration,
+request counts, the longest gap between successful responses and unprobed slots.
+It includes the before and after counts (`n/a` if nothing succeeded, `unknown`
+for missing counts). A positive count after the last success means the final
+sample failed.
 These samples cover the fixture’s HTTPS route only. A passing rehearsal
 allows failed requests. Gaps cannot establish exact downtime.
 
@@ -214,11 +217,12 @@ selecting another pair; retain those limits with the evidence.
 
 ## Qualify distinct controller and runtime images
 
-For this separate test, use the [ordinary TUI upgrade inputs](kubernetes.md#run-an-isolated-upgrade-qualification-lane).
-Unset the sign-in, controller return and online migration rehearsal flags. From
-the repository root, run the following in a shell you can reuse for cleanup.
-The last command checks that one fresh proof records both upgrades and the final
-handoff, in order.
+Set the [ordinary TUI inputs](kubernetes.md#run-an-isolated-upgrade-qualification-lane).
+Both controller and runtime digests must change. Renaming an image leaves its
+digest unchanged. The prepared lane also checks imported image IDs.
+
+Unset the sign-in, controller return and online migration rehearsal flags.
+Run from the repository root. Keep this shell for cleanup.
 
 ```sh
 run_dir="$(mktemp -d)" && (
@@ -241,8 +245,8 @@ run_dir="$(mktemp -d)" && (
 )
 ```
 
-Require exit zero and `true`. [Retain the private observations](#retain-ordinary-upgrade-observations).
-After either outcome, save the image mapping and clean up if state exists.
+Require exit zero and `true` for both upgrades and handoff in order. [Retain the private observations](#retain-ordinary-upgrade-observations).
+Save the image mapping and clean up even on failure.
 
 ```sh
 if [ -n "$run_dir" ] && [ -f "$run_dir/state.json" ]; then

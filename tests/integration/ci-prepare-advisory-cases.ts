@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { fixture } from "../helpers/ci-prepare-fixture.ts";
-import { getJob, getSteps, parseWorkflow } from "./ci-prepare-inputs.ts";
+import { getJob, getSteps, parseActionSteps, parseWorkflow } from "./ci-prepare-inputs.ts";
 
 const matrixJobs = ["local-installation", "qa", "openshell"] as const;
 type EventName = "pull_request" | "push" | "schedule" | "workflow_dispatch";
@@ -37,6 +37,16 @@ function bash(script: string, cwd: string, overrides: NodeJS.ProcessEnv) {
   return spawnSync("bash", args, { cwd, encoding: "utf8", env });
 }
 
+function parseOutputs(output: string) {
+  const stepOutputs: Record<string, string> = {};
+  for (const entry of output.trimEnd().split("\n")) {
+    const at = entry.indexOf("=");
+    assert.ok(at > 0, "Expected name=value in GITHUB_OUTPUT");
+    stepOutputs[entry.slice(0, at)] = entry.slice(at + 1);
+  }
+  return stepOutputs;
+}
+
 function qaRow(
   installation: "compose" | "kubernetes",
   preset: "Codex" | "OpenClaw",
@@ -47,7 +57,7 @@ function qaRow(
 }
 const fullQa = [
   qaRow("compose", "Codex", "console-secrets,agent-audit,http-chat", false),
-  qaRow("kubernetes", "Codex", "console-secrets,http-chat", false),
+  qaRow("kubernetes", "Codex", "console-secrets,http-chat,gateway-startup-credentials", false),
   qaRow("kubernetes", "OpenClaw", "http-chat", true),
   qaRow("compose", "OpenClaw", "http-chat", true),
 ];
@@ -144,6 +154,73 @@ export function registerAdvisoryCases(repo: string) {
     assert.ok(selected && ordinary);
     return { workflow, selected, ordinary };
   }
+  test("advisory image preparation uses Buildx cache only for Docker QA", async (t) => {
+    const { workflow } = await loadAdvisoryWorkflow();
+    const action = parseActionSteps(
+      await readFile(join(repo, ".github/actions/run-ci-lane/action.yml"), "utf8"),
+    );
+    const mode = action.find(({ id }) => id === "image-mode");
+    const builder = action.find(({ id }) => id === "builder");
+    const cache = action.find(({ id }) => id === "image-cache");
+    const prepare = asRecord(action.find(({ id }) => id === "prepare-lane")?.env);
+    assert.ok(mode && typeof mode.run === "string" && builder && cache && prepare);
+    const output = join(await fixture(t), "outputs");
+    for (const [job, lane, useCache] of [
+      ["podman", "dev-up-podman", false],
+      ["podman", "qa-matrix", false],
+      ["qa", "qa-matrix", true],
+    ] as const) {
+      const caller = getSteps(getJob(workflow, job)).find(
+        ({ uses }) => uses === "./.github/actions/run-ci-lane",
+      );
+      const args = asRecord(caller?.with);
+      assert.ok(args && typeof args.profile === "string");
+      const selectedLane = job === "podman" ? evaluate(args.lane, { matrix: { lane } }) : args.lane;
+      assert.equal(selectedLane, lane);
+      const inputs = {
+        lane,
+        profile: args.profile,
+        "test-file": args["test-file"] ?? "",
+        "suite-view": "default",
+        "runtime-artifact-id": "",
+      };
+      const modeEnv = asRecord(mode.env);
+      assert.ok(modeEnv);
+      const env: Record<string, string> = {};
+      for (const [key, value] of Object.entries(modeEnv)) {
+        const resolved = evaluate(value, { inputs });
+        assert.ok(typeof resolved === "string");
+        env[key] = resolved;
+      }
+      await writeFile(output, "");
+      const selected = bash(mode.run, repo, { ...env, GITHUB_OUTPUT: output });
+      assert.equal(selected.status, 0, selected.stderr);
+      const outputs = parseOutputs(await readFile(output, "utf8"));
+      assert.equal(outputs["source-build"], String(lane === "qa-matrix"));
+      const context = {
+        inputs,
+        steps: { "image-mode": { outputs } },
+        startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+      };
+      const builds = evaluate(builder.if, context);
+      const exposes = evaluate(cache.if, context);
+      const label = job + "/" + lane;
+      assert.equal(builds, useCache, label + " Buildx");
+      assert.equal(exposes, useCache, label + " cache credentials");
+      const steps = {
+        ...context.steps,
+        builder: { outputs: { name: builds ? "qa-builder" : "" } },
+        "image-cache": { outcome: exposes ? "success" : "skipped" },
+      };
+      assert.equal(evaluate(prepare.OCC_CI_IMAGE_CACHE, { steps }), useCache ? "1" : "", label);
+      assert.equal(
+        evaluate(prepare.BUILDX_BUILDER, { steps }),
+        useCache ? "qa-builder" : "",
+        label,
+      );
+    }
+  });
+
   test("advisory labels select only requested jobs and bind focused proof to the PR merge", async (t) => {
     const { workflow, selected, ordinary } = await loadAdvisoryWorkflow();
     const eligibility = getJob(workflow, "eligibility");
@@ -164,6 +241,11 @@ export function registerAdvisoryCases(repo: string) {
     assert.partialDeepStrictEqual(gatewayAction?.with, {
       lane: "gateway-routing",
       profile: "full",
+    });
+    const podman = getJob(workflow, "podman");
+    assert.equal(podman.needs, "eligibility");
+    assert.deepEqual(asRecord(podman.strategy)?.matrix, {
+      lane: ["dev-up-podman", "qa-matrix"],
     });
     const local = getJob(workflow, "local-installation");
     const shard = "${{ matrix.shard }}";
@@ -323,12 +405,7 @@ export function registerAdvisoryCases(repo: string) {
       assert.equal(evaluate(eligibility.if, ctx), true);
       const result = await run(payload, name);
       assert.equal(result.status, 0, result.stderr);
-      const stepOutputs: Record<string, string> = {};
-      for (const entry of result.output.trimEnd().split("\n")) {
-        const at = entry.indexOf("=");
-        assert.ok(at > 0, "Expected name=value in GITHUB_OUTPUT");
-        stepOutputs[entry.slice(0, at)] = entry.slice(at + 1);
-      }
+      const stepOutputs = parseOutputs(result.output);
       const selection = { ...ctx, steps: { selection: { outputs: stepOutputs } } };
       const declaredOutputs = asRecord(eligibility.outputs);
       assert.ok(declaredOutputs);
@@ -342,6 +419,11 @@ export function registerAdvisoryCases(repo: string) {
       const selectedManual = name === "workflow_dispatch" && testFile && testFile !== "all";
       const gatewayEnabled = selectedManual ? gatewaySelection !== undefined : isFull;
       assert.equal(evaluate(gateway.if, jobContext), gatewayEnabled);
+      assert.equal(
+        evaluate(podman.if, jobContext),
+        isFull && !selectedManual,
+        [name, ...labels, testFile, "podman"].filter(Boolean).join("/"),
+      );
       if (gatewayEnabled) {
         assert.equal(
           gatewayFile === undefined ? "" : evaluate(gatewayFile, jobContext),
@@ -422,6 +504,7 @@ export function registerAdvisoryCases(repo: string) {
     for (const ctx of [
       context(event([])),
       context(event([keycloak], { repo: "fork/oce" })),
+      context(event(["full-qa"], { repo: "fork/oce" })),
       context(event([keycloak]), "pull_request", bot),
       context(event([keycloak], { author: bot })),
       { ...context(event([]), "push"), vars: { QA_ADVISORY_ON_PUSH: "false" } },
@@ -442,6 +525,7 @@ export function registerAdvisoryCases(repo: string) {
       if (diagnostic) {
         assert.match(result.stderr, diagnostic, reason);
       }
+      return result;
     }
     for (const path of [
       "tests/integration/unregistered.test.ts",
@@ -504,7 +588,21 @@ export function registerAdvisoryCases(repo: string) {
       run(event([keycloak]), "pull_request", { GITHUB_SHA: head }),
       "Wrong checkout SHA",
     );
-    await assertRefused(run(event([model], { baseSha: head })), "Wrong event base");
+    const mismatch = await assertRefused(
+      run(event([model], { baseSha: head })),
+      "Wrong event base",
+    );
+    assert.ok(
+      mismatch.stdout.includes(
+        `::error title=PR merge parent mismatch::checkout=${sha} event_base=${head} event_head=${head} parent_count=2 first_parent=${base} second_parent=${head}`,
+      ),
+    );
+    const malformed = await assertRefused(
+      run(event([model], { baseSha: "invalid\n::notice::untrusted" })),
+      "Malformed event base",
+    );
+    assert.match(malformed.stdout, /event_base=invalid /);
+    assert.doesNotMatch(malformed.stdout, /::notice::untrusted/);
     // Full selection must reject an empty manifest; focused selection requires its fixed file.
     const notKeycloak = (path: string) => !path.includes("keycloak");
     for (const [lane, labels, keep, reason] of [
@@ -539,40 +637,80 @@ export function registerAdvisoryCases(repo: string) {
       OCC_TEST_QA_OPENAI_MODEL: "${{ matrix.focused && vars.OCC_TEST_OPENAI_MODEL || '' }}",
       OCC_TEST_QA_SOURCE_SHA: "${{ matrix.focused && github.sha || 'working-tree' }}",
     });
+    const podman = getJob(workflow, "podman");
+    const podmanStep = getSteps(podman).find(
+      ({ name }) => name === "Materialize selected QA credentials",
+    );
+    assert.ok(podmanStep);
+    assert.equal(podman.environment, "integration-qa-pr");
+    assert.equal(podmanStep.if, "matrix.lane == 'qa-matrix'");
+    assert.deepEqual(podmanStep.env, openai);
+    const podmanEnv = asRecord(podman.env);
+    assert.ok(podmanEnv);
+    assert.partialDeepStrictEqual(podmanEnv, {
+      OCC_TEST_QA_CONTAINER_ENGINE: "podman",
+      OCC_TEST_QA_SANDBOX_DRIVER: "openshell",
+      OCC_TEST_QA_INSTALLATION: "compose",
+      OCC_TEST_QA_PRESET: "OpenClaw",
+      OCC_TEST_QA_SCENARIOS: "model-ui",
+      OCC_TEST_QA_OPENAI_MODEL: "${{ vars.OCC_TEST_OPENAI_MODEL }}",
+    });
     const root = await fixture(t);
     const cases = [
       ["", "model", 1],
       ["key", " ", 1],
       ["synthetic-key", "synthetic-model", 0],
     ] as const;
-    assert.ok(typeof selected.run === "string" && selected.run);
-    for (const [index, [key, model, expected]] of cases.entries()) {
-      const runRoot = join(root, String(index));
-      await mkdir(runRoot);
-      const environment = join(runRoot, "environment");
-      const result = bash(selected.run, repo, {
-        RUNNER_TEMP: runRoot,
-        GITHUB_ENV: environment,
-        OPENAI_API_KEY: key,
-        CODEX_ACCESS_TOKEN: "",
-        OCC_TEST_QA_INSTALLATION: "kubernetes",
-        OCC_TEST_QA_PRESET: "OpenClaw",
-        OCC_TEST_QA_SCENARIOS: "model-ui",
-        OCC_TEST_QA_OPENAI_MODEL: model,
-      });
-      assert.equal(result.status, expected, result.stderr);
-      if (expected === 0) {
-        const entries = (await readFile(environment, "utf8")).trim();
-        const path = /^OCC_TEST_QA_OPENAI_KEY_FILE=(.+)\nOCC_TEST_QA_ARTIFACTS=.*$/.exec(
-          entries,
-        )?.[1];
-        assert.ok(path, "Expected exactly the key-file entry followed by the artifact entry");
-        assert.equal(await readFile(path, "utf8"), key);
-        assert.equal((await stat(path)).mode & 0o777, 0o600);
-        assert.equal((await stat(dirname(path))).mode & 0o777, 0o700);
-        assert.ok(!result.stdout.includes(key));
-      } else {
-        await assert.rejects(stat(join(runRoot, "qa-matrix-credentials")), { code: "ENOENT" });
+    // Run both real credential steps. The materializer selects the matrix and validates its
+    // required inputs before it can write the key-file path to GITHUB_ENV.
+    for (const [name, step, jobEnv] of [
+      [
+        "focused",
+        selected,
+        {
+          OCC_TEST_QA_INSTALLATION: "kubernetes",
+          OCC_TEST_QA_PRESET: "OpenClaw",
+          OCC_TEST_QA_SCENARIOS: "model-ui",
+        },
+      ],
+      [
+        "podman",
+        podmanStep,
+        Object.fromEntries(
+          Object.entries(podmanEnv).map(([key, value]) => {
+            assert.ok(typeof value === "string");
+            return [key, value];
+          }),
+        ),
+      ],
+    ] as const) {
+      assert.ok(typeof step.run === "string" && step.run);
+      for (const [index, [key, model, expected]] of cases.entries()) {
+        const runRoot = join(root, name + index);
+        await mkdir(runRoot);
+        const environment = join(runRoot, "environment");
+        const result = bash(step.run, repo, {
+          ...jobEnv,
+          RUNNER_TEMP: runRoot,
+          GITHUB_ENV: environment,
+          OPENAI_API_KEY: key,
+          CODEX_ACCESS_TOKEN: "",
+          OCC_TEST_QA_OPENAI_MODEL: model,
+        });
+        assert.equal(result.status, expected, result.stderr);
+        if (expected === 0) {
+          const entries = (await readFile(environment, "utf8")).trim();
+          const path = /^OCC_TEST_QA_OPENAI_KEY_FILE=(.+)\nOCC_TEST_QA_ARTIFACTS=.*$/.exec(
+            entries,
+          )?.[1];
+          assert.ok(path, "Expected exactly the key-file entry followed by the artifact entry");
+          assert.equal(await readFile(path, "utf8"), key);
+          assert.equal((await stat(path)).mode & 0o777, 0o600);
+          assert.equal((await stat(dirname(path))).mode & 0o777, 0o700);
+          assert.ok(!result.stdout.includes(key));
+        } else {
+          await assert.rejects(stat(join(runRoot, "qa-matrix-credentials")), { code: "ENOENT" });
+        }
       }
     }
   });

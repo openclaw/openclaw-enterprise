@@ -125,6 +125,9 @@ importers:
       pino:
         specifier: 10.4.0
         version: 10.4.0
+      tar-stream:
+        specifier: 3.2.2
+        version: 3.2.2(bare-buffer@3.7.1)
       tldts:
         specifier: 7.4.19
         version: 7.4.19
@@ -137,6 +140,9 @@ importers:
       undici:
         specifier: 8.12.4
         version: 8.12.4
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
   packages/audit:
     dependencies:
@@ -173,6 +179,9 @@ importers:
       '@azure/identity':
         specifier: 4.14.1
         version: 4.14.1
+      '@openclaw-enterprise/audit':
+        specifier: workspace:*
+        version: link:../audit
       '@openclaw-enterprise/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -1426,8 +1435,8 @@ packages:
     resolution: {integrity: sha512-yuToqVvRrj6pfDXREyQAAv8SkAEk/8GS3jQRTiUMm66TVtBYmqQeoEjL2Lmq8Rpo6271vH76InTChTitEAm65w==}
     engines: {node: '>=22'}
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
+  cross-spawn@7.1.2:
+    resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
 
   debug@4.4.3:
@@ -2953,7 +2962,7 @@ snapshots:
   '@modelcontextprotocol/client@2.4.0':
     dependencies:
       '@modelcontextprotocol/core': 2.4.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
       jose: 6.2.15
@@ -3380,7 +3389,7 @@ snapshots:
 
   cookie@2.0.1: {}
 
-  cross-spawn@7.0.6:
+  cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -3563,7 +3572,7 @@ snapshots:
       '@humanwhocodes/retry': 0.4.3
       '@types/estree': 1.0.10
       ajv: 6.15.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       debug: 4.4.3
       escape-string-regexp: 4.0.0
       eslint-scope: 9.1.2

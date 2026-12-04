@@ -32,10 +32,10 @@ import {
 import { certificateAuthority, signedLeaf } from "../helpers/certificates.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { defaultUsersIAM } from "../helpers/default-users-iam.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
-import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.mjs";
+import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 
 type Json = Record<string, unknown>;
 type Metadata = {
@@ -580,6 +580,25 @@ async function account(label: string): Promise<Account> {
   assert.equal(result.rowCount, 1);
   return { id, externalId: result.rows[0]!.external_account_id, name };
 }
+async function assertSourceToken(sourceId: string, token: string): Promise<void> {
+  const storedSource = await live.state!.read((view) =>
+    view.credentialSources.findCredentialSource(live.namespaceId, sourceId),
+  );
+  assert.ok(storedSource?.ownerCapability === "token_service" && storedSource.type === "static");
+  const owner = live.controller!.selectedDriver("token_service");
+  const resolved = await owner.resolveCredential(
+    {
+      sourceRef: { kind: "credential_source", namespaceId: live.namespaceId, id: sourceId },
+      tokenServiceInstanceId: storedSource.tokenServiceInstanceId,
+    },
+    AbortSignal.timeout(5_000),
+  );
+  assert.equal(
+    resolved.credential === token,
+    true,
+    "selected TokenService holds the issued bearer",
+  );
+}
 async function binding(
   a: Account,
 ): Promise<
@@ -1013,23 +1032,7 @@ test(
       false,
       "public Source metadata excludes private custody owner",
     );
-    const storedSource = await live.state!.read((view) =>
-      view.credentialSources.findCredentialSource(live.namespaceId, sourceId),
-    );
-    assert.ok(storedSource?.ownerCapability === "token_service" && storedSource.type === "static");
-    const owner = live.controller!.selectedDriver("token_service");
-    const resolved = await owner.resolveCredential(
-      {
-        sourceRef: { kind: "credential_source", namespaceId: live.namespaceId, id: sourceId },
-        tokenServiceInstanceId: storedSource.tokenServiceInstanceId,
-      },
-      AbortSignal.timeout(5_000),
-    );
-    assert.equal(
-      resolved.credential === c.token,
-      true,
-      "selected TokenService holds the issued bearer",
-    );
+    await assertSourceToken(sourceId, c.token);
     assert.equal(source.type, "static");
     assert.deepEqual(source.config, { provider_preset: "codex-pat" });
     assert.equal(
@@ -1115,9 +1118,7 @@ test(
         });
       }
     };
-    const failedReply = await issue(failed);
-    live.beforeSecretCreate = undefined;
-    expect(failedReply, 409, "RESOURCE_CONFLICT");
+    expect(await issue(failed), 409, "RESOURCE_CONFLICT");
     assert.equal(providerEvents(failed).length, 1);
     assert.equal(
       [...live.credentials.values()].filter((x) => x.accountId === failed.externalId).length,
@@ -1139,6 +1140,29 @@ test(
       [...live.secrets.keys()].filter((name) => !beforeCustody.has(name)),
       [],
       "known failed association removes newly created private custody",
+    );
+
+    // If the issuer also refuses revocation, the account must retain the Source and the
+    // private issuer ID so ordinary account deletion can revoke the outstanding token.
+    const retained = await account("refused-revocation");
+    live.deleteModes.set(retained.externalId, "503");
+    expect(await issue(retained), 503, "DEPENDENCY_UNAVAILABLE");
+    live.beforeSecretCreate = undefined;
+    const outstanding = credentialFor(retained);
+    const url = `/namespaces/${live.namespaceId}/service-accounts/${retained.id}`;
+    const recovered = await request("GET", url);
+    expect(recovered, 200);
+    const retainedSourceId = textField(data(recovered), "credentialSourceId");
+    assert.equal((await binding(retained))?.external_credential_id, outstanding.id);
+    await assertSourceToken(retainedSourceId, outstanding.token);
+    live.deleteModes.delete(retained.externalId);
+    expect(await request("DELETE", url), 204);
+    // Deleting the provider account also clears its tokens. Verify explicit revocation.
+    assert.ok(
+      providerEvents(retained, "credential-delete").some(
+        (event) =>
+          event.id === `${retained.externalId}/${outstanding.id}` && event.outcome === "confirmed",
+      ),
     );
   },
 );

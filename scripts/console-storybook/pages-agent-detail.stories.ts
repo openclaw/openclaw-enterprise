@@ -5,8 +5,11 @@ export const PluginsApiKeySource = story("pluginsApiKeySource");
 
 export default { title: "Pages/Agent detail" };
 
+export const SelectImportedRelease = story("pluginImportAgent");
+
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
+export const NativeHeaderRefresh = story("nativeHeaderRefresh");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });
@@ -49,13 +52,19 @@ export const FailedFirstVersion = story("failedFirstVersion");
 export const EditCurrentConfiguration = story("editCurrentConfiguration");
 export const CurrentConfigurationReader = story("currentConfigurationReader");
 export const HeaderActions = story("agentHeaderActions");
-export const EarlierFailedVersion = story("earlierFailedVersion");
+export const EarlierFailedVersion = story("earlierFailedVersion", { openInNewTab: true });
 export const EarlierSupersededVersion = story("earlierSupersededVersion");
 export const LongVersionHistory = story("longVersionHistory");
 export const RetainedHarnessHistory = story("retainedHarnessHistory");
 export const RetainedHarnessWithoutOverrides = story("retainedHarnessWithoutOverrides");
 export const FirstDeployment = story("draftAutomaticCredentials");
-export const ConfigurationEditor = { ...story("configurationEditor"), name: "Edit Configuration" };
+export const ConfigurationEditor = {
+  ...story("configurationEditor", {
+    openInNewTab: true,
+    instructions: "Open the preview in its own tab to check keyboard focus in a long draft.",
+  }),
+  name: "Edit Configuration",
+};
 export const ConfigurationSaveRefused = story("configurationSaveRefused");
 export const ConfigurationSaveUnconfirmed = story("configurationSaveUnconfirmed");
 export const GatewayPasswordAccess = story("gatewayPasswordAccess");
@@ -93,13 +102,18 @@ export const SlackMcpAccountRecovery = {
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
 export const PluginAccountConsent = story("pluginAccountConsent");
+export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
 export const PluginAccountConsentNoClients = story("pluginAccountConsentNoClients");
 export const PluginAccountConsentClientsLoading = story("pluginAccountConsentClientsLoading");
 export const PluginAccountConsentClientsFailed = story("pluginAccountConsentClientsFailed");
 export const PluginAccountConsentStartFailed = story("pluginAccountConsentStartFailed");
 export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStartDelayed");
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
+export const PluginsSetupFocus = story("pluginsSetupFocus");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
+export const PluginsSearchWhileLoading = story("pluginsSearchWhileLoading");
+export const PluginsConfiguredWhileLoading = story("pluginsConfiguredWhileLoading");
+export const PluginsAvailableWhileLoading = story("pluginsAvailableWhileLoading");
 export const PluginsUpdateDenied = story("pluginsUpdateDenied");
 export const DraftReader = story("draftReader");
 export const DraftSourcesOperateDenied = story("draftSourcesOperateDenied");
@@ -109,12 +123,16 @@ export const PluginsCatalogConflict = story("pluginsCatalogConflict");
 export const PluginsDetailsConflict = story("pluginsDetailsConflict");
 export const PluginsAgentDeleting = story("pluginsAgentDeleting");
 export const PluginApproversInherited = story("pluginApproversInherited");
+export const SavedToolPolicyWhileLoading = story("savedToolPolicyWhileLoading", {
+  openInNewTab: true,
+});
 export const PluginApproversOverrides = story("pluginApproversOverrides");
 export const PluginApproversLookup = story("pluginApproversLookup");
 export const PluginApproversDirectoryUnavailable501 = story(
   "pluginApproversDirectoryUnavailable501",
 );
 export const PluginsAdmitted = story("pluginsAdmitted");
+export const NativeSlackSigningBinding = story("nativeSlackSigningBinding");
 export const InvalidConfiguration = {
   ...story("invalidConfiguration"),
   name: "Invalid Configuration JSON",
@@ -148,6 +166,10 @@ export const DeploymentRefreshFocus = {
   ...story("deploymentRefreshFocus", { openInNewTab: true }),
   name: "Refresh deployment focus when a newer version appears",
 };
+export const DeploymentReplacementFold = {
+  ...story("deploymentReplacementFold", { openInNewTab: true }),
+  name: "Fold deployment details while a newer version loads",
+};
 export const DeploymentCompletesRereadFails = story("deploymentCompletesRereadFails");
 export const DeploymentStatusReadRecovers = {
   ...story("deploymentStatusReadRecovers"),
@@ -160,6 +182,7 @@ export const DeploymentRecordRefused = {
 export const DeploymentActivityLoading = story("deploymentActivityLoading");
 export const CurrentVersionDuringDeployment = story("currentVersionDuringDeployment");
 export const DeploymentFailed = story("deploymentFailed");
+export const DeploymentFailedStatusOnly = story("deploymentFailedStatusOnly");
 export const SandboxLost = story("sandboxLost");
 export const SandboxRunning = story("sandboxRunning");
 export const SandboxStatusUnknown = story("sandboxStatusUnknown");
@@ -184,6 +207,9 @@ export const DeploymentFailedDeployAgainUnreadable = story("deploymentFailedDepl
 export const DeploymentFailedAdmissionUnavailable = story("deploymentFailedAdmissionUnavailable");
 export const DeploymentFailedCodexPolicy = story("deploymentFailedCodexPolicy");
 export const DeploymentFailedCodexRequirementsSize = story("deploymentFailedCodexRequirementsSize");
+export const DeploymentFailedGatewayCredentialDelivery = story(
+  "deploymentFailedGatewayCredentialDelivery",
+);
 export const DeploymentFailedStoredInconsistent = story("deploymentFailedStoredInconsistent");
 export const DeploymentModelProbeFailedDeployOnlyUnreadable = story(
   "deploymentModelProbeFailedDeployOnlyUnreadable",
@@ -192,6 +218,9 @@ export const DeploymentFailedAfterSelection = story("deploymentFailedAfterSelect
 export const DeploymentStopped = story("deploymentStopped");
 export const DeploymentSuperseded = story("deploymentSuperseded");
 export const DeploymentSucceeded = story("deploymentSucceeded", { openInNewTab: true });
+export const DeploymentRetiredOnRefocus = story("deploymentRetiredOnRefocus", {
+  openInNewTab: true,
+});
 export const DeploymentUnavailable = story("deploymentUnavailable");
 export const DiagnosticsSuccess = story("diagnosticsSuccess");
 export const DiagnosticsFast = story("diagnosticsFast");

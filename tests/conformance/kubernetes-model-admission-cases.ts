@@ -15,7 +15,7 @@ import {
   type KubernetesComputeDriverOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { ConfigurationHarnessError } from "../../packages/occ/src/index.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { createOccLogger, emitOccLogEvent } from "../../apps/controller/src/logging.ts";
 import { codexApiKeyRefusal } from "../helpers/refusal-text.mjs";
@@ -86,20 +86,19 @@ export async function validateDedicatedCodexModelEndpoint() {
     version: Pick<Clients["version"], "getCode">;
     core: Pick<Clients["core"], "listNamespace">;
   };
-  const started = (codexModelBaseUrl: string) => {
-    const driver = createKubernetesComputeDriver(
+  const driverForEndpoint = (baseUrl: string) =>
+    createKubernetesComputeDriver(
       options({
-        runtime: {
-          ...runtime,
-          modelProvider: { protocol: "openai-responses", baseUrl: codexModelBaseUrl },
-        },
+        runtime: { ...runtime, modelProvider: { protocol: "openai-responses", baseUrl } },
       }),
     );
+  const started = (baseUrl: string) => {
+    const driver = driverForEndpoint(baseUrl);
     // Substitute only the two SDK reads used by single-cluster preflight.
     Object.assign(driver, { apiClients: Promise.resolve(clients) });
     return driver;
   };
-  for (const codexModelBaseUrl of [
+  for (const baseUrl of [
     "https://models.example.test/v1",
     "https://models.example.test/api/v1/",
     "https://API.OpenAI.com:443/v1/",
@@ -117,7 +116,7 @@ export async function validateDedicatedCodexModelEndpoint() {
     "https://169.255.0.1/v1",
     "https://models.example.test./v1",
   ]) {
-    assert.deepEqual(await started(codexModelBaseUrl).preflight(), { warnings: [] });
+    assert.deepEqual(await started(baseUrl).preflight(), { warnings: [] });
   }
   // The generated Harness model egress policy admits only TCP/443 to IPv4 outside its excluded
   // ranges. Kubernetes admits the union of NetworkPolicies, so an operator's own policy can open
@@ -132,15 +131,16 @@ export async function validateDedicatedCodexModelEndpoint() {
       },
     },
   });
-  const port = "uses port 8443 but Harness model egress allows only TCP/443";
+  const blockedPort = (port: number) =>
+    `uses port ${port} but Harness model egress allows only TCP/443`;
   const ipv6 = "is an IPv6 address but Harness model egress allows only IPv4";
   const excluded = (cidr: string) =>
     `has an IPv4 host in ${cidr} which Harness model egress excludes`;
-  for (const [codexModelBaseUrl, blocked] of [
-    ["https://models.example.test:8443/v1", port],
+  for (const [baseUrl, blocked] of [
+    ["https://models.example.test:8443/v1", blockedPort(8443)],
     // Every blocked property is named in the one warning.
-    ["https://10.0.0.5:8443/v1", `${port} and ${excluded("10.0.0.0/8")}`],
-    ["https://192.0.2.1:444/v1", port.replace("8443", "444")],
+    ["https://10.0.0.5:8443/v1", `${blockedPort(8443)} and ${excluded("10.0.0.0/8")}`],
+    ["https://192.0.2.1:444/v1", blockedPort(444)],
     ["https://[2001:db8::1]/v1", ipv6],
     ["https://[::1]/v1", ipv6],
     ["https://[::ffff:203.0.113.1]/v1", ipv6],
@@ -151,11 +151,11 @@ export async function validateDedicatedCodexModelEndpoint() {
     ["https://169.254.169.254/v1", excluded("169.254.0.0/16")],
   ] as const) {
     const message = `Model provider endpoint ${blocked}: the generated policy will not admit it unless another NetworkPolicy does.`;
-    const result = await started(codexModelBaseUrl).preflight();
+    const result = await started(baseUrl).preflight();
     assert.deepEqual(
       result,
       { warnings: [{ code: "KUBERNETES_MODEL_EGRESS_BLOCKED", message }] },
-      codexModelBaseUrl,
+      baseUrl,
     );
     // API and worker startup log each warning; the log keeps the plain text, never the URL.
     lines.length = 0;
@@ -168,7 +168,7 @@ export async function validateDedicatedCodexModelEndpoint() {
     const event = asRecord(JSON.parse(line));
     assert.ok(event);
     assert.deepEqual({ code: event.code, message: event.message }, result.warnings[0]);
-    assert.equal(line.includes(new URL(codexModelBaseUrl).hostname), false);
+    assert.equal(line.includes(new URL(baseUrl).hostname), false);
     assert.equal(line.includes("://"), false);
   }
   // The warning changes no policy: the model egress grant is the one without the endpoint.
@@ -188,7 +188,14 @@ export async function validateDedicatedCodexModelEndpoint() {
     modelEgress(started("https://10.0.0.5:8443/v1")),
     modelEgress(createKubernetesComputeDriver(options({ runtime }))),
   );
-  for (const codexModelBaseUrl of [
+
+  checkRejectedModelEndpoints(driverForEndpoint);
+}
+
+function checkRejectedModelEndpoints(
+  driverForEndpoint: (baseUrl: string) => KubernetesComputeDriver,
+) {
+  for (const baseUrl of [
     "not-a-url",
     "http://models.example.test/v1",
     syntheticCredentialUrl({
@@ -212,43 +219,20 @@ export async function validateDedicatedCodexModelEndpoint() {
     "https://models.example.test/v1?key=fixture",
     "https://models.example.test/v1#fragment",
   ]) {
-    assert.throws(
-      () =>
-        createKubernetesComputeDriver(
-          options({
-            runtime: {
-              ...runtime,
-              modelProvider: { protocol: "openai-responses", baseUrl: codexModelBaseUrl },
-            },
-          }),
-        ),
-      SharedConfigurationValidationError,
-    );
+    assert.throws(() => driverForEndpoint(baseUrl), SharedConfigurationValidationError);
   }
   // IPv4 hosts the URL parser rewrites to another address name the IPv4 rule.
-  for (const codexModelBaseUrl of [
+  for (const baseUrl of [
     "https://192.168.1/v1",
     "https://2130706433/v1",
     "https://0177.0.0.1/v1",
     "https://127.1/v1",
   ]) {
-    assert.throws(
-      () =>
-        createKubernetesComputeDriver(
-          options({
-            runtime: {
-              ...runtime,
-              modelProvider: { protocol: "openai-responses", baseUrl: codexModelBaseUrl },
-            },
-          }),
-        ),
-      SharedConfigurationValidationError,
-      codexModelBaseUrl,
-    );
+    assert.throws(() => driverForEndpoint(baseUrl), SharedConfigurationValidationError, baseUrl);
   }
   // Spellings the URL parser rewrites to https://models.example.test/v1 (finding 1292), refused
   // as the shared baseUrl and auth.baseUrl rules refuse them.
-  for (const [codexModelBaseUrl, message] of [
+  for (const [baseUrl, message] of [
     ["https://@models.example.test/v1", /must not contain user info or an @ before the host/],
     ["https://:@models.example.test/v1", /must not contain user info or an @ before the host/],
     ["https:models.example.test/v1", /must start with https:\/\/ \(the \/\/ after the scheme/],
@@ -260,15 +244,7 @@ export async function validateDedicatedCodexModelEndpoint() {
     ["https://models.example.test/v1\u0000", /must not contain spaces or control characters/],
   ] as const) {
     assert.throws(
-      () =>
-        createKubernetesComputeDriver(
-          options({
-            runtime: {
-              ...runtime,
-              modelProvider: { protocol: "openai-responses", baseUrl: codexModelBaseUrl },
-            },
-          }),
-        ),
+      () => driverForEndpoint(baseUrl),
       (error) => {
         assert.ok(error instanceof SharedConfigurationValidationError);
         const detail = error.error.details?.find(
@@ -276,8 +252,8 @@ export async function validateDedicatedCodexModelEndpoint() {
         );
         assert.ok(detail);
         assert.equal(detail.code, "INVALID_FORMAT");
-        assert.ok(detail.message, JSON.stringify(codexModelBaseUrl));
-        assert.match(detail.message, message, JSON.stringify(codexModelBaseUrl));
+        assert.ok(detail.message, JSON.stringify(baseUrl));
+        assert.match(detail.message, message, JSON.stringify(baseUrl));
         return true;
       },
     );
@@ -850,6 +826,68 @@ export function validateFilledPresetHeaderNames() {
   }
 }
 
+const mustSelect = (provider: string) =>
+  `must select ${provider}/<model>, the provider of the Agent's Harness authentication binding`;
+const providerRules = { codex: mustSelect("codex"), embedded: mustSelect("openai") };
+const policyKeyRules = {
+  codex: `keys ${providerRules.codex}`,
+  embedded: `keys ${providerRules.embedded}`,
+};
+// Dedicated Codex refuses a media or voice model whatever its provider (finding 1306).
+const mediaRules = {
+  codex: "must be unset: Dedicated Codex serves chat models only, not media or voice models",
+  embedded: providerRules.embedded,
+};
+
+function foreignProviderSelections() {
+  const inDefaults = (defaults: OpenClawConfigurationDocument) => (model: string) => ({
+    agents: { defaults: { ...defaults, model } },
+  });
+  const inMain = (main: OpenClawConfigurationDocument) => (model: string) => ({
+    agents: { entries: { main }, defaults: { model } },
+  });
+  const atRoot = (values: OpenClawConfigurationDocument) => (model: string) => ({
+    ...values,
+    agents: { defaults: { model } },
+  });
+  return [
+    [inDefaults({ imageModel: "x/m" }), "agents.defaults.imageModel"],
+    [inDefaults({ pdfModel: { primary: "x/m" } }), "agents.defaults.pdfModel.primary"],
+    [inDefaults({ voiceModel: "x/m" }), "agents.defaults.voiceModel", mediaRules],
+    [
+      inDefaults({ mediaModels: { video: "x/m" } }),
+      "agents.defaults.mediaModels.video",
+      mediaRules,
+    ],
+    [
+      inMain({ mediaModels: { music: "x/m" } }),
+      "agents.entries.main.mediaModels.music",
+      mediaRules,
+    ],
+    [inDefaults({ modelPolicy: { allow: ["x/m"] } }), "agents.defaults.modelPolicy.allow"],
+    [inMain({ modelPolicy: { allow: ["x/*"] } }), "agents.entries.main.modelPolicy.allow"],
+    [inDefaults({ utilityModel: "x/m" }), "agents.defaults.utilityModel"],
+    [inDefaults({ decisionModel: "x/m" }), "agents.defaults.decisionModel"],
+    [inDefaults({ heartbeat: { model: "x/m" } }), "agents.defaults.heartbeat.model"],
+    [
+      inMain({ tools: { exec: { reviewer: { model: "x/m" } } } }),
+      "agents.entries.main.tools.exec.reviewer.model",
+    ],
+    [inMain({ tts: { summaryModel: "x/m" } }), "agents.entries.main.tts.summaryModel"],
+    [inDefaults({ models: { "x/m": {} } }), "agents.defaults.models", policyKeyRules],
+    [
+      atRoot({ tools: { exec: { reviewer: { model: { fallbacks: ["x/m"] } } } } }),
+      "tools.exec.reviewer.model.fallbacks",
+    ],
+    [atRoot({ hooks: { mappings: [{}, { model: "x/m" }] } }), "hooks.mappings.1.model"],
+    [atRoot({ hooks: { gmail: { model: "x/m" } } }), "hooks.gmail.model"],
+    [
+      atRoot({ channels: { modelByChannel: { slack: { C1: "x/m" } } } }),
+      "channels.modelByChannel.slack",
+    ],
+  ] as const;
+}
+
 export function enforceHarnessModelProvider() {
   const driver = createKubernetesComputeDriver(options());
   const codex = {
@@ -869,8 +907,6 @@ export function enforceHarnessModelProvider() {
       models: ids.map((id) => ({ id, name: id })),
     },
   });
-  const requirement = (provider: string) =>
-    `${provider}/<model>, the provider of the Agent's Harness authentication binding`;
   const refused = (setting: string, rule: string) => ({
     name: "ConfigurationHarnessError",
     message: `Configuration setting ${setting} ${rule}.`,
@@ -906,7 +942,7 @@ export function enforceHarnessModelProvider() {
         providers: { ...catalog("openai", ["gpt-5"]), ...catalog("codex", ["gpt-5-codex"]) },
       },
     },
-    refused("agents.entries.reviewer.model", `must select ${requirement("openai")}`),
+    refused("agents.entries.reviewer.model", mustSelect("openai")),
     "B",
   );
   // C: a subagent on another provider, and that provider's inline key wherever it is configured.
@@ -923,7 +959,7 @@ export function enforceHarnessModelProvider() {
         },
       },
     },
-    refused("agents.defaults.subagents.model", `must select ${requirement("codex")}`),
+    refused("agents.defaults.subagents.model", mustSelect("codex")),
     "C",
   );
   refuses(
@@ -963,27 +999,25 @@ export function enforceHarnessModelProvider() {
       `OpenClaw: ${provider} key`,
     );
   }
+  const codexConfiguration = (defaults: OpenClawConfigurationDocument) => ({
+    agents: { defaults },
+    models: { providers: catalog("codex", ["gpt-5"]) },
+  });
   // D: a models policy key the Codex projection cannot qualify.
   refuses(
     codex,
-    {
-      agents: { defaults: { model: "codex/gpt-5", models: { codex: {} } } },
-      models: { providers: catalog("codex", ["gpt-5"]) },
-    },
-    refused("agents.defaults.models", `keys must select ${requirement("codex")}`),
+    codexConfiguration({ model: "codex/gpt-5", models: { codex: {} } }),
+    refused("agents.defaults.models", policyKeyRules.codex),
     "D",
   );
   // So is an allowlist entry, and an allowlist that is not a list (finding 1306).
   for (const [allow, rule] of [
-    [["codex/gpt-5", "gpt-5"], `must select ${requirement("codex")}`],
+    [["codex/gpt-5", "gpt-5"], providerRules.codex],
     ["codex/*", "must be provider/model references"],
   ] as const) {
     refuses(
       codex,
-      {
-        agents: { defaults: { model: "codex/gpt-5", modelPolicy: { allow } } },
-        models: { providers: catalog("codex", ["gpt-5"]) },
-      },
+      codexConfiguration({ model: "codex/gpt-5", modelPolicy: { allow } }),
       refused("agents.defaults.modelPolicy.allow", rule),
       `D: allow ${JSON.stringify(allow)}`,
     );
@@ -992,19 +1026,11 @@ export function enforceHarnessModelProvider() {
   // setting, not its primary.
   refuses(
     codex,
-    {
-      agents: {
-        defaults: {
-          model: "codex/gpt-5",
-          mediaModels: { image: { primary: "codex/gpt-image-1" } },
-        },
-      },
-      models: { providers: catalog("codex", ["gpt-5"]) },
-    },
-    refused(
-      "agents.defaults.mediaModels.image",
-      "must be unset: Dedicated Codex serves chat models only, not media or voice models",
-    ),
+    codexConfiguration({
+      model: "codex/gpt-5",
+      mediaModels: { image: { primary: "codex/gpt-image-1" } },
+    }),
+    refused("agents.defaults.mediaModels.image", mediaRules.codex),
     "D: media",
   );
   // Embedded OpenClaw keeps them, on the binding's provider, and a bare allowlist alias.
@@ -1021,88 +1047,26 @@ export function enforceHarnessModelProvider() {
     assert.doesNotThrow(admit, "embedded media, voice and allowlist");
   }
   // E: fallbacks that are not model references, named instead of failing at deployment.
-  for (const [scope, setting] of [
-    ["model", "agents.defaults.model.fallbacks"],
-    ["subagents", "agents.defaults.subagents.model.fallbacks"],
-  ] as const) {
-    const selection = { primary: "codex/gpt-5", fallbacks: ["codex/gpt-5-mini", 7] };
-    refuses(
-      codex,
-      {
-        agents: {
-          defaults:
-            scope === "model"
-              ? { model: selection }
-              : { model: "codex/gpt-5", subagents: { model: selection } },
-        },
-        models: { providers: catalog("codex", ["gpt-5"]) },
-      },
-      refused(setting, "must be provider/model references"),
-      `E: ${scope}`,
-    );
-  }
-  // Every other selection the pinned Gateway honors, on Codex and embedded OpenClaw alike.
-  for (const [values, setting] of [
-    [{ agents: { defaults: { imageModel: "x/m" } } }, "agents.defaults.imageModel"],
-    [
-      { agents: { defaults: { pdfModel: { primary: "x/m" } } } },
-      "agents.defaults.pdfModel.primary",
-    ],
-    [{ agents: { defaults: { voiceModel: "x/m" } } }, "agents.defaults.voiceModel"],
-    [
-      { agents: { defaults: { mediaModels: { video: "x/m" } } } },
-      "agents.defaults.mediaModels.video",
-    ],
-    [
-      { agents: { entries: { main: { mediaModels: { music: "x/m" } } } } },
-      "agents.entries.main.mediaModels.music",
-    ],
-    [
-      { agents: { defaults: { modelPolicy: { allow: ["x/m"] } } } },
-      "agents.defaults.modelPolicy.allow",
-    ],
-    [
-      { agents: { entries: { main: { modelPolicy: { allow: ["x/*"] } } } } },
-      "agents.entries.main.modelPolicy.allow",
-    ],
-    [{ agents: { defaults: { utilityModel: "x/m" } } }, "agents.defaults.utilityModel"],
-    [{ agents: { defaults: { decisionModel: "x/m" } } }, "agents.defaults.decisionModel"],
-    [{ agents: { defaults: { heartbeat: { model: "x/m" } } } }, "agents.defaults.heartbeat.model"],
-    [
-      { agents: { entries: { main: { tools: { exec: { reviewer: { model: "x/m" } } } } } } },
-      "agents.entries.main.tools.exec.reviewer.model",
-    ],
-    [
-      { agents: { entries: { main: { tts: { summaryModel: "x/m" } } } } },
-      "agents.entries.main.tts.summaryModel",
-    ],
-    [{ agents: { defaults: { models: { "x/m": {} } } } }, "agents.defaults.models"],
-    [
-      { tools: { exec: { reviewer: { model: { fallbacks: ["x/m"] } } } } },
-      "tools.exec.reviewer.model.fallbacks",
-    ],
-    [{ hooks: { mappings: [{}, { model: "x/m" }] } }, "hooks.mappings.1.model"],
-    [{ hooks: { gmail: { model: "x/m" } } }, "hooks.gmail.model"],
-    [{ channels: { modelByChannel: { slack: { C1: "x/m" } } } }, "channels.modelByChannel.slack"],
-  ] as const) {
-    for (const [harness, model, provider] of [
-      [codex, "codex/gpt-5", "codex"],
-      [embedded, "openai/gpt-5", "openai"],
+  const malformedSelection = () => ({ primary: "codex/gpt-5", fallbacks: ["codex/gpt-5-mini", 7] });
+  refuses(
+    codex,
+    codexConfiguration({ model: malformedSelection() }),
+    refused("agents.defaults.model.fallbacks", "must be provider/model references"),
+    "E: model",
+  );
+  refuses(
+    codex,
+    codexConfiguration({ model: "codex/gpt-5", subagents: { model: malformedSelection() } }),
+    refused("agents.defaults.subagents.model.fallbacks", "must be provider/model references"),
+    "E: subagents",
+  );
+  // Check the other selection sites supported by the pinned Gateway on both Harnesses.
+  for (const [configure, setting, rules = providerRules] of foreignProviderSelections()) {
+    for (const [harness, model, rule] of [
+      [codex, "codex/gpt-5", rules.codex],
+      [embedded, "openai/gpt-5", rules.embedded],
     ] as const) {
-      const agents = values.agents ?? {};
-      // Dedicated Codex refuses a media or voice model whatever its provider (finding 1306).
-      const capability = harness === codex && /\.(?:mediaModels\.\w+|voiceModel)$/.test(setting);
-      refuses(
-        harness,
-        { ...values, agents: { ...agents, defaults: { ...agents.defaults, model } } },
-        refused(
-          setting,
-          capability
-            ? "must be unset: Dedicated Codex serves chat models only, not media or voice models"
-            : `${setting === "agents.defaults.models" ? "keys " : ""}must select ${requirement(provider)}`,
-        ),
-        `${harness.id}: ${setting}`,
-      );
+      refuses(harness, configure(model), refused(setting, rule), `${harness.id}: ${setting}`);
     }
   }
   // F, G, M: Codex selections under the source provider keep their native ID namespace, aliases

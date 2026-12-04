@@ -7,6 +7,10 @@ export const click = (text: string): { click: string } => ({ click: text });
 
 export const form: StoryAction[] = [click("Start with default Preset")];
 
+export const tab = (
+  id: "basics" | "configuration" | "plugins" | "channels" | "repositories" | "workspace",
+): StoryAction => ({ selector: `#create-tab-${id}`, click: true });
+
 export const createModelSecret = (value: string): StoryAction[] => [
   { selector: "#provider-credential-secret", value: "__openclaw_create_secret__" },
   { selector: "#create-provider-credential-secret-value", value },
@@ -17,6 +21,7 @@ export const managedStaticForm: StoryAction[] = [
   ...form,
   { selector: "#agent-name", value: "Research assistant" },
   { selector: "#agent-model", value: "gpt-5.6-sol" },
+  { selector: "#agent-model-credential", value: "new" },
   { selector: "#provider-api-key", value: "storybook-model-api-key" },
 ];
 
@@ -25,7 +30,6 @@ export const provisionableForm: StoryAction[] = [
   ...form,
   { selector: "#agent-name", value: "Research assistant" },
   { selector: "#agent-model", value: "gpt-5.6-sol" },
-  { selector: "#model-credential-storage", value: "secret" },
   { selector: "#provider-credential-secret", value: "sec_demo_model" },
 ];
 
@@ -48,10 +52,10 @@ export const modelCredentialSourceTypes: CredentialSourceType[] = [
 
 export const presetSecretsPath = "/namespaces/ns_00000000-0000-4000-8000-000000000001/secrets";
 
-export const createSlackBotSecret: StoryAction[] = [
-  { selector: "#slack-secret-slack-bot-token", value: "__openclaw_create_secret__" },
-  { selector: "#create-slack-secret-slack-bot-token-value", value: "simulated-bot-token" },
-  click("Create Secret"),
+export const addSlackBotSource: StoryAction[] = [
+  { selector: "#slack-source-slack-bot-token", value: "new" },
+  { selector: "#slack-source-slack-bot-token-name", value: "New Slack bot token (simulated)" },
+  { selector: "#slack-source-slack-bot-token-value", value: "xoxb-storybook-demo" },
 ];
 
 export const allowEveryoneInSlackChannels: StoryAction[] = [

@@ -12,13 +12,18 @@ Compute Driver and dedicated Agent execution. It cannot be combined with Docker,
 SSH, installed Compute Drivers, or embedded execution. The Installation operator
 selects it; an Agent cannot choose its own Sandbox.
 
-[OpenShell](../../reference/drivers/openshell-sandbox.md) is the bundled
-integration for dedicated Codex. The stock OpenShell gateway version documented
-there cannot honor the projected identity and app-server token Secret reference
-that OCC requires. Its paired [Credential Gateway](../../reference/drivers/openshell-credential-gateway.md)
-keeps the model API key out of the Harness. Local verification uses development-only workarounds; it is not a
-supported production deployment path. If the selected Sandbox cannot enforce
-required containment or preserve workload identity, deployment stops.
+With the standard Helm chart, you can select the
+[OpenShell Sandbox](../../reference/drivers/openshell-sandbox.md#configuration)
+in production mode for dedicated Agents running Codex or native OpenClaw.
+Set `servicePrincipalCredentials.mode` to `disabled` in Kubernetes Compute.
+OpenShell cannot preserve the Agent’s
+[projected identity](../../reference/drivers/openshell-sandbox.md#workload-identity).
+For [managed Sources](../../reference/drivers/openshell-sandbox/harness-providers.md#managed-credential-delivery),
+the Harness uses placeholders and the paired Credential Proxy supplies credentials.
+
+[Production isolation still needs verification](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
+In particular, block Agent Gateways from calling OpenShell management RPCs.
+OCC stops deployment if required containment or identity checks fail.
 
 Upstream OpenClaw has a separate
 [OpenShell sandbox backend](https://docs.openclaw.ai/gateway/openshell), the

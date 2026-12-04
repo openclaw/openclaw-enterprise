@@ -32,7 +32,7 @@ import { composePostgresDevelopment, composeProduction } from "../helpers/passwo
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createReadyComputeDriver } from "../helpers/development.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
 import {
   createConsoleFixtureTransport,
   fetchLoopback,
@@ -40,10 +40,10 @@ import {
 import {
   authenticatedHeaders,
   signInWithEmailPassword as signInThroughTransport,
-} from "../helpers/auth-session.mjs";
+} from "../helpers/auth-session.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { jsonLineDestination } from "../helpers/json-lines.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { jsonLineDestination } from "../helpers/json-lines.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { normalizePresetTemplate } from "../../packages/contracts/src/index.ts";
 import {
   BOOTSTRAP_DEFAULT_NAMESPACE_NAME,
@@ -186,8 +186,10 @@ async function productionDrivers({
   configurationRoot,
   iam,
 }: DriverOptions = {}): Promise<InstallationRuntimeDrivers> {
+  const base = createInstallationDriverConfiguration();
   const configuration = {
-    ...createInstallationDriverConfiguration(),
+    ...base,
+    drivers: { ...base.drivers, plugin: [{ id: "occ-plugin", configuration: {} }] },
     ...(iam === undefined ? {} : { iam }),
     presets: { includeDefaults, ...(files === undefined ? {} : { files }) },
   };
@@ -205,6 +207,7 @@ async function productionDrivers({
   const { installation } = runtime;
   return {
     installation,
+    pluginDrivers: runtime.pluginDrivers ?? [],
     ...(runtime.defaultPresets === undefined ? {} : { defaultPresets: runtime.defaultPresets }),
     ...(runtime.shadowedDefaultPresets === undefined
       ? {}
@@ -1285,22 +1288,8 @@ test(
       assert.equal(createdAccount.status, 201);
       const accountPath = `${accountsPath}/${recordId(createdAccount.data)}`;
       assert.deepEqual((await request("GET", accountPath)).data, createdAccount.data);
-      const credential = {
-        kind: "api_key",
-        secretRef: { name: "production-model-source", key: "provider-api-key" },
-      };
-      const updatedAccount = await request("PATCH", `${accountPath}/credential`, credential);
-      assert.equal(updatedAccount.status, 200);
-      assert.deepEqual(updatedAccount.data, {
-        ...record(createdAccount.data),
-        credential: { kind: credential.kind },
-      });
-      const visibleAccount = await request("GET", accountPath);
-      assert.deepEqual(visibleAccount, updatedAccount);
-      for (const response of [updatedAccount, visibleAccount]) {
-        assert.equal(JSON.stringify(response).includes(credential.secretRef.name), false);
-        assert.equal(JSON.stringify(response).includes(credential.secretRef.key), false);
-      }
+      // The administrator passes both issuance grants. This installation has no issuer.
+      assert.equal((await request("POST", `${accountPath}/credentials`, {})).status, 409);
       assert.equal((await request("DELETE", accountPath)).status, 204);
       assert.equal((await request("GET", accountPath)).status, 404);
       const serviceNamespace = await requestWithBootstrapKey("/namespaces", {

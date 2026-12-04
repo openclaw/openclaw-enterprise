@@ -5,6 +5,8 @@ export interface RequestOptions {
   body?: unknown;
   signal?: AbortSignal;
   expectedStatus?: number;
+  /** Which statuses settle this request even if reading its response body fails. */
+  preserveStatusOnBodyError?(status: number): boolean;
   includeMeta?: boolean;
   responseType?: "json" | "text";
   /** A session-scoped read that a later view joins instead of aborting it. */
@@ -130,6 +132,7 @@ export function createApiClient({
       body,
       signal,
       expectedStatus,
+      preserveStatusOnBodyError,
       includeMeta = false,
       responseType = "json",
       outlivesView = false,
@@ -179,9 +182,11 @@ export function createApiClient({
     } catch (error) {
       // Body reads can fail after fetch returned headers. Keep cancellation,
       // deadline and socket failures distinct from a complete, malformed JSON body.
-      requestSignal.throwIfAborted();
-      if (!(error instanceof SyntaxError)) {
-        throw error;
+      if (!preserveStatusOnBodyError?.(response.status)) {
+        requestSignal.throwIfAborted();
+        if (!(error instanceof SyntaxError)) {
+          throw error;
+        }
       }
       payload = {};
     }

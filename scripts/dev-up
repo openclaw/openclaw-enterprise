@@ -144,10 +144,15 @@ fi
 temporary_directory="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-dev-up.XXXXXXXXXX")"
 chmod 700 "$temporary_directory"
 key_directory=""
+credential_directory=""
+retain_credentials=0
 cleanup() {
   local status=$?
   trap - EXIT
   rm -rf -- "$temporary_directory"
+  if [ "$status" -ne 0 ] && [ "$retain_credentials" -eq 0 ] && [ -n "$credential_directory" ]; then
+    rm -rf -- "$credential_directory"
+  fi
   # Keep a copied key, even when startup fails after the copy.
   if [ "$status" -ne 0 ] && [ -n "$key_directory" ]; then
     rmdir -- "$key_directory" 2>/dev/null || true
@@ -255,6 +260,12 @@ if [ -z "$container_engine" ] && [ "$requested_container_engine" != docker ] && 
     podman_socket="${podman_socket#unix://}"
     if [ "${podman_socket#/}" = "$podman_socket" ] || [ -z "$podman_socket" ]; then
       fail "prerequisite" "Podman did not report an absolute API socket path" podman info
+    fi
+    if [ "$(uname -s)" = "Linux" ] && [ -z "${CONTAINER_HOST:-}" ] && [ -z "${CONTAINER_CONNECTION:-}" ]; then
+      podman_service_remote="$(podman info --format '{{.Host.ServiceIsRemote}}' 2>/dev/null || true)"
+      if [ "$podman_service_remote" != "true" ] && [ ! -S "$podman_socket" ]; then
+        fail "prerequisite" "Podman API socket does not exist at $podman_socket; start podman.socket before running dev-up" podman info
+      fi
     fi
     require_command yq
     yq_version="$(yq --version 2>/dev/null || true)"
@@ -434,11 +445,13 @@ fi
   read -r OCC_DEVELOPMENT_BROWSER_ORIGIN
   read -r OCC_DEVELOPMENT_AGENT_NATIVE_ADMIN_DOMAIN
   read -r OCC_DEVELOPMENT_BROWSER_PORT
-  read -r OCC_DEVELOPMENT_BROWSER_TLS_CERT
-  read -r OCC_DEVELOPMENT_BROWSER_TLS_KEY
+  read -r browser_tls_cert_source
+  read -r browser_tls_key_source
 } <"$temporary_directory/browser-environment"
+browser_ca_cert="${browser_tls_cert_source%/*}/browser-ca.crt"
 export OCC_DEVELOPMENT_BROWSER_ORIGIN OCC_DEVELOPMENT_AGENT_NATIVE_ADMIN_DOMAIN OCC_DEVELOPMENT_BROWSER_PORT
-export OCC_DEVELOPMENT_BROWSER_TLS_CERT OCC_DEVELOPMENT_BROWSER_TLS_KEY
+export OCC_DEVELOPMENT_BROWSER_TLS_CERT="$browser_tls_cert_source"
+export OCC_DEVELOPMENT_BROWSER_TLS_KEY="$browser_tls_key_source"
 export OCC_AGENT_NATIVE_ADMIN_ENABLED=false
 browser_compose_file_selected=0
 for arg in "${compose_args[@]+${compose_args[@]}}"; do
@@ -458,6 +471,12 @@ fi
 # occ dev down appends the browser overlay itself. Keep the resolved input files.
 cleanup_compose_args=("${compose_args[@]}")
 compose_args+=(-f "$repo_root/compose.native-admin.yaml")
+browser_proxy_active=0
+for arg in "${compose_args[@]+${compose_args[@]}}"; do
+  case "$arg" in
+    *compose.native-admin.yaml) browser_proxy_active=1 ;;
+  esac
+done
 
 compose() {
   if [ "${#compose_args[@]}" -eq 0 ]; then
@@ -472,12 +491,16 @@ if [ "${#compose_args[@]}" -gt 0 ]; then
   compose_diagnostic+=("${compose_args[@]}")
 fi
 
-# Retain private source files outside the checkout, including after a failed attempt.
+# Reserve a private input directory outside the checkout for Compose interpolation.
+# Credentials are minted only after preflight checks pass, and removed on pre-start refusal.
 credential_directory="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-bootstrap-inputs.XXXXXXXXXX")"
 chmod 700 "$credential_directory"
 export OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE="$credential_directory/mount-admin-password"
 export OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE="$credential_directory/mount-admin-service-key"
-printf 'Bootstrap input files: %s\n' "$credential_directory"
+if [ "$browser_proxy_active" -eq 1 ]; then
+  export OCC_DEVELOPMENT_BROWSER_TLS_CERT="$credential_directory/mount-browser-tls.crt"
+  export OCC_DEVELOPMENT_BROWSER_TLS_KEY="$credential_directory/mount-browser-tls.key"
+fi
 compose_config="$temporary_directory/compose-config.json"
 if [ "$container_engine" = "docker" ]; then
   if ! compose config --format json >"$compose_config" 2>"$temporary_directory/compose-config.err"; then
@@ -492,34 +515,6 @@ else
     fail "configuration" "could not convert the resolved Podman Compose configuration to JSON" yq --version
   fi
 fi
-
-python3 - "$credential_directory" "$compose_config" <<'PY'
-import json
-import os
-import pathlib
-import secrets
-import sys
-root = pathlib.Path(sys.argv[1])
-config_path = pathlib.Path(sys.argv[2])
-config = json.loads(config_path.read_text())
-password = config.pop("x-openclaw-bootstrap-password", None)
-if not isinstance(password, str):
-    raise SystemExit("Compose must resolve x-openclaw-bootstrap-password for setup")
-password = password[:-2] if password.endswith("\r\n") else password.removesuffix("\n")
-if any(character in password for character in ("\r", "\n", "\0")):
-    raise SystemExit("administrator password must not contain NUL or embedded line breaks")
-config_path.write_text(json.dumps(config))
-key = "occ_" + secrets.token_urlsafe(32)
-for name, value in {
-    "admin-password": password,
-    "admin-service-key": key,
-    "mount-admin-password": password,
-    "mount-admin-service-key": key,
-    "client-key.json": json.dumps({"data": {"key": key}}),
-}.items():
-    with os.fdopen(os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
-        output.write(value)
-PY
 
 # Refuse retained PostgreSQL storage rather than minting an unregistered replacement key.
 if ! engine volume ls --format '{{.Name}}' >"$temporary_directory/volume-names"; then
@@ -553,6 +548,26 @@ PY
 then
   fail "configuration" "PostgreSQL storage already exists. Use the retained client-key.json to access the Installation; see docs/guides/operate/local-setup-troubleshooting.md. Do not generate replacement credentials for this project."
 fi
+
+bootstrap_password_stage="$temporary_directory/bootstrap-password"
+python3 - "$compose_config" "$bootstrap_password_stage" <<'PY'
+import json
+import os
+import pathlib
+import sys
+config_path = pathlib.Path(sys.argv[1])
+password_path = pathlib.Path(sys.argv[2])
+config = json.loads(config_path.read_text())
+password = config.pop("x-openclaw-bootstrap-password", None)
+if not isinstance(password, str):
+    raise SystemExit("Compose must resolve x-openclaw-bootstrap-password for setup")
+password = password[:-2] if password.endswith("\r\n") else password.removesuffix("\n")
+if any(character in password for character in ("\r", "\n", "\0")):
+    raise SystemExit("administrator password must not contain NUL or embedded line breaks")
+config_path.write_text(json.dumps(config))
+with os.fdopen(os.open(password_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
+    output.write(password)
+PY
 
 compose_analysis="$temporary_directory/compose-analysis"
 compose_analysis_error="$temporary_directory/compose-analysis.err"
@@ -598,8 +613,45 @@ PY
     runtime_build_args=(build -f deploy/runtime/Dockerfile
       --build-arg "OPENCLAW_COMMIT=$openclaw_commit"
       --build-arg "OPENCLAW_SOURCE_SHA256=$openclaw_archive_sha256"
-      --build-arg "OPENCLAW_BUILD_TIMESTAMP=$openclaw_build_timestamp"
-      --tag "$DEFAULT_RUNTIME_IMAGE" .)
+      --build-arg "OPENCLAW_BUILD_TIMESTAMP=$openclaw_build_timestamp")
+    if [ -n "${OCC_DEVELOPMENT_BUILD_CA_FILE:-}" ]; then
+      if ! build_ca_error="$(
+        python3 - "$OCC_DEVELOPMENT_BUILD_CA_FILE" 2>&1 <<'PY'
+import os
+import ssl
+import stat
+import sys
+
+path = sys.argv[1]
+if not os.path.isabs(path) or any(character in path for character in (',', '"', '\r', '\n', '\0')):
+    raise SystemExit("use an absolute path without commas, quotes, or line breaks")
+try:
+    info = os.stat(path)
+except OSError as error:
+    raise SystemExit(str(error))
+if not stat.S_ISREG(info.st_mode):
+    raise SystemExit("expected a regular file")
+try:
+    with open(path, "rb") as source_file:
+        bundle = source_file.read()
+except OSError as error:
+    raise SystemExit(str(error))
+if b"PRIVATE KEY-----" in bundle:
+    raise SystemExit("expected a public PEM certificate bundle without a private key")
+try:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=path)
+except (OSError, ssl.SSLError, ValueError):
+    raise SystemExit("expected a public PEM certificate bundle without a private key")
+if context.cert_store_stats().get("x509", 0) < 1:
+    raise SystemExit("expected a public PEM certificate bundle without a private key")
+PY
+      )"; then
+        fail "runtime image" "OCC_DEVELOPMENT_BUILD_CA_FILE: ${build_ca_error:-invalid certificate bundle}"
+      fi
+      runtime_build_args+=(--secret "id=build-ca,src=$OCC_DEVELOPMENT_BUILD_CA_FILE")
+    fi
+    runtime_build_args+=(--tag "$DEFAULT_RUNTIME_IMAGE" .)
     # Matches internal/occdev's note for the Kubernetes profiles.
     echo "dev-up: Building the runtime image. With no build cache, this compiles Node.js from source first: 15-60 minutes or longer, depending on CPUs and memory; later builds reuse the cache." >&2
     if ! engine "${runtime_build_args[@]}"; then
@@ -621,12 +673,40 @@ else
   fail "configuration" "unknown runtime image selection"
 fi
 
+python3 - "$credential_directory" "$bootstrap_password_stage" "$browser_proxy_active" "$browser_tls_cert_source" "$browser_tls_key_source" <<'PY'
+import json
+import os
+import pathlib
+import secrets
+import sys
+root = pathlib.Path(sys.argv[1])
+password_path = pathlib.Path(sys.argv[2])
+copy_browser_tls = sys.argv[3] == "1"
+cert_source = pathlib.Path(sys.argv[4])
+key_source = pathlib.Path(sys.argv[5])
+password = password_path.read_text()
+password_path.unlink()
+key = "occ_" + secrets.token_urlsafe(32)
+for name, value in {
+    "admin-password": password,
+    "admin-service-key": key,
+    "mount-admin-password": password,
+    "mount-admin-service-key": key,
+    "client-key.json": json.dumps({"data": {"key": key}}),
+}.items():
+    with os.fdopen(os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
+        output.write(value)
+if copy_browser_tls:
+    for name, source in (
+        ("mount-browser-tls.crt", cert_source),
+        ("mount-browser-tls.key", key_source),
+    ):
+        with os.fdopen(os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output:
+            output.write(source.read_bytes())
+PY
+
 if ! compose config --quiet >"$temporary_directory/compose-validated" 2>"$temporary_directory/compose-validate.err"; then
   fail "configuration" "$container_engine_label Compose config validation failed" "${compose_diagnostic[@]}" config --quiet
-fi
-
-if ! OCC_DEVELOPMENT_CONTAINER_ENGINE="$container_engine" "$occ_cli" dev prepare-bootstrap-mounts --directory "$credential_directory" -- "${compose_args[@]}"; then
-  fail "configuration" "could not prepare private bootstrap mount copies"
 fi
 
 if [ "$container_engine" = "podman" ]; then
@@ -635,6 +715,31 @@ if [ "$container_engine" = "podman" ]; then
   if ! compose build migrate; then
     fail "startup" "Podman Compose application image build failed" "${compose_diagnostic[@]}" build migrate
   fi
+  if [ "$browser_proxy_active" -eq 1 ]; then
+    # Keep compose.podman.yaml scoped to base compose.yaml services so callers
+    # that omit compose.native-admin.yaml do not start an unconfigured browser-proxy.
+    if ! compose build browser-proxy; then
+      fail "startup" "Podman Compose browser-proxy image build failed" "${compose_diagnostic[@]}" build browser-proxy
+    fi
+  fi
+fi
+
+bootstrap_mount_args=(--directory "$credential_directory")
+if [ "$browser_proxy_active" -eq 1 ]; then
+  bootstrap_mount_args+=(--browser-tls)
+fi
+# Preparation can create containers that reference these files. Retain them
+# even if the provider cannot confirm that its process group has stopped.
+retain_credentials=1
+printf 'Bootstrap input files: %s\n' "$credential_directory"
+if ! OCC_DEVELOPMENT_CONTAINER_ENGINE="$container_engine" "$occ_cli" dev prepare-bootstrap-mounts "${bootstrap_mount_args[@]}" -- "${compose_args[@]}"; then
+  if [ "$browser_proxy_active" -eq 1 ]; then
+    fail "configuration" "could not prepare private bootstrap or browser-proxy TLS mount copies"
+  fi
+  fail "configuration" "could not prepare private bootstrap mount copies"
+fi
+
+if [ "$container_engine" = "podman" ]; then
   if ! compose up --no-build -d; then
     fail "startup" "Podman Compose up failed" "${compose_diagnostic[@]}" "${compose_ps_diagnostic_args[@]}"
   fi
@@ -647,11 +752,12 @@ poll_services() {
   if ! compose "${compose_ps_status_args[@]}" >"$output" 2>"$temporary_directory/ps-all.err"; then
     return 1
   fi
-  python3 - "$output" <<'PY'
+  python3 - "$output" "$browser_proxy_active" <<'PY'
 import json
 import sys
 
 raw = open(sys.argv[1], encoding="utf-8").read().strip()
+check_browser_proxy = sys.argv[2] == "1"
 if not raw:
     raise SystemExit("missing compose service status")
 try:
@@ -681,8 +787,12 @@ for entry in payload:
     if service is None:
         raise SystemExit("Compose service status is missing Service identity.")
     health = entry.get("Health")
-    if health is None and "(healthy)" in str(entry.get("Status") or "").lower():
-        health = "healthy"
+    if health is None:
+        status_text = str(entry.get("Status") or "").lower()
+        for marker in ("healthy", "unhealthy", "starting"):
+            if f"({marker})" in status_text:
+                health = marker
+                break
     services[str(service)] = {**entry, "Service": str(service), "Health": health or ""}
 
 
@@ -726,32 +836,69 @@ else:
     print("wait\tstartup\tcontroller is not healthy\tlogs\tcontroller")
     raise SystemExit(0)
 
-worker = entry("worker")
-worker_state = state(worker)
-if worker_state == "running":
-    print("probe\treadiness\tworker is running\tlogs\tworker")
-elif worker_state in ("exited", "dead"):
-    print(f"fail\tstartup\tworker exited with {exit_code(worker) or 'unknown'}\tlogs\tworker")
+runtime_services = ("browser-proxy", "worker") if check_browser_proxy else ("worker",)
+unready_runtime = []
+unhealthy_proxy = False
+for name in runtime_services:
+    current = entry(name)
+    current_state = state(current)
+    if current_state in ("exited", "dead"):
+        print(f"fail\tstartup\t{name} exited with {exit_code(current) or 'unknown'}\tlogs\t{name}")
+        raise SystemExit(0)
+    if current_state != "running":
+        unready_runtime.append(name)
+    elif name == "browser-proxy":
+        proxy_health = str(current.get("Health") or "").lower()
+        if proxy_health and proxy_health != "healthy":
+            unhealthy_proxy = True
+
+if unready_runtime:
+    if len(unready_runtime) == 1:
+        name = unready_runtime[0]
+        print(f"wait\tstartup\t{name} is not running\tlogs\t{name}")
+    else:
+        names = " and ".join(unready_runtime)
+        print(f"wait\tstartup\t{names} are not running\tps\t")
+elif unhealthy_proxy:
+    print("wait\tstartup\tbrowser-proxy is not healthy\tlogs\tbrowser-proxy")
 else:
-    print("wait\tstartup\tworker is not running\tlogs\tworker")
+    print("probe\treadiness\tworker is running\tlogs\tworker")
 PY
+}
+
+fail_service_diagnostic() {
+  local stage="$1"
+  local message="$2"
+  local kind="$3"
+  local service="$4"
+  if [ "$kind" = "logs" ]; then
+    fail "$stage" "$message" "${compose_diagnostic[@]}" logs "$service"
+  fi
+  if [ "$container_engine" = "docker" ] && [ -n "$service" ]; then
+    fail "$stage" "$message" "${compose_diagnostic[@]}" "${compose_ps_diagnostic_args[@]}" "$service"
+  fi
+  fail "$stage" "$message" "${compose_diagnostic[@]}" "${compose_ps_diagnostic_args[@]}"
 }
 
 deadline=$((SECONDS + STARTUP_TIMEOUT_SECONDS))
 startup_ready=0
-while [ "$SECONDS" -le "$deadline" ]; do
+last_service_status=""
+last_service_stage=""
+last_service_message=""
+last_diagnostic_kind=""
+last_diagnostic_service=""
+while true; do
   if ! service_report="$(poll_services)"; then
     fail "startup" "could not inspect Compose services" "${compose_diagnostic[@]}" "${compose_ps_diagnostic_args[@]}"
   fi
   IFS=$'\t' read -r service_status service_stage service_message diagnostic_kind diagnostic_service <<<"$service_report"
+  last_service_status="$service_status"
+  last_service_stage="$service_stage"
+  last_service_message="$service_message"
+  last_diagnostic_kind="$diagnostic_kind"
+  last_diagnostic_service="$diagnostic_service"
   if [ "$service_status" = "fail" ]; then
-    if [ "$diagnostic_kind" = "logs" ]; then
-      fail "$service_stage" "$service_message" "${compose_diagnostic[@]}" logs "$diagnostic_service"
-    fi
-    if [ "$container_engine" = "docker" ]; then
-      fail "$service_stage" "$service_message" "${compose_diagnostic[@]}" "${compose_ps_diagnostic_args[@]}" "$diagnostic_service"
-    fi
-    fail "$service_stage" "$service_message" "${compose_diagnostic[@]}" "${compose_ps_diagnostic_args[@]}"
+    fail_service_diagnostic "$service_stage" "$service_message" "$diagnostic_kind" "$diagnostic_service"
   fi
   if [ "$service_status" = "probe" ]; then
     if compose exec -T worker node scripts/production-healthcheck.ts worker ready >/dev/null 2>"$temporary_directory/worker-readiness.err"; then
@@ -762,15 +909,32 @@ while [ "$SECONDS" -le "$deadline" ]; do
       fail "readiness" "worker readiness probe did not pass" "${compose_diagnostic[@]}" logs worker
     fi
     IFS=$'\t' read -r service_status service_stage service_message diagnostic_kind diagnostic_service <<<"$service_report"
+    last_service_status="$service_status"
+    last_service_stage="$service_stage"
+    last_service_message="$service_message"
+    last_diagnostic_kind="$diagnostic_kind"
+    last_diagnostic_service="$diagnostic_service"
     if [ "$service_status" = "fail" ]; then
-      fail "readiness" "worker readiness probe did not pass" "${compose_diagnostic[@]}" logs worker
+      if [ "$diagnostic_service" = "worker" ]; then
+        fail "readiness" "worker readiness probe did not pass (${service_message})" "${compose_diagnostic[@]}" logs worker
+      fi
+      fail_service_diagnostic "$service_stage" "$service_message" "$diagnostic_kind" "$diagnostic_service"
     fi
+  fi
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    break
   fi
   sleep 2
 done
 
 if [ "$startup_ready" -ne 1 ]; then
-  fail "readiness" "worker readiness probe did not pass within ${STARTUP_TIMEOUT_SECONDS}s" "${compose_diagnostic[@]}" logs worker
+  if [ "$last_service_status" = "probe" ]; then
+    fail "readiness" "worker readiness probe did not pass within ${STARTUP_TIMEOUT_SECONDS}s" "${compose_diagnostic[@]}" logs worker
+  elif [ -n "$last_service_message" ]; then
+    fail_service_diagnostic "$last_service_stage" "${last_service_message} within ${STARTUP_TIMEOUT_SECONDS}s" "$last_diagnostic_kind" "$last_diagnostic_service"
+  else
+    fail "startup" "Compose services did not become ready within ${STARTUP_TIMEOUT_SECONDS}s" "${compose_diagnostic[@]}" "${compose_ps_diagnostic_args[@]}"
+  fi
 fi
 
 installation_response="$temporary_directory/installation-response.json"
@@ -859,7 +1023,7 @@ PY
 else
   cleanup_command="Could not identify the Compose project. Verify its name before running occ dev down."
 fi
-next_check_command="$(quote_command "OCC_URL=$api_url" "OCC_SERVICE_KEY_FILE=$key_output" "$occ_cli" installation get)"
+next_check_command="$(quote_command env "OCC_URL=$api_url" "OCC_SERVICE_KEY_FILE=$key_output" "$occ_cli" installation get)"
 
 cat <<EOF
 OpenClaw Enterprise development stack is ready.
@@ -868,7 +1032,7 @@ Control plane: Compose
 Compute Driver: Docker (control-plane preview; it cannot deploy Agents)
 API URL: $api_url
 Browser console: $OCC_DEVELOPMENT_BROWSER_ORIGIN/console/
-Browser CA certificate: ${OCC_DEVELOPMENT_BROWSER_TLS_CERT%/*}/browser-ca.crt
+Browser CA certificate: $browser_ca_cert
 Installation ID: $installation_id
 Service key file: $key_output
 

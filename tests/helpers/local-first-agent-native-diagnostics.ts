@@ -5,6 +5,8 @@ import type {
   RuntimeLogContainerSourceId,
   RuntimeLogSourceId,
 } from "../../packages/contracts/src/index.ts";
+import { DEPLOYMENT_FAILURE_STEPS } from "../../packages/occ/src/deployment-failure-steps.ts";
+import { runtimeFailureCause } from "../../packages/occ/src/runtime-failure-cause.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 
 const workStatuses = new Set(["queued", "running", "succeeded", "failed"] as const);
@@ -143,7 +145,7 @@ interface RedeployContext extends RevisionIds {
 interface DeploymentObservation {
   status: WorkStatus | "unknown";
   lastAttemptCode: ProgressCode | "none";
-  errorCode?: FailureCode | "none";
+  errorCode?: string;
 }
 
 interface FailureObservation {
@@ -151,6 +153,7 @@ interface FailureObservation {
     errorCode: FailureCode | "none";
   };
   deployment?: DeploymentObservation | "unavailable";
+  modelProbeCause?: ReturnType<typeof runtimeFailureCause>;
   modelProbe?: ReturnType<typeof modelProbeObservation> | "unavailable";
   probePodImage?: { digest: string; podUid: string } | "unavailable";
 }
@@ -178,6 +181,10 @@ function markerOrAbsent<T extends string>(value: unknown, known: ReadonlySet<T>)
 
 const failureCategory = (code: unknown): FailureCode =>
   isKnown(runtimeFailureCodes, code) ? code : "unrecognized";
+const deploymentFailureCategory = (code: unknown): string =>
+  typeof code === "string" && Object.hasOwn(DEPLOYMENT_FAILURE_STEPS, code)
+    ? code
+    : failureCategory(code);
 const progressCode = (code: unknown): ProgressCode =>
   isKnown(deploymentProgressCodes, code) ? code : "unknown";
 const errorCode = (record: Record<string, unknown> | undefined) => asRecord(record?.error)?.code;
@@ -244,6 +251,19 @@ async function observeModelProbe(
   const failed = probes.filter((record) => record.fields?.code !== "READY");
   const probe = failed.at(-1) ?? probes.at(-1);
   observation.modelProbe = modelProbeObservation(probe?.fields, probes.length);
+  // Only one matching failed check can supply a missing deployment cause.
+  if (
+    !observation.modelProbeCause &&
+    expectedProbeCode === "MODEL_PROBE_FAILED" &&
+    failed.length === 1 &&
+    probe?.fields?.code === expectedProbeCode &&
+    !records.some((record) => record?.type === "gap")
+  ) {
+    observation.modelProbeCause = runtimeFailureCause({
+      kind: probe.fields.causeKind,
+      detail: probe.fields.causeDetail,
+    });
+  }
   if (!readProbePod) {
     return;
   }
@@ -320,6 +340,7 @@ async function observeNativeFailure(diagnostics: ProvisioningDiagnostics | undef
         revision,
         diagnostics.request,
         diagnosticSignal,
+        failureCategory,
         diagnostics.readProbePod,
       );
     } catch {
@@ -385,6 +406,7 @@ async function observeDeployment(
   revision: RevisionBinding,
   request: ReadDiagnostic,
   signal: AbortSignal,
+  classifyFailure: (code: unknown) => string,
   readProbePod?: ReadProbePod,
 ) {
   const deployment = boundDeployment(value, revision);
@@ -394,13 +416,21 @@ async function observeDeployment(
   const code = errorCode(deployment);
   observation.deployment = {
     status: observedStatus(deployment.status),
-    errorCode: absentOr(code, failureCategory),
+    errorCode: absentOr(code, classifyFailure),
     lastAttemptCode: absentOr(lastAttemptCode(deployment), progressCode),
   };
   const expectedProbeCode = isKnown(runtimeFailureCodes, code)
     ? probeCodeForFailure.get(code)
     : undefined;
   if (deployment.status === "failed" && expectedProbeCode) {
+    if (expectedProbeCode === "MODEL_PROBE_FAILED") {
+      // The deployment retains the terminal cause even if the log page is gone.
+      const data = asRecord(asRecord(deployment.error)?.data);
+      const failure = asRecord(data?.runtimeFailure);
+      if (failure?.code === expectedProbeCode) {
+        observation.modelProbeCause = runtimeFailureCause(failure.cause);
+      }
+    }
     observation.modelProbe = "unavailable";
     const logs = await readEvidence(
       request,
@@ -415,10 +445,11 @@ async function observeDeployment(
 // does not tell us whether credentials were attached when the request was made.
 function failNativeWork(
   expectation: string,
-  code: unknown,
-  { modelProbe, probePodImage, ...work }: FailureObservation,
+  category: string,
+  { modelProbeCause, modelProbe, probePodImage, ...work }: FailureObservation,
 ): never {
   const observation = {
+    modelProbeCause,
     modelProbe,
     credentialAttachment:
       modelProbe !== "unavailable" && modelProbe?.providerStatus === 401
@@ -427,7 +458,7 @@ function failNativeWork(
     probePodImage,
     ...work,
   };
-  assert.fail(`${expectation}: ${failureCategory(code)} ${JSON.stringify(observation)}`);
+  assert.fail(`${expectation}: ${category} ${JSON.stringify(observation)}`);
 }
 
 export async function assertNativeWorkNotFailed(
@@ -439,7 +470,7 @@ export async function assertNativeWorkNotFailed(
   assert.ok(work && hasWorkStatus(work), "Native work returned an invalid status");
   if (work.status === "failed") {
     const observation = await observeNativeFailure(diagnostics);
-    failNativeWork(expectation, errorCode(work), observation);
+    failNativeWork(expectation, failureCategory(errorCode(work)), observation);
   }
 }
 
@@ -452,13 +483,20 @@ async function failNativeRedeploy(
 ): Promise<never> {
   const observation: FailureObservation = { deployment: "unavailable" };
   try {
-    await observeDeployment(observation, deployment, revision, request, diagnosticBudget(signal));
+    await observeDeployment(
+      observation,
+      deployment,
+      revision,
+      request,
+      diagnosticBudget(signal),
+      deploymentFailureCategory,
+    );
   } catch {
     // Diagnostic failures cannot replace the terminal failure or reveal peer errors.
   }
   return failNativeWork(
-    "Redeployment with the retained native workspace must succeed",
-    errorCode(deployment),
+    "Native Agent deployment must succeed",
+    deploymentFailureCategory(errorCode(deployment)),
     observation,
   );
 }

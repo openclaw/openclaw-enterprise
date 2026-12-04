@@ -296,22 +296,28 @@ kbd {
   color: var(--ink);
 }
 .human-verification {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 10px;
   margin: -10px 0 28px;
 }
-.human-verification summary {
+.human-verification :is(summary, a) {
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: fit-content;
   min-height: 36px;
-  padding: 6px 12px;
-  border: 1px solid var(--verified-line);
-  border-radius: 999px;
-  background: var(--verified-bg);
   color: var(--verified-ink);
   font-size: 13px;
   font-weight: 600;
   line-height: 1.5;
+}
+.human-verification summary {
+  gap: 8px;
+  width: fit-content;
+  padding: 6px 12px;
+  border: 1px solid var(--verified-line);
+  border-radius: 999px;
+  background: var(--verified-bg);
   list-style: none;
   cursor: pointer;
 }
@@ -319,11 +325,15 @@ kbd {
   display: none;
 }
 .human-verification summary:hover,
-.human-verification[open] summary {
+.human-verification details[open] summary {
   border-color: var(--verified-ink);
 }
 .verification-info {
   font-size: 16px;
+}
+/* Keep the profile link beside the badge when the explanation opens. */
+.human-verification details:has(+ a) p {
+  contain: inline-size;
 }
 .doc .human-verification p {
   max-width: 30rem;
@@ -818,7 +828,7 @@ dialog::backdrop {
   .doc h1 {
     font-size: 30px;
   }
-  .human-verification summary {
+  .human-verification :is(summary, a) {
     min-height: 44px;
   }
   .doc h2 {
@@ -919,142 +929,4 @@ dialog::backdrop {
 :root {
   --scalar-font: system-ui, sans-serif;
   --scalar-font-code: ui-monospace, monospace;
-}
-
-[data-repository-limits]:not(:empty) {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: clamp(16px, 3vw, 24px);
-  color: var(--ink);
-  font-size: 15px;
-  line-height: 1.5;
-
-  .grant,
-  .levels {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: end;
-    gap: 12px;
-  }
-
-  .grant {
-    justify-content: space-between;
-  }
-
-  .grant label {
-    flex-wrap: wrap;
-    font-weight: 600;
-  }
-
-  [data-reset] {
-    padding: 8px 12px;
-    font-size: 14px;
-  }
-
-  dl {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    margin: 16px 0;
-    padding: 16px;
-    background: var(--surface);
-    border-radius: 8px;
-    gap: 8px;
-  }
-
-  dt,
-  summary span,
-  .hint {
-    font-weight: 400;
-    color: var(--muted);
-    font-size: 14px;
-  }
-
-  dd {
-    margin: 0;
-    font-weight: 600;
-  }
-
-  details > div {
-    color: var(--text);
-    margin-top: 12px;
-  }
-
-  summary {
-    cursor: pointer;
-    border-top: 1px solid var(--line);
-    margin-top: 16px;
-    padding-top: 16px;
-    font-weight: 600;
-  }
-
-  summary::marker {
-    color: var(--brand);
-  }
-
-  label {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 44px;
-    cursor: pointer;
-  }
-
-  input {
-    margin: 0;
-    width: 18px;
-    height: 18px;
-    flex-shrink: 0;
-    accent-color: var(--brand);
-  }
-
-  .levels label {
-    flex: 1 1 180px;
-    min-width: 0;
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .hint {
-    margin-top: 0;
-    margin-left: 26px;
-  }
-
-  pre,
-  select {
-    background: var(--surface);
-    color: var(--ink);
-    border-radius: 8px;
-  }
-
-  select {
-    padding: 8px;
-    font: inherit;
-    border: 1px solid var(--line);
-  }
-
-  pre {
-    margin-top: 12px;
-  }
-
-  pre code {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  @media (max-width: 520px) {
-    dl {
-      grid-template-columns: 1fr;
-    }
-    dl > div {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
-      justify-content: space-between;
-      align-items: baseline;
-    }
-    .grant label {
-      flex-direction: column;
-      align-items: flex-start;
-    }
-  }
 }

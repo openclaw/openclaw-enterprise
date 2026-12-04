@@ -5,7 +5,10 @@ import type { createNavigation } from "./navigation.mjs";
 import type { createShell } from "./shell.mjs";
 
 export type LeaveGuard = Parameters<ReturnType<typeof createShell>["setLeaveGuard"]>[0];
-export type TabNavigation = (url: URL) => boolean | "blocked";
+export type TabNavigation = (
+  url: URL,
+  onBlocked?: (feedback: HTMLElement) => void,
+) => boolean | "blocked";
 /** The Agent a refocus recheck read, and when that read started (`performance.now()`). */
 export interface AgentRecheck {
   agent: unknown;
@@ -54,6 +57,7 @@ export interface ConsolePageContext extends Pick<Navigation, "navigate" | "pageU
   setPageActions(node: HTMLElement): void;
   setLeaveGuard(guard: LeaveGuard): void;
   setWriteInFlight(check: () => boolean): void;
+  publishPluginsAllowed?(): Promise<boolean | undefined>;
   /** The Namespace permission answer's secrets.create; undefined when it is unknown. */
   secretsCreateAllowed?(): Promise<boolean | undefined>;
   /** The Namespace permission answer's agents.create; undefined when it is unknown. */

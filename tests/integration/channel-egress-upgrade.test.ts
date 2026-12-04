@@ -400,7 +400,9 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
       const agentId = id("agt", 3 + index);
       const originalRevisionId = id("rev", 5 + index);
       const deploymentId = id("rev", 7 + index);
+      const configurationId = id("cfg", 3 + index);
       const base = `/namespaces/${namespaceId}/agents/${agentId}`;
+      const configurationPath = `/namespaces/${namespaceId}/configurations/${configurationId}`;
       return {
         index,
         agentId,
@@ -413,7 +415,22 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
           status: "active",
           desiredRuntimeState: "running",
           activeRevisionId: originalRevisionId,
+          configurationId,
         },
+        configuration: {
+          id: configurationId,
+          namespaceId,
+          kind: "agent",
+          generation: 1,
+          values: {} as Record<string, unknown>,
+          secretBindings: {
+            MODEL_KEY: {
+              source: { kind: "secret", namespaceId, id: id("sec", 3 + index) },
+              delivery: { type: "env" },
+            },
+          } as Record<string, unknown>,
+        },
+        configurationRead: `GET ${configurationPath}`,
         revisionRead: `GET ${base}/revisions/${originalRevisionId}`,
         stopWrite: `POST ${base}/stop?expectedActiveRevisionId=${originalRevisionId}`,
         deployWrite: `POST ${base}/deploy`,
@@ -460,6 +477,10 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
         outgoing
           .writeHead(status, { "content-type": "application/json" })
           .end(JSON.stringify({ data, meta: { requestId: "fixture" } }));
+      const configuration = targets.find((target) => wire === target.configurationRead);
+      if (configuration) {
+        return send(configuration.configuration);
+      }
       const selected = targets.find(({ base }) => incoming.url?.startsWith(base));
       if (!selected) {
         return outgoing.writeHead(404).end();
@@ -539,6 +560,35 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
     async (t) => {
       const f = await lifecycleFixture(t);
       const [first, second] = f.targets;
+      // The upgrade retires active Slack credential bindings. An ordinary policy
+      // setting and a dormant account may retain their existing Secret bindings.
+      first.configuration.values.channels = {
+        slack: {
+          enabled: true,
+          appToken: "${SLACK_APP}",
+          botToken: { source: "env", id: "SLACK_BOT" },
+          replyToMode: "${SLACK_REPLY_MODE}",
+          accounts: { paused: { enabled: false, signingSecret: "${PAUSED_SLACK_SIGNING}" } },
+        },
+      };
+      Object.assign(first.configuration.secretBindings, {
+        SLACK_APP: {
+          source: { kind: "credential_source", namespaceId, id: id("cs", 5) },
+          delivery: { type: "env" },
+        },
+        SLACK_BOT: {
+          source: { kind: "credential_source", namespaceId, id: id("cs", 6) },
+          delivery: { type: "env" },
+        },
+        SLACK_REPLY_MODE: {
+          source: { kind: "secret", namespaceId, id: id("sec", 8) },
+          delivery: { type: "env" },
+        },
+        PAUSED_SLACK_SIGNING: {
+          source: { kind: "secret", namespaceId, id: id("sec", 9) },
+          delivery: { type: "env" },
+        },
+      });
       await f.run("stop");
       await f.run("deploy");
       assert.deepEqual(
@@ -562,6 +612,28 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
       );
     },
   );
+
+  await t.test("a later legacy Slack binding refuses before any Agent Stop", async (t) => {
+    const f = await lifecycleFixture(t);
+    const [, later] = f.targets;
+    // The earlier target's unrelated model Secret remains valid. The later target's
+    // enabled Slack reference is bound to an old public Namespace Secret.
+    later.configuration.values = {
+      channels: { slack: { enabled: true, botToken: { source: "env", id: "SLACK_BOT" } } },
+    };
+    later.configuration.secretBindings.SLACK_BOT = {
+      source: { kind: "secret", namespaceId, id: id("sec", 8) },
+      delivery: { type: "env" },
+    };
+    await assert.rejects(f.run("stop"), /public Namespace Secret.*recreate.*Credential Sources/);
+    assert.equal(
+      f.requests.some((wire) => wire.startsWith("POST")),
+      false,
+    );
+    assert.ok(f.requests.includes(later.configurationRead));
+    const journal = JSON.parse(await readFile(f.journal, "utf8"));
+    assert.ok(journal.targets.every((target: { stop: string }) => target.stop === "unsent"));
+  });
 
   for (const kind of ["missing-overrides", "missing-revision"] as const) {
     await t.test(`a later Agent with ${kind} prevents every Stop and Deploy request`, async (t) => {
@@ -820,4 +892,169 @@ test("upgrade response proxy only forwards paths to its selected upstream", asyn
   assert.equal(await status(`http://127.0.0.1:${address.port}/absolute`), 400);
   assert.equal(await status(`//127.0.0.1:${address.port}/relative`), 400);
   assert.deepEqual(paths, ["/installation?probe=true"]);
+});
+
+test("setup-channel-egress honors timeout-seconds and reports missing executables and timeouts without leaking secrets", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-setup-channel-egress-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const emptyBin = join(directory, "empty-bin");
+  const yqOnlyBin = join(directory, "yq-only-bin");
+  await mkdir(emptyBin);
+  await mkdir(yqOnlyBin);
+  const valuesFile = join(directory, "secret-values-token.yaml");
+  await writeFile(
+    valuesFile,
+    JSON.stringify({
+      channelEgress: {
+        enabled: true,
+        excludedCidrs: ["10.42.0.0/16"],
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const secretKubeconfig = join(directory, "secret-kubeconfig-token");
+  const secretContext = "secret-context-token";
+  const baseArgs = [
+    "scripts/setup-channel-egress",
+    "check",
+    "--values",
+    valuesFile,
+    "--kubeconfig",
+    secretKubeconfig,
+    "--context",
+    secretContext,
+    "--namespace",
+    "oce-system",
+  ];
+
+  const realPython3 = spawnSync("which", ["python3"], { encoding: "utf8" });
+  assert.equal(realPython3.status, 0, realPython3.stderr);
+  const python3 = realPython3.stdout.trim();
+
+  const missingYq = spawnSync(python3, baseArgs, {
+    encoding: "utf8",
+    env: { PATH: emptyBin },
+  });
+  assert.equal(missingYq.status, 1, missingYq.error?.message ?? missingYq.stderr);
+  assert.equal(missingYq.stderr.trim(), "setup-channel-egress: yq is required on PATH");
+  assert.doesNotMatch(missingYq.stderr, /secret-/);
+
+  const realYq = spawnSync("which", ["yq"], { encoding: "utf8" });
+  assert.equal(realYq.status, 0, realYq.stderr);
+  await writeFile(
+    join(yqOnlyBin, "yq"),
+    `#!/bin/sh\nexec ${JSON.stringify(realYq.stdout.trim())} "$@"\n`,
+    { mode: 0o700 },
+  );
+  const missingKubectl = spawnSync(python3, baseArgs, {
+    encoding: "utf8",
+    env: { PATH: yqOnlyBin },
+  });
+  assert.equal(missingKubectl.status, 1, missingKubectl.error?.message ?? missingKubectl.stderr);
+  assert.equal(missingKubectl.stderr.trim(), "setup-channel-egress: kubectl is required on PATH");
+  assert.doesNotMatch(missingKubectl.stderr, /secret-/);
+
+  const invalidTimeout = spawnSync(python3, [...baseArgs, "--timeout-seconds", "0"], {
+    encoding: "utf8",
+  });
+  assert.equal(invalidTimeout.status, 1, invalidTimeout.error?.message ?? invalidTimeout.stderr);
+  assert.equal(
+    invalidTimeout.stderr.trim(),
+    "setup-channel-egress: --timeout-seconds must be positive",
+  );
+
+  const unitCheck = spawnSync(
+    "python3",
+    [
+      "-c",
+      `import errno, importlib.machinery, importlib.util, json, subprocess, sys
+from unittest import mock
+
+loader = importlib.machinery.SourceFileLoader("setup_channel_egress", "scripts/setup-channel-egress")
+spec = importlib.util.spec_from_loader(loader.name, loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+
+assert mod.wait_timeout(30) == 180
+assert mod.wait_timeout(180) == 210
+assert mod.wait_timeout(600) == 630
+
+# Real TimeoutExpired formatting never leaks args, stdout, or stderr.
+try:
+    mod.run([sys.executable, "-c", "import sys, time; print('secret-stdout', flush=True); print('secret-stderr', file=sys.stderr, flush=True); time.sleep(5)", "--secret-arg"], timeout=0.05)
+    raise AssertionError("expected TimeoutExpired")
+except subprocess.TimeoutExpired as exc:
+    formatted = mod.format_error(exc)
+    assert "timed out after 0.05s" in formatted, formatted
+    assert "secret-" not in formatted, formatted
+
+# FileNotFoundError names only yq/kubectl basenames; other paths stay redacted.
+assert mod.format_error(FileNotFoundError(errno.ENOENT, "missing", "/opt/secret-dir/yq")) == "yq is required on PATH"
+assert mod.format_error(FileNotFoundError(errno.ENOENT, "missing", "/opt/secret-dir/kubectl")) == "kubectl is required on PATH"
+generic = "prerequisite operation failed; inspect the selected dependency and any reported probe namespace"
+assert mod.format_error(FileNotFoundError(errno.ENOENT, "missing", "/tmp/secret-tmpdir")) == generic
+assert mod.format_error(ValueError("secret-value")) == generic
+assert mod.format_error(KeyError("secret-key")) == generic
+
+# main() and probe() pass max(180, timeout_seconds + 30) to wait and rollout status.
+values_path = sys.argv[1]
+recorded = []
+def fake_subprocess_run(args, input=None, capture_output=False, text=False, timeout=None):
+    recorded.append((list(args), timeout))
+    if args[0] == "yq" and args[-1] == values_path:
+        out = json.dumps({"channelEgress": {"enabled": True, "excludedCidrs": ["10.42.0.0/16"]}})
+    elif args[0] == "yq":
+        out = json.dumps({"extensionApis": {"enableEnvoyPatchPolicy": True}})
+    elif "get" in args and "nodes" in args:
+        out = json.dumps({"items": []})
+    elif "get" in args and "servicecidrs" in args:
+        out = json.dumps({"items": []})
+    elif "get" in args and "namespace" in args:
+        out = json.dumps({"metadata": {"name": "envoy-gateway-system"}})
+    elif "get" in args and "deployment" in args:
+        out = json.dumps({"spec": {"template": {"spec": {"containers": [{"image": f"envoyproxy/gateway:{mod.VERSION}"}]}}}})
+    elif "get" in args and "configmap" in args:
+        out = json.dumps({"data": {"envoy-gateway.yaml": "extensionApis: {enableEnvoyPatchPolicy: true}"}})
+    elif "get" in args and "gatewayclass" in args:
+        out = json.dumps({"spec": {"controllerName": "gateway.envoyproxy.io/gatewayclass-controller"}})
+    else:
+        out = ""
+    return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+with mock.patch.object(mod.subprocess, "run", side_effect=fake_subprocess_run), \\
+     mock.patch.object(mod, "probe") as fake_probe, \\
+     mock.patch.object(sys, "argv", ["setup-channel-egress", "check", "--kubeconfig", "kc", "--context", "ctx", "--namespace", "oce-system", "--values", values_path, "--timeout-seconds", "600"]):
+    mod.main()
+fake_probe.assert_called_once()
+assert fake_probe.call_args.args[3] == 600
+wait_timeouts = [t for a, t in recorded if "wait" in a or ("rollout" in a and "status" in a)]
+assert wait_timeouts and all(t == 630 for t in wait_timeouts), wait_timeouts
+assert any(a[0] == "yq" and t == 180 for a, t in recorded), recorded
+
+# probe() also forwards wait_timeout(timeout) to every wait call (including cleanup).
+probe_recorded = []
+def fake_probe_run(args, input=None, capture_output=False, text=False, timeout=None):
+    probe_recorded.append((list(args), timeout))
+    if "create" in args and "namespace" in args:
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"metadata": {"uid": "uid-ns"}}), stderr="")
+    if "create" in args and "-o" in args and "json" in args:
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"metadata": {"uid": "uid-np"}}), stderr="")
+    if "get" in args and "pods" in args:
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"items": []}), stderr="")
+    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+with mock.patch.object(mod.subprocess, "run", side_effect=fake_probe_run):
+    try:
+        mod.probe(["kubectl"], "envoy-gateway-system", "eg", 600)
+        raise AssertionError("expected RuntimeError from empty pods")
+    except RuntimeError as exc:
+        assert "exactly one owned Envoy Pod" in str(exc)
+probe_waits = [t for a, t in probe_recorded if "wait" in a]
+assert len(probe_waits) == 4 and all(t == 630 for t in probe_waits), probe_waits
+`,
+      valuesFile,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(unitCheck.status, 0, unitCheck.stderr);
 });

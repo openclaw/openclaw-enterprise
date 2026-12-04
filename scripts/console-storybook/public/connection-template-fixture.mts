@@ -10,13 +10,67 @@ export function createConnectionTemplateFixture(
   namespaceId: string,
   nextId: (prefix: string) => string,
 ) {
+  const githubAppRegistration = {
+    appId: "12345",
+    tokenUrl: "https://api.github.com/app/installations/67890/access_tokens",
+  };
   const issuer = "https://identity.example.com";
+  const pluginConsent = mode === "plugin-consent" || mode === "plugin-consent-multiple-clients";
   const populated =
     mode === "ready" ||
-    mode === "plugin-consent" ||
+    mode === "missing-origin" ||
+    mode === "mcp-without-iss" ||
+    pluginConsent ||
     mode === "github-app-verification-failed" ||
     mode === "github-app-namespaces";
   const templateId = "ctp_00000000-0000-4000-8000-000000000004";
+  // These IDs illustrate the sample providers. OCC derives the real ID from the saved endpoints.
+  function callbackSettings(useSharedCallback: boolean, provider: unknown) {
+    const base = "https://console.example.com/oauth/callback";
+    const id =
+      provider === "https://accounts.google.com"
+        ? "V5B5jq5QUgRY9DD07OlLKw"
+        : "ErZ5WRN-lySDt8AwBPf1yA";
+    return {
+      configured: true,
+      useSharedCallback,
+      ...(mode !== "missing-origin" && { redirectUri: useSharedCallback ? base : `${base}/${id}` }),
+    };
+  }
+  const observed = {
+    serverUrl: "https://mcp.example.com/mcp",
+    resource: "https://mcp.example.com/mcp",
+    issuers: [issuer],
+    issuer,
+    authorizationUrl: issuer + "/authorize",
+    tokenUrl: issuer + "/token",
+    requestedScopes: ["messages.read"],
+    ...(pluginConsent && { supportedScopes: ["messages.read", "messages.write"] }),
+    tokenEndpointAuthMethods: ["none", "client_secret_basic"],
+    authorizationResponseIssParameterSupported: mode !== "mcp-without-iss",
+  };
+  const discoveredSettings = {
+    issuer,
+    authorizationUrl: observed.authorizationUrl,
+    tokenUrl: observed.tokenUrl,
+    ...callbackSettings(observed.authorizationResponseIssParameterSupported, issuer),
+    mcp: { serverUrl: observed.serverUrl, resource: observed.resource },
+    destinations: [{ host: "mcp.example.com", port: 443, path: "/mcp" }],
+    observed,
+  };
+  function savedSettings(config: Record<string, unknown>) {
+    if (config.mode === "static") {
+      return config;
+    }
+    if (config.mode === "mcp_discovery") {
+      const { serverUrl: _, ...settings } = config;
+      return { ...settings, ...discoveredSettings };
+    }
+    return {
+      ...config,
+      ...callbackSettings(config.useSharedCallback === true, config.issuer),
+    };
+  }
   const templates: Record<string, unknown>[] = populated
     ? [
         {
@@ -28,29 +82,9 @@ export function createConnectionTemplateFixture(
             templateId,
             version: 1,
             mode: "mcp_discovery",
-            issuer,
-            authorizationUrl: issuer + "/authorize",
-            tokenUrl: issuer + "/token",
-            scopes: mode === "plugin-consent" ? [] : ["messages.read"],
+            ...discoveredSettings,
+            scopes: pluginConsent ? [] : ["messages.read"],
             authorizationParameters: {},
-            destinations: [{ host: "mcp.example.com", port: 443, path: "/mcp" }],
-            mcp: {
-              serverUrl: "https://mcp.example.com/mcp",
-              resource: "https://mcp.example.com/mcp",
-            },
-            observed: {
-              issuer,
-              issuers: [issuer],
-              authorizationUrl: issuer + "/authorize",
-              tokenUrl: issuer + "/token",
-              requestedScopes: ["messages.read"],
-              ...(mode === "plugin-consent" && {
-                supportedScopes: ["messages.read", "messages.write"],
-              }),
-              serverUrl: "https://mcp.example.com/mcp",
-              resource: "https://mcp.example.com/mcp",
-              tokenEndpointAuthMethods: ["none", "client_secret_basic"],
-            },
             createdAt,
           },
         },
@@ -61,7 +95,7 @@ export function createConnectionTemplateFixture(
           current: {
             templateId: "ctp_00000000-0000-4000-8000-000000000005",
             version: 1,
-            mode: "static_bearer",
+            mode: "static",
             destinations: [
               { host: "reports.example.com", port: 443, path: "/reports/**", method: "GET" },
             ],
@@ -79,6 +113,8 @@ export function createConnectionTemplateFixture(
       templateId: googleTemplateId,
       version: 1,
       mode: "manual",
+      configured: false,
+      useSharedCallback: false,
       issuer: "https://accounts.google.com",
       authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
@@ -93,6 +129,27 @@ export function createConnectionTemplateFixture(
       createdAt,
     },
   });
+  if (mode === "manual-shared") {
+    templates.push({
+      id: templateId,
+      displayName: "Support OAuth",
+      namespaceId,
+      createdAt,
+      current: {
+        templateId,
+        version: 1,
+        mode: "manual",
+        issuer,
+        authorizationUrl: observed.authorizationUrl,
+        tokenUrl: observed.tokenUrl,
+        ...callbackSettings(true, issuer),
+        destinations: [{ host: "api.example.com", port: 443, path: "/reports/**" }],
+        scopes: [],
+        authorizationParameters: {},
+        createdAt,
+      },
+    });
+  }
   const oauthClients: Record<string, unknown>[] = populated
     ? [
         {
@@ -101,7 +158,7 @@ export function createConnectionTemplateFixture(
           displayName: "Support service",
           namespaceId,
           issuer: "https://identity.example.com",
-          tokenUrl: "https://identity.example.com/token",
+          allowedTokenUrls: [observed.tokenUrl],
           clientId: "support-demo",
           tokenEndpointAuthMethod: "none",
           createdAt,
@@ -111,8 +168,21 @@ export function createConnectionTemplateFixture(
           id: "ccr_00000000-0000-4000-8000-000000000007",
           displayName: "Customer operations reporting",
           issuer: "https://identity.example.com/organizations/customer-operations",
-          tokenUrl: "https://identity.example.com/organizations/customer-operations/token",
+          allowedTokenUrls: [
+            "https://tokens.example.com/reports",
+            "https://tokens.example.com/exports",
+          ],
           clientId: "customer-reporting-demo",
+          tokenEndpointAuthMethod: "client_secret_basic",
+          createdAt,
+        },
+        {
+          kind: "oauth2",
+          id: "ccr_00000000-0000-4000-8000-000000000012",
+          displayName: "Archived reports",
+          issuer: "https://identity.example.com",
+          allowedTokenUrls: [],
+          clientId: "archived-reports",
           tokenEndpointAuthMethod: "client_secret_basic",
           createdAt,
         },
@@ -120,11 +190,21 @@ export function createConnectionTemplateFixture(
           kind: "github-app",
           id: "ccr_00000000-0000-4000-8000-000000000008",
           displayName: "Repository automation",
-          appId: "12345",
+          appId: githubAppRegistration.appId,
+          allowedTokenUrls: [githubAppRegistration.tokenUrl],
           createdAt,
         },
       ]
     : [];
+  if (mode === "plugin-consent-multiple-clients") {
+    oauthClients.push({
+      ...oauthClients[0],
+      id: "ccr_00000000-0000-4000-8000-000000000011",
+      displayName: "Support alternate",
+      clientId: "support-alternate",
+      tokenEndpointAuthMethod: "client_secret_basic",
+    });
+  }
   if (mode === "github-app-namespaces") {
     oauthClients.push(
       {
@@ -132,6 +212,7 @@ export function createConnectionTemplateFixture(
         id: "ccr_00000000-0000-4000-8000-000000000009",
         displayName: "Engineering repository App",
         appId: "12345",
+        allowedTokenUrls: ["https://api.github.com/app/installations/67890/access_tokens"],
         namespaceId,
         createdAt,
       },
@@ -140,6 +221,7 @@ export function createConnectionTemplateFixture(
         id: "ccr_00000000-0000-4000-8000-000000000010",
         displayName: "Research repository App",
         appId: "12345",
+        allowedTokenUrls: ["https://api.github.com/app/installations/67890/access_tokens"],
         namespaceId: "ns_00000000-0000-4000-8000-000000000002",
         createdAt,
       },
@@ -168,22 +250,24 @@ export function createConnectionTemplateFixture(
         (candidate) => candidate.id === query?.get("connectionTemplateId"),
       );
       const version = template && isRecord(template.current) ? template.current : undefined;
+      const metadata = isRecord(version?.observed) ? version.observed : undefined;
+      const methods = metadata?.tokenEndpointAuthMethods ?? ["client_secret_basic"];
       return response(
         oauthClients.filter(
           (client) =>
             client.kind === "oauth2" &&
             (!client.namespaceId || client.namespaceId === namespaceId) &&
-            version &&
+            version?.configured === true &&
             client.issuer === version.issuer &&
-            client.tokenUrl === version.tokenUrl &&
-            (version.revocationUrl === undefined || client.revocationUrl === version.revocationUrl),
+            Array.isArray(client.allowedTokenUrls) &&
+            client.allowedTokenUrls.includes(version.tokenUrl) &&
+            (version.mode === "manual" ||
+              (Array.isArray(methods) && methods.includes(client.tokenEndpointAuthMethod))),
         ),
       );
     }
     if (path === "/credential-clients" && method === "GET") {
-      return response(oauthClients, 200, undefined, {
-        redirectUri: "https://console.example.com/oauth/callback",
-      });
+      return response(oauthClients, 200, undefined, { githubAppRegistration });
     }
     if (method === "DELETE" && path.startsWith("/connection-templates/")) {
       const index = templates.findIndex((t) => path === "/connection-templates/" + t.id);
@@ -210,17 +294,6 @@ export function createConnectionTemplateFixture(
       return new Response(null, { status: 204 });
     }
     if (mode && isRecord(body)) {
-      const observed = {
-        serverUrl: "https://mcp.example.com/mcp",
-        resource: "https://mcp.example.com/mcp",
-        issuers: [issuer],
-        issuer,
-        authorizationUrl: `${issuer}/authorize`,
-        tokenUrl: `${issuer}/token`,
-        requestedScopes: ["messages.read"],
-        supportedScopes: ["messages.read", "messages.write"],
-        tokenEndpointAuthMethods: ["none", "client_secret_basic"],
-      };
       if (path === "/connection-templates/discover" && method === "POST") {
         return mode === "error"
           ? error(400, "INVALID_REQUEST", "The MCP server did not return supported metadata.")
@@ -239,7 +312,8 @@ export function createConnectionTemplateFixture(
                 kind: "github-app",
                 id: nextId("ccr"),
                 displayName: body.displayName,
-                appId: body.appId,
+                appId: githubAppRegistration.appId,
+                allowedTokenUrls: [githubAppRegistration.tokenUrl],
                 ...(typeof body.namespaceId === "string" && { namespaceId: body.namespaceId }),
                 createdAt,
               }
@@ -251,10 +325,7 @@ export function createConnectionTemplateFixture(
                 tokenEndpointAuthMethod: body.tokenEndpointAuthMethod,
                 ...(typeof body.namespaceId === "string" && { namespaceId: body.namespaceId }),
                 issuer: body.issuer,
-                tokenUrl: body.tokenUrl,
-                ...(typeof body.revocationUrl === "string" && {
-                  revocationUrl: body.revocationUrl,
-                }),
+                allowedTokenUrls: body.allowedTokenUrls,
                 createdAt,
               };
         oauthClients.push(client);
@@ -289,12 +360,12 @@ export function createConnectionTemplateFixture(
           template.displayName = displayName;
         }
         const sameStaticSettings =
-          config.mode === "static_bearer" &&
-          template.current.mode === "static_bearer" &&
+          config.mode === "static" &&
+          template.current.mode === "static" &&
           JSON.stringify(config.destinations) === JSON.stringify(template.current.destinations);
         if (config.mode !== undefined && !sameStaticSettings) {
           template.current = {
-            ...config,
+            ...savedSettings(config),
             templateId: template.id,
             version: template.current.version + 1,
             createdAt,
@@ -311,20 +382,10 @@ export function createConnectionTemplateFixture(
         const { displayName, namespaceId, ...config } = body;
         const id = nextId("ctp");
         const current = {
-          ...config,
+          ...savedSettings(config),
           templateId: id,
           version: 1,
           createdAt,
-          ...(config.mode === "mcp_discovery"
-            ? {
-                issuer: observed.issuer,
-                authorizationUrl: observed.authorizationUrl,
-                tokenUrl: observed.tokenUrl,
-                mcp: { serverUrl: observed.serverUrl, resource: observed.resource },
-                destinations: [{ host: "mcp.example.com", port: 443, path: "/mcp" }],
-                observed,
-              }
-            : {}),
         };
         const template = { id, displayName, namespaceId, current, createdAt };
         templates.push(template);

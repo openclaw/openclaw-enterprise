@@ -109,6 +109,17 @@ async function verifyNamespaceLifecycle(
     );
     assert.ok(deletingNamespace);
     assert.equal(deletingNamespace.status, "deleting");
+    // The lifecycle entry point records that Compute completed its ensure, so participants may
+    // hold effects. The write is idempotent and visible through both internal lock reads.
+    await transaction.namespaces.noteParticipantsRan(lifecycleNamespace.id);
+    const deletingRecord = await transaction.namespaces.lockNamespace(lifecycleNamespace.id);
+    assert.ok(deletingRecord);
+    assert.equal(deletingRecord.participantsRan, true);
+    await transaction.namespaces.noteParticipantsRan(lifecycleNamespace.id);
+    assert.equal(
+      (await transaction.namespaces.lockNamespace(lifecycleNamespace.id))?.participantsRan,
+      true,
+    );
     await transaction.operations.append({
       kind: "namespace",
       action: "reconcile",
@@ -137,6 +148,12 @@ async function verifyNamespaceLifecycle(
     assert.ok(tombstone);
     assert.equal(tombstone.deletedAt, deletedAt);
     assert.equal(tombstone.existingNamespace, lifecycleNamespace.existingNamespace);
+    // Tombstoning touches a row already in deleting; the recorded participant fact stays set.
+    const tombstoneRecord = await transaction.namespaces.lockNamespace(lifecycleNamespace.id, {
+      includeDeleted: true,
+    });
+    assert.ok(tombstoneRecord);
+    assert.equal(tombstoneRecord.participantsRan, true);
     assert.deepEqual(
       await transaction.namespaces.markNamespaceDeleted(lifecycleNamespace.id, deletedAt),
       tombstone,
@@ -152,6 +169,34 @@ async function verifyNamespaceLifecycle(
     }),
   );
   assert.equal(retryNamespace.existingNamespace, lifecycleNamespace.existingNamespace);
+
+  // A Namespace whose participants never ran records no participant effects, so participant
+  // cleanup stays fail-closed when it starts deleting.
+  await store.transact(async (transaction) => {
+    const deleting = await transaction.namespaces.transitionNamespaceStatus(
+      retryNamespace.id,
+      "provisioning",
+      "deleting",
+    );
+    assert.ok(deleting);
+    assert.equal(deleting.status, "deleting");
+    const record = await transaction.namespaces.findNamespaceRecord(retryNamespace.id);
+    assert.ok(record);
+    // PostgreSQL stores the column default as false; the in-memory mirror may omit it until noted.
+    assert.notEqual(record.participantsRan, true);
+  });
+  // Public reads keep the public Namespace shape: persistence-only facts stay internal.
+  await store.read(async (state) => {
+    const live = await state.namespaces.findNamespace(retryNamespace.id);
+    assert.ok(live);
+    assert.equal(Object.hasOwn(live, "participantsRan"), false);
+    assert.equal(Object.hasOwn(live, "deletedAt"), false);
+    const listed = (await state.namespaces.listNamespaces()).find(
+      ({ id }) => id === retryNamespace.id,
+    );
+    assert.ok(listed);
+    assert.equal(Object.hasOwn(listed, "participantsRan"), false);
+  });
 
   // The tombstone keeps its name, and the conflict says the name belongs to a deleted Namespace.
   await assert.rejects(
@@ -305,7 +350,7 @@ async function verifyServiceAccountLifecycle(
     update(foreignSourceId),
     storeRefusal(
       "ScopeViolationError",
-      "The managed ServiceAccount Source is invalid.",
+      "The managed ServiceAccount Source is invalid or already assigned.",
       postgresOwnershipViolation,
     ),
     "An issued Source must belong to the exact account Namespace.",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   ConfigurationValidationError,
   HarnessWorkloadRequirements,
@@ -336,6 +336,7 @@ export function createSandboxStartupGuardChecks({
           namespaceId: tenant.id,
           namespaceDeleted: false,
           failure: "permanent",
+          reason: refusal("UNAUTHENTICATED"),
         },
       );
     },

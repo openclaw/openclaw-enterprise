@@ -1,17 +1,27 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, rename, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import {
   InstallationFieldError,
   type EgressAuthorityConfiguration,
   type InstallationFieldDetail,
 } from "../../apps/controller/src/composition/installation-fields.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { openShellRepositoryConfiguration } from "../../apps/controller/src/drivers/egress-proxy/openshell-configuration.ts";
 import { formatStartupConfigurationFailure } from "../../apps/controller/src/startup-failure.ts";
+import type { OpenShellBackendDefinition } from "../../packages/contracts/src/index.ts";
 import type { validateSelectedBackendDrivers as validateBackendSelection } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { setEnvironment } from "../helpers/environment.ts";
+import {
+  createCredentialProxyInstallationConfiguration,
+  createInstallationDriverConfiguration,
+} from "../helpers/installation-driver-configuration.ts";
+import { protectedDriverPackage } from "../helpers/protected-driver-package.ts";
+import { createChatGPTInstallation } from "./configuration-startup-resolution-cases.ts";
 import type {
   StartupProcessFixtures,
   StartupSiblingWait,
@@ -266,6 +276,203 @@ export function registerStartupCredentialProxyCases({
   productionServer,
   settled,
 }: StartupCredentialProxyFixtures): void {
+  test("OpenShell TokenService requires its paired Sandbox, Proxy and Gateway in production", async (t) => {
+    const registry = {
+      version: 1,
+      backendId: "github",
+      providerInstanceId: "github-com",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 900,
+      repositories: [
+        {
+          repositoryRef: "project",
+          repository: "example/project",
+          repositoryId: "123",
+          namespaces: [
+            {
+              namespaceId: "ns_repository",
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: { contents: "read", metadata: "read" },
+            },
+          ],
+        },
+      ],
+    };
+    const registryPath = await fixture(t, { ...registry, repositories: [] });
+    await chmod(registryPath, 0o600);
+    const base = createCredentialProxyInstallationConfiguration();
+    const { configuration, iam, compute, secret, sandbox } = base.drivers;
+    const gateway = {
+      ...base.backend[0],
+      configuration: {
+        ...base.backend[0].configuration,
+        operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
+      },
+      drivers: { sandbox: sandbox.id, token_service: "openshell" },
+    };
+    const github = {
+      id: "github",
+      type: "github",
+      configuration: { registryPath },
+      drivers: { repo: "repository-credentials" },
+    };
+    const installation = {
+      occ: base.occ,
+      drivers: {
+        configuration,
+        iam,
+        compute,
+        secret,
+        sandbox,
+        token_service: { id: "openshell", configuration: {} },
+      },
+      backend: [gateway, github],
+      repository: { id: github.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
+      repositoryNetworkPolicyCeiling: [{ repository: "project", access: "read" }],
+    };
+    const path = await fixture(t, { ...installation, repositoryNetworkPolicyCeiling: undefined });
+    const load = (mode: StartupMode) =>
+      loadInstallationConfiguration({ mode, environment: { OCC_CONFIG_PATH: path } });
+
+    // A configured App can accept a key before any repository is available to the Namespace.
+    const empty = await load("production");
+    assert.equal(empty?.repositoryRegistry?.githubInstallationId, "67890");
+    assert.deepEqual(
+      await empty?.repositoryAdmission?.policy.listOptions({ namespaceId: "ns_repository" }),
+      { options: [] },
+    );
+
+    await writeFile(path, JSON.stringify(installation));
+    const nameOnly = registry.repositories.map((entry) => ({ ...entry, repositoryId: undefined }));
+    await writeFile(registryPath, JSON.stringify({ ...registry, repositories: nameOnly }));
+    await assert.rejects(load("production"), /numeric repositoryId/);
+
+    await writeFile(registryPath, JSON.stringify(registry));
+    for (const mode of ["development", "production"] as const) {
+      const loaded = await load(mode);
+      assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repositoryId, "123");
+      assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "example/project");
+      assert.ok(loaded?.openShellTokenServiceBackend?.client.hasOperatorCredentials);
+      const delivery = loaded.credentialDeliveryRegistration;
+      assert.ok(delivery);
+      assert.equal(delivery.require("sandbox"), loaded.sandboxDriver);
+      const proxy = delivery.require("credential_proxy_delivery");
+      assert.ok(proxy instanceof OpenShellCredentialProxyDriver && proxy.nativeSourceOwner);
+    }
+
+    const loadWithGateway = async (candidate: OpenShellBackendDefinition) => {
+      await writeFile(path, JSON.stringify({ ...installation, backend: [candidate, github] }));
+      return load("production");
+    };
+    await assert.rejects(
+      loadWithGateway({ ...gateway, drivers: { sandbox: sandbox.id } }),
+      /token_service member must match/,
+    );
+    await assert.rejects(
+      loadWithGateway({
+        ...gateway,
+        configuration: {
+          endpoint: "http://openshell.example.test:8080",
+          insecureTransport: "network-policy",
+        },
+      }),
+      /fixed authenticated TLS Gateway/,
+    );
+    await assert.rejects(
+      loadWithGateway({
+        ...gateway,
+        configuration: {
+          scheme: "https",
+          serviceName: "openshell-gateway",
+          auth: gateway.configuration.auth,
+        },
+      }),
+      /fixed authenticated TLS Gateway/,
+    );
+  });
+
+  test("API startup closes its installed registration when composition cannot start", async (t) => {
+    const id = "api-startup-protected-fixture";
+    const { directory } = await protectedDriverPackage(t, id);
+    const controller = fileURLToPath(new URL("../../apps/controller/", import.meta.url));
+    const owner = join(directory, "apps", "controller");
+    // Run the real API against its own installed dependency. Production package discovery reads
+    // the manifest next to this source, so stage it without modifying the checkout's dependencies.
+    await mkdir(owner, { recursive: true });
+    await mkdir(join(directory, "deploy"));
+    await writeFile(
+      join(owner, "package.json"),
+      JSON.stringify({ type: "module", dependencies: { [id]: "1.0.0" } }),
+    );
+    await rename(join(directory, "node_modules"), join(owner, "node_modules"));
+    await symlink(join(controller, "node_modules"), join(directory, "node_modules"), "dir");
+    await symlink(join(controller, "plugins"), join(owner, "plugins"), "dir");
+    await symlink(new URL("../../packages", import.meta.url), join(directory, "packages"), "dir");
+    await symlink(
+      new URL("../../deploy/presets", import.meta.url),
+      join(directory, "deploy", "presets"),
+      "dir",
+    );
+    await cp(join(controller, "src"), join(owner, "src"), { recursive: true });
+    const { startApi } = (await import(
+      join(owner, "src", "api-startup.ts")
+    )) as typeof import("../../apps/controller/src/api-startup.ts");
+    const { calls, closeProbe } = (await import(
+      join(owner, "node_modules", id, "index.mjs")
+    )) as typeof import("../fixtures/driver-packages/protected-execution-driver/index.ts");
+    const base = createInstallationDriverConfiguration();
+    const configuration = {
+      ...base,
+      drivers: {
+        ...base.drivers,
+        sandbox: { id, package: id, configuration: { endpoint: "https://127.0.0.1:1", ca: "" } },
+        credential_proxy: { id, configuration: {} },
+        token_service: { id: "occ", configuration: {} },
+      },
+    };
+
+    await t.test("missing ServiceAccount admin key", async (t) => {
+      const chatgpt = createChatGPTInstallation(createInstallationDriverConfiguration);
+      const backend = chatgpt.backend[0];
+      const path = await fixture(t, {
+        ...configuration,
+        backend: [
+          {
+            ...backend,
+            configuration: {
+              ...backend.configuration,
+              apiKeyPath: join(directory, "missing-admin-key"),
+            },
+          },
+        ],
+        drivers: { ...configuration.drivers, service_account: chatgpt.drivers.service_account },
+      });
+      await assert.rejects(startApi({ ...startupEnvironment(path), ...productionServer }), {
+        message: "The configured ChatGPT admin-key Secret is unavailable.",
+      });
+      assert.equal(calls.create, 1);
+      assert.equal(calls.close, 1, "startup must close the installed Driver exactly once");
+    });
+
+    await t.test("database pool refusal with failing Driver cleanup", async (t) => {
+      setEnvironment(t, { OCC_DATABASE_AUTH: "unsupported" });
+      closeProbe.fail = true;
+      const previousCloses = calls.close;
+      const path = await fixture(t, configuration);
+      await assert.rejects(startApi({ ...startupEnvironment(path), ...productionServer }), {
+        message: "Unsupported OCC_DATABASE_AUTH mode.",
+      });
+      assert.equal(calls.create, 2);
+      assert.equal(
+        calls.close,
+        previousCloses + 1,
+        "startup must attempt cleanup and preserve the pool error",
+      );
+    });
+  });
+
   async function checkBoots(
     entries: readonly { source: StartupDiagnosticSource; env: NodeJS.ProcessEnv }[],
     code: string,

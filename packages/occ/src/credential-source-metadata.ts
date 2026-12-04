@@ -15,6 +15,13 @@ import { immutableCopy } from "@openclaw-enterprise/utils";
 import { ResourceStateConflictError } from "./errors.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 
+/** The original grant predates the explicit callback and Client token URL settings. */
+export const oauthConsentUpgradeRequired = Object.freeze({
+  state: "failed",
+  failureCode: "consent_upgrade_required",
+  recoveryAction: "reauthorize",
+} as const);
+
 export function credentialSourceRef(
   source: Readonly<StoredCredentialSource>,
 ): CredentialSourceReference {
@@ -87,7 +94,7 @@ export function githubAppCredentialSourceMetadata(
     state: source.state,
     createdAt: source.createdAt,
     ref: credentialSourceRef(source),
-    clientId: source.clientId,
+    clientId: source.credentialClientId,
     scope: {
       appId,
       installationId,
@@ -135,21 +142,19 @@ export async function oauthCredentialSourceMetadata(
     source.connectionTemplateId,
     source.consent.version,
   );
-  const client = await view.credentialClients.find(source.consent.oauthClientId);
-  if (
-    !version ||
-    !client ||
-    client.kind !== "oauth2" ||
-    client.issuer !== version.issuer ||
-    client.tokenUrl !== version.tokenUrl
-  ) {
+  const client = await view.credentialClients.find(source.credentialClientId);
+  if (!version || !client || client.kind !== "oauth2" || client.issuer !== version.issuer) {
     throw new ResourceStateConflictError("The original OAuth consent registration is unavailable.");
   }
   return Object.freeze({
     ...common,
     connectionTemplateId: source.connectionTemplateId,
+    ...(source.state === "ready" && !version.configured
+      ? { status: { state: "failed" as const, refresh: oauthConsentUpgradeRequired } }
+      : {}),
     consent: Object.freeze({
       ...source.consent,
+      oauthClientId: source.credentialClientId,
       issuer: version.issuer,
       tokenUrl: version.tokenUrl,
       clientId: client.clientId,

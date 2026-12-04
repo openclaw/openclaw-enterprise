@@ -1,5 +1,5 @@
-import type { InspectedWorkspaceNodeRoute } from "../sandbox/openshell-workspace-node-policy.ts";
-import { openShellGitNetworkDefaults } from "../sandbox/openshell-git-network-policy.ts";
+import type { InspectedWorkspaceNodeRoute } from "../sandbox/openshell/workspace-node-policy.ts";
+import { openShellGitNetworkDefaults } from "../sandbox/openshell/git-network-policy.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -29,7 +29,7 @@ import {
 import type { EgressAuthorityConfiguration } from "../../composition/egress-authority.ts";
 import type { RepositoryTransportEmit } from "../../composition/repository-credentials/contracts.ts";
 import { REPOSITORY_CLIENT_BIN } from "../compute/kubernetes/repository-native-configuration.ts";
-import { openShellGitOriginRefusal } from "../sandbox/openshell-git-network-policy.ts";
+import { openShellGitOriginRefusal } from "../sandbox/openshell/git-network-policy.ts";
 import type {
   RepositoryGitDeliveryResolver,
   RepositoryGitDeliveryBinding,
@@ -42,7 +42,7 @@ import {
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxResponse,
-} from "../sandbox/openshell-gateway-client.ts";
+} from "../../backends/openshell/gateway-client.ts";
 import {
   type OpenShellGitMaterialReference,
   type OpenShellGitRouteSnapshot,
@@ -332,6 +332,8 @@ function lookupReasonCode(reason: string, entry: Entry): OpenShellOnlineGitReaso
   switch (reason) {
     case "execution_mismatch":
       return undefined;
+    case "request_not_allowed":
+      return "request_not_allowed";
     case "route_blocked":
       return entry.blocked === "withdrawn" || entry.blocked === "repository_expired"
         ? "access_withdrawn"
@@ -2348,7 +2350,7 @@ export class OpenShellGitRuntime {
         break;
       }
       if (entry.preview.native) {
-        reason = "route_pending";
+        reason = "request_not_allowed";
         break;
       }
       const acknowledgedStartup = entry.preview.startupId;
@@ -2539,7 +2541,7 @@ export class OpenShellGitRuntime {
     const [{ createOpenShellOnlineGitAuthority }, { bindOpenShellEgressAuthority }] =
       await Promise.all([
         import("./openshell-online-git-authority.ts"),
-        import("./openshell-authority.ts"),
+        import("../../backends/openshell/supervisor-middleware/authority.ts"),
       ]);
     const config = this.configuration.authority;
     const [certificate, privateKey, publicKey] = await Promise.all([
@@ -2558,7 +2560,7 @@ export class OpenShellGitRuntime {
       },
       ...{
         previewDenial: (
-          q: import("./openshell-online-authority.ts").OpenShellOnlineHttpRequest,
+          q: import("../../backends/openshell/supervisor-middleware/online-authority.ts").OpenShellOnlineHttpRequest,
         ) => {
           for (const { entry } of this.states.values()) {
             if (

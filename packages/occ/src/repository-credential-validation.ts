@@ -1,8 +1,11 @@
 import type {
   AdmittedRepositoryBinding,
+  AgentRevision,
+  GitHubAppInstallationCredentialSource,
   RepositoryAccess,
   RepositoryRevisionState,
   SourceBackedRepositoryRevisionState,
+  StoredCredentialSource,
 } from "@openclaw-enterprise/contracts";
 import { isInstallationRepositoryProfile } from "@openclaw-enterprise/contracts";
 import { hasControlCharacter, immutableCopy } from "@openclaw-enterprise/utils";
@@ -180,5 +183,105 @@ export function validRepositoryRevisionState(
     typeof value.deadlineWallMs === "number" &&
     Number.isSafeInteger(value.deadlineWallMs) &&
     value.deadlineWallMs > 0
+  );
+}
+
+/**
+ * Owning Repo-boundary callback that resolves an admitted binding (whose grant identity is opaque
+ * to OCC) to the canonical verified repository name in the staged GitHub App Source.
+ */
+export type ResolveStagedRepositoryBinding = (input: {
+  readonly namespaceId: string;
+  readonly binding: AdmittedRepositoryBinding;
+  readonly source: Readonly<GitHubAppInstallationCredentialSource>;
+}) => string | undefined;
+
+/**
+ * Whether an Agent's saved `repositoryAccess` still authorizes every admitted repository
+ * binding and access level of a staged GitHub App Source revision under the same Client.
+ */
+export function repositoryAccessAuthorizesStagedRevision(
+  access: Readonly<RepositoryAccess> | undefined,
+  revision: Readonly<
+    Pick<
+      AgentRevision,
+      | "namespaceId"
+      | "harnessAuth"
+      | "credentialDeployment"
+      | "repositoryCredentials"
+      | "sandboxPolicy"
+    >
+  >,
+  source: Readonly<StoredCredentialSource> | undefined,
+  resolveBinding: ResolveStagedRepositoryBinding | undefined,
+): boolean {
+  const repositoryBinding = revision.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "repository",
+  );
+  const repositoryCredentials = revision.repositoryCredentials;
+  const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
+  if (
+    !resolveBinding ||
+    !access?.githubAppClientId ||
+    access.repositories.length === 0 ||
+    !repositoryBinding ||
+    repositoryBinding.sourceRef.namespaceId !== revision.namespaceId ||
+    repositoryCredentials?.authorization !== "credential_source" ||
+    repositoryCredentials.bindings.length === 0 ||
+    !grants?.length ||
+    source?.ownerCapability !== "token_service" ||
+    source.type !== "github-app-installation" ||
+    source.namespaceId !== revision.namespaceId ||
+    source.id !== repositoryBinding.sourceRef.id ||
+    source.state !== "ready" ||
+    source.credentialClientId !== access.githubAppClientId ||
+    revision.harnessAuth.method !== "credential_source" ||
+    source.tokenServiceInstanceId !== revision.harnessAuth.tokenServiceInstanceId
+  ) {
+    return false;
+  }
+  const contents = source.scope.permissions.contents;
+  if (contents !== "read" && contents !== "write") {
+    return false;
+  }
+  const authorized = new Map<string, "read" | "write">();
+  for (const admitted of repositoryCredentials.bindings) {
+    if (admitted.profile !== "github-repository") {
+      return false;
+    }
+    const selection = access.repositories.find(
+      (entry) =>
+        entry.repositoryRef === admitted.repositoryRef &&
+        (entry.profile ?? access.defaultProfile) === admitted.profile,
+    );
+    if (
+      (selection?.access !== "read" && selection?.access !== "write") ||
+      (selection.access === "write" && contents !== "write")
+    ) {
+      return false;
+    }
+    const repository = resolveBinding({
+      namespaceId: revision.namespaceId,
+      binding: admitted,
+      source,
+    })?.toLowerCase();
+    if (
+      !repository ||
+      authorized.has(repository) ||
+      !source.scope.repositories.some((entry) => entry.repository.toLowerCase() === repository)
+    ) {
+      return false;
+    }
+    authorized.set(repository, selection.access);
+  }
+  return (
+    authorized.size === grants.length &&
+    grants.every(({ repository, access: granted }) => {
+      const allowed = authorized.get(repository.toLowerCase());
+      if (allowed === undefined) {
+        return false;
+      }
+      return granted === "read" || allowed === "write";
+    })
   );
 }

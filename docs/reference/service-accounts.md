@@ -1,11 +1,13 @@
 # Service accounts
 
-A service account is an OCC-owned, Namespace-scoped identity that links Agents
-to one credential without exposing its value. It is neither a platform
-ServicePrincipal, a Kubernetes ServiceAccount, nor a provider account. The selected
-`ServiceAccountDriver` creates and manages an upstream account while
-keeping its provider-specific identity private. A managed account's private
-binding records its exact Backend, Driver, and workspace ownership.
+A service account is an OCC identity in one Namespace. With the ChatGPT
+Backend, an operator can issue one token for that account. OCC stores the
+token as a Credential Source. Several Agents in the Namespace can use that
+Source by ID.
+
+The selected `ServiceAccountDriver` manages the upstream account. Its private
+record identifies the Backend, Driver and workspace. An OCC service account is
+separate from a platform ServicePrincipal and a Kubernetes ServiceAccount.
 
 This page defines current account behavior and credential boundaries. For
 controller setup and authentication, see the [quickstart](../guides/quickstart.md)
@@ -14,10 +16,7 @@ and [deployment guide](../guides/deploy.md).
 ## Account ownership and authorization
 
 The server assigns each account an `sa_`-prefixed ID inside exactly one
-Namespace. Multiple Agents in that Namespace may share the account. Each
-account has at most one credential reference; its provider identity and
-credential bytes remain private. Creating an account is supported while its
-Namespace is `provisioning` or `ready`.
+Namespace. You can create an account when its Namespace is `provisioning` or `ready`.
 
 | Operation                                                                      | Required exact permission                                                |
 | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
@@ -29,8 +28,8 @@ Namespace is `provisioning` or `ready`.
 
 Account creation and credential issuance are separate. OCC authorizes each
 operation before provider or Kubernetes effects; provider authorization remains
-independent. Responses expose only OCC account metadata and an optional generic
-credential readiness metadata, never backend locators, provider identities, or credential bytes.
+independent. Responses include OCC account metadata and `credentialSourceId` after
+issuance. Backend addresses, provider identities and tokens stay private.
 Collection reads require `read` on the Namespace and return only accounts for
 which the caller also has exact-account `read`.
 
@@ -68,10 +67,10 @@ account response includes `credentialSourceId`.
 The PAT and the provider credential ID stay private. A second issuance
 returns `409`.
 
-Bind the Source to a Dedicated Codex Agent using
-`harnessAuth: { method: "credential_source", sourceId }` and the ordinary exact
-Source permissions. Reading the ServiceAccount lets a caller discover its
-Source reference. Using the Source requires its own `operate` grant.
+[Bind the Source](credential-sources.md#bind-a-source-to-an-agent) to a
+Dedicated Codex Agent in both `harnessAuth` and `credentialSources`. Reading
+the account lets a caller discover its Source ID. Using the Source requires
+its own `operate` grant.
 
 Deletion requires access to the exact account. Existing direct account
 references in live Agent state can block deletion. A Source bound to an Agent
@@ -122,9 +121,11 @@ delivery](credential-sources.md#use-a-codex-pat-source).
   matching [ChatGPT Backend](../guides/integrations/chatgpt.md).
 - `503 DEPENDENCY_UNAVAILABLE` indicates a provider or platform failure.
   Use the request ID to locate the sanitized API diagnostic. On confirmed
-  enrollment or finalization failure, OCC revokes the new issuer credential.
-  An operator investigates an unknown provider outcome before retrying.
-- An expired PAT cannot authenticate. Issue a fresh PAT to replace it.
+  enrollment or finalization failure, OCC asks the issuer to revoke the token.
+  If the issuer refuses, OCC keeps the issuer ID and any enrolled Source.
+  Deleting the account retries revocation. Check an unknown issuer outcome
+  before you retry.
+- To replace an expired PAT, issue a token for a new account and bind its Source.
 
 ## Evidence and related references
 

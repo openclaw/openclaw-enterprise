@@ -30,7 +30,7 @@ jq -n --arg registry "${SANDBOX_REGISTRY:?}" \
 
 On default-deny clusters, apply OpenShell NetworkPolicies in `$PLATFORM_NS`
 before Helm. Render the chart with `$RUN_DIR/openshell.json` to check Pod labels
-and ports. For stock OpenShell v0.1.9, both Pod templates have
+and ports. For stock OpenShell v0.1.11, both Pod templates have
 `app.kubernetes.io/instance=openshell-gateway`. The certificate Job has
 `app.kubernetes.io/name=openshell-certgen` and
 `app.kubernetes.io/component=certgen`. The Gateway has
@@ -236,4 +236,4 @@ kubectl -n "$TENANT_NAMESPACE" create rolebinding openclaw-enterprise-worker \
   --clusterrole=oce-openclaw-tenant-worker --serviceaccount="$worker_sa"
 ```
 
-Register credentials only after `request GET "$base"` reports `status: ready`. Initially select OpenShell Sandbox and Credential Gateway as credential owners. Defer the repository Credential Proxy.
+Register credentials only after `request GET "$base"` reports `status: ready`. The Installation selects OCC TokenService for custody and the OpenShell Sandbox with native Credential Proxy for delivery.

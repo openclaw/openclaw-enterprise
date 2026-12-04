@@ -19,7 +19,7 @@ or build these images for your registry:
 | Controller | Root [`Dockerfile`](../../../Dockerfile), target `runtime`                                                     | API, worker, migration, and bootstrap       |
 | Runtime    | [`deploy/runtime/Dockerfile`](../../../deploy/runtime/Dockerfile), assembling pinned OpenClaw source and Codex | Gateways and Agents (one image serves both) |
 
-Build the runtime first. For native Git, skip to the [pinned controller](#build-a-controller-for-native-git).
+Build the runtime and controller. For Git access, see [native Git setup](#build-a-controller-for-native-git).
 Authenticate with `docker login <registry-host>` and approved credentials; for
 private ECR, follow [ECR authentication](eks-openshell-setup.md#authenticate-the-image-builder-to-ecr).
 
@@ -66,7 +66,7 @@ credentials only when required.
 
 ### Build a standard controller
 
-Skip this step for native Git. Otherwise, publish the standard controller:
+Publish the standard controller for all installations, including native Git:
 
 ```bash
 if unset CONTROLLER_IMAGE CONTROLLER_DIGEST &&
@@ -91,53 +91,12 @@ fi
 
 ### Build a controller for native Git
 
-The GHCR controller lacks native Git pins. Qualify the runtime with the lane's
-[prepared dependencies](../../testing/docker.md#check-published-images), overriding its
-runtime image. Publish the pinned controller only after smoke, preparation, suite
-and cleanup succeed:
-
-```bash
-RUNTIME_CHECK_STATUS=0
-[[ ${RUNTIME_DIGEST:-} =~ ^sha256:[a-f0-9]{64}$ ]] &&
-  docker run --rm --platform "$OCC_IMAGE_PLATFORM" "$RUNTIME_IMAGE" codex --version &&
-  node scripts/ci/prepare.ts --lane images-runtime-startup \
-    --state "$OCC_IMAGE_METADATA/runtime-check.json" --github-env "$OCC_IMAGE_METADATA/runtime-check.env" &&
-  (
-    set -a &&
-      . "$OCC_IMAGE_METADATA/runtime-check.env" &&
-      set +a &&
-      DOCKER_DEFAULT_PLATFORM="$OCC_IMAGE_PLATFORM" OCC_TEST_RUNTIME_IMAGE="$RUNTIME_IMAGE" \
-        OPENCLAW_ENTERPRISE_CI_STATE="$OCC_IMAGE_METADATA/runtime-check.json" \
-        node --test tests/integration/runtime-image-startup.test.ts \
-          tests/integration/runtime-image-gateway-workspace.test.ts
-  ) || RUNTIME_CHECK_STATUS=$?
-[[ -f "$OCC_IMAGE_METADATA/runtime-check.json" ]] &&
-  node scripts/ci/cleanup.ts --state "$OCC_IMAGE_METADATA/runtime-check.json" || RUNTIME_CHECK_STATUS=1
-CONTROLLER_PUSH_DIGEST_PATTERN=': digest: (sha256:[a-f0-9]{64}) size: [0-9]+'
-if unset CONTROLLER_IMAGE CONTROLLER_PUSH_OUTPUT &&
-  (( RUNTIME_CHECK_STATUS == 0 )) &&
-  [[ ${RUNTIME_DIGEST:-} =~ ^sha256:[a-f0-9]{64}$ ]] &&
-  [[ "$(git rev-parse HEAD)" == "$OCC_SOURCE_SHA" ]] &&
-  CONTROLLER_ATTEMPT_TAG="$OCC_SOURCE_SHA-$(node -e 'process.stdout.write(require("node:crypto").randomUUID())')" &&
-  node scripts/build-controller.ts docker --platform "$OCC_IMAGE_PLATFORM" --target runtime \
-    --build-arg NODE_BASE_IMAGE="$NODE_BASE_IMAGE" \
-    --build-arg OCC_BUILD_REVISION="$OCC_SOURCE_SHA" \
-    --label "org.opencontainers.image.revision=$OCC_SOURCE_SHA" \
-    --build-arg OCC_INSPECTED_WORKSPACE_GATEWAY_DIGEST="$RUNTIME_DIGEST" \
-    --build-arg OCC_INSPECTED_WORKSPACE_AGENT_DIGEST="$RUNTIME_DIGEST" \
-    --tag "$OCC_IMAGE_REPOSITORY/controller:$CONTROLLER_ATTEMPT_TAG" &&
-  CONTROLLER_PUSH_OUTPUT="$(docker push "$OCC_IMAGE_REPOSITORY/controller:$CONTROLLER_ATTEMPT_TAG")" &&
-  [[ "$CONTROLLER_PUSH_OUTPUT" =~ $CONTROLLER_PUSH_DIGEST_PATTERN ]]; then
-  export CONTROLLER_IMAGE="$OCC_IMAGE_REPOSITORY/controller@${BASH_REMATCH[1]}"
-else
-  unset RUNTIME_DIGEST RUNTIME_IMAGE CONTROLLER_IMAGE CONTROLLER_PUSH_OUTPUT
-  printf '%s\n' 'Runtime qualification or controller publication failed.' >&2
-  false
-fi
-```
-
-For distinct qualified images, pass each role's same-source manifest digest and
-configure Gateway and Agent with the matching immutable references.
+Use the controller from the same release as the runtime. Native Git does not
+require a controller built with approved runtime image digests. Select a
+Dedicated Codex or OpenClaw Agent, configure the paired OpenShell Sandbox and
+Credential Proxy, and grant repository access through the Agent API. Dedicated
+OpenClaw requires service mode. See [GitHub App setup](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+and [manual Git verification](../../testing/manual-tests.md).
 
 ### Build through a package registry mirror
 

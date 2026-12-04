@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-11-17 01:37"
-last_updated_session: "authoring-run/28767d0f-55e0-4d91-abb6-1f25ff793a2a"
+updated: "2026-12-04 01:56"
+last_updated_session: "authoring-run/51513e81-f845-439f-94a1-b24357e173eb"
 ---
 
 # Compose development startup
@@ -62,43 +62,34 @@ graph TD
 `internal/occdev/compose.go:AnalyzeCompose`,
 `deploy/runtime/Dockerfile`
 
-`bin/occ` (`pnpm cli:build`) is required; arguments after `--` go to Compose. For Kubernetes Compute, see
-[step 12](#12-select-kubernetes-development-and-preserve-cleanup-ownership).
-Without a Sandbox Driver, Compose Kubernetes startup requires Node before creating resources.
+Build `bin/occ` with `pnpm cli:build`; arguments after `--` go to Compose.
+[Step 12](#12-select-kubernetes-development-and-preserve-cleanup-ownership) covers Kubernetes Compute.
+Compose Kubernetes requires Node without a Sandbox Driver.
 
-Engine and Compose JSON probes select Docker or Podman independently of a
-`docker` alias. Podman requires `yq` v4 and a Compose provider. Docker Compute
-requires standalone `podman-compose`, which `scripts/dev-up` pins and `occ dev
-down` matches so the stack is stopped with the provider that started it. The
-Kubernetes-profile Compose command that `occ dev up` and `occ dev down` drive
-prefers `docker-compose` — it passes `--project-directory`, which standalone
-`podman-compose` does not support — and falls back to `podman-compose` when
-`docker-compose` is absent. Rootful
-Podman on Linux must expose its API socket (for example,
-`systemctl enable --now podman.socket`); startup resolves that socket and pins
-it as `DOCKER_HOST` for the provider. Explicit `-f FILE`, `-fFILE`, `-f=FILE`, `--file FILE`, or
-`--file=FILE` overrides `COMPOSE_FILE` and the default file. Startup and cleanup
-forward attached short options as `--file=FILE` so Podman does not mistake an
-`h` in the path for help. Empty or missing file values fail before configuration rendering.
+Engine and Compose probes select Docker or Podman despite `docker` aliases.
+Podman Compose requires `yq` v4. Docker Compute pins `podman-compose` for
+startup and cleanup. Compose with Kubernetes Compute honors `PODMAN_COMPOSE_PROVIDER`,
+defaulting to `docker-compose` then `podman-compose`. It uses absolute paths, omits
+`--project-directory`, and cleans up directly through Podman. Native rootful Podman
+on Linux needs its API socket (`sudo systemctl start podman.socket`). Kubernetes
+startup pins the host endpoint as `DOCKER_HOST`. Explicit `-f FILE`, `-fFILE`, `-f=FILE`, `--file FILE`, or
+`--file=FILE` overrides `COMPOSE_FILE` and defaults. Attached short options become
+`--file=FILE` to avoid Podman's help parser. Empty or missing values fail before rendering.
 
-Docker Compose renders JSON; Podman YAML is converted to JSON in private temporary
-storage. `./bin/occ dev analyze-compose` enforces loopback controller and database
+Docker Compose renders JSON; Podman YAML converts privately to JSON. `./bin/occ dev analyze-compose` enforces loopback controller and database
 publications and resolves Docker runtime image selection. The final `compose.podman.yaml` override
 mounts Podman's reported API socket at `/var/run/docker.sock` in the worker.
-The Docker Compute worker disables SELinux process labeling because socket
-relabeling is unsafe; other services retain confinement. Migration,
-bootstrap, API, and worker share one image. `dev-up` builds through migration,
-uses `--no-build`; Docker uses `up --build`. Configuration and credentials
-are never printed.
+Docker Compute disables worker SELinux process labeling to avoid socket relabeling;
+other services retain confinement. Migration, bootstrap, API, and worker share one image. `dev-up` builds through migration,
+uses `--no-build`; Docker uses `up --build`. Configuration/credentials remain private.
 `command.go` and `k3d_import.go` report monotonic durations through `timing.go`. See
 [local command diagnostics](../../reference/cli/local-development.md);
 concurrent durations can overlap.
 
-`dev-up` builds missing, unselected `openclaw-enterprise-runtime:quickstart` images
-from `deploy/runtime/Dockerfile` at repository root. Custom images must exist; partial selection fails.
-Tags survive recipe edits; [rebuild and verify](../../../deploy/runtime/README.md#rebuild-an-existing-image)
-after package changes. The recipe owns plugin and gateway/Codex compatibility;
-`dev-up` neither installs plugins nor proves model turns.
+`dev-up` builds missing default `openclaw-enterprise-runtime:quickstart` images from
+`deploy/runtime/Dockerfile`. Custom images must exist; partial selection fails.
+[Rebuild and verify](../../../deploy/runtime/README.md#rebuild-an-existing-image)
+after recipe edits: tags survive changes. The recipe controls plugin/gateway/Codex compatibility. Startup proves no model turns.
 
 ### 2. compose.yaml:services.postgres and services.migrate
 
@@ -116,21 +107,21 @@ or PostgreSQL administrator URL.
 
 `compose.yaml:services.bootstrap`, `scripts/bootstrap-installation.mjs`
 
-Docker Compute refuses retained PostgreSQL volumes before startup; operators
+Docker Compute refuses retained PostgreSQL volumes;
 [recover the original key](../../guides/operate/local-setup-troubleshooting.md#docker-compute-reports-existing-postgresql-storage).
 After migration, bootstrap creates administrators, Installation, IAM, audit,
-service key, and a `provisioning` default Namespace. Launchers authenticate and
-validate the Installation before CLI export.
+service key, and a `provisioning` Namespace. Launchers authenticate before CLI export.
 
 `scripts/dev-up` and `internal/occdev/bootstrap.go:prepareBootstrapCredentials`
-resolve Compose password precedence before preparation. `prepareBootstrapMounts` inspects the
-Compose bootstrap UID and assigns private mount copies before startup. Originals remain host-owned `0600` recovery inputs.
+resolve Compose passwords. For Docker Compute, `internal/occdev/bootstrap_mounts.go:prepareServiceMounts`
+assigns each private bootstrap or browser-proxy TLS copy to its reader's UID/GID.
+`internal/occdev/command.go:invokeComposeCommand` builds each reader before `--no-build` creation.
+`internal/occdev/bootstrap_mounts.go:composeServiceContainerID` requires one match.
+Docker queries the service. Podman filters the project listing by service label.
+From mount preparation onward, failures retain the directory. Originals stay host-owned and `0600`.
 Compose projects bootstrap-only copies; Kubernetes-only setup precreates its
 Secret with a random default password before Helm. Migration, API and
-worker receive neither credential. API and worker load committed state after
-initializer success. The
-[bootstrap flow](../local-password-authentication.md) owns credentials, concurrent
-attempts, and failure recovery.
+worker receive neither credential. API/worker load committed state after initialization. See [bootstrap credentials, concurrency and recovery](../local-password-authentication.md).
 
 ### 4. The API admits only local development traffic
 
@@ -169,21 +160,21 @@ PostgreSQL remains the OCC metadata system of record.
 
 ### 5. The worker selects Docker Compute and claims queued operations
 
-`apps/controller/src/worker.mjs:configuration`,
+`apps/controller/src/worker-startup.ts:configuration`,
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.preflight`,
 `apps/controller/src/drivers/compute/docker/index.ts:DockerComputeDriver.request`
 
-After the controller is healthy, the worker starts with the same
-application-role `OCC_DATABASE_URL`. Without `OCC_CONFIG_PATH`, development
-selects `compute-docker-development` with implementation `docker-local`;
-otherwise it uses the trusted Driver set in that file.
+Once the controller is healthy, the worker shares its application-role
+`OCC_DATABASE_URL`. `OCC_CONFIG_PATH` selects the trusted Drivers. Without it,
+development uses `compute-docker-development` (`docker-local`).
 
-Before its database pool, preflight runs engine ping, version, and image checks. Response-stream errors reject interrupted requests under the existing 10-second deadline and claim-owned cancellation, with no automatic retry; complete responses keep status and JSON validation.
+Docker preflight checks engine ping, version and images. Interrupted requests
+fail without retry. The 10-second deadline and claim cancellation still apply.
+Complete responses undergo status and JSON validation.
 
-The worker loads the singleton Installation, validates IAM policy, and polls
-PostgreSQL work. Readiness proves durable claims, not Agent or TUI existence.
-Each operation reauthorizes its original actor before Compute. Only the worker
-receives Docker-compatible engine access.
+The worker loads the Installation, validates IAM and polls PostgreSQL. Readiness
+confirms durable claims. Before Compute it reauthorizes the original actor.
+Only the worker has engine access.
 
 <span id="default-kubernetes-only-startup"></span>
 
@@ -194,8 +185,8 @@ receives Docker-compatible engine access.
 `internal/occdev/repository_k3d.go:enableDevelopmentRepository`.
 
 Before tools or state creation, `upK3d` requires a Namespace DNS label of at most
-63 characters. Cleanup accepts longer historical names, preserves ownership checks,
-and deletes only the recorded cluster through its recorded endpoint.
+63 characters. Cleanup accepts longer historical names but checks ownership and
+deletes only the recorded cluster through its endpoint.
 
 Both k3d profiles use legacy iptables and honor an explicit IPv4 node resolver
 without changing host DNS. Linux Docker selects the first glibc nameserver.
@@ -228,9 +219,8 @@ Failure triggers cluster rollback. On readiness failure, writable stderr receive
 `OCE_CODEX_SECCOMP_READINESS_FAILURE` before cleanup with operation
 `runtime-default-pod-readiness` and a recognized waiting reason or `null`.
 
-Startup waits for the Gateway, certificate, and proxy Pods before reporting
-success. Envoy source addresses must fall inside the selected node's Pod CIDR;
-the tenant ingress policy must still admit only the Gateway's exact proxy peer.
+Startup awaits Gateway, certificate and proxy Pods. Envoy sources must match the
+node's Pod CIDR; tenant ingress admits only the Gateway's exact proxy peer.
 
 Loopback HTTPS uses a per-installation CA whose leaf covers only its console
 and Agent hosts. API and browser NodePorts publish only on host loopback; the CA
@@ -245,15 +235,23 @@ beside the URL and public CA path. Stack readiness does not establish browser tr
 `internal/occdev/command.go:podmanEndpoint`,
 `internal/occdev/up.go:Up`.
 
-Without a Sandbox Driver, startup resolves Docker's context or `podman machine inspect`.
-Private state pins the socket, Compose project, and `occ-dev-*` cluster for cleanup.
+Startup resolves Docker context or Podman socket. It verifies Podman's API and sets
+k3d's `DOCKER_HOST` and engine-host `DOCKER_SOCK`. State pins the endpoint,
+project, and cluster for cleanup.
 
-Startup refuses existing resources. `internal/occdev/compose.go:AnalyzeCompose`
+Startup refuses existing resources. `internal/occdev/compose_config.go:resolveCompose`
+resolves inheritance, environment files, interpolation, and absolute paths.
+`Up` reads the resolved setup password, then removes its extension before saving
+the Compose snapshot. Credential preparation follows exclusive state creation.
+`internal/occdev/compose.go:AnalyzeCompose`
 validates publications; `internal/occdev/up.go:validateResourceOwnership` rejects
 external or unscoped networks and volumes. Exclusive `0700` state creation
 precedes resources. `setKubernetesBridgeGateway` preserves an explicit gateway
 or selects the subnet's first usable address. A private Compose snapshot pins
-startup and cleanup against later `.env` edits.
+startup and cleanup against later `.env` edits. The provider validates the snapshot
+before creating resources. For `podman-compose`, the launcher and QA fixture enforce
+`x-podman.in_pod: false` with `--in-pod=false`, overriding shell or `.env` settings
+that could create an untracked Pod.
 
 `internal/occdev/compose.go:prepareComposeBootstrapSQL` snapshots default SQL as
 `0644` for PostgreSQL. Only the default read-only bind, including checkout aliases,
@@ -264,66 +262,72 @@ snapshot and resource startup.
 
 Kubernetes-only mode enters `internal/occdev/openshell_k3d.go:upK3d` before Compose rendering.
 
-`internal/occdev/repository_k3d.go` validates inputs. After `upK3d` completes
-authenticated bootstrap and Namespace readiness, repository setup binds the
-server-assigned Namespace ID, generates CA and exact-host certificates, and upgrades
-Helm with Kubernetes inputs, Repo Driver and worker sidecar. Discovery only checks
-approved references and profiles. See [required inputs](../../guides/deploy/local-repository-credentials.md#prepare-the-approved-inputs).
-
-`OCC_DEVELOPMENT_CONTROL_PLANE` defaults to `compose` for Docker Compute, else
-`kubernetes`; unsupported values fail before resource creation.
+`internal/occdev/repository_k3d.go` validates inputs. After authenticated bootstrap
+and Namespace readiness, it binds the server-assigned Namespace ID, generates CA
+and exact-host certificates, and upgrades Helm with Kubernetes inputs, Repo Driver
+and worker sidecar. Discovery checks approved references and profiles. See
+[required inputs](../../guides/deploy/local-repository-credentials.md#prepare-the-approved-inputs).
 
 ### 13. Bootstrap OCC, create k3d, and prepare runtime configuration
 
-`internal/occdev/up.go:Up`, `internal/occdev/up.go:waitCompleted`,
-`internal/occdev/kubernetes.go:writeKubeconfigs`,
-`internal/occdev/kubernetes.go:importRuntime`,
-`internal/occdev/kubernetes.go:writeInstallation`,
+`internal/occdev/up.go:Up`, `internal/occdev/kubernetes.go:writeKubeconfigs`,
 `internal/occdev/openshell.go:prepareOpenShell`.
 
-With Docker and a selected runtime, Compose overlaps bootstrap and cluster setup
-after creating PostgreSQL. For OpenShell,
-`internal/occdev/gateway_k3d.go:installDevelopmentRoutingControllers` starts after
-kubeconfig setup, alongside runtime import and OpenShell installation. Both finish
-before routing resolves PostgreSQL’s address and starts OCC. Failure cancels and
-drains siblings before rollback. Cold builds and Podman install routing afterward.
+`internal/occdev/bootstrap_mounts.go:prepareBootstrapMounts` excludes builds
+from the startup timeout, applying it separately to creation
+(`--no-start --no-build`) and lookup. `internal/occdev/command.go:composeServiceIDArgs`
+includes stopped containers. Exactly one must match project and service labels,
+plus `com.docker.compose.oneoff=False` for Docker.
+`internal/occdev/compose_process_unix.go:ownComposeProcessGroup` drains descendants
+on cancellation or completion. Unconfirmed termination stops readiness retries
+and preserves state without rollback.
 
-Both concurrently install cert-manager and Envoy, verifying checksums, CRDs and rollout before GatewayClass acceptance or routing
-configuration. Envoy waits for k3s-owned Gateway API CRDs.
+With Docker and a selected runtime, bootstrap and cluster setup overlap after
+PostgreSQL creation. After kubeconfig, OpenShell overlaps
+`internal/occdev/gateway_k3d.go:installDevelopmentRoutingControllers` with runtime
+import and OpenShell installation. Both finish before routing resolves PostgreSQL
+and starts OCC. Failure drains siblings before rollback. Cold builds and Podman
+install routing afterward.
+
+Cert-manager and Envoy install concurrently, with checksum, CRD and rollout checks
+before GatewayClass acceptance or routing. Envoy waits for k3s-owned Gateway API CRDs.
 Without OpenShell, `OCC_DEVELOPMENT_K3S_IMAGE` selects the node
 image; its default `+v1.35` resolves the latest 1.35 patch. An explicit
 image skips lookup. OpenShell uses its pinned image in both control-plane modes.
 Cluster creation binds the API to loopback and preserves the default kubeconfig
-and current context.
+and current context. Both profiles use
+`internal/occdev/kubernetes.go:developmentImageGCArgs` to retain local images
+(high threshold 100, low threshold 99). Disk-pressure eviction stays enabled.
 
-Host kubeconfig stays private. Non-root API/worker containers receive read-only
-configuration and kubeconfig targeting the TLS-verified internal load balancer,
-without the engine socket.
+Non-root API/worker containers receive read-only configuration and kubeconfig
+for the TLS-verified load balancer, without engine access. Host kubeconfig stays private.
 
-Before importing a source-built runtime, `importRuntime` passes the optional
-[build CA file](../../reference/settings/development.md) to the engine as
-a build secret. Selecting an existing runtime image skips this build.
+`importRuntime` builds source runtimes with the optional
+[build CA](../../reference/settings/development.md) secret. Existing runtime selections skip building.
 
 `internal/occdev/kubernetes.go:engineImageReference` resolves engine names,
-defaults tags to `:latest`, and rejects missing or ambiguous matches.
-`internal/occdev/k3d_import.go:stageDevelopmentPlatformChild` stages a registry
-platform child for complete single-platform export of digest-pinned multi-arch
-images. Unlisted sources or failed pulls keep the original reference and filter.
-`importDevelopmentImage` resolves cluster digests. Both paths call
+including Podman `localhost/` and Docker Hub, defaults tags to `:latest`,
+and rejects missing or ambiguous matches. For multi-arch digests that Docker 29
+cannot export completely, `internal/occdev/k3d_import.go:stageDevelopmentPlatformChild`
+selects the registry's platform child for a complete archive. Unlisted sources or
+failed pulls retain the pinned reference and filter. `importDevelopmentImage`
+resolves cluster digests. Both paths call
 `internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` before
 `writeInstallation`, retaining caller context for node inventory.
 
-`internal/occdev/up.go:poll` bounds route queries to two minutes through
-`exec.CommandContext`; deadline or cancellation stops blocked queries.
-`developmentStatusProxyCidr` requires one non-network IPv4 `cni0` source in the
-Pod CIDR and returns `/32`. Errors stop Installation writing and trigger cleanup.
+`internal/occdev/up.go:poll` bounds route commands to two minutes.
+`developmentStatusProxyCidr` requires one non-network IPv4 `cni0` source in the Pod
+CIDR and returns `/32`. Errors or cancellation prevent Installation writing and trigger cleanup.
 
-`internal/occdev/kubernetes.go:writeInstallation` then selects Kubernetes Compute,
-Configuration, and Secret Drivers with native IAM; without OpenShell,
-it adds both bundled Presets and the Codex Plugin Driver after the shared Codex
-sandbox check. Its runtime sets the transport Secret prefix, gateway
-storage class, and memory limits
-of 4 GiB per gateway and 6 GiB per Harness.
+`internal/occdev/kubernetes.go:writeInstallation` selects Kubernetes Compute,
+Configuration, and Secret Drivers with native IAM. It registers the OpenClaw
+and curated Codex catalogs. Without OpenShell, it enables default Presets.
+It sets the transport Secret prefix, Gateway storage class, and memory limits
+of 4 GiB per Gateway and 6 GiB per Harness.
+
+With OpenShell, `internal/occdev/up.go:Up` writes the kubeconfig, then creates
+`oce-installation-secrets` for the OCC TokenService custody marker before API
+startup. Creation failure aborts startup; deleting the owned cluster removes it.
 
 Compose installs OpenShell in k3d operator workspace mode; see the
 [OpenShell provisioning flow](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
@@ -338,39 +342,40 @@ installation's console and wildcard Agent hosts. `browser-proxy` terminates loop
 HTTPS; Agent `ClusterIP` Services remain behind Envoy.
 
 `apps/controller/src/composition/development-postgres.ts:composePostgresDevelopment`
-passes `OCC_AUTH_BASE_URL` into development admission.
-`apps/controller/src/index.ts:createFastifyApp` accepts that exact Host and
-optional exact Origin only from loopback or trusted development CIDRs. Sibling
-hosts, another Origin, forwarded headers, and untrusted peers fail before
-identity resolution.
+passes `OCC_AUTH_BASE_URL` to admission. `apps/controller/src/index.ts:createFastifyApp`
+requires its exact Host and optional exact Origin from loopback or trusted development
+CIDRs. Sibling hosts, other Origins, forwarded headers, and untrusted peers fail
+before identity resolution.
 
 ### 14. Prove readiness and clean up the owned Kubernetes profile
 
 `internal/occdev/up.go:waitReady`,
 `internal/occdev/bootstrap.go:verifyBootstrapKey`,
-`internal/occdev/down.go:Down`, `internal/occdev/down.go:cleanup`,
+`internal/occdev/down.go` (`Down`, `cleanup`),
 `internal/occdev/state.go:readState`.
 
-After API/worker readiness, `verifyBootstrapKey` authenticates with local
-`bootstrap-client-key.json` before exclusive CLI export. The response supplies
-the Installation ID; cancellation triggers cleanup. OpenShell also waits for
-Namespace and Workspace readiness. Readiness and repository discovery use
-`occclient.Client.WithContext` deadlines.
-Both Compose Kubernetes profiles verify the HTTPS session route using the
-generated CA and console name.
+Once API/worker are ready, `verifyBootstrapKey` authenticates with
+`bootstrap-client-key.json` for the Installation ID before exclusive CLI export.
+Cancellation triggers cleanup. OpenShell waits for Namespace and Workspace
+readiness. Readiness and repository discovery use `occclient.Client.WithContext`
+deadlines. Both Compose Kubernetes profiles verify the HTTPS session route using
+the generated CA and console name.
 
-Both Kubernetes profiles pass `OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS` to `k3d cluster create --timeout`; node readiness timeout fails startup.
+Kubernetes profiles set `k3d cluster create --timeout` from
+`OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS`. Node readiness timeout aborts startup.
 
-`internal/occdev/state.go:exclusiveWrite` removes new outputs, including partial
-external keys, when chmod, writing or closing fails. Existing targets stay untouched;
-errors include failed removal.
+If chmod, writing or closing fails, `internal/occdev/state.go:exclusiveWrite` removes
+only new files (including partial external keys), reporting removal failures.
 
-Failure triggers cleanup. Shutdown validates the marker, state and Compose
-snapshot, then stops API/worker and deletes owned k3d and Compose resources through
-the recorded engine. Cleanup continues after errors, retaining state on failure;
-success removes state and the helper-owned key. External `--key-output` files
-remain operator-owned, except startup removes a newly written key if later
-OpenShell readiness fails.
+Shutdown checks marker, state and snapshot before stopping API/worker and
+removing owned resources through the recorded engine. Temporary kubeconfigs preserve saved k3d contexts. Podman retries direct removal by exact project labels
+as dependencies disappear, verifying container/volume/network absence without
+cascades or image pruning. Shutdown and rollback verify recorded k3d image volume absence
+before discarding state. Shutdown, including verification: five minutes;
+rollback: two minutes. Cleanup errors retain recovery state. Changing
+`TMPDIR` preserves the retry command's original state directory. Success removes
+state and the helper-owned key, preserving external `--key-output` files.
+Startup rollback attempts to remove newly exported keys.
 
 ### 15. Start and remove the optional Keycloak profile
 
@@ -421,20 +426,16 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
-- 2026-11-17 01:37: Remove duplicate full-access probe; retain real Agent qualification. (authoring-run/28767d0f-55e0-4d91-abb6-1f25ff793a2a - 8d3f95dd5)
+- 2026-12-04 01:56: Reconcile plugin catalogs and TokenService custody during main integration. (authoring-run/51513e81-f845-439f-94a1-b24357e173eb - a17a4d781d33d4945069603288e87f20e921f905)
 
-- 2026-11-16 22:56: Add explicit container-boundary development verification without changing workspace-write defaults. (authoring-run/e151ca6f-93f3-4976-bad1-585c8dde1264 - ac72edfbf884219d7392f32fd245173dffccf922)
+- 2026-12-04 00:50: Document native rootful Podman Compose resolution, provider draining, direct cleanup and image retention.
 
-- 2026-11-16 15:50: Resolve Compose password precedence, prepare private mounts, refuse retained PostgreSQL storage, and verify before export. (authoring-run/a92d5e93-e5c6-44c1-acf1-b4d08ee54a70 - 8d64b41e408e3d3f093d3547beb3a71fec3f4f88)
+- 2026-12-03 17:25: Enable both plugin catalogs. (authoring-run/dff1341c-df11-468e-bb2f-52c6f7b20524 - 2666246547)
 
-- 2026-11-16 09:42: Replace output-volume extraction with private credential preparation and authenticated Installation discovery in the accompanying uncommitted implementation. (authoring-run/e8039d10-1e3b-41aa-82f2-0d2c709b421f - 81ab0a9fbe38cd2eea88f599a5e0ac9aad9c4f92)
+- 2026-12-03 03:40: Point the worker configuration step at its TypeScript implementation. (authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e - 56d550f5bb6c5fbf39eb87b8134467b390cb0d33)
 
-- 2026-11-12 00:24: Correct readiness ownership. (authoring-run/289927cc-a9eb-477c-8cfa-1f6c9aa9f291 - 6b44940d40419e4cd9889cf4b0316d95a798be56)
+- 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
 
-- 2026-11-12 00:18: Handle checkout aliases and clean incomplete pre-start state. (authoring-run/40b08b7d-d158-4f4d-8a93-1e53f45a5999 - 2d5cf2bf7138c2d7bd40b3fa630a4c9d8b9dafe4)
-
-- 2026-11-12 00:05: Copy default bootstrap SQL into private owned state with container-readable permissions. (authoring-run/bd5e5418-5167-4b5f-b5bc-b9047ed8b68b - 8cd9b5d944e1c25191c6622cf5b6cf1fe7b33054)
-
-- 2026-11-11 23:56: Report probe readiness. (authoring-run/1189518e-cadf-4a8f-aabe-bcdbff4d434e - c6aad5bf134ae15bb9abea127b978756f843769f)
+- 2026-11-24 23:47: Document private Namespace creation during Compose and OpenShell startup. (authoring-run/f9dc0945-c022-47d3-8c97-555d11f20d19 - 454af32efa)
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

@@ -3,12 +3,12 @@ import type { codexRpc, list, parseJson, record, text } from "./wire.ts";
 export async function probePackagedCodex(
   {
     historicalCodex,
-    expectBundledRepositoryRestSkill,
+    verifyPackagedRepositoryRestSkill,
     stagingCodexVersion,
     deadlineMs,
   }: {
     historicalCodex: boolean;
-    expectBundledRepositoryRestSkill: boolean;
+    verifyPackagedRepositoryRestSkill: boolean;
     stagingCodexVersion: string;
     deadlineMs: number;
   },
@@ -91,15 +91,19 @@ export async function probePackagedCodex(
         }
       : {
           "stock-codex-0.164.0-dependency-pin.patch":
-            "cb1ff6b003dbe385fc2938b6cc46ba7fc0f91d4954eaad5b591ff29384df0197",
-          "openclaw-terminated-gateway-namespace.patch":
-            "09a448c28e306410dbb3d1ae002620ec4c46f11487893c107e7bebce38e55cb5",
+            "c688852ebcf1941452bfcb43ea07b307c4b9e464da444c3d02f4777523eff602",
           "openclaw-planned-completion.patch":
-            "402c51bf4d3f815aea7be1116af08b9170214040d0c66599f0713963fdff8c15",
+            "600f0f401ceedf4f158b3becc85b21404afaea0e14e6fec00851c08637520cbe",
           "openclaw-http-chat-input.patch":
-            "bad12711e8452c1d6045530d99ed76b8e86e408bdf85d3b6f1771c5a841320f8",
+            "5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087",
           "openclaw-node-setup-renewal.patch":
-            "1cba704e3888ff7764d62613b0bbb4918ceccb66352a1fc2baf31d72ec8d0df6",
+            "f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1",
+          "openclaw-worker-model-observations.patch":
+            "478c10a8145f8877fb00e64b549566463c832ee65dce0f709c3c0d6824763f4a",
+          "openclaw-approval-reviewer-attribution.patch":
+            "3d171021444609867a280d44d53047e31e7a043e1db18ca65519d6146866485d",
+          "openclaw-tool-attempt-observations.patch":
+            "b135466e8a21996644ddcdedc6337628886f4cc3d34db4ec75d93ec00f077a27",
         }),
   });
   assert.equal(read(provenance.codex).version, stagingCodexVersion);
@@ -209,6 +213,18 @@ export async function probePackagedCodex(
     "Codex platform binary must stay executable.",
   );
   assert.equal(platformInventoryEntry.sha256, platformBinarySha256);
+  if (!historicalCodex) {
+    const host = resolve(dirname(realpathSync(platformBinary)), "codex-code-mode-host");
+    const hostPath = relative("/app/node_modules/openclaw", host);
+    const entry = inventory.map(read).find((item) => item.path === hostPath);
+    assert.ok(entry, "The final runtime inventory must include codex-code-mode-host.");
+    const { accessSync, constants, statSync } = process.getBuiltinModule("node:fs");
+    const info = statSync(host);
+    assert.ok(info.isFile(), "The stock Code Mode host must be a regular file.");
+    accessSync(host, constants.X_OK);
+    assert.equal(entry.mode, info.mode & 0o777);
+    assert.equal(entry.sha256, createHash("sha256").update(readFileSync(host)).digest("hex"));
+  }
   // Codex runs its bundled bubblewrap. A bwrap on PATH would make Codex probe
   // --unshare-user --unshare-net at start, which the reviewed seccomp profile
   // denies, and log a false user-namespace error.
@@ -291,16 +307,17 @@ export async function probePackagedCodex(
       capabilities: { experimentalApi: true },
     });
     native.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
-    if (expectBundledRepositoryRestSkill) {
+    if (verifyPackagedRepositoryRestSkill) {
       const name = "github-repository-rest";
-      const path = resolve("/etc/codex/skills", name, "SKILL.md");
+      const path = resolve("/usr/local/lib/oce/skills", name, "SKILL.md");
       assert.ok(typeof process.getuid === "function" && process.getuid() !== 0);
-      const matches = (await listSkills()).filter((skill) => skill.name === name);
-      assert.equal(matches.length, 1, "Codex should discover the bundled skill in a fresh home.");
-      const [skill] = matches;
-      assert.ok(skill?.enabled === true);
-      assert.equal(skill.scope, "admin");
-      assert.equal(realpathSync(asText(skill.path)), realpathSync(path));
+      assert.match(readFileSync(path, "utf8"), /^name: github-repository-rest$/m);
+      // The Gateway supplies this skill. A fresh native catalog must not discover it independently.
+      assert.equal(
+        (await listSkills()).some((skill) => skill.name === name),
+        false,
+        "The packaged Repository REST skill must stay out of Codex native discovery.",
+      );
     }
     // Production startup uses this experimental API. An empty query proves protocol
     // support without authentication, remote catalog access, or a model request.

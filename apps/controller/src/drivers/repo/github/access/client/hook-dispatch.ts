@@ -63,7 +63,7 @@ async function isUnrelatedToManifest(destination: string): Promise<boolean> {
 
 /** True when the push may proceed, or the refusal message the hook prints. */
 async function checkPush(destination: string, input: Buffer): Promise<true | string> {
-  if (!destination.startsWith("https://")) {
+  if (!/^https:\/\//i.test(destination)) {
     return true;
   }
   const directory = setting("session");

@@ -1,7 +1,5 @@
 # Upgrade production images
 
-See [One Off Upgrades](one-off-upgrades.md).
-
 Upgrade [Kubernetes Compute releases](production-installation.md) with
 `scripts/upgrade-production-images` or [profile commands](production-upgrade-command.md)
 and the [OCC CLI](../cli.md#connect-to-your-installation).
@@ -34,6 +32,10 @@ For the experimental two-cluster profile, first
 [upgrade the execution chart](../../testing/kubernetes.md#upgrade-the-execution-chart).
 
 ## Prepare the release
+
+For managed stock Box, [confirm retirement](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
+with the original API and Worker before replacing or rolling back the controller.
+Check the image pair first. Some releases need the matching companion before the controller.
 
 For retained conversations, send a unique nonsecret marker through the approved
 interface. Privately record its Agent and location.
@@ -85,12 +87,7 @@ Use an Installation-scoped OCC service key with Installation `read` and
 Agents with a selected revision and no pending deployment also require Agent
 `deploy` and selected AgentRevision `read`.
 
-Before shutdown, controller-only upgrades require each retained running Agent's
-readable Harness settings (`occ agent revision`) and an accepted
-[restart assessment](../../reference/repository-credentials/worker-replacement.md).
-Missing assessments block retention. Prepare again if inventory changes. Check
-[Git session continuity](upgrade-checklist.md#record-the-starting-state) and
-[apply the release in order](upgrade-checklist.md#apply-the-release-in-dependency-order).
+Before stopping writers, controller-only upgrades require each retained running Agent's saved Harness settings (`occ agent revision`) and an accepted [repository restart assessment](../../reference/repository-credentials/worker-replacement.md). Missing assessments block retention. Prepare again after inventory changes. Check [Git continuity](upgrade-checklist.md#record-the-starting-state) and [release order](upgrade-checklist.md#apply-the-release-in-dependency-order).
 
 For runtime upgrades, review drafts. The OCC key needs Configuration and
 replacement AgentRevision `read`. Doctor needs Kubernetes reads of replacement
@@ -100,12 +97,7 @@ For OpenShell, changed Harness commands require fresh Agent revisions. Existing
 Sandboxes require the original launch specification. Plan an authorized
 redeployment from reviewed drafts, even with an unchanged runtime image.
 
-Changed Pod specs in controller-only releases restart affected Agent Pods once on
-the same image. A broker restart recreates dedicated Codex Pods and can leave
-sessions the worker cannot replace. Plan the interruption and authorized
-replacements. Review affected drafts and deploy grants. Stop if recovery is
-unsafe. Follow the
-[broker recovery procedure](../repository-credentials/installation.md#install-and-verify).
+In controller-only releases, changed Pod specs restart affected Agent Pods once on the same image. Broker restarts recreate dedicated Codex Pods and can leave sessions the Worker cannot replace. Review the interruption, drafts, deploy grants and authorized replacements. Stop if recovery is unsafe and follow [broker recovery](../repository-credentials/installation.md#install-and-verify).
 
 In the reviewed checkout, use a dedicated Bash shell. Set `OCC_CA_BUNDLE` only
 for a private certificate authority.
@@ -142,8 +134,8 @@ chmod 600 /secure/occ/candidate-values.yaml /secure/occ/candidate-installation.y
 ```
 
 Candidate values support [separate migrations](separate-database-upgrade.md) and [immutable Installation Secrets](immutable-installation-upgrade.md).
-These copies can change the [Slack directory proxy](../integrations/slack.md#configure-both-slack-proxies)
-and select the [curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
+Candidates support the [curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
+See [one-off upgrades](one-off-upgrades.md#envoy-channel-egress) for legacy Slack proxies.
 A candidate can wrap one existing `drivers.plugin` registration in an array
 with the same `id` and `configuration`. Remove `agentNativeAdmin.sharedCookieDomain`
 and preserve `auth.baseUrl` and `agentNativeAdmin.domain` for cookie scope.
@@ -220,22 +212,23 @@ recognized pending history. The separate Helm hook requires completed history.
 Pods retain chart security and NetworkPolicy labels. Cleanup confirms Jobs and
 Pods disappear before Secrets and NetworkPolicies.
 
-After checks and cleanup, control-plane preflight exits 1 if a retained
-revision requires its original worker. The upgrade remains blocked.
-Stop and settle affected Agents in an authorized interruption or plan a revision
-replacement. With `--verify-agent`, preflight observes the workload before the upgrade.
+Control-plane rehearsal lists up to ten blockers. Check `inventory/deployment-inventory.json`.
+Missing or unknown restart assessments prevent startup and migration checks.
+With only `original-worker-required` blockers, successful checks and cleanup still
+leave the upgrade blocked (exit 1).
+
+Stop and settle affected Agents during authorized downtime or plan [replacement](#upgrade-agent-runtimes).
 
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.
 
-After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources), begin the maintenance window.
-Freeze other Helm changes and disable automation that restarts or scales OCC
-Deployments, including autoscalers. Stop other writers to this Installation’s OCC
-database, including independent APIs, workers and maintenance processes. Confirm nodes are reachable.
-Do not force-delete OCC Pods. Verify that a partitioned process stopped even if
-its Pod is gone. The helper stops only the selected release's API and worker.
-Freeze Agent deployments and settle queued or running work. Freeze draft edits
-for runtime upgrades. Keep these restrictions through recovery.
+After [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources), begin maintenance.
+Freeze other Helm changes and automated OCC Deployment restarts and scaling.
+The helper stops only this release's API and worker. Stop other Installation
+database writers, including independent APIs, workers and maintenance processes.
+Check node connectivity. Never force-delete OCC Pods. Verify partitioned processes
+stopped despite Pod removal. Freeze Agent deployments. Settle queued and running
+work. Freeze drafts for runtime upgrades. Maintain restrictions through recovery.
 
 Omit `--preflight-only` and use unused `"$UPGRADE_EVIDENCE"`. Checks repeat.
 
@@ -247,14 +240,20 @@ acknowledged candidate write.
 
 ## Upgrade the control plane
 
-Before maintenance, [check for split-layout tenants](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations); shared-namespace releases refuse them.
+[Prepare credentials](production-upgrade-credentials.md). Shared-namespace releases refuse
+[split-layout tenants](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations). Check before maintenance.
 
-With `--controller-image`, add `--controller-compatibility-results FILE` to require
-[native PostgreSQL qualification](../../testing/postgresql.md#released-controller-compatibility).
-Before shutdown, writes, configured IAM activation and cleanup must pass for both exact
-image digests (index, manifest and config differ). [Recovery retains the receipt](production-upgrade-recovery.md).
-`sourceSha` identifies only the test commit.
-If warned of incompatible history, qualify another recovery controller before maintenance.
+With `--controller-image`, `--controller-compatibility-results FILE` checks
+[PostgreSQL qualification](../../testing/postgresql.md#released-controller-compatibility)
+for installed and candidate digests (index, manifest and config differ).
+Writes, configured IAM activation and cleanup must pass before shutdown.
+[Recovery retains the report](production-upgrade-recovery.md). `sourceSha` identifies only the test commit.
+
+Only supplied reports trigger preflight warnings for missing, inconclusive or
+rejected history. Rejection requires another recovery controller.
+Always [run `recovery-history` on the recovery/candidate report](../../testing/postgresql.md#check-a-recovery-controller-before-maintenance)
+before maintenance (same candidate). Require exactly one `current` result and
+[read back candidate writes](../../testing/postgresql.md#rehearse-an-in-place-controller-switch).
 Writers stop. Online migration and rollback remain unqualified.
 
 ```bash
@@ -280,17 +279,17 @@ Repository-enabled releases also require immutable `--broker-image "$BROKER_IMAG
 Keep protected values equal to live values. The helper preserves the broker hostname,
 qualifies the pair before mutation, and verifies deployment and capability.
 
-To check one running Agent, add `--verify-agent AGENT_ID --verify-agent-namespace NAMESPACE_ID`.
-Before shutdown, verify [runtime inspection](../../reference/cli.md#runtime-status-and-logs),
+Check a running Agent before upgrade with `--verify-agent AGENT_ID --verify-agent-namespace NAMESPACE_ID`
+(incompatible with `--runtime-image`). Before shutdown, verify [runtime inspection](../../reference/cli.md#runtime-status-and-logs),
 exact Agent `read`/`operate` and active AgentRevision `read`. Freeze its deployment,
-stop and deletion through verification. This option cannot accompany `--runtime-image`.
+stop and deletion through verification.
 
 Completion requires the original active revision, Ready workload roles and any
 observed provider Harness still running; replacement Pod UIDs are allowed. Readiness
 does not prove routing, model or channel availability. A final-check failure leaves no
 `completed` marker; follow [recovery](production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
 
-Initial preflight failure leaves writers serving; inspect `preflight-<api|worker|migration>.log`.
+Initial preflight keeps writers serving. Inspect any `preflight-<api|worker|migration>.log`.
 [Identity checks](../../flows/coordinated-production-upgrade.md) reject missing, different or unreadable Installations before further shutdown.
 Failed resume stops further shutdown; writers may already be stopped. Preserve the lock and
 current `upgrade-preflight-resume.*` evidence; follow [preflight cleanup](production-upgrade-recovery.md#clean-up-preflight-resources).
@@ -299,6 +298,9 @@ The helper stops both writers before updating protected inputs or replacing chan
 Helm migrates or [verifies a separate database deployment](separate-database-upgrade.md), bootstraps, and restores Deployments.
 
 ## Upgrade Agent runtimes
+
+For separate Gateway and Box images, skip `--runtime-image` and
+use the [separate image procedure](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
 
 ```bash
 export RUNTIME_IMAGE='<registry>/runtime@sha256:<64-hex-digest>'
@@ -316,27 +318,22 @@ if it supports draft validation and the drafts fit in the temporary Secret.
 Otherwise, OCC checks them at deployment. Correct refused drafts or stop their
 Agents before retrying. Deployment checks Drivers, credentials, plugins and repositories.
 
-Before mutation, the command requires a complete authorized inventory with no
-deployment in progress. Every running Agent must have a readable selected version
-in a ready Namespace. A running Agent without one, usually a failed initial
-deployment, stops the command before any change; the refusal lists up to ten
-by ID, name and Namespace. Stop, delete or successfully deploy each, then start
-again with a new evidence directory.
+Before mutation, the command requires a complete authorized inventory, no
+deployment in progress, and a readable selected version in a ready Namespace
+for each running Agent. For missing versions, the refusal lists up to ten Agents
+by ID, name and Namespace. Stop, delete or successfully deploy each, then use
+a new evidence directory.
 
-The command writes the runtime digest to both Kubernetes Compute image fields,
-updates the mutable Installation Secret or selects its staged immutable successor,
-and runs Helm after quiescing OCC with the
-current controller image.
-The Installation checksum restarts API and worker to load the new configuration
-without changing their software version.
+After quiescing OCC, the command updates the mutable startup Secret or selects
+its staged immutable successor, then runs Helm with the selected controller. The
+checksum restarts API and Worker.
 
 After OCC recovers, the command deploys every recorded running Agent, waits for
 durable success, confirms each new selected version, and requires its Pods to be
 `Running` and `Ready` on the requested runtime digest. If OCC refuses an
 Agent's deployment, the command names the Agent and the refusal; correct it and
 [resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
-Stopped and deleting Agents remain untouched. An empty fleet updates the saved
-runtime selection without proving image startup.
+Stopped and deleting Agents remain untouched. An empty fleet updates defaults without proving startup.
 
 OpenClaw runs startup-safe migrations and plugin convergence before each gateway
 becomes ready. This workflow replaces immutable images instead of running
@@ -380,7 +377,7 @@ repeating checks.
 To check continuity, reopen the test conversation, find its marker, and get a
 fresh reply.
 
-After promotion, [verify the served Console](../../release/container-promotion.md#verify-the-served-console).
+After traffic selection, [verify the served Console](production-upgrade-console.md).
 
 ## Recover from a partial failure
 
@@ -411,9 +408,9 @@ Migration `0037` adds the human sign-in state, and `helm rollback` never reverse
 
 - No canary, batching, general runtime compatibility check, automatic rollback,
   or cluster-wide upgrade lock.
-- Agent deployments use current drafts rather than recreating selected versions.
-- One runtime image is used for both gateway and Agent containers.
-- Verify functional workflows and restores separately.
+- Redeployment uses current drafts.
+- The runtime flag selects one image for both roles.
+- Verify workflows and restores separately.
 
 See the [production image upgrade flow](../../flows/coordinated-production-upgrade.md)
 for implementation details and failure boundaries.

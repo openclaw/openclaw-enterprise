@@ -349,7 +349,11 @@ export async function protectedModelApiKey(env: NodeJS.ProcessEnv = process.env)
   return value;
 }
 
-export async function protectedText(path: PathLike | undefined, label: string): Promise<string> {
+export async function protectedText(
+  path: PathLike | undefined,
+  label: string,
+  { trim = true } = {},
+): Promise<string> {
   assert.ok(path, `${label} path is required`);
   // Check and read the same opened file; never follow a substituted symlink.
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -359,7 +363,8 @@ export async function protectedText(path: PathLike | undefined, label: string): 
       info.isFile() && (info.mode & 0o077) === 0,
       `${label} must be a private regular file`,
     );
-    const value = (await file.readFile("utf8")).trim();
+    const text = await file.readFile("utf8");
+    const value = trim ? text.trim() : text;
     assert.ok(value.length > 0, `${label} must not be empty`);
     registerQaSecret(value);
     return value;

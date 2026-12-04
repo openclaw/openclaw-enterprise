@@ -1,69 +1,141 @@
+---
+kind: reference/driver/impl
+---
+
 # Bundled Slack Channel Driver
 
-The bundled `SlackChannelDriver` reads people and channels for the Console's
-name picker. It uses the Agent's selected same-Namespace `SLACK_BOT_TOKEN`
-Secret; the controller does not configure or store another token.
+**Contents**
 
-The Driver calls Slack [`auth.test`](https://docs.slack.dev/reference/methods/auth.test/)
-to require a bot identity and identify its workspace, then [`users.list`](https://docs.slack.dev/reference/methods/users.list/)
-or [`conversations.list`](https://docs.slack.dev/reference/methods/conversations.list/).
-The bot needs `users:read` for people, `channels:read` for public channels, and
-`groups:read` for private channels. Slack returns only resources visible to the
-bot. The Driver scans up to three provider pages for a nonempty search query and
-one page without a query. It returns a cursor when more pages remain. The
-Console displays the workspace and saves selected IDs, never names. An empty,
-null, or absent provider cursor marks the final page, as defined by
-[Slack pagination](https://docs.slack.dev/apis/web-api/pagination/).
+- [Overview](#overview)
+- [Lifecycle](#lifecycle)
+- [Configuration](#configuration)
+- [Limits](#limits)
+- [Troubleshooting](#troubleshooting)
 
-For exact-ID searches and saved IDs, the Driver calls [`users.info`](https://docs.slack.dev/reference/methods/users.info/)
-or [`conversations.info`](https://docs.slack.dev/reference/methods/conversations.info/)
-directly. The Console shows selected names as removable chips, with exact IDs
-available on hover. IDs the bot cannot see remain visible without a name.
-Search in the field and choose a result, or paste exact IDs and press Enter.
-The Console waits 300 ms after typing and shows up to five results per page.
-Enter searches immediately. Next and Previous reuse fetched matches before
-requesting another provider page.
-Unselected search text is never saved. Channel access explicitly selects
-**Specific people** or **Everyone in these channels**; removing the last person
-does not switch to everyone.
+## Overview
 
-An invalid token, missing scope, rate limit, invalid response, or unavailable
-Slack service produces a safe error without returning the token or upstream
-payload. Non-success HTTP responses release their unused response body before
-returning the error. Retry after fixing the token or scopes. Exact IDs can be entered when
-directory browsing is unavailable.
+The bundled [`SlackChannelDriver`](../../../apps/controller/src/drivers/channel/slack.ts)
+checks Slack credentials, supplies network destinations for the Gateway, and
+lets Console users find people and channels by name. It implements the
+[Channel Driver contract](channel.md) for provider `slack`. OpenClaw Control
+Plane (OCC) uses the selected Credential Source in the same Namespace.
+The operator owns the Slack app, its installation, and its tokens.
 
-## Credential validation
+## Lifecycle
 
-Before API provisioning or deployment, enabled Slack accounts require
-Secret-backed native environment references: an env SecretRef, or a token that
-is exactly one `${NAME}`, with `NAME` bound to a Secret. Socket Mode app tokens
-must start with `xapp-`; bot tokens must start with `xoxb-` and pass `auth.test`
-with a bot identity. An explicit Enterprise Grid installation requires an enterprise ID;
-other installations require a workspace ID. User and channel lookup still
-require a workspace ID. HTTP mode skips the app-token check. Disabled Slack
-accounts make no provider call. Validation has an eight-second request budget
-and never opens a Socket Mode connection or sends a message.
+### Credential validation
 
-Failures return sanitized `CHANNEL_CREDENTIAL_*` errors with the native field
-path. An unavailable configured route remains retryable. If no managed OCC
-listener is configured, credential validation reports a configuration conflict
-before provider I/O. The Driver never falls back to direct access.
+Before provisioning or deployment, the Driver checks each enabled account.
+It skips disabled accounts. In Socket Mode, it checks the `xapp-` prefix of
+the app token locally. It does not open a socket or test the app token with
+Slack. HTTP mode skips this check.
 
-## Enable lookup in production
+The bot token must start with `xoxb-`. The Driver calls
+[`auth.test`](https://docs.slack.dev/reference/methods/auth.test/) and requires a
+bot ID. An explicit Enterprise Grid installation must return an enterprise ID.
+Other installations must return a workspace ID. Validation shares an
+eight-second request budget across accounts. It sends no message.
+
+After a token change, a new lookup uses the current Source. Submit a new
+deployment to repeat admission checks. Compute removes the Agent's network
+grants when it no longer needs them. The Driver does not create, rotate, or
+revoke Slack tokens.
+
+### Directory lookup
+
+Each lookup checks the bot token with `auth.test` and requires a workspace ID,
+including on Enterprise Grid. Grant the bot the scopes for the directories
+that users need to search.
+
+| Directory        | Bot scope       | Search                                                                               | Resolve an exact ID                                                                  |
+| ---------------- | --------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| People           | `users:read`    | [`users.list`](https://docs.slack.dev/reference/methods/users.list/)                 | [`users.info`](https://docs.slack.dev/reference/methods/users.info/)                 |
+| Public channels  | `channels:read` | [`conversations.list`](https://docs.slack.dev/reference/methods/conversations.list/) | [`conversations.info`](https://docs.slack.dev/reference/methods/conversations.info/) |
+| Private channels | `groups:read`   | Same channel search                                                                  | Same channel lookup                                                                  |
+
+In the Console, check the workspace and select a result, or paste exact IDs and
+press Enter. Hover over a selected name to see its ID. You can remove a
+selection even if Slack no longer returns a name. The Console saves selected
+IDs and discards unselected search text.
+
+Choose **Specific people** or **Everyone in these channels** explicitly.
+Removing the last person leaves the access mode unchanged.
+
+## Configuration
+
+### Installation selection
+
+OCC installs Slack by default. To select it explicitly, set the following
+[Installation fields](channel.md#installation-selection) and restart.
+
+| Setting                           | Type   | Requirement | Value, default, and constraints                                    |
+| --------------------------------- | ------ | ----------- | ------------------------------------------------------------------ |
+| `drivers.channel[].id`            | String | Required    | Use `slack-channel`. Its implementation ID is `occ/slack-channel`. |
+| `drivers.channel[].configuration` | Object | Required    | Use `{}`. The Driver accepts no Installation options.              |
+
+```yaml
+drivers:
+  channel:
+    - id: slack-channel
+      configuration: {}
+```
+
+### Enable lookup in production
 
 Configure [managed channel egress](kubernetes-compute/channel-egress.md).
-Composition derives the reserved OCC listener from the validated installation
-settings and permits only that exact Service host. The API and Gateway use
-separate listeners. Envoy receives no provider credentials.
+OCC derives its reserved listener from Installation settings and accepts only
+the exact managed Service host. Directory callers cannot select an Agent
+listener. The Gateway uses a separate route. Provider TLS stays end to end,
+with certificate verification. Envoy receives no Slack credentials.
 
-`enableRouting()` declares the apex and subdomains of `slack.com`,
-`slack-edge.com` and `slack-msgs.com` on TCP 443. Compute owns address checks,
-per-Agent rules and revocation. Provider TLS stays end-to-end and its
-certificates remain verified. Directory lookup cannot select an Agent's listener.
+For Agent traffic, `enableRouting()` declares TCP port 443 for each of
+`slack.com`, `slack-edge.com`, and `slack-msgs.com` and their subdomains.
+Compute checks addresses and enforces the grants for each Agent.
 
-Keep the bot token in its same-Namespace Secret. Lookup returns unavailable when
-the managed route cannot be used. Exact-ID entry does not bypass credential
-validation. See the [ChannelDriver contract](channel.md) for authorization and
-[Slack Configuration](../configuration/secrets.md#native-channel-configuration)
-for Gateway token bindings.
+### Agent accounts
+
+Set these fields under `channels.slack` in the native Gateway Configuration.
+Bind each token name through `secretBindings` to a ready static OCC Credential
+Source for the Dedicated Kubernetes Gateway. Use an environment SecretRef or
+one complete `${NAME}` reference. See the
+[account and binding examples](../configuration/secrets.md#native-channel-configuration)
+for the other Gateway fields.
+
+| Setting    | Type                 | Requirement | Value, default, and constraints                                                                                        |
+| ---------- | -------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `botToken` | Credential reference | Required    | Bot token for each enabled account. No default token.                                                                  |
+| `appToken` | Credential reference | Optional    | Required in Socket Mode. HTTP mode omits the app-token check.                                                          |
+| `mode`     | String               | Optional    | Use `socket` for Socket Mode or `http` for HTTP. With no mode, validation requires both tokens.                        |
+| `enabled`  | Boolean              | Optional    | Set to `false` to skip this channel or account. Otherwise the Driver checks configured accounts.                       |
+| `accounts` | Object               | Optional    | Named accounts inherit channel fields and can override them. Omit to use the channel settings for the default account. |
+
+If named accounts omit `default` and the channel supplies the tokens for its
+mode, the Driver also checks the implicit default account.
+
+## Limits
+
+- Omit lookup `context` or send `{}`. OCC rejects any key with
+  `400 INVALID_REQUEST` before it reads the token.
+- Slack limits results to what the bot can see. Channel searches exclude
+  archived channels. A lookup reads one Slack page without a query or up to
+  three with a query. It requests up to 100 matches in total. An empty, null,
+  or absent [Slack cursor](https://docs.slack.dev/apis/web-api/pagination/)
+  ends the search. Exact-ID reads run in batches of five.
+- The Console waits 300 ms after typing. Enter searches immediately. Each
+  display page shows up to five matches. **Next** and **Previous** reuse fetched
+  matches before the Console requests another Slack page.
+- Entering an exact ID can help when browsing fails. The
+  [credential checks](channel.md#credential-checks) and [shared limits](channel.md#limits) still apply.
+
+## Troubleshooting
+
+OCC reports credential failures as `CHANNEL_CREDENTIAL_*` with the native field
+path. The Driver releases unused HTTP error bodies. Errors omit token values
+and raw Slack responses.
+
+| Symptom                                                                | Check                                                                        | Recovery and expected result                                                                                               |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Validation reports a configuration conflict before contacting Slack.   | Check the reserved OCC listener.                                             | [Enable managed egress](#enable-lookup-in-production) and retry. OCC can contact Slack. Production has no direct fallback. |
+| Validation rejects a credential.                                       | Check the field path, Source binding, token role, and installation identity. | Correct the reference or replace the token and submit again. The bot passes `auth.test` for the intended installation.     |
+| Lookup fails after validation succeeds.                                | Check the workspace ID and required bot scopes.                              | Select a workspace bot or update its grants and reinstall the app as needed. Repeat lookup to see accessible matches.      |
+| Slack limits requests, returns an invalid response, or is unavailable. | Check the configured route and Slack service status.                         | Wait for the rate limit or outage to clear, then retry. A successful lookup returns the workspace and a page of results.   |

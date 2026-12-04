@@ -29,7 +29,7 @@ function parseJson(value: string): unknown {
 export function registerQaAgentLifecycleDiagnosticsCases(): void {
   // Finding 2106: six QA cells failed "Timed out: Agent deployment" at 600 s with no status.
   test("a QA Agent deployment timeout names its last status, attempt and Pods", async (t) => {
-    const { deployQaAgentAndWait } = await import("../helpers/qa-installation.mjs");
+    const { deployQaAgentAndWait } = await import("../helpers/qa-agent-deployment.ts");
     const { createQaReport } = await import("../helpers/qa-report.mjs");
     const { registerQaSecret } = await import("../helpers/qa-secrets.ts");
     // An invented 48-character registered value. Runtime text that OCC shortened could keep
@@ -263,6 +263,67 @@ export function registerQaAgentLifecycleDiagnosticsCases(): void {
       succeeded.calls.some((call) => call.endsWith("/runtime")),
       false,
     );
+  });
+
+  test("a QA deployment refusal survives unavailable authentication and probe diagnostics", async () => {
+    const { deployQaAgentAndWait } = await import("../helpers/qa-agent-deployment.ts");
+    for (const code of ["RUNTIME_AUTHENTICATION_FAILED", "RUNTIME_MODEL_PROBE_FAILED"]) {
+      const calls: string[] = [];
+      const evidence: unknown[] = [];
+      const agent = { id: "agent-1", namespaceId: "ns-1", preset: "OpenClaw", stopped: true };
+      const root = "/namespaces/ns-1/agents/agent-1";
+      const revision = root + "/deployments/rev-1";
+      const fixture = {
+        async api(method: string, path: string, body?: object) {
+          calls.push(`${method} ${path}`);
+          if (path === root + "/deploy") {
+            assert.equal(agent.stopped, false);
+            assert.deepEqual(body, { harnessOverrides: {} });
+            return { id: "rev-1" };
+          }
+          if (path === revision) {
+            return {
+              status: "failed",
+              error: { code, data: { runtimeFailure: { component: "gateway" } } },
+            };
+          }
+          throw new Error("unavailable");
+        },
+        async kubectl(...args: string[]) {
+          assert.deepEqual(args.slice(0, 2), ["get", "pods"]);
+          calls.push("get pods");
+          throw new Error("unavailable");
+        },
+        async record(name: string, value: unknown) {
+          evidence.push({ name, value });
+        },
+      };
+      await assert.rejects(
+        deployQaAgentAndWait(fixture, agent, { harnessOverrides: {} }),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, /^Agent deployment failed:/);
+          assert.ok(error.message.includes(code));
+          if (code === "RUNTIME_MODEL_PROBE_FAILED") {
+            assert.match(error.message, /probe log: unavailable$/);
+          }
+          return true;
+        },
+      );
+      assert.deepEqual(calls, [
+        `POST ${root}/deploy`,
+        `GET ${revision}`,
+        code === "RUNTIME_AUTHENTICATION_FAILED"
+          ? "get pods"
+          : `GET ${revision}/runtime/logs?source=gateway&minLevel=error`,
+      ]);
+      assert.deepEqual(
+        evidence,
+        code === "RUNTIME_AUTHENTICATION_FAILED"
+          ? [{ name: "agent-1-rev-1-authentication", value: { unavailable: true } }]
+          : [],
+      );
+    }
   });
 
   test("a QA Agent stop timeout names the remaining Pods and keeps redacted platform logs", async () => {
@@ -551,6 +612,194 @@ export function registerQaAgentLifecycleDiagnosticsCases(): void {
         !/API and worker logs/.test(error.message),
     );
     assert.equal(records.size, 0);
+  });
+
+  test("a refused QA deployment preserves the previous stop obligation", async () => {
+    const { deployQaAgentAndWait } = await import("../helpers/qa-agent-deployment.ts");
+    const { requestQaAgentStop, stopQaAgentForCleanup } =
+      await import("../helpers/qa-repository.ts");
+    for (const prior of ["running", "requested", "stopped"]) {
+      const calls: string[] = [];
+      const agent = {
+        id: "primary",
+        namespaceId: "ns",
+        preset: "OpenClaw",
+        qaOwner: { closed: false },
+        stopped: prior === "stopped",
+      };
+      const f = {
+        retained: false,
+        controlPlane: "compose",
+        state: { platformNamespace: "platform" },
+        async api(
+          method: string,
+          path: string,
+          _body?: unknown,
+          options?: { onMeta?(meta: unknown): void; onNamespaceNotReady?(): void },
+        ) {
+          if (path.endsWith("/deploy")) {
+            options?.onNamespaceNotReady?.();
+            throw new Error("deployment refused");
+          }
+          calls.push(method);
+          return { desiredRuntimeState: "stopped", activeRevisionId: null };
+        },
+        async kubectl() {
+          calls.push("pods");
+          return '{"items":[]}';
+        },
+        async record() {
+          return "unused";
+        },
+      };
+      if (prior === "requested") {
+        await requestQaAgentStop(f, agent);
+      }
+      await assert.rejects(deployQaAgentAndWait(f, agent), /deployment refused/);
+      assert.equal(await stopQaAgentForCleanup(f, agent), prior !== "stopped");
+      assert.deepEqual(calls, prior === "stopped" ? [] : ["POST", "GET", "pods"]);
+      assert.equal(f.retained, false);
+    }
+  });
+
+  test("HTTP chat cleanup drains each owned Agent once and preserves a lost stop", async () => {
+    const { cleanupQaScenario } = await import("../helpers/qa-installation.mjs");
+    const { requestQaAgentStop, stopQaAgent, stopQaAgentForCleanup } =
+      await import("../helpers/qa-repository.ts");
+    for (const lost of [false, true]) {
+      const owner = { closed: false };
+      const primary = { id: "primary", namespaceId: "ns", qaOwner: owner, stopped: false };
+      const other = { ...primary, id: "other" };
+      const sibling = { ...primary, id: "sibling", qaOwner: { ...owner } };
+      const calls: string[] = [];
+      const f = {
+        agents: [primary, sibling, other],
+        retained: false,
+        controlPlane: "compose",
+        state: { platformNamespace: "platform" },
+        async api(method: string, path: string) {
+          calls.push(method + " " + path);
+          if (lost && path.endsWith("/primary/stop")) {
+            throw new Error("lost response");
+          }
+          return { desiredRuntimeState: "stopped", activeRevisionId: null };
+        },
+        async kubectl(...args: string[]) {
+          calls.push(args[4]!);
+          return '{"items":[]}';
+        },
+        async record() {
+          return "unused";
+        },
+      };
+      const request = requestQaAgentStop(f, primary);
+      if (lost) {
+        await assert.rejects(request, /lost response/);
+      } else {
+        await request;
+      }
+      // The stream and 503 checks run before the worker waits for drain.
+      assert.deepEqual(calls, ["POST /namespaces/ns/agents/primary/stop"]);
+      assert.equal(primary.stopped, false);
+      const failures: unknown[] = [];
+      await cleanupQaScenario(f, owner, async (_name: string, work: () => Promise<boolean>) => {
+        // Like a QA subtest, report failure and continue with the other Agent.
+        try {
+          return await work();
+        } catch (error) {
+          failures.push(error);
+          return undefined;
+        }
+      });
+      assert.equal(failures.length, Number(lost));
+      assert.equal(f.retained, lost);
+      assert.deepEqual([primary.stopped, sibling.stopped, other.stopped], [!lost, false, true]);
+      assert.equal(await stopQaAgentForCleanup(f, primary), false);
+      await assert.rejects(stopQaAgent(f, primary), /worker already closed/);
+      assert.deepEqual(calls, [
+        "POST /namespaces/ns/agents/primary/stop",
+        ...(lost ? [] : ["GET /namespaces/ns/agents/primary", "openclaw.dev/agent=primary"]),
+        "POST /namespaces/ns/agents/other/stop",
+        "GET /namespaces/ns/agents/other",
+        "openclaw.dev/agent=other",
+      ]);
+    }
+  });
+
+  test("chat registers its peer before grants can fail and never guesses a missing ID", async (t) => {
+    const { createQaChatPeer, cleanupQaScenario } = await import("../helpers/qa-installation.mjs");
+    const preset = JSON.parse(
+      await readFile(
+        new URL("../../deploy/presets/standard-openclaw.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const previous = process.env.OCC_TEST_QA_MODEL_API_KEY;
+    t.after(() => {
+      if (previous === undefined) {
+        delete process.env.OCC_TEST_QA_MODEL_API_KEY;
+      } else {
+        process.env.OCC_TEST_QA_MODEL_API_KEY = previous;
+      }
+    });
+    process.env.OCC_TEST_QA_MODEL_API_KEY = "fixture-only";
+    const create = "POST /namespaces/ns/agents";
+    for (const [fault, error, expected] of [
+      ["provision", /partial provisioning/, [create, create + "/second/stop"]],
+      ["create", /lost create/, [create]],
+      ["retained", /unresolved cleanup/, []],
+    ] as const) {
+      const owner = { closed: false };
+      const writes: string[] = [];
+      const f = {
+        suffix: "partial",
+        namespace: { id: "ns" },
+        presets: [{ name: "Standard OpenClaw", namespaceId: "ns", id: "p" }],
+        configuration: { drivers: { plugin: [{ id: "occ-plugin" }] } },
+        retained: false,
+        agents: [],
+        async api(method: string, path: string, body?: { name: string }) {
+          if (path.endsWith("/presets/p")) {
+            return preset;
+          }
+          if (path.endsWith("/configurations") && fault === "retained") {
+            f.retained = true;
+          }
+          if (path.endsWith("/agents")) {
+            writes.push(method + " " + path);
+            if (fault === "create") {
+              throw new Error("lost create");
+            }
+            return {
+              id: "second",
+              namespaceId: "ns",
+              name: body?.name,
+              servicePrincipalId: "identity",
+            };
+          }
+          if (path.endsWith("/runtime-credentials")) {
+            throw new Error("partial provisioning");
+          }
+          if (path.endsWith("/stop")) {
+            writes.push(method + " " + path);
+          }
+          if (method === "GET") {
+            return { desiredRuntimeState: "stopped", activeRevisionId: null };
+          }
+          return { id: "fixture" };
+        },
+        async kubectl() {
+          return '{"items":[]}';
+        },
+      };
+      await assert.rejects(
+        createQaChatPeer(f, { preset: "OpenClaw", qaScenario: "-http-chat", qaOwner: owner }),
+        error,
+      );
+      await cleanupQaScenario(f, owner, (_name: string, work: () => Promise<boolean>) => work());
+      assert.deepEqual(writes, expected);
+      assert.equal(f.retained, fault !== "provision");
+    }
   });
 
   test("a QA Agent stop waits for the Gateway stop bound and records a slow stop without failing", async (t) => {

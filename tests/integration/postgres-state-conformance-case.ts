@@ -233,45 +233,12 @@ export async function verifyPostgresStateConformance(context: TestContext) {
     );
   }
 
-  // The database, not adapter-only validation, rejects malformed or cross-scope credential JSON.
-  for (const invalid of [
-    null,
-    {},
-    { kind: "api_key", secretRef: { name: "valid-source" } },
-    { kind: "bearer", secretRef: { name: "valid-source", key: "api-key" } },
-    { kind: "api_key", secretRef: { name: "INVALID", key: "api-key" } },
-    ...["../token", ".", ".."].map((key) => ({
-      kind: "api_key",
-      secretRef: { name: "valid-source", key },
-    })),
-    {
-      kind: "api_key",
-      secretRef: { name: "valid-source", key: "api-key", namespace: "another-tenant" },
-    },
-    {
-      kind: "api_key",
-      secretRef: { name: "valid-source", key: "api-key" },
-      token: "plaintext-must-not-persist",
-    },
-  ]) {
-    await assert.rejects(
-      pool.query("UPDATE occ.service_accounts SET credential = $1::jsonb WHERE id = $2", [
-        JSON.stringify(invalid),
-        fixture.serviceAccount.id,
-      ]),
-      (error) =>
-        error instanceof DatabaseError &&
-        error.code === "23514" &&
-        error.constraint === "service_accounts_credential_valid",
-    );
-  }
-
   const accountPrivileges = await pool.query(
     "SELECT " +
       "has_table_privilege(current_user, 'occ.service_accounts', 'SELECT') AS can_read, " +
       "has_table_privilege(current_user, 'occ.service_accounts', 'INSERT') AS can_insert, " +
       "has_table_privilege(current_user, 'occ.service_accounts', 'DELETE') AS can_delete, " +
-      "has_column_privilege(current_user, 'occ.service_accounts', 'credential', 'UPDATE') " +
+      "has_column_privilege(current_user, 'occ.service_accounts', 'credential_source_id', 'UPDATE') " +
       "AS can_update_credential, " +
       "has_column_privilege(current_user, 'occ.service_accounts', 'id', 'UPDATE') " +
       "AS can_update_identity, " +
