@@ -162,6 +162,12 @@ Only the account or installation Source can serve an Agent. TokenService
 issues and renews its tokens under the approved scope. The Client cannot be
 deleted while a Source depends on it.
 
+Before requesting a GitHub Source, OCC resolves the repository choices and
+permissions. TokenService receives the scope to issue and whether to retire
+the Source after deployment use ends. For Console approvals, it also carries
+the reviewed policy version into the transaction that publishes the Source.
+OCC checks that version under lock. A grant can change while GitHub responds.
+
 ## Simplifications
 
 Reuse OCC’s GitHub integration and built-in policy. The public Repo Driver

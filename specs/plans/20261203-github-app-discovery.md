@@ -166,6 +166,16 @@ issuer and scope. For private material, verify the owning TokenService
 instance and store identity. Keep the key private and block Client
 deletion while a Source depends on it.
 
+Resolve repository references and any narrower Agent permissions in OCC.
+Pass one scope to the issuer. For Console choices, include the App, installation,
+repository IDs and full paths. A configured registry can supply short names.
+The OCC issuer verifies the missing identities with GitHub before publication.
+OpenShell requires full names and IDs up front.
+
+Keep the reviewed version through every publication transaction, including
+the step that enables OpenShell renewal. Reject a version change even if the
+administrator restored the original grants. Test a change during issuance.
+
 OCC checks delivery and renewal, including Box. Its GitHub issuer reads the
 current Client key and mints within the saved scope. The OpenShell adapter
 binds a Workspace Secret reference, exact token URL, repository IDs and
