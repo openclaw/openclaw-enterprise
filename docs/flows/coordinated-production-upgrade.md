@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-04
-last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
+last_updated_session: authoring-run/a0481a72-1dba-4c95-a315-ada0260292d4
 ---
 
 # Production image upgrade flow
@@ -335,9 +335,10 @@ See [Doctor recovery](../guides/deploy/production-upgrade-recovery.md#correct-a-
 
 Follow [release verification](../guides/deploy/production-upgrade.md#verify-the-release).
 `verify_agent_continuity` precedes terminal controller and Helm checks. Require
-one Running, Ready Pod per role. Replacement UIDs and completed init containers
-qualify. Eight results leave uniqueness unknown. Preserve running provider
-Harnesses. On failure, preserve observations and reconcile failed writes.
+one Running, Ready Pod per Compute role. Replacement UIDs and completed init
+containers qualify. Eight results leave uniqueness unknown. OpenShell service
+mode requires a Ready Gateway and a running [Harness](agent-runtime-logs.md#2-describe-the-runtime)
+before and after the upgrade. On failure, preserve observations and reconcile failed writes.
 Resume skips successful Helm and refuses after `completed`. The
 [served Console check](../release/container-promotion.md#verify-the-served-console)
 accepts an image-bound digest.
@@ -378,6 +379,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-04 19:55: Explain which workload the continuity check observes in OpenShell service mode. (authoring-run/a0481a72-1dba-4c95-a315-ada0260292d4 - d715cd7e6b160e5d1a42d4e79ad60356a68e62d2)
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
 - 2026-12-03 14:51: Guard separate stock Box images during fresh runtime upgrades. (authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c - 58eee5100453fd08fa8879f56a15c659f60a80d4)

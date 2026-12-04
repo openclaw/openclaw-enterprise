@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: 2026-11-29
-last_updated_session: authoring-run/cb397d4b-8f7b-4840-ab13-d0dd640f6e0d
+updated: 2026-12-04
+last_updated_session: authoring-run/a4348015-d543-4600-8587-20a95e98c11d
 ---
 
 # Agent runtime logs flow
@@ -89,6 +89,12 @@ includes each Pod's 100 newest eligible Events, excluding settled
 `FailedScheduling` PVC retries. `container` comes from `involvedObject.fieldPath`
 (`null` for Pod Events). OCC observes Harness status separately. Sandbox logs require Compute
 placement lookup and the provisioning Driver’s `readSandboxLogs`.
+
+Gateway and legacy Agent logs remain readable after Sandbox reconfiguration.
+A missing legacy Pod reports `NO_POD`. For managed OpenShell, `runtimeLogContainers`
+checks the saved storage mode and current registration before omitting the Agent
+source. Without an Agent source, OCC reports unknown Harness status for a Dedicated
+Sandbox if the observer is unavailable or the selected Driver changes during the read.
 
 Container log reads set `{ source, events: false }`. Kubernetes `runtimeLogStep`
 gives Pod and Event operations five-second deadlines.
@@ -275,6 +281,7 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 
 ## Changelog
 
+- 2026-12-04 21:13: Describe managed Harness status and log reads after Sandbox reconfiguration. (authoring-run/a4348015-d543-4600-8587-20a95e98c11d - 8b063c72867dfbe486aa50164dba0b7b32b9104f)
 - 2026-11-29 02:15: Explain how Follow scrolls during text selection. (authoring-run/cb397d4b-8f7b-4840-ab13-d0dd640f6e0d - bec40fef3fe06b08a984fe21905f32af76c287ee)
 
 - 2026-11-22 16:53: Distinguish runtime paths. (authoring-run/780fdd65-c36c-4e49-96d0-82230c495d93 - 3eedffbaae63cdc1b006e51d49b88504462d2a5c)

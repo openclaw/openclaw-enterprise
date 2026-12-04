@@ -284,13 +284,30 @@ export class AgentRuntimeObservations {
     );
     return admitRead(() =>
       runtimeLogOperation(signal, async (deadline) => {
+        const sandbox = this.revisionSandboxDriver(driver, binding.revision);
         const [described, harness] = await Promise.all([
           describedAgentRuntime(driver, binding, deadline),
-          this.observedHarness(driver, binding, deadline),
+          this.observedHarness(driver, binding, deadline, sandbox),
         ]);
         const description = withSandboxLogSource(described, () =>
           this.sandboxLogDriver(driver, binding.revision),
         );
+        // Without an Agent container source, a Dedicated Harness needs its own observation.
+        // Never let a missing or replaced observer make the Gateway look sufficient on its own.
+        if (
+          binding.revision.harness.mode === "dedicated" &&
+          binding.revision.sandboxDriverId !== undefined &&
+          !described.sources.some(({ id }) => id === "agent") &&
+          (sandbox?.workspaceStorage !== "provider" ||
+            harness === undefined ||
+            this.revisionSandboxDriver(driver, binding.revision) !== sandbox ||
+            this.dependencies.selectCompute() !== driver)
+        ) {
+          return Object.freeze({
+            ...description,
+            harness: Object.freeze({ state: "unknown" as const, code: "UNAVAILABLE" as const }),
+          });
+        }
         return harness === undefined ? description : Object.freeze({ ...description, harness });
       }),
     );
@@ -380,8 +397,8 @@ export class AgentRuntimeObservations {
     compute: ComputeDriver,
     binding: ComputeAgentRevisionBinding,
     signal: AbortSignal,
+    sandbox = this.revisionSandboxDriver(compute, binding.revision),
   ): Promise<AgentRuntimeHarnessStatus | undefined> {
-    const sandbox = this.revisionSandboxDriver(compute, binding.revision);
     if (
       binding.revision.harness.mode !== "dedicated" ||
       typeof sandbox?.observeHarness !== "function"
