@@ -216,12 +216,12 @@ The console has no chat panel. To give an Agent a task:
 
 ## Open the Agent UI
 
-When browser access is available, choose **Open chat** or **Open Agent UI** in
-the header to open the Agent interface in a new tab. The link description refers
-to the version selected for service, even while you view a draft or historical
-version. **Refresh access** checks availability again. If the button is disabled,
-read the availability message for the next step. The controls are hidden when
-the Installation disables browser access or your account lacks access.
+Use **Open chat** or **Open Agent UI** to open the serving version in a new tab,
+even while viewing a draft or older version. **Refresh access** checks availability.
+A disabled button explains the next step.
+
+If the controls disappeared and you regained access, click **Refresh** in the
+page header. If the link stays hidden, try later, open a new tab, or sign in again.
 
 Gateway managed mode restricts administrative changes by default. OCE deployments
 can overwrite changes made while managed mode is off. Use OCE for durable configuration. See [native admin access](../../reference/agent-native-admin.md)

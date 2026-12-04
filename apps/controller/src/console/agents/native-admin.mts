@@ -73,12 +73,17 @@ function unavailableText(availability: Availability, canEdit: boolean) {
 
 export function renderNativeAdminAccess(
   context: Omit<AgentAccessContext, "namespaceId"> & {
-    deniedReads?: { has(path: string): boolean; remember(path: string): void };
+    deniedReads?: {
+      has(path: string): boolean;
+      remember(path: string): void;
+      forget?(path: string): void;
+    };
   },
   path: string,
   // The caller's latest advisory Agent operate/administer answer; undefined when unknown.
   browserAccessAllowed?: () => Promise<boolean | undefined>,
   options?: {
+    retryDenied?: boolean;
     versionLabel(): string;
     recovery(availability: Availability): HTMLElement | null;
     // False when the caller may not save the Agent's Configuration; undefined when unknown.
@@ -115,7 +120,9 @@ export function renderNativeAdminAccess(
     "Open Agent UI",
     element("span", { "aria-hidden": "true" }, "↗"),
   );
-  const reload = button("Refresh access", () => void load(), { className: "overview-text-button" });
+  const reload = button("Refresh access", () => void load({ retryDenied: failed }), {
+    className: "overview-text-button",
+  });
   const scope = element(
     "p",
     { id: "native-admin-scope" },
@@ -263,8 +270,26 @@ export function renderNativeAdminAccess(
   // A failed read other than a denial keeps the card, its error and Refresh visible.
   let failed = false;
   let pending = false;
+  // A refocus can revoke a mode while a previously denied status is being retried.
+  let retryModes: Set<"admin" | "chat"> | undefined;
   // A refresh that arrives during a read may predate the change it reports; read once more.
   let rereadAfterPending = false;
+
+  function permitsRetry(availability?: Availability) {
+    if (!retryModes) {
+      return true;
+    }
+    return availability?.status === "available"
+      ? retryModes.has(availability.mode)
+      : retryModes.size > 0;
+  }
+
+  function hideAccess() {
+    current = undefined;
+    failed = false;
+    status.textContent = "";
+    error.textContent = "";
+  }
 
   function updateControls() {
     // aria-disabled, not disabled: disabling the focused button drops keyboard focus to the page.
@@ -328,42 +353,46 @@ export function renderNativeAdminAccess(
     );
   }
 
-  async function load() {
+  async function load({ retryDenied = false } = {}) {
     if (!context.isCurrent() || pending) {
       return;
     }
-    // Browser access needs Agent operate or administer; a 403 is audited, so ask once per Agent.
-    if (context.deniedReads?.has(statusPath)) {
+    // A 403 is audited. Passive updates must neither retry it nor hide a failed manual retry.
+    const denied = context.deniedReads?.has(statusPath);
+    if (denied && !retryDenied) {
       current = undefined;
-      failed = false;
       status.textContent = "";
       updateControls();
       return;
     }
     pending = true;
+    retryModes = denied ? new Set(["admin", "chat"]) : undefined;
     error.textContent = "";
     status.textContent = "Checking access…";
     updateControls();
     try {
-      // A caller whose permission answer says no is not asked: the probe's 403 would be a
-      // console error and an audited denial for each Agent page. An unknown answer still asks.
-      if ((await browserAccessAllowed?.()) === false) {
-        if (!context.isCurrent()) {
-          return;
-        }
-        current = undefined;
-        failed = false;
-        status.textContent = "";
+      // An unknown answer permits a first read. Retrying a denial needs operate or administer.
+      const allowed = await browserAccessAllowed?.();
+      if (!context.isCurrent()) {
         return;
       }
-      if (!context.isCurrent()) {
+      if (!permitsRetry() || allowed === false || (denied && allowed !== true)) {
+        hideAccess();
         return;
       }
       const result = await context.request(statusPath);
       if (!context.isCurrent()) {
         return;
       }
-      current = readAvailability(result);
+      const availability = readAvailability(result);
+      if (!permitsRetry(availability)) {
+        hideAccess();
+        return;
+      }
+      current = availability;
+      if (denied) {
+        context.deniedReads?.forget?.(statusPath);
+      }
       failed = false;
       if (current.status === "available") {
         status.textContent = "Browser access is available for this Agent’s current version.";
@@ -384,12 +413,17 @@ export function renderNativeAdminAccess(
       if (failureStatus === 403) {
         context.deniedReads?.remember(statusPath);
       }
+      if (!permitsRetry()) {
+        hideAccess();
+        return;
+      }
       failed = failureStatus !== 403;
       current = undefined;
       status.textContent = "";
       error.textContent = message(cause);
     } finally {
       if (context.isCurrent()) {
+        retryModes = undefined;
         pending = false;
         updateControls();
         if (rereadAfterPending) {
@@ -405,7 +439,17 @@ export function renderNativeAdminAccess(
     launch,
     unavailable,
     updateTarget,
-    ready: load(),
+    ready: load({ retryDenied: options?.retryDenied ?? false }),
+    applyPermissions({ administer, operate }: { administer: boolean; operate: boolean }) {
+      launch.inert = !administer && !operate;
+      // The Controller offers admin first. A revoked mode needs a new status response.
+      if (!administer) {
+        retryModes?.delete("admin");
+      }
+      if (administer || !operate) {
+        retryModes?.delete("chat");
+      }
+    },
     // Rereads access once, for example after the active version or runtime state changes.
     refresh() {
       if (pending) {

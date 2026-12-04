@@ -2233,9 +2233,8 @@ test("failed lane summary preserves the first unsuccessful step", (t) => {
 
 test("lane lists outside the lane table name every lane they must", async (t) => {
   const suiteIndex = indexData(read("scripts/ci/test-suites.json"));
-  // The lane action exposes the cache credentials and sets OCC_CI_IMAGE_CACHE for
-  // exactly the lanes prepare.ts restores the BuildKit cache for. A lane missing
-  // from either condition builds its images cold, and nothing fails.
+  // A missing cache silently makes source builds cold. A shared runtime can
+  // remove the last build from a lane, in which case it needs no cache access.
   const action = loadYaml(".github/actions/run-ci-lane/action.yml");
   const preparation: unknown = await import(
     pathToFileURL(join(repositoryRoot, "scripts/ci/prepare.ts")).href
@@ -2246,6 +2245,15 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
   assert.ok(cached.includes("k3d-otel"), "OTEL preparation restores the image cache");
   const exposeStep = present(action.runs.steps.find((step) => step.id === "image-cache"));
   const prepareStep = present(action.runs.steps.find((step) => step.name === "Prepare lane"));
+  const expression = (value: string) =>
+    value
+      .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+      .replaceAll(
+        "steps.image-mode.outputs.source-build",
+        'steps["image-mode"].outputs["source-build"]',
+      );
+  const exposeIf = expression(present(exposeStep.if));
+  const cacheFlag = expression(present(prepareStep.env.OCC_CI_IMAGE_CACHE));
   const mode = present(action.runs.steps.find(({ id }) => id === "image-mode"));
   const root = temporaryDirectorySync(t, "cache-lane-selection-");
   const output = join(root, "outputs");
@@ -2277,42 +2285,32 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
       assert.ok(firstAgent);
       const sourceBuild = /^source-build=(true|false)$/m.exec(readFileSync(output, "utf8"))?.[1];
       assert.ok(sourceBuild);
-      const evaluate = (expression: string) =>
-        evaluateInContext(
-          expression
-            .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
-            .replaceAll(
-              "steps.image-mode.outputs.first-agent",
-              'steps["image-mode"].outputs["first-agent"]',
-            )
-            .replaceAll(
-              "steps.image-mode.outputs.source-build",
-              'steps["image-mode"].outputs["source-build"]',
-            ),
-          {
-            inputs: { lane },
-            steps: {
-              "image-mode": { outputs: { "first-agent": firstAgent, "source-build": sourceBuild } },
-            },
-          },
-        );
-      const expected = ["dev-up-k3d", "qa-matrix"].includes(lane)
+      const builds = ["dev-up-k3d", "qa-matrix"].includes(lane)
         ? present(
             { "dev-up-k3d": installation, "qa-matrix": qaMatrix }[lane],
           ).prepare.sourceBuildFiles.some((path) => !file || path === file)
         : cached.includes(lane);
-      assert.equal(
-        evaluate(present(exposeStep.if)),
-        expected,
-        `${lane}: ${file}: cache credentials`,
-      );
-      assert.equal(
-        evaluate(present(prepareStep.env.OCC_CI_IMAGE_CACHE)),
-        expected ? "1" : "",
-        `${lane}: ${file}: cache flag`,
-      );
-      if (expected) {
-        observed.add(lane);
+      const acceptsArtifact =
+        lane.startsWith("images-") ||
+        ["gateway-routing", "production-tui", "docker-model"].includes(lane);
+      for (const artifactId of acceptsArtifact ? ["", "123"] : [""]) {
+        const expected = builds && !(artifactId && lane.startsWith("images-runtime-startup"));
+        const label = `${lane}: ${file}: ${artifactId ? "shared runtime" : "source"}`;
+        const inputs = { lane, "runtime-artifact-id": artifactId };
+        const steps = {
+          "image-mode": { outputs: { "first-agent": firstAgent, "source-build": sourceBuild } },
+        };
+        const expose = evaluateInContext(exposeIf, { inputs, steps });
+        assert.equal(expose, expected, `${label}: cache credentials`);
+        const outcome = expose ? "success" : "skipped";
+        const flag = evaluateInContext(cacheFlag, {
+          inputs,
+          steps: { ...steps, "image-cache": { outcome } },
+        });
+        assert.equal(flag, expected ? "1" : "", `${label}: cache flag`);
+        if (expose) {
+          observed.add(lane);
+        }
       }
     }
   }

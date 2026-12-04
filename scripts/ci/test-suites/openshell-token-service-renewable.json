@@ -1,0 +1,48 @@
+{
+  "env": {
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_RENEWABLE": "1"
+  },
+  "requiredEnv": [
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_GATEWAY_ENDPOINT",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_CA_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_MANAGEMENT_CERT_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_MANAGEMENT_KEY_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_OPERATOR_CERT_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_OPERATOR_KEY_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_ISSUER_CERT_FILE",
+    "OCC_TEST_OPENSHELL_TOKEN_SERVICE_ISSUER_KEY_FILE"
+  ],
+  "prepare": {
+    "postgres": true,
+    "requiresPreparedStateForFile": true
+  },
+  "files": [
+    {
+      "path": "tests/integration/postgres-openshell-codex-device.test.ts",
+      "expectedTests": [
+        "OpenShell enrolls the built-in Codex account through device authorization without a Client Secret"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-openshell-oauth-clients.test.ts",
+      "expectedTests": [
+        "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret",
+        "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant",
+        "OpenShell retires an OAuth Source while its Workspace is terminating"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-openshell-github-app.test.ts",
+      "expectedTests": [
+        "OCC discovers GitHub access with the registered OpenShell Secret and fixed mint URLs",
+        "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key",
+        "OpenShell registers a GitHub App before the Namespace has repository access",
+        "GitHub registration pins the configured installation through rotation and registry changes",
+        "OCC retries automatic retirement, preserving manual Sources and the shared signing key",
+        "OpenShell waits for retryable GitHub renewal and fails deployment when the installation needs repair",
+        "OCC recovers an interrupted initial mint without publishing the Source",
+        "OpenShell rejects unverified and replaced GitHub signing keys before publishing a Source"
+      ]
+    }
+  ]
+}

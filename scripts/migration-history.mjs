@@ -8,6 +8,7 @@ import {
   readManifest,
   receiptsMatchEntries,
   refuse,
+  requireLegacyProxyRetirementReady,
   requireReceiptsMatchEntries,
 } from "./migration-history-preflight.ts";
 
@@ -188,6 +189,39 @@ function catalogAtMigrationCount(count, completedCount) {
   }
   if (count === 103 && completedCount > 103) {
     return "preNamespaceParticipantsRan";
+  }
+  if (count === 104 && completedCount > 104) {
+    return "preNarrowGitHubTokenScopes";
+  }
+  if (count === 105 && completedCount > 105) {
+    return "preCredentialClientReceipts";
+  }
+  if (count === 106 && completedCount > 106) {
+    return "preOAuthClientTokenUrls";
+  }
+  if (count === 107 && completedCount > 107) {
+    return "preCredentialRequestHeaders";
+  }
+  if (count === 108 && completedCount > 108) {
+    return "preOAuthSourcePublication";
+  }
+  if (count === 109 && completedCount > 109) {
+    return "preRuntimeAudit";
+  }
+  if (count === 110 && completedCount > 110) {
+    return "preDirectTemplateCredentialSources";
+  }
+  if (count === 111 && completedCount > 111) {
+    return "preSandboxAudit";
+  }
+  if (count === 112 && completedCount > 112) {
+    return "preGitHubSourceLifecycle";
+  }
+  if (count === 113 && completedCount > 113) {
+    return "preGitHubDiscovery";
+  }
+  if (count === 114 && completedCount > 114) {
+    return "preLegacyProxySourceRetirement";
   }
   if (count === completedCount) {
     return "completed";
@@ -639,6 +673,18 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
+      const retirement = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_legacy_proxy_sources"),
+      );
+      // 0060 introduced the Proxy. The first supported history with it is 0062,
+      // which already has both the enrollment and prepared Git tables.
+      if (installedCount >= 62 && installedCount <= retirement) {
+        const guard = migrations[retirement]?.sql[0];
+        if (!guard) {
+          refuse("the pending legacy Proxy retirement has no readiness guard");
+        }
+        await requireLegacyProxyRetirementReady(client, guard);
+      }
     }
     if (!checkOnly) {
       if (history === "completed") {

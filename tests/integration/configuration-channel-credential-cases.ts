@@ -5,7 +5,7 @@ import type { Static } from "typebox";
 import { Check } from "typebox/value";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   AgentResponse,
   AgentRevisionListResponse,
@@ -276,7 +276,6 @@ export function registerConfigurationChannelCredentialCases(
     message: string,
     options?: { label?: string; sentinel?: string },
   ) => {
-    assert.equal(response.status, 400, `${options?.label ?? ""}: ${JSON.stringify(response.body)}`);
     assert.ok(Check(ErrorResponse, response.body));
     fixtures.assertRefused({ status: response.status, body: response.body }, message, options);
   };

@@ -24,9 +24,10 @@ It rejects conflicting runtime settings and catalog rows without a matching
 Save and deployment report these errors in the same order. A draft can still
 omit a required model or runtime until deployment.
 OCC also applies [the settings rules](../../../packages/occ/src/configuration-settings.ts).
-These rules reject unsupported Codex approval policies, a literal
-`gateway.auth.password` or a password SecretRef OpenClaw cannot read
-(`gatewayPasswordRequirement`), and retired settings such as `security.preset`.
+These reject unsupported Codex approval policies, a literal `gateway.auth.password`
+or unreadable password reference (`gatewayPasswordRequirement`), retired
+settings such as `security.preset`, and startup-invalid `utilityModel` shapes
+(empty strings, aliases, and older stored rows remain allowed).
 OCC also calls the selected Compute Driver's optional
 [`validateConfiguration`](../../reference/drivers/compute-admission.md). On
 Kubernetes, this check refuses unsupported channels, model credentials outside the Harness

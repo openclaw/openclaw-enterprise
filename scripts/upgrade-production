@@ -354,6 +354,12 @@ def report_status(parser, directory, *, standalone=False):
             "Keep writes paused and preserve this evidence. On the original cluster, check the API and "
             "Worker replica counts and readiness, then check the Helm release status."
         )
+        if standalone:
+            print(
+                "If a startup check failed during resume, look for private logs such as preflight-api.log "
+                "in this run's upgrade-preflight-resume.* directories. "
+                "Use a log only if you can match it to that attempt."
+            )
     elif observed[startup] and not (observed[".upgrade-lock"] or observed["native-command-failures.tsv"]):
         if observed[blocker]:
             print("Candidate startup and migration checks passed and temporary resources were removed in this attempt.")
@@ -593,7 +599,6 @@ def changed_categories(before, after, categories, prefix=()):
 
 VALUES_CHANGES = {
     ("database", "upgradeMigration"): "migration mode",
-    ("api", "channelDirectoryProxyUrl"): "Slack directory proxy",
     ("installation", "secretName"): "Installation Secret reference",
 }
 RETIRED_COOKIE = "sharedCookieDomain"
@@ -602,6 +607,8 @@ PLUGIN = ("drivers", "plugin")
 
 def protected_values(values):
     projected = deepcopy(values)
+    if projected.get("api") == {}:
+        del projected["api"]
     for section, key in VALUES_CHANGES:
         fields = projected.get(section)
         if isinstance(fields, dict):
@@ -654,8 +661,37 @@ def installation_candidate_allowed(before, candidate):
     return settings_equal(normalized, expected)
 
 
+def separate_stock_box_images(installation):
+    sandbox = setting(installation, "drivers", "sandbox")
+    images = setting(installation, "drivers", "compute", "configuration", "images")
+    return (
+        setting(sandbox, "id") == "strands-box-sandbox"
+        and "package" not in sandbox
+        and isinstance(setting(sandbox, "configuration", "kubernetes", "stockLauncher"), dict)
+        and setting(images, "gateway") != setting(images, "agent")
+    )
+
+
+def retired_channel_setting(values):
+    if "slackProxy" in values:
+        return "slackProxy"
+    api = values.get("api")
+    if isinstance(api, dict) and "channelDirectoryProxyUrl" in api:
+        return "api.channelDirectoryProxyUrl"
+    return None
+
+
 def validate_candidate_inputs(parser, before_values, values, before_installation, installation):
     # The native script still owns validation against the live release.
+    retired = retired_channel_setting(before_values)
+    if retired:
+        parser.error(
+            f"baseline Helm values contain retired {retired}. "
+            "Check docs/guides/deploy/one-off-upgrades.md for supported channel transitions."
+        )
+    retired = retired_channel_setting(values)
+    if retired:
+        parser.error(f"candidate Helm values contain retired {retired}. Remove it from the candidate.")
     baseline = protected_values(before_values)
     candidate = protected_values(values)
     native_admin = candidate.get("agentNativeAdmin")
@@ -715,13 +751,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
         elif check_compatibility:
             try:
                 evidence = runpy.run_path("scripts/upgrade-evidence.py")
-                if evidence["validate_compatibility_preview"](content, controller):
-                    effects.extend([
-                        "The released controller rejected the upgraded migration history in at least one reported check.",
-                        "Helm rollback leaves committed migrations in place. Restoring an earlier backup can discard later writes.",
-                        "Before maintenance, test the recovery controller. Its migrator must accept the upgraded "
-                        "history, and the controller must be able to read later writes.",
-                    ])
+                effects.extend(evidence["validate_compatibility_preview"](content, controller))
             except (OSError, AttributeError, TypeError, ValueError, RecursionError):
                 parser.error(
                     "Supply a passing PostgreSQL compatibility report for the selected controller and retry."
@@ -741,6 +771,13 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
     installation = mappings.get("candidate Installation", before_installation)
     if operation not in ("resume", "migration-apply"):
         validate_candidate_inputs(parser, before_values, values, before_installation, installation)
+        if "runtime" in profile.get("images", {}) and separate_stock_box_images(before_installation):
+            parser.error(
+                "The local stock Strands Box baseline has separate Gateway and Agent images. "
+                "A runtime upgrade would replace both with one image. Omit the runtime for a "
+                "controller-only upgrade, or follow docs/guides/deploy/production-installation-changes.md "
+                "to update the image pair and keep the admission policy in sync."
+            )
 
     migration = setting(values, "database", "upgradeMigration")
     if migration is None:
@@ -758,6 +795,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
         )
     values_changes = changed_categories(before_values, values, {
         **VALUES_CHANGES,
+        ("api", "channelDirectoryProxyUrl"): "Slack directory proxy",
         ("agentNativeAdmin", RETIRED_COOKIE): "retired native admin cookie domain",
     })
     effects.extend(f"Helm values change: {name}" for name in sorted(values_changes))
@@ -841,8 +879,10 @@ def show_plan(parser, profile, profile_relative_path, input_names, effects, oper
     elif "runtime" in images:
         print("  Agents: redeploy those running at the start of the upgrade")
         print(
-            "  For each dedicated Codex Harness, pause workspace writes before comparing files.\n"
+            "  For each dedicated Codex Harness, pause workspace writes and wait for active writes to finish.\n"
             "  Compare every edited file on the persistent volume with an independent copy of its latest version.\n"
+            "  If a save response is missing, compare the file with both the last confirmed version and the submitted draft.\n"
+            "  Keep all copies. If the result is unclear, stop. Have an authorized operator reconcile the files before approving or resuming the upgrade.\n"
             "  If any edit is unverified, do not approve the upgrade. Keep the original Gateway Pod running if it still exists.\n"
             "  Keep writes paused until you verify the edits through the replacement Gateway."
         )

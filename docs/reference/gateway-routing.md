@@ -66,10 +66,10 @@ to the Agent Service in the same namespace. The exact Agent path rewrites to
 TLS ends at Envoy. From there, plaintext HTTP and WebSocket traffic to the
 gateway is restricted by NetworkPolicy.
 
-The route and Service stay stable when a version is activated or a gateway Pod
-is replaced. Retiring an older version preserves the newer gateway's route;
-final gateway cleanup removes it. Compute repairs the route only while
-reconciling a version.
+The route and Service survive activation, Pod replacement and retirement of an
+older version. Compute repairs the route during reconciliation and removes it
+at final cleanup. Runtime audit adds a private path per revision for
+[message lookup](../flows/audit-ledger.md#8-an-analyst-opens-the-user-message-for-a-turn).
 
 ### Native node endpoint
 
@@ -328,4 +328,4 @@ See [HTML preview setup](../guides/deploy/native-admin.md#enable-html-previews).
   and [API mounts](../../deploy/helm/openclaw-enterprise/templates/deployments.yaml).
 - [Kubernetes route contract](drivers/kubernetes-compute/networking-and-isolation.md#private-agent-gateway-routes)
   and [workspace-file execution flow](../flows/workspace-files.md).
-- [Private-routing testing](../testing/kubernetes.md#kubernetes-model-turns-and-secrets).
+- [Private-routing testing](../testing/kubernetes.md#private-gateway-routing).

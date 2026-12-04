@@ -157,7 +157,7 @@ test("reader fixture waits for a current ready endpoint owned by its Service", a
     t.skip(tooling.skip);
     return;
   }
-  const { installPublicGithubReadFixture } = await import("../helpers/public-github-read-k3d.mjs");
+  const { installPublicGithubReadFixture } = await import("../helpers/public-github-read-k3d.ts");
   const serviceUid = "reader-service-uid";
   const podUid = "reader-pod-uid";
   let selector: Record<string, unknown> | undefined;

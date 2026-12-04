@@ -23,6 +23,7 @@ startup configuration; Source creation does not change that configuration.
 Open **Pages/Credentials → Credentials**. The **Credentials** inventory shows readable static, OAuth, and protected Proxy Source metadata.
 Until all consumer workflows support Sources, the page also retains Namespace Secret controls.
 Confirm that the inventory does not show Proxy configuration or credential values.
+Check that **Support OAuth** shows **Reconnect required** and still offers **Disconnect**.
 Open **Create Credential Source** with the keyboard. If you Tab to **Cancel** while templates load,
 focus should stay on **Cancel** when the form appears. Press Enter to close the dialog.
 If you leave focus on the heading, **Preset or Connection Template** should receive focus instead. The
@@ -83,16 +84,16 @@ Inspect these list and failure stories:
 - **Model Source unavailable without an approved destination** preserves the current Source
   and disables replacement for a Configuration that cannot use the approved model preset.
 - **Pages/Create Agent → Existing Source destination mismatch** refuses an incompatible
-  Advanced settings route before saving Configuration or Agent state.
+  **Configuration** tab route before saving Configuration or Agent state.
 
 ## Correct an edited model catalog
 
 Open **Pages/Create Agent → Model choices before credential entry**. Use the
 story's catalog correction steps before entering credentials:
 
-1. In **Advanced settings**, add `models.providers.codex.models` as `{}` to
-   **Configuration JSON**. Close Advanced settings and choose `gpt-6-sol`.
-   Confirm the list returns to **Choose a model**, Advanced settings opens, and
+1. On the **Configuration** tab, add `models.providers.codex.models` as `{}` to
+   **Configuration JSON**. Return to **Basics** and choose `gpt-6-sol`.
+   Confirm the list returns to **Choose a model**, the Configuration tab opens, and
    JSON receives focus. The inline guidance says to use an array of model
    objects with an `id` or remove the field. The raw text stays unchanged.
 2. Correct the list to `[{"id":"gpt-6-astra","cost":{"input":1}}]` and choose

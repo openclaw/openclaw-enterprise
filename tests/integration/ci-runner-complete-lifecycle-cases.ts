@@ -20,6 +20,7 @@ import {
   writeJson,
   writeRunnerManifest,
 } from "../helpers/ci-runner-fixture.ts";
+import { writeK3dKubectl } from "../helpers/ci-runner-k3d-fixture.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const runnerPath = join(repositoryRoot, "scripts/ci/run-tests.ts");
@@ -30,6 +31,8 @@ type LifecycleFixtureOptions = {
   hold?: boolean;
   descendant?: boolean;
   running?: boolean;
+  schedule?: "serial" | "parallel";
+  delayedWatches?: boolean;
 };
 
 type PreparationProcess = { pid: number; pgid: number };
@@ -141,6 +144,8 @@ async function lifecycleFixture(
     hold = false,
     descendant = false,
     running = false,
+    schedule,
+    delayedWatches = false,
   }: LifecycleFixtureOptions = {},
 ) {
   const setup: { paths?: ReturnType<typeof fixturePaths> } = {};
@@ -168,6 +173,27 @@ async function lifecycleFixture(
   const root = await createRunnerFixture(t);
   const paths = fixturePaths(root);
   setup.paths = paths;
+  const directory = join(root, "cluster");
+  if (delayedWatches) {
+    await mkdir(directory);
+  }
+  const resources = delayedWatches
+    ? [
+        {
+          kind: "k3d-cluster",
+          status: "ready",
+          name: "owned",
+          directory,
+          kubeconfig: join(root, "kubeconfig"),
+          context: "k3d-owned",
+          kubectl: await writeK3dKubectl(root, {
+            kind: "late-bookmark",
+            directory: root,
+            ignoreTerm: true,
+          }),
+        },
+      ]
+    : [];
   const shared = `const paths = ${JSON.stringify(paths)};`;
   await writeFile(
     paths.engine,
@@ -195,7 +221,7 @@ async function lifecycleFixture(
       'const pgid = (pid) => Number(readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\\) /su, "").split(" ")[2]);',
       "export async function prepareLane({ statePath }) {",
       '  await appendFile(paths.trace, "prepare:start\\n");',
-      `  const state = { version: 1, repositoryRoot: ${JSON.stringify(await realpath(repositoryRoot))}, lane: "lifecycle", prefix: "openclaw-ci-lifecycle", resources: [], fixture: "owned" };`,
+      `  const state = { version: 1, repositoryRoot: ${JSON.stringify(await realpath(repositoryRoot))}, lane: "lifecycle", prefix: "openclaw-ci-lifecycle", resources: ${JSON.stringify(resources)}, fixture: "owned" };`,
       `  if (${JSON.stringify(failure)} === "cleanup") {`,
       '    const opaque = randomBytes(18).toString("hex");',
       "    await writeFile(paths.cleanupSecret, opaque);",
@@ -220,7 +246,17 @@ async function lifecycleFixture(
       '  await appendFile(paths.trace, "prepare:end\\n");',
       "  return { env: {} };",
       "}",
-      "export async function prepareFile() { return { env: {} }; }",
+      schedule
+        ? [
+            "export async function prepareFile() {",
+            '  await appendFile(paths.trace, "file-prepare\\n");',
+            schedule === "parallel"
+              ? "  await new Promise(resolve => setTimeout(resolve, Number(process.env.CI_RUNNER_TEST_END) - Date.now()));"
+              : "",
+            '  return {cleanup: () => appendFile(paths.trace, "file-cleanup\\n")};',
+            "}",
+          ].join("\n")
+        : "export async function prepareFile() { return { env: {} }; }",
       "",
     ].join("\n"),
   );
@@ -260,6 +296,11 @@ async function lifecycleFixture(
       "  // Private lifecycle IPC routing must not reach test subprocesses.",
       "  assert.equal(process.env.OPENCLAW_CI_COMPLETE_PHASE, undefined);",
       '  await appendFile(paths.trace, "run\\n");',
+      ...(schedule === "serial"
+        ? [
+            "  await new Promise(resolve => setTimeout(resolve, Number(process.env.CI_RUNNER_TEST_END) - Date.now()));",
+          ]
+        : []),
       `  if (${running}) {`,
       "    const processes = [];",
       "    let pid = process.pid;",
@@ -277,7 +318,27 @@ async function lifecycleFixture(
       "",
     ].join("\n"),
   );
-  await writeLifecycleManifest(root, { path: "tests/integration/lifecycle.test.mjs" });
+  const first = "tests/integration/lifecycle.test.mjs";
+  if (schedule) {
+    const second = "tests/integration/second.test.ts";
+    await writeFile(join(root, second), await readFile(join(root, first)));
+    await writeRunnerManifest(
+      root,
+      {
+        lanes: {
+          lifecycle: {
+            files: [{ path: first }, { path: second }],
+            ...(schedule === "parallel"
+              ? { fileConcurrency: 2, parallelFiles: [first, second] }
+              : {}),
+          },
+        },
+      },
+      "scripts/ci/test-suites.json",
+    );
+  } else {
+    await writeLifecycleManifest(root, { path: first });
+  }
   return {
     root,
     ...paths,
@@ -352,6 +413,105 @@ async function startLifecycleFixture(
 }
 
 export function registerCompleteLifecycleCases() {
+  for (const schedule of ["serial", "parallel"] as const) {
+    test(
+      `complete lifecycle checks the default deadline before the next ${schedule} preparation`,
+      {
+        skip: process.platform !== "linux" && "lifecycle process ownership reads /proc",
+      },
+      async (t) => {
+        const fixture = await lifecycleFixture(t, { schedule });
+        // Advance only the parent's clock after lane preparation so the actual run phase
+        // reaches the end of the 30-minute default in seconds, without an explicit deadline.
+        const clock = join(fixture.root, "parent-clock.ts");
+        await writeFile(
+          clock,
+          [
+            'import { existsSync } from "node:fs";',
+            "const now = Date.now;",
+            "Date.now = () => existsSync(process.env.CI_RUNNER_CLOCK_GATE) ? now() : Number(process.env.CI_RUNNER_TEST_DEADLINE) - 30 * 60_000;",
+          ].join("\n"),
+        );
+        const deadline = Date.now() + 5_200;
+        const result = await runRunnerAsync(
+          fixture.args,
+          {
+            CI_RUNNER_CLOCK_GATE: fixture.ready,
+            CI_RUNNER_TEST_DEADLINE: String(deadline),
+            CI_RUNNER_TEST_END: String(deadline - 850),
+            CI_RUNNER_FILE_CONCURRENCY: "2",
+          },
+          { timeout: 20_000, execArgv: ["--import", clock] },
+        );
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 1, result.stderr);
+        const summary = completeResult(await readFile(fixture.results, "utf8"));
+        assert.equal(summary.lifecycle.status, "failed");
+        assert.equal(summary.lifecycle.phases.run.terminal, true);
+        assert.equal(summary.lifecycle.phases.cleanup.status, "passed");
+        assert.equal(summary.files.length, 2);
+        const files = summary.files.map((file) => jsonObject(file, "file result"));
+        assert.ok(files.every((file) => file.mode === schedule));
+        const refused = files.filter((file) => file.nodeExitCode === null);
+        assert.equal(refused.length, schedule === "serial" ? 1 : 2);
+        for (const file of refused) {
+          assert.ok(isJsonArray(file.issues));
+          assert.deepEqual(
+            file.issues.map((issue) => jsonObject(issue, "file issue").code),
+            ["lane-deadline"],
+          );
+        }
+        assert.equal(
+          await readFile(fixture.trace, "utf8"),
+          "prepare:start\nprepare:end\nfile-prepare\n" +
+            (schedule === "serial" ? "run\n" : "") +
+            "file-cleanup\ncleanup\n",
+        );
+        await assert.rejects(readFile(fixture.state), { code: "ENOENT" });
+      },
+    );
+  }
+
+  test(
+    "complete lifecycle stops delayed k3d watches before the run phase expires",
+    {
+      skip: process.platform !== "linux" && "lifecycle process ownership reads /proc",
+    },
+    async (t) => {
+      const fixture = await lifecycleFixture(t, { schedule: "serial", delayedWatches: true });
+      const result = await runRunnerAsync(
+        fixture.args,
+        { CI_RUNNER_DEADLINE_MS: String(Date.now() + 3_200) },
+        { timeout: 20_000 },
+      );
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, 1, result.stderr);
+      const summary = completeResult(await readFile(fixture.results, "utf8"));
+      assert.equal(summary.lifecycle.status, "failed");
+      assert.equal(summary.lifecycle.phases.run.terminal, true);
+      assert.equal(summary.lifecycle.phases.cleanup.status, "passed");
+      assert.equal(summary.files.length, 2);
+      for (const entry of summary.files) {
+        const file = jsonObject(entry, "refused file");
+        assert.equal(file.nodeExitCode, null);
+        assert.ok(isJsonArray(file.issues));
+        assert.deepEqual(
+          file.issues.map((issue) => jsonObject(issue, "file issue").code),
+          ["lane-deadline"],
+        );
+      }
+      assert.equal(
+        await readFile(fixture.trace, "utf8"),
+        "prepare:start\nprepare:end\nfile-prepare\nfile-cleanup\ncleanup\n",
+      );
+      for (const kind of ["pods", "events"]) {
+        assert.equal(await readFile(join(fixture.root, kind + ".started"), "utf8"), "ready");
+      }
+      assert.deepEqual(await readdir(join(fixture.root, "cluster")), []);
+      await assert.rejects(readFile(fixture.state), { code: "ENOENT" });
+    },
+  );
+
   test(
     "complete lifecycle preserves phase failures and performs owned cleanup",
     { skip: process.platform !== "linux" && "lifecycle process ownership reads /proc" },

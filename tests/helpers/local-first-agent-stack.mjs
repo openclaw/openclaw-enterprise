@@ -91,7 +91,7 @@ export async function measureFirstAgentStage(context, stage, operation) {
   }
 }
 
-function withoutModelCredentials(environment) {
+export function withoutModelCredentials(environment) {
   const result = { ...environment };
   delete result.OPENAI_API_KEY;
   delete result.OPENAI_API_KEY_FILE;
@@ -542,7 +542,10 @@ async function availablePorts() {
   }
 }
 
-export async function localFirstAgentStack(context, { modelCredential, nativeModelGrant } = {}) {
+export async function localFirstAgentStack(
+  context,
+  { modelCredential, administratorPassword, nativeModelGrant } = {},
+) {
   if (modelCredential !== undefined && modelCredential !== "openai") {
     throw new Error("Unsupported local first-Agent model credential selection.");
   }
@@ -639,7 +642,12 @@ export async function localFirstAgentStack(context, { modelCredential, nativeMod
       subnet: environment.OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR,
     });
   }
-  const subprocessEnvironment = withoutModelCredentials(environment);
+  const subprocessEnvironment = withoutModelCredentials({
+    ...environment,
+    ...(administratorPassword === undefined
+      ? {}
+      : { OPENCLAW_DEV_PASSWORD: administratorPassword }),
+  });
   const startupArguments = ["dev", "up"];
   if (sandboxDriver === "openshell") {
     // Exercise the public startup input before the regular Agent workflow.
@@ -654,7 +662,7 @@ export async function localFirstAgentStack(context, { modelCredential, nativeMod
     startupArguments.push("--sandbox-network-policy-file", policyFile);
     if (nativeModelGrant) {
       const { OPEN_SHELL_CODEX_BINARIES } =
-        await import("../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts");
+        await import("../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts");
       const ceilingFile = `${directory}-network-policy-ceiling.json`;
       const codexGrants = OPEN_SHELL_CODEX_BINARIES.flatMap((binary, architecture) =>
         ["api.openai.com", "auth.openai.com", "chatgpt.com"].map((host) => ({

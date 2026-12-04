@@ -1,14 +1,10 @@
 import { Type } from "typebox";
-import { Meta } from "./common.ts";
-import {
-  ConnectionTemplateId,
-  ConnectionTemplateResponse,
-  OAuthScope,
-  CredentialClientId,
-  OAuthClientSchema,
-} from "./connection-templates.ts";
+import { ConnectionTemplateId, CredentialClientId, Meta } from "./common.ts";
+import { ConnectionTemplateResponse } from "./connection-templates.ts";
+import { OAuthClientSchema } from "./credential-clients.ts";
+import { OAuthScope } from "./oauth.ts";
 
-/** Namespace use lists connectable templates; the Installation's editor presets stay in the admin catalog. */
+/** The Namespace catalog includes Installation-wide and local Templates, even those awaiting setup. */
 export const UsableConnectionTemplatesResponse = Type.Object(
   { data: Type.Array(ConnectionTemplateResponse.properties.data), meta: Meta },
   { additionalProperties: false },

@@ -29,6 +29,7 @@ import {
   workerFailureDetail,
   rethrowOpenShellFailure,
 } from "../helpers/k3d-failure-diagnostics.ts";
+import { recordImportedMcpCall, verifyNativeMcpTurn } from "../helpers/imported-skill-evidence.ts";
 import { listen } from "../helpers/listen.ts";
 import { hasOrderedDurableCommands } from "../helpers/openshell-durable-command-proof.ts";
 import {
@@ -72,6 +73,60 @@ function completedRolloutCommand(nonce: string, fields: Record<string, unknown> 
     }) + "\n"
   );
 }
+
+test("OpenShell native MCP evidence ties the reply to a fresh authenticated call", async () => {
+  const rows: Parameters<typeof recordImportedMcpCall>[0] = [];
+  // Reuse the RPC ID so only the returned marker can identify the successful call.
+  const allowed = { id: 0, params: { name: "get_allowed" } };
+  const call = (rpc = allowed) => {
+    const result = recordImportedMcpCall(rows, rpc, true);
+    const text = result?.content[0]?.text;
+    assert.ok(text && rows.at(-1)?.marker === text);
+    return text;
+  };
+  const turn = (respond: () => string) =>
+    verifyNativeMcpTurn(
+      async () => [...rows],
+      "agent",
+      async () => {
+        const content = respond();
+        return { statusCode: 200, json: () => ({ choices: [{ message: { content } }] }) };
+      },
+    );
+
+  const old = call();
+  await turn(() => {
+    const fresh = call();
+    assert.notEqual(fresh, old);
+    return `Tool returned ${fresh}`;
+  });
+  const reject = (respond: () => string) =>
+    assert.rejects(
+      turn(respond),
+      /did not return the result of a fresh authenticated get_allowed call/,
+    );
+  await reject(() => old);
+  await reject(() => {
+    call();
+    return old;
+  });
+  await reject(() => {
+    call();
+    return call({ id: 0, params: { name: "get_denied" } });
+  });
+  // The policy check must see every excluded call that reaches the receiver.
+  const start = rows.length;
+  const params = { name: "get_denied" };
+  assert.equal(recordImportedMcpCall(rows, { id: 0, params }, false), undefined);
+  assert.equal(recordImportedMcpCall(rows, { params }, true), undefined);
+  assert.deepEqual(
+    rows.slice(start).map(({ name, authenticated, marker }) => [name, authenticated, marker]),
+    [
+      ["get_denied", false, undefined],
+      ["get_denied", true, undefined],
+    ],
+  );
+});
 
 test("OpenShell durable proof requires two ordered successful commands in one complete rollout", () => {
   const [firstNonce, secondNonce] = gatewayCommandNonces;

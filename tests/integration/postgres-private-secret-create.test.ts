@@ -15,7 +15,7 @@ import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 
 const origin = "https://console.oce.localhost";
@@ -180,6 +180,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
     displayName: "Private client",
     issuer: manual.issuer,
     clientId: randomUUID(),
+    allowedTokenUrls: [manual.tokenUrl],
     tokenEndpointAuthMethod: "client_secret_basic" as const,
     clientSecret: inventedValue(),
   });

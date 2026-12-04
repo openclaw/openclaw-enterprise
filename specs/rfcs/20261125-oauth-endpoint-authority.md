@@ -11,6 +11,8 @@ author: stevenlee-oai
 - **Last updated:** 2026-11-25
 - **Related:** [Credential Design 1.0](20261124-credential-design-1-0/index.md), [OAuth client selection and consent](20261124-credential-design-1-0/oauth-client-associations.md)
 
+> [Proposed amendment](20261201-oauth-client-token-urls.md) lets administrators set the allowed token URLs when registering a Client so manual Templates can work without issuer discovery. The text below describes the original decision.
+
 ## Summary
 
 An OAuth2 CredentialClient identifies an issuer and a client registration. Its Connection Template version owns the authorization, token, and optional revocation URLs. Before saving an approved OAuth Template version, OCC authenticates metadata published by that exact issuer and verifies the endpoints. Exchange and refresh use the verified immutable version and the exact client selected at consent. This replaces the duplicated Client endpoint binding in the related RFCs.

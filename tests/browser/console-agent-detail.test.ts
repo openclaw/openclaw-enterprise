@@ -2923,7 +2923,7 @@ for (const viewport of [
     await page.goto(`${fixture.origin}/console/agents/new?namespace=${empty.id}`);
     await page.getByRole("heading", { name: "Creating Agents is not available" }).waitFor();
     await page.getByText(AGENT_CREATE_DENIED).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Start without Preset" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Start over" }).count(), 0);
     assert.equal(await page.getByRole("link", { name: "← Agents" }).isVisible(), true);
   });
 }
@@ -3719,6 +3719,9 @@ for (const heldMetadata of [false, true]) {
     );
     if (held) {
       await held.requested;
+      const view = page.locator(settledView);
+      await view.getByRole("tab", { name: "Plugins", exact: true, selected: true }).waitFor();
+      await view.getByRole("tabpanel", { name: "Plugins", exact: true }).waitFor();
     } else {
       await page
         .getByText(`${AGENT_SOURCES_DENIED} Missing Secret operate on Admin plugin B.`, {

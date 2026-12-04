@@ -5159,11 +5159,13 @@ export async function readDedicatedNativeChildEvidence(
             const children = new Set([...starts.map((item) => item.agentThreadId), ...receivers]);
             observation.childCount = children.size;
             assert.ok(children.size <= 1, "expected one actual native child");
-            if (observation.parentTurnCompleted && (!spawn || spawnCompleted) && children.size === 1) {
+            if (children.size === 1) {
               const [candidate] = children;
               assert.ok(typeof candidate === "string" && candidate !== "" && candidate !== parent.id);
               if (childId !== undefined) assert.equal(candidate, childId, "native child identity must stay fixed");
               childId = candidate;
+            }
+            if (observation.parentTurnCompleted && (!spawn || spawnCompleted) && children.size === 1) {
               observation.stage = "child-read";
               const child = (await request("thread/read", { threadId: childId, includeTurns: true })).thread;
               assert.equal(child.id, childId, "read must return the selected native child");
@@ -5177,6 +5179,8 @@ export async function readDedicatedNativeChildEvidence(
               assert.ok(child.turns.length <= 1, "expected one turn for the fresh native child");
               const turn = child.turns[0];
               observation.childTaskCompleted = turn?.status === "completed" && turn.error == null;
+              assert.ok(turn?.status !== "failed" && turn?.status !== "interrupted",
+                "the linked native child turn must succeed");
               if (observation.childTaskCompleted) {
                 const messages = turn.items.filter((item) => item.type === "agentMessage");
                 const finals = messages.filter((item) => item.phase === "final_answer");

@@ -7,7 +7,7 @@ import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../apps/controller/src/backends/token-service/codex-oauth-preset.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { AuditEvent, CredentialSourceReference } from "../../packages/contracts/src/index.ts";
 import {
   AuditAppendUnavailableError,
@@ -18,6 +18,7 @@ import {
   TokenServiceSourceInputError,
   type UpdateManagedCredentialSourceInput,
 } from "../../packages/occ/src/index.ts";
+import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
@@ -70,8 +71,10 @@ test(
       authorizationUrl: "https://issuer.example.test/authorize",
       tokenUrl: "https://issuer.example.test/token",
     };
+    const commitProxy = await commitAckProxy(databaseUrl);
     const { controller, inject, pool, principal, state } = await createPostgresAgentApp(t, {
       label: "staged-token-service",
+      transportDatabaseUrl: commitProxy.url,
       authSecret: "staged-token-service-session-secret",
       requestAudit: false,
       controllerOptions: {
@@ -83,7 +86,11 @@ test(
           ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
         ) => provision(...args),
       },
+    }).catch(async (cause: unknown) => {
+      await commitProxy.close();
+      throw cause;
     });
+    t.after(() => commitProxy.close());
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -668,6 +675,7 @@ test(
       displayName: "Public OAuth client",
       issuer: oauthEndpoints.issuer,
       clientId: randomUUID(),
+      allowedTokenUrls: [oauthEndpoints.tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(client.statusCode, 201, client.body);
@@ -707,5 +715,30 @@ test(
     assert.equal((await inject("DELETE", `${base}/${builtin.id}`)).statusCode, 204);
     assert.equal((await inject("DELETE", `/credential-clients/${clientId}`)).statusCode, 204);
     assert.equal((await inject("DELETE", `/connection-templates/${templateId}`)).statusCode, 204);
+
+    await t.test("a lost static Source commit reply keeps the generic 503", async (subtest) => {
+      const name = "Static Source with lost commit reply";
+      const createSecret = core.createNamespacedSecret.bind(core);
+      subtest.mock.method(
+        core,
+        "createNamespacedSecret",
+        async (request: Parameters<typeof createSecret>[0]) => {
+          const stored = await createSecret(request);
+          commitProxy.arm();
+          return stored;
+        },
+        { times: 1 },
+      );
+      const result = await inject("POST", base, { name, type: "static", secret: randomUUID() });
+      assert.equal(result.statusCode, 503);
+      assert.equal(commitProxy.observedCommit, true);
+      const source = await state.read(async ({ credentialSources }) =>
+        (await credentialSources.listCredentialSources(namespaceId)).find(
+          (source) => source.name === name,
+        ),
+      );
+      assert.equal(source?.type, "static");
+      assert.equal(result.json().error.message, "A required platform dependency is unavailable.");
+    });
   },
 );

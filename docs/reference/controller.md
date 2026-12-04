@@ -163,6 +163,20 @@ The worker emits fixed operational event classes through the same logger:
   worker process ran. A restart resets them. Maintenance, cleanup, and stop
   work carry no deployment timing.
 
+  For Kubernetes channel egress, `channelPrepareMs` measures channel preparation
+  in this pass. It includes `channelWaitInstalledMs`, the time spent checking that
+  the expected Envoy configuration is installed across the egress fleet, including
+  validation and polling. Both durations use a monotonic clock and sum repeated
+  calls within the pass, including calls that fail. A step that did not run has no
+  field. Do not add these durations together or add them to `prepareMs`.
+
+  During a dedicated Kubernetes replacement, `predecessorHarnessStopMs`
+  measures the Worker’s call to `harness.stop` for the active predecessor.
+  The timer starts after the old Gateway Pods are gone. A successful return
+  records the duration, including any cleanup inside that call. Later removal
+  of staged credentials and channel retirement are outside the timer. This
+  interval is part of `prepareMs`. Paths that skip the call omit the field.
+
   On a replacement, `predecessorStoppingAtMs` gives the Unix time in milliseconds
   when the database first recorded the old revision entering the
   [stopping phase](agents/planned-replacement.md#common-stop-boundary). The Worker

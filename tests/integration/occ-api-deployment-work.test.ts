@@ -305,10 +305,8 @@ test("Agent deployment status polls the admitted revision work with exact read a
     progress: null,
   });
 
-  const missing = await controller.request(
-    "GET",
-    `/namespaces/${namespace.id}/agents/${agent.id}/deployments/${missingRevisionId}`,
-  );
+  const missingPath = `/namespaces/${namespace.id}/agents/${agent.id}/deployments/${missingRevisionId}`;
+  const missing = await controller.request("GET", missingPath);
   assertApiError(missing, 404, "NOT_FOUND");
 
   const { principal: revisionReader } = await fixture.createAuthPrincipal(
@@ -326,8 +324,13 @@ test("Agent deployment status polls the admitted revision work with exact read a
     subjectKind: "identity",
     subjectId: revisionReader.id,
     roleId: "role-deployment-status-reader",
+    resourceKind: "agent_revision",
+    resourceId: admitted.data.id,
   });
   const readerApp = fixture.createApp(revisionReader);
+  // A reader granted one revision cannot tell whether a different revision exists.
+  const unbound = await injectedRequest(readerApp, "GET", missingPath);
+  assertApiError(unbound, 403, "FORBIDDEN");
   const parentDenied = await injectedRequest(
     readerApp,
     "GET",

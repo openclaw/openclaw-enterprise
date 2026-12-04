@@ -33,7 +33,7 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     import("../helpers/secret-driver.ts"),
     import("../helpers/development.ts"),
     import("../../apps/controller/src/drivers/channel/slack.ts"),
-    import("../../apps/controller/src/drivers/token-service/occ.ts"),
+    import("../../apps/controller/src/drivers/token-service/occ/driver.ts"),
     import("../../apps/controller/src/composition/production-harness.ts"),
     import("../helpers/postgres-harness-auth.ts"),
     import("../helpers/harness-configuration.ts"),

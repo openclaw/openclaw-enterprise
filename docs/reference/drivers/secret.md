@@ -32,16 +32,17 @@ storage and projection methods and optionally supports transient server-side use
 | `resolve(secret)`                         | Check live ownership and return only the reference safe to use for projection. Never return the value or substitute another object. |
 | `compareAndSwap(secret, expected, value)` | Optional. Replace the value only if it matches the expected value. Return false on mismatch.                                        |
 | `withValue(secret, use)`                  | Optional. Verify ownership, pass the current value to the trusted callback, and return its result.                                  |
-| `readCredentialInput(input)`              | Optional. Required for protected static sources. Read the authoritative value and its version from the owned Secret.                |
+| `readCredentialInput(input)`              | Optional. Read the current value and version from the owned Secret. OCC has no runtime caller for this method.                      |
 
 The current `SecretBackendRef` contains `namespaceName`, `name`, `key`, and
 `uid`; these are internal metadata, never caller-selected locations. The public
 `SecretMetadata` contains only `id`, `namespaceId`, `name`, and a platform `ref`.
 OCC rejects empty values, NUL, invalid text, and values above 65,536 UTF-8 bytes.
 
-OCC uses `withValue` for trusted operations that need the current Namespace
-Secret, such as Channel credential validation and directory lookup. Managed
-model and Plugin credentials use the separate TokenService custody path.
+OCC can use optional `withValue` for trusted operations on a Namespace Secret.
+Active Slack credential validation and directory lookup use ready static
+Credential Sources in the same Namespace. Managed model and Plugin credentials
+use the separate TokenService custody path.
 
 For `readCredentialInput`, [`CredentialInputRead`](../../../packages/contracts/src/drivers/credential-proxy/index.ts)
 supplies the stored `secret`, `retention: "none"`, and a `lifetime`. Honor its
@@ -68,12 +69,11 @@ possession of a reference, and backend permissions grant no OCC authority.
 Secret references must belong to the target Namespace. Keep values out of
 responses, Configuration, audit, and logs. A running version can still use an
 older projected value.
-For channel directory lookup, the caller selects an existing same-Namespace
-Secret while creating an Agent or editing an Agent or Configuration. OCC requires
-the corresponding create/update permission and exact Secret `operate`, uses
-`withValue` to read the current value, and rechecks the target permission and
-Secret identity before passing it to the selected ChannelDriver in-process.
-The lookup response contains IDs, names, and workspace identity, never the token.
+For Slack directory lookup, the request names `sourceId` for a ready static
+Credential Source in the same Namespace. OCC checks the target create or update
+permission and exact Source `operate`, then rechecks permissions and Source
+readiness before giving the token to the Channel Driver. The result never
+contains the token. See [Agent channel directory lookup](../../flows/agent-channel-directory.md).
 Backend permissions and encryption remain the operator's responsibility. See
 [Secret binding permissions](../configuration/secrets.md) and [authorization](../authorization.md).
 
@@ -110,15 +110,6 @@ Hosted Codex Plugin discovery uses a ready TokenService account Source.
 Curated catalogs can support discovery without a credential. See
 [Plugin discovery](plugin.md#selection-and-catalogs).
 
-To admit a protected static source, OCC checks the caller's `operate` grant on
-the exact Secret and uses the selected provider to validate the value returned
-by `readCredentialInput`. For a protected request, OCC checks the Agent
-ServicePrincipal's `operate` grant on the Credential Source. Before calling
-the Secret Driver, OCC verifies the stored Driver ID and checks that the
-selected provider is still current. The sender needs separate authorization
-from OCC before it can dispatch the request. See the
-[protected request flow](../../flows/credential-source-egress.md).
-
 During deployment admission, the API asks `resolve` to verify that the current
 backend identity still matches OCC's record. The Agent revision pins the Driver ID
 and normalized binding, not the backend locator or secret bytes. The worker
@@ -130,10 +121,9 @@ model API keys go only to the Harness that executes the model.
 ## Limits
 
 - No public value reads, version history, rollback, credential issuance, or general
-  per-access broker. Workload delivery uses environment projection. Protected
-  static requests keep credential material out of the workload.
-- Updating a Secret does not restart workloads. Redeploy consumers through OCE
-  to refresh projections for the Agent revision before expecting a new environment value.
+  per-access broker. Workload delivery uses environment projection.
+- Updating a Secret does not restart workloads. Redeploy only intended running
+  consumers through OCE to refresh projections for the Agent revision.
 - Kubernetes is the only selectable implementation. Arbitrary installed Secret
   packages and SSH delivery are unsupported; selection alone does not enable them.
 
@@ -144,8 +134,8 @@ model API keys go only to the Harness that executes the model.
 | Creation or update fails before storage | Confirm the Namespace is ready and the input meets the size and text rules.                                                                                             |
 | Binding or deployment is denied         | Check the caller's exact Secret grant and, for deployment, the Agent ServicePrincipal's `operate` grant. Backend RBAC cannot replace either.                            |
 | A Secret cannot be resolved             | Check the selected Driver, backend availability, and whether the original owned object still matches OCC's identity. Do not point OCC to a replacement object manually. |
-| Updated credentials are not visible     | Restart or redeploy the consuming workload and verify the new process became active; updating storage does not refresh existing environments.                           |
-| Deletion is rejected                    | Remove Configuration and deployment references through OCC before retrying.                                                                                             |
+| Updated credentials are not visible     | Revoke exposed credentials immediately. Follow the [delivery steps](kubernetes-secret.md#update-and-redeploy) and verify use of the replacement.                        |
+| Deletion is rejected                    | For a `409` reference conflict, [clear blockers](kubernetes-secret.md#find-a-secrets-consumers). For a Driver mismatch (`503`), retry when its Driver is selected.      |
 
 ## Implementations
 

@@ -235,7 +235,10 @@ export class RepositoryCredentialLifecycle {
     });
   }
 
-  validate(revision: Revision): number | undefined {
+  validate(
+    revision: Revision,
+    live?: Extract<NonNullable<Dependencies["repository"]>, { kind: "bound" }>["policy"],
+  ): number | undefined {
     const snapshot = revision.repositoryCredentials;
     if (snapshot === undefined) {
       return undefined;
@@ -248,7 +251,9 @@ export class RepositoryCredentialLifecycle {
     ) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_PROXY_ADMISSION_MISMATCH");
     }
-    const repository = this.dependencies.repository;
+    const repository = live
+      ? { kind: "bound" as const, policy: live }
+      : this.dependencies.repository;
     const selected = snapshot.driver;
     if (
       !repository ||
