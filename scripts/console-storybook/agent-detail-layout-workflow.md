@@ -168,31 +168,28 @@ visible until **Credentials** opens. Repeat signed in.
    **Open draft** and **Browser chat settings**. In **Browser chat off,
    read-only caller**, it asks you to ask someone who can edit the
    Configuration and offers no settings link.
-5. Open **Components / Workspace / Workspace Navigation** (Keep unsaved files).
-   Clear User context.
-   Switch files and check their role descriptions and Unsaved indicators.
-   Check that selection survives switching Agent tabs. Select Instructions,
-   open Namespaces and go Back. The draft survives and warns that AGENTS.md
-   changed. Enter `Previous guidance` and repeat that round trip. The warning
-   stays visible and Save stays enabled. Enter `Updated guidance` to match
-   the simulated file. The warning clears and Save is disabled. Edit and save
-   AGENTS.md, then reload USER.md. Each action affects only its file.
-6. Repeat file selection on a phone using **Workspace file**. Check the editor
-   fits the screen. Check Missing file, Save needs Agent operate, Write outcome
-   unknown, and Reread keeps a focused editor's caret. A deployment poll must
-   preserve the selected file, caret, and unsaved content.
-   Check **Components / Workspace / Reread after a version change**: a confirmed
-   missing file shows **Missing** in the tabs and phone picker. The browser
-   regression also checks that a later missing-file response clears a previous
-   **Needs attention** indicator.
-   In **Components / Workspace / File reads fail**, one notice names the four
-   files. Each editor shows the message and request ID. No file shows
-   **Needs attention**. Choose **Retry** and check that the notice disappears
-   and the four files load.
-   At desktop and phone widths, open **Components / Workspace / Retry a failed
-   read**. Start Retry, then scroll to the bottom while the reply is pending.
-   Check that the full request ID changes without moving the editor or actions
-   and that Retry keeps focus.
+5. In **Components / Workspace / Workspace Navigation** (Keep unsaved files),
+   clear User context. Switch files and check role descriptions, **Unsaved**
+   badges and selection across Agent tabs. Select Instructions, visit Namespaces
+   and go Back. The draft survives with an AGENTS.md change warning. Repeat with
+   `Previous guidance`. The warning remains and Save stays enabled.
+   `Updated guidance` matches the file, clears the warning and disables Save.
+   Edit and save AGENTS.md, then reload USER.md. Each action affects only its file.
+6. Select files with the phone's **Workspace file** picker. Check editor fit,
+   **Missing file**, **Save needs Agent operate** and **Write outcome unknown**.
+   In **Reread keeps a focused editor's caret**, deployment polling preserves
+   selection, caret and edits.
+
+   **Reread after a version change** shows confirmed absence as **Missing** in
+   tabs and the picker. The browser test checks that this clears **Needs attention**.
+
+   In **File reads fail**, one notice names all four files. Each shows its error
+   and request ID without **Needs attention**. Retry clears the notice and loads all four.
+
+   In **Retry a failed read** on desktop and phone, start Retry and scroll to the
+   bottom before the reply. The full ID changes. The editor, actions and Retry
+   focus stay put.
+
 7. Open **Pages / Agent detail / New version in progress, then current**. Follow
    the reset steps to test a stationary pointer on **Refresh deployment** through
    completion and the delayed overview reread. Clicking during that reread gives immediate
