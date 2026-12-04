@@ -919,20 +919,19 @@ async function createApiSecret(request, namespaceId, name, value) {
     200,
     `Secret read failed with HTTP ${read.status} (${read.error?.code ?? "unknown"})`,
   );
-  // Detail reads include consumers; a newly created, unbound Secret has none. Only the exact
-  // read reports what its caller may do next: every caller here holds Secret update and delete.
-  assert.deepEqual(read.data, {
+  // The upgrade predecessor reports an additional consumer list. An unbound
+  // Secret must be unused in every category the running controller reports.
+  const { consumers, ...metadata } = read.data;
+  assert.deepEqual(metadata, {
     ...response.data,
     callerPermissions: { update: true, delete: true },
-    consumers: {
-      agents: [],
-      configurations: [],
-      credentialSources: [],
-      provisioningRequests: [],
-      unreadable: 0,
-      truncated: false,
-    },
   });
+  const { unreadable, truncated, ...groups } = consumers;
+  assert.equal(unreadable, 0);
+  assert.equal(truncated, false);
+  for (const group of Object.values(groups)) {
+    assert.deepEqual(group, []);
+  }
   return response.data;
 }
 
@@ -958,22 +957,16 @@ function credentialPath(ref) {
   return `/namespaces/${ref.namespaceId}/${collection}/${ref.id}`;
 }
 
-async function updateApiSecret(request, namespaceId, secret, value) {
-  const response = await request("PATCH", `/namespaces/${namespaceId}/secrets/${secret.id}`, {
-    value,
-  });
+async function replaceStaticSource(request, source, value) {
+  const response = await request("PATCH", credentialPath(source.ref), { secret: value });
   assertNoSecretMaterial(
     response,
     [value, process.env.OPENAI_API_KEY],
-    "Secret update is metadata only",
+    "Source update is metadata only",
   );
-  assert.equal(
-    response.status,
-    200,
-    `Secret update failed with HTTP ${response.status} (${response.error?.code ?? "unknown"})`,
-  );
-  assert.deepEqual(response.data, secret, "Secret update keeps the stable public ref");
-  return response.data;
+  assert.equal(response.status, 200, `Source update failed (${response.error?.code})`);
+  assert.deepEqual(response.data.ref, source.ref);
+  assert.equal(response.data.state, "ready");
 }
 
 async function expectApiFailureWithoutSecret(request, method, path, body, secrets, description) {
@@ -2027,21 +2020,21 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     }
     if (includeSecretProbes) {
       const initialProbeValue = `secret-rotation-initial-${randomUUID()}`;
-      const probeSecret = await createApiSecret(
+      const probe = await createApiStaticSource(
         request,
         namespaceId,
         "rotation-probe",
         initialProbeValue,
       );
       const initialPeerProbeValue = `secret-rotation-peer-${randomUUID()}`;
-      const peerProbeSecret = await createApiSecret(
+      const peerProbe = await createApiStaticSource(
         request,
         namespaceId,
         "rotation-peer-probe",
         initialPeerProbeValue,
       );
       const initialSharedProbeValue = `secret-rotation-shared-initial-${randomUUID()}`;
-      const sharedProbeSecret = await createApiSecret(
+      const sharedProbe = await createApiStaticSource(
         request,
         namespaceId,
         "rotation-shared-probe",
@@ -2062,11 +2055,10 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         unboundDeleteValue,
       );
       secretApi = {
-        assignmentPrincipalId: secretAssignmentPrincipalId,
         ...secretApi,
-        probe: probeSecret,
-        peerProbe: peerProbeSecret,
-        sharedProbe: sharedProbeSecret,
+        probe,
+        peerProbe,
+        sharedProbe,
         missingBackend: missingBackendSecret,
         unboundDelete: unboundDeleteSecret,
         initialProbeValue,
@@ -5822,7 +5814,7 @@ async function assertSecretApiNegativeRows(context, topology) {
   await assertMissingBackendSecretBindingFailsBounded(context, topology);
 }
 
-async function assertSameNamespaceSecretSharing(context, topology) {
+async function assertSameNamespaceSourceSharing(context, topology) {
   const peerBindings = {
     [peerSecretRotationProbe]: secretBinding(topology.secretApi.peerProbe.ref),
     [sharedSecretRotationProbe]: secretBinding(topology.secretApi.sharedProbe.ref),
@@ -5837,7 +5829,7 @@ async function assertSameNamespaceSecretSharing(context, topology) {
   );
   assert.equal(configuration.status, 201, JSON.stringify(configuration.error));
   const agent = await topology.request("POST", `/namespaces/${topology.agent.namespaceId}/agents`, {
-    name: `secret-api-shared-consumer-${randomUUID()}`,
+    name: `shared-source-consumer-${randomUUID()}`,
     configurationId: configuration.data.id,
     executionMode: "embedded",
     harnessAuth: topology.agent.harnessAuth,
@@ -5869,27 +5861,6 @@ async function assertSameNamespaceSecretSharing(context, topology) {
     topology.agent.namespaceId,
     agent.data.id,
   );
-  await Promise.all([
-    grantCredentialOperate(
-      topology.observerPool,
-      topology.agent.namespaceId,
-      persistedAgent.servicePrincipalId,
-      topology.secretApi.model.id,
-      "credential_source",
-    ),
-    grantCredentialOperate(
-      topology.observerPool,
-      topology.agent.namespaceId,
-      persistedAgent.servicePrincipalId,
-      topology.secretApi.peerProbe.id,
-    ),
-    grantCredentialOperate(
-      topology.observerPool,
-      topology.agent.namespaceId,
-      persistedAgent.servicePrincipalId,
-      topology.secretApi.sharedProbe.id,
-    ),
-  ]);
   const gatewayPassword = await provisionAgentTransportSecret(
     topology.directory,
     topology.placement,
@@ -5899,7 +5870,7 @@ async function assertSameNamespaceSecretSharing(context, topology) {
   const deployed = await deployEmbeddedAgentAndWait(
     { ...topology, agent: agent.data },
     agent.data.id,
-    "shared Secret consumer",
+    "shared Source consumer",
   );
   const peerTopology = {
     ...topology,
@@ -5953,30 +5924,29 @@ async function assertSameNamespaceSecretSharing(context, topology) {
       name: peerSecretRotationProbe,
       value: topology.secretApi.initialPeerProbeValue,
       expected: { present: false, matches: false },
-      message: "the primary gateway must not receive the peer Agent's private Secret binding",
+      message: "the primary gateway must not receive the peer Agent's private Source binding",
     },
     {
       pod: peerTopology.gatewayPod.metadata.name,
       name: secretRotationProbe,
       value: topology.secretApi.initialProbeValue,
       expected: { present: false, matches: false },
-      message: "the peer gateway must not receive the primary Agent's private Secret binding",
+      message: "the peer gateway must not receive the primary Agent's private Source binding",
     },
     {
       pod: peerTopology.gatewayPod.metadata.name,
       name: peerSecretRotationProbe,
       value: topology.secretApi.initialPeerProbeValue,
       expected: { present: true, matches: true },
-      message: "the peer gateway must receive its private Secret binding",
+      message: "the peer gateway must receive its private Source binding",
     },
   ]);
 
   const primaryPodUid = topology.gatewayPod.metadata.uid;
   const peerPodUid = peerTopology.gatewayPod.metadata.uid;
   const rotatedSharedProbeValue = `secret-rotation-shared-rotated-${randomUUID()}`;
-  await updateApiSecret(
+  await replaceStaticSource(
     topology.request,
-    topology.agent.namespaceId,
     topology.secretApi.sharedProbe,
     rotatedSharedProbeValue,
   );
@@ -5985,13 +5955,13 @@ async function assertSameNamespaceSecretSharing(context, topology) {
     (await resource("pod", topology.gatewayPod.metadata.name, topology.gatewayPlacement)).metadata
       .uid,
     primaryPodUid,
-    "updating a shared Secret must not restart the primary consumer",
+    "updating a shared Source must not restart the primary consumer",
   );
   assert.equal(
     (await resource("pod", peerTopology.gatewayPod.metadata.name, topology.gatewayPlacement))
       .metadata.uid,
     peerPodUid,
-    "updating a shared Secret must not restart the peer consumer",
+    "updating a shared Source must not restart the peer consumer",
   );
   await assertEnvironmentValues(
     [
@@ -6018,7 +5988,7 @@ async function assertSameNamespaceSecretSharing(context, topology) {
   const peerRedeployed = await deployEmbeddedAgentAndWait(
     { ...topology, agent: agent.data },
     agent.data.id,
-    "shared Secret consumer redeploy",
+    "shared Source consumer redeploy",
     { previousUid: peerTopology.gatewayPod.metadata.uid },
   );
   peerTopology.gatewayPod = peerRedeployed.gatewayPod;
@@ -6045,7 +6015,7 @@ async function assertSameNamespaceSecretSharing(context, topology) {
   const primaryRedeployed = await deployEmbeddedAgentAndWait(
     topology,
     topology.agent.id,
-    "primary shared Secret consumer redeploy",
+    "primary shared Source consumer redeploy",
     { previousUid: topology.gatewayPod.metadata.uid },
   );
   topology.gatewayPod = primaryRedeployed.gatewayPod;
@@ -6063,12 +6033,8 @@ async function assertSameNamespaceSecretSharing(context, topology) {
 
   for (const [secret, value, description] of [
     [topology.secretApi.model, process.env.OPENAI_API_KEY, "shared model Source delete"],
-    [topology.secretApi.sharedProbe, rotatedSharedProbeValue, "shared sentinel Secret delete"],
-    [
-      topology.secretApi.peerProbe,
-      topology.secretApi.initialPeerProbeValue,
-      "peer probe Secret delete",
-    ],
+    [topology.secretApi.sharedProbe, rotatedSharedProbeValue, "shared Source delete"],
+    [topology.secretApi.peerProbe, topology.secretApi.initialPeerProbeValue, "peer Source delete"],
   ]) {
     const deleted = await expectApiFailureWithoutSecret(
       topology.request,
@@ -6082,7 +6048,7 @@ async function assertSameNamespaceSecretSharing(context, topology) {
   }
   await assertSecretApiNoLeakage(topology, secretApiProtectedValues(topology));
   context.diagnostic(
-    `secret-api sharing: shared model ${topology.secretApi.model.ref.id} powered selected Agents ${topology.agent.id} and ${agent.data.id}`,
+    `Source sharing: shared model ${topology.secretApi.model.ref.id} powered selected Agents ${topology.agent.id} and ${agent.data.id}`,
   );
 }
 
@@ -6120,14 +6086,8 @@ async function assertUnboundSecretDeletion(context, topology) {
   );
 }
 
-async function assertSecretApiRotationAndRedeploy(context, topology) {
+async function assertSourceRotationAndRedeploy(context, topology) {
   const { model, probe, initialProbeValue } = topology.secretApi;
-  const probeStorage = await storedSecret(
-    topology.observerPool,
-    topology.agent.namespaceId,
-    probe.id,
-  );
-  assert.equal(Object.hasOwn(probeStorage, "agentId"), false);
   await assertProjectedModelKey(topology, topology.gatewayPod);
   await assertNoLegacyModelSecret(topology);
 
@@ -6146,7 +6106,7 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/revisions`,
   );
   assert.equal(beforeRevisions.status, 200, JSON.stringify(beforeRevisions.error));
-  await updateApiSecret(topology.request, topology.agent.namespaceId, probe, rotatedProbeValue);
+  await replaceStaticSource(topology.request, probe, rotatedProbeValue);
   const afterAgent = await topology.request(
     "GET",
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}`,
@@ -6167,7 +6127,7 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   assert.deepEqual(
     afterRevisions.data.map(({ id }) => id),
     beforeRevisions.data.map(({ id }) => id),
-    "Secret update must not admit a new revision or restart the running gateway",
+    "Source update must not admit a new revision or restart the running gateway",
   );
   assert.deepEqual(
     await inspectEnvironmentValue(
@@ -6208,7 +6168,7 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
       initialProbeValue,
     ),
     { present: true, matches: true },
-    "same-revision Pod replacement must retain the admitted Secret projection",
+    "same-revision Pod replacement must retain the staged value",
   );
 
   await assertProjectedModelKey(topology, topology.gatewayPod);
@@ -6298,14 +6258,14 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   const deleteBound = await expectApiFailureWithoutSecret(
     topology.request,
     "DELETE",
-    `/namespaces/${topology.agent.namespaceId}/secrets/${probe.id}`,
+    credentialPath(probe.ref),
     undefined,
     [process.env.OPENAI_API_KEY, rotatedProbeValue],
-    "bound Secret delete",
+    "bound Source delete",
   );
   assert.equal(deleteBound.status, 409);
   context.diagnostic(
-    `secret-api rotation: stable ref ${probe.ref.id}; same-revision restart retained its projection; explicit deploy consumed the latest value`,
+    `Source rotation: stable ref ${probe.ref.id}; same-revision restart retained its projection; explicit deploy consumed the latest value`,
   );
 }
 
@@ -6497,7 +6457,7 @@ async function assertDedicatedToEmbeddedCutover(context, topology) {
   );
 }
 
-async function assertLegacyModelSecretBindingDenied(topology) {
+async function assertReservedModelBindingDenied(topology) {
   const configurationPath = `/namespaces/${topology.agent.namespaceId}/configurations/${topology.agent.configurationId}`;
   const configurationBefore = await topology.request("GET", configurationPath);
   assert.equal(configurationBefore.status, 200);
@@ -6506,42 +6466,29 @@ async function assertLegacyModelSecretBindingDenied(topology) {
     topology.agent.namespaceId,
     topology.agent.id,
   );
-  const value = `dedicated-denied-secret-${randomUUID()}`;
-  const secret = await createApiSecret(
+  const value = `dedicated-denied-source-${randomUUID()}`;
+  const source = await createApiStaticSource(
     topology.request,
     topology.agent.namespaceId,
     "dedicated-model-denied",
     value,
-  );
-  await grantCredentialOperate(
-    topology.observerPool,
-    topology.agent.namespaceId,
-    topology.persistedAgent.servicePrincipalId,
-    secret.id,
-  );
-  await grantCredentialOperate(
-    topology.observerPool,
-    topology.agent.namespaceId,
-    topology.secretApi.assignmentPrincipalId,
-    secret.id,
   );
   const revisionsBefore = await topology.request(
     "GET",
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/revisions`,
   );
   assert.equal(revisionsBefore.status, 200, JSON.stringify(revisionsBefore.error));
-  // Both subjects have Secret operate; rejection must come from the reserved
-  // model destination, before any draft or runtime credential can change.
+  // The caller owns the Source. Only the reserved model destination makes this binding invalid.
   const bound = await expectApiFailureWithoutSecret(
     topology.request,
     "PATCH",
     configurationPath,
     {
       values: configurationBefore.data.values,
-      secretBindings: { OPENAI_API_KEY: secretBinding(secret.ref) },
+      secretBindings: { OPENAI_API_KEY: secretBinding(source.ref) },
     },
     secretApiProtectedValues(topology, [value]),
-    "legacy model binding denial",
+    "reserved model binding denial",
   );
   assert.equal(bound.status, 400, "Configuration cannot select model authentication");
   assert.equal(bound.error?.code, "INVALID_REQUEST");
@@ -6563,7 +6510,7 @@ async function assertLegacyModelSecretBindingDenied(topology) {
   assert.deepEqual(
     revisionsAfter.data,
     revisionsBefore.data,
-    "dedicated model Secret binding denial must happen before revision mutation",
+    "reserved model binding denial must happen before revision mutation",
   );
   assert.deepEqual(
     await storedAgent(topology.observerPool, topology.agent.namespaceId, topology.agent.id),
@@ -7200,7 +7147,7 @@ export {
   assertActualPublicGithubRead,
   assertDedicatedAgentsInstructionsInFreshSession,
   assertDedicatedNativeChildRelay,
-  assertLegacyModelSecretBindingDenied,
+  assertReservedModelBindingDenied,
   assertDedicatedToEmbeddedCutover,
   assertDedicatedWorkspaceResources,
   assertDedicatedWorkspaceRuntime,
@@ -7218,9 +7165,9 @@ export {
   assertRoutedWorkspaceFileReads,
   assertRoutedWorkspaceFilesThroughOcc,
   assertRoutedWorkspaceModelTurn,
-  assertSameNamespaceSecretSharing,
+  assertSameNamespaceSourceSharing,
   assertSecretApiNegativeRows,
-  assertSecretApiRotationAndRedeploy,
+  assertSourceRotationAndRedeploy,
   assertStartupFailureDeploymentStatusDurable,
   assertUnauthorizedCodexSocket,
   assertUnboundSecretDeletion,

@@ -7,7 +7,7 @@ import {
   assertInvalidHarnessAuthStaysUnready,
   assertDedicatedAgentsInstructionsInFreshSession,
   assertDedicatedNativeChildRelay,
-  assertLegacyModelSecretBindingDenied,
+  assertReservedModelBindingDenied,
   assertDedicatedToEmbeddedCutover,
   assertDedicatedWorkspaceResources,
   assertDedicatedWorkspaceRuntime,
@@ -19,9 +19,9 @@ import {
   assertGatewayPrivateResources,
   assertNativeReferenceNegativeControl,
   assertPrivateStateInitContainer,
-  assertSameNamespaceSecretSharing,
+  assertSameNamespaceSourceSharing,
   assertSecretApiNegativeRows,
-  assertSecretApiRotationAndRedeploy,
+  assertSourceRotationAndRedeploy,
   assertStartupFailureDeploymentStatusDurable,
   assertUnauthorizedCodexSocket,
   assertUnboundSecretDeletion,
@@ -300,7 +300,7 @@ test(
     process.stderr.write(
       "k3d dedicated: credential recovery passed; testing legacy binding rejection.\n",
     );
-    await assertLegacyModelSecretBindingDenied(topology);
+    await assertReservedModelBindingDenied(topology);
     process.stderr.write("k3d dedicated: retained state and Pod replacement passed.\n");
     await assertDedicatedToEmbeddedCutover(context, topology);
   },
@@ -416,10 +416,10 @@ test(
       target.status.podIP,
     );
     await assertActualModelTurn(topology);
-    await assertSameNamespaceSecretSharing(context, topology);
+    await assertSameNamespaceSourceSharing(context, topology);
     await assertSecretApiNegativeRows(context, topology);
     await assertUnboundSecretDeletion(context, topology);
-    await assertSecretApiRotationAndRedeploy(context, topology);
+    await assertSourceRotationAndRedeploy(context, topology);
     await assertNativeReferenceNegativeControl(context, topology);
   },
 );
