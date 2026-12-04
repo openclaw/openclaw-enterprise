@@ -11,7 +11,7 @@ import type {
 
 /** The model Source delivered to the shared Gateway Pod in embedded OpenClaw. */
 export function embeddedModelSourceAuth(
-  harness: Pick<RevisionHarnessDescriptor, "id" | "mode">,
+  harness: Pick<RevisionHarnessDescriptor, "id" | "mode"> | undefined,
   auth: HarnessAuthSnapshot | undefined,
 ):
   | Extract<
@@ -19,7 +19,7 @@ export function embeddedModelSourceAuth(
       { readonly method: "credential_source"; readonly tokenServiceInstanceId: string }
     >
   | undefined {
-  return harness.id === "openclaw" &&
+  return harness?.id === "openclaw" &&
     harness.mode === "embedded" &&
     auth?.method === "credential_source" &&
     auth.tokenServiceInstanceId !== undefined

@@ -656,8 +656,7 @@ export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): 
     return;
   }
   const auth = revision.harnessAuth;
-  const embeddedModel =
-    revision.harness === undefined ? undefined : embeddedModelSourceAuth(revision.harness, auth);
+  const embeddedModel = embeddedModelSourceAuth(revision.harness, auth);
   const directEmbeddedModel =
     admission.mode === "unprotected" &&
     embeddedModel?.sourceType === "static" &&

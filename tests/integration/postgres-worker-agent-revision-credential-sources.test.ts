@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { after, type TestContext } from "node:test";
+import type { V1PodTemplateSpec } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { revisionCredentialSourceSnapshot } from "../../packages/contracts/src/index.ts";
 import type {
   AgentRevision,
@@ -2206,12 +2207,18 @@ cases.revisionTest(
     const firstStage = stagedWrites[0]!;
     const staged = (name: string) => transport.read("Secret", name, namespace).data;
     assert.deepEqual(staged(firstStage), { [variable]: encoded(firstKey) });
-    const gateway = transport.templates.find(({ name }) => name.startsWith("gateway-"));
-    assert.ok(gateway);
-    const pod = gateway.template as {
-      spec: { containers: { name: string; env: { name: string; valueFrom?: unknown }[] }[] };
+    const gatewayPod = () => {
+      const gateway = transport.templates.findLast(({ name }) => name.startsWith("gateway-"));
+      const pod = (gateway?.template as V1PodTemplateSpec | undefined)?.spec;
+      assert.ok(pod);
+      return pod;
     };
-    const env = pod.spec.containers.find(({ name }) => name === "gateway")!.env;
+    // Compute fixes the model variable. Only a user-configured binding disables
+    // signing the ownership record used for recovery after a container restart.
+    const signsOwner = () =>
+      gatewayPod().initContainers?.some(({ name }) => name === "prepare-embedded-gateway-owner");
+    assert.equal(signsOwner(), true);
+    const env = gatewayPod().containers.find(({ name }) => name === "gateway")!.env!;
     assert.deepEqual(env.find(({ name }) => name === variable)?.valueFrom, {
       secretKeyRef: { name: firstStage, key: variable, optional: false },
     });
@@ -2235,6 +2242,7 @@ cases.revisionTest(
     });
     const next = await deploy();
     await active(next);
+    assert.equal(signsOwner(), false);
     const nextStage = stagedWrites[1]!;
     assert.deepEqual(staged(nextStage), {
       [variable]: encoded(nextKey),

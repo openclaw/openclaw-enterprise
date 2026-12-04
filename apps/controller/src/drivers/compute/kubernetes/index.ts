@@ -708,6 +708,7 @@ interface GatewayRuntimeAuditTarget {
 }
 
 interface GatewayConfigurationSnapshot {
+  readonly hasConfiguredSecretBindings: boolean;
   readonly name: string;
   readonly revision: number;
   readonly revisionId: string;
@@ -9909,8 +9910,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
   ): Promise<void> {
     const name = this.gatewaySecretsName(revision.agentId, revision.id);
     const ownership = this.pluginRuntimeOwnership(revision);
-    await this.deleteOwnedNamespacedResource("Secret", name, ownership, namespace);
-    if ((await this.getOwned("Secret", name, namespace, ownership)) !== undefined) {
+    const requested = await this.deleteOwnedNamespacedResource(
+      "Secret",
+      name,
+      ownership,
+      namespace,
+    );
+    if (requested && (await this.getOwned("Secret", name, namespace, ownership)) !== undefined) {
       throw new DependencyUnavailableError("The revision's Gateway credentials are still staged.");
     }
   }
@@ -10168,15 +10174,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
   }
 
+  /** Return whether Kubernetes accepted a delete. An absent object needs no further check. */
   private async deleteOwnedNamespacedResource(
     kind: "ConfigMap" | "ServiceAccount" | "NetworkPolicy" | "Secret" | "Service",
     name: string,
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const existing = await this.getOwned(kind, name, namespace, ownership);
     if (existing === undefined) {
-      return;
+      return false;
     }
     const request = {
       name,
@@ -10200,6 +10207,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       },
       { mutating: true },
     );
+    return true;
   }
 
   /**
@@ -14509,6 +14517,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       name: `gateway-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`,
       revision: revision.revision,
       revisionId: revision.id,
+      hasConfiguredSecretBindings: Object.keys(revision.secretBindings ?? {}).length > 0,
       gatewayManagedMode: revision.gatewayManagedMode,
       ...(revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined &&
         this.sandboxDriver?.implementation !== "strands-box" && {
@@ -18188,14 +18197,15 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
     const dedicated = !embedded;
     // The first process to see the signing key must be the packaged launcher.
-    // Custom environment and repository tooling can alter how it is loaded.
+    // Custom bindings and repository tooling can alter how it is loaded. Compute
+    // fixes the model variable itself, even when it shares the staged Secret.
     const recordEmbeddedGatewayOwner =
       embedded &&
       role === "gateway" &&
       runtime !== undefined &&
       configuration !== undefined &&
       Object.keys(environment).length === 0 &&
-      secretEnvironment.length === 0 &&
+      !configuration.hasConfiguredSecretBindings &&
       repositoryMaterial === undefined;
     // Browser delegation has its own Secret mount. The inspected launcher must
     // start from the read-only revision snapshot even when Browser chat is enabled.
