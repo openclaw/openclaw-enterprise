@@ -15,6 +15,7 @@ type Fixture = {
   directory: string;
   engineLog: string;
   env: NodeJS.ProcessEnv;
+  requests: string[];
 };
 
 type LifecycleDependencies = {
@@ -655,7 +656,7 @@ export function registerFirstAgentLockAndRecordCases({
   });
 
   test("first-Agent refuses an unrecognized saved record without calling it old", async (t) => {
-    const { directory, engineLog, env } = await k3dFixture(t);
+    const { directory, engineLog, env, requests } = await k3dFixture(t);
     const recordPath = join(
       directory,
       `first-agent-${createHash("sha256").update("state-contract-test").digest("hex").slice(0, 32)}.json`,
@@ -671,7 +672,8 @@ export function registerFirstAgentLockAndRecordCases({
       controlUi: false,
       secretName: "first-agent-test",
     };
-    const run = async (record: Record<string, unknown>, extraEnv: NodeJS.ProcessEnv = {}) => {
+    const run = async (record: unknown, extraEnv: NodeJS.ProcessEnv = {}) => {
+      requests.length = 0;
       await rm(engineLog, { force: true });
       await writeFile(recordPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
       return runFirstAgentAsync({ ...env, ...extraEnv });
@@ -686,6 +688,10 @@ export function registerFirstAgentLockAndRecordCases({
     const beforePat: Partial<typeof current> = { ...current };
     delete beforePat.authMethod;
     for (const [label, record, extraEnv] of [
+      ["null", null],
+      ["false", false],
+      ["zero", 0],
+      ["empty string", ""],
       ["version 1", { ...current, version: 1 }],
       ["version 2", { ...current, version: 2 }],
       ["version 3 without authMethod", beforePat],
@@ -697,13 +703,18 @@ export function registerFirstAgentLockAndRecordCases({
         { ...current, version: 1 },
         { OPENCLAW_FIRST_AGENT_MODEL: "gpt-other" },
       ],
-    ] satisfies Array<[string, Record<string, unknown>, NodeJS.ProcessEnv?]>) {
+    ] satisfies Array<[string, unknown, NodeJS.ProcessEnv?]>) {
       const saved = `${JSON.stringify(record)}\n`;
       const output = await run(record, extraEnv);
       assert.match(output, /saved record this helper does not recognize/, label);
       assert.match(output, /Choosing a new Agent name starts a different Agent/, label);
       assert.doesNotMatch(output, /older first-agent helper/, label);
       assert.doesNotMatch(output, /differs|Personal access tokens/, label);
+      assert.deepEqual(
+        requests,
+        ["GET /installation", "GET /namespaces", "GET /namespaces/ns_test"],
+        label,
+      );
       assert.equal(await readFile(recordPath, "utf8"), saved, label);
       await assert.rejects(readFile(engineLog), { code: "ENOENT" }, label);
     }
