@@ -253,5 +253,49 @@ test(
         await migrator.query("ALTER TABLE occ.audit_events DROP CONSTRAINT reject_handoff_audit");
       }
     });
+    const source = (
+      await fixture.pool.query(
+        `SELECT p.agent_id,p.revision_id,w.actor_id FROM occ.agent_provisioning_work p JOIN occ.controller_work w ON w.idempotency_key=p.work_id WHERE p.work_id=$1`,
+        [provisioning.workId],
+      )
+    ).rows[0];
+    const key = `agent_revision:${source.revision_id}:maintenance:731`;
+    const successor = `agent_revision:${source.revision_id}:maintenance:732`;
+    const queue = new PostgresWorkQueue(fixture.pool, {
+      maxAttempts: 1,
+      controlPlaneAuditEnabled: true,
+      observeAudit: (observation) => fixture.state.observeWorkAudit(observation),
+    });
+    await queue.enqueue({
+      idempotencyKey: key,
+      namespaceId: namespace.id,
+      agentId: source.agent_id,
+      revisionId: source.revision_id,
+      actorId: source.actor_id,
+    });
+    await fixture.pool.query(
+      "UPDATE occ.controller_work SET attempt_count=1 WHERE idempotency_key=$1",
+      [key],
+    );
+    await queue.recoverStale();
+    await waitUntil(
+      "the recovered successor's queued observation",
+      async () =>
+        (
+          await fixture.pool.query(
+            "SELECT 1 FROM occ.audit_events WHERE action='openclaw.controller_work.queued' AND details->>'workId'=$1",
+            [successor],
+          )
+        ).rowCount === 1,
+    );
+    const registration = (
+      await fixture.pool.query(
+        "SELECT actor_id,details FROM occ.audit_events WHERE action='openclaw.controller_work.queued' AND details->>'workId'=$1",
+        [successor],
+      )
+    ).rows;
+    assert.equal(registration.length, 1);
+    assert.equal(registration[0].actor_id, source.actor_id);
+    assert.equal(registration[0].details.workId, successor);
   },
 );

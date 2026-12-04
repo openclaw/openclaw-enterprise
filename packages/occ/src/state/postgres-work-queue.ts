@@ -655,6 +655,8 @@ const recordProgressCteSql = ({
   RETURNING work_id, reason_code, outcome, refusal, candidate_not_started, stop_yielded
 )`;
 const RECORD_PROGRESS_SQL = `${recordProgressCteSql()} SELECT transitioned.* FROM transitioned`;
+const cleanupSuccessorsSql = `(SELECT COALESCE(jsonb_agg(to_jsonb(successor)), '[]'::jsonb) FROM cleanup_inserted AS successor)`;
+const maintenanceSuccessorsSql = `(SELECT COALESCE(jsonb_agg(to_jsonb(successor)), '[]'::jsonb) FROM continued_maintenance AS successor)`;
 const hasNewDeferralProgressSql = `($9::boolean AND ($11::boolean OR NOT EXISTS (
   SELECT 1 FROM (SELECT prior.outcome, prior.reason_code FROM occ.controller_work_progress prior
     WHERE prior.work_id = transitioned.idempotency_key ORDER BY occurred_at DESC, id DESC LIMIT 1) latest
@@ -678,9 +680,8 @@ const SETTLE_PROVISIONING_FAILURE_SQL = `
 
 /**
  * A repository is scoped to one query client. Supplying an already checked-out
- * transaction client lets enqueue join its resource/audit unit of work. Queue
- * lifecycle transitions emit attributable evidence in the same SQL statement,
- * so standalone pool queries remain atomic without holding a transaction open.
+ * transaction client lets enqueue join business State. Queue transitions return
+ * the changed source and successor rows; their observations are delivered separately.
  */
 export class PostgresWorkQueue {
   private readonly client: PostgresQueryClient;
@@ -1470,7 +1471,7 @@ export class PostgresWorkQueue {
            AND lease_expires_at > clock_timestamp()
          RETURNING *
        ), ${transferRepositoryCleanupSql("false", "false")} ${SETTLE_PROVISIONING_FAILURE_SQL}
-       ${RECORD_PROGRESS_SQL}`,
+       ${recordProgressCteSql()} SELECT transitioned.*, ${cleanupSuccessorsSql} AS cleanup_successors FROM transitioned`,
       [
         claim.idempotencyKey,
         claim.claimToken,
@@ -1486,6 +1487,7 @@ export class PostgresWorkQueue {
       throw new WorkClaimLostError();
     }
     this.observe(asWork(retried.rows[0]), "reconcile", failureCode, "failure");
+    this.observeSuccessors(retried.rows[0]);
   }
 
   async fail(
@@ -1565,7 +1567,8 @@ export class PostgresWorkQueue {
              : "'{}'::jsonb",
        })}
        SELECT EXISTS (SELECT 1 FROM source) AS claim_current,
-         EXISTS (SELECT 1 FROM transitioned) AS failed, (SELECT row_to_json(transitioned) FROM transitioned) AS work`,
+         EXISTS (SELECT 1 FROM transitioned) AS failed, (SELECT row_to_json(transitioned) FROM transitioned) AS work,
+         ${cleanupSuccessorsSql} AS cleanup_successors`,
       [
         claim.idempotencyKey,
         claim.claimToken,
@@ -1577,7 +1580,8 @@ export class PostgresWorkQueue {
       ],
     );
     const result = failed.rows[0] as
-      { claim_current: boolean; failed: boolean; work: unknown } | undefined;
+      | { claim_current: boolean; failed: boolean; work: unknown; cleanup_successors: unknown }
+      | undefined;
     if (result?.claim_current !== true) {
       throw new WorkClaimLostError();
     }
@@ -1593,6 +1597,20 @@ export class PostgresWorkQueue {
       "failure",
       options.candidateNotStarted ? { details: { candidateNotStarted: true } } : {},
     );
+    this.observeSuccessors(result);
+  }
+
+  private observeSuccessors(row: unknown): void {
+    if (!this.controlPlaneAuditEnabled || typeof row !== "object" || row === null) return;
+    const successors = row as { cleanup_successors?: unknown; maintenance_successors?: unknown };
+    for (const [items, reason] of [
+      [successors.cleanup_successors, "REPOSITORY_CLEANUP_QUEUED"],
+      [successors.maintenance_successors, "WORK_QUEUED"],
+    ] as const) {
+      if (!Array.isArray(items)) continue;
+      for (const item of items)
+        this.observe(asWork(item), CONTROLLER_WORK_AUDIT_ACTIONS.queued, reason, "success");
+    }
   }
 
   async recoverStale(input: RecoveryRequest = {}): Promise<RecoverySummary> {
@@ -1669,7 +1687,8 @@ export class PostgresWorkQueue {
             FROM recovering_refused_stops AS stop
             WHERE stop.idempotency_key = transitioned.idempotency_key), '{}'::jsonb)`,
        })}
-       SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal
+       SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal,
+         ${cleanupSuccessorsSql} AS cleanup_successors, ${maintenanceSuccessorsSql} AS maintenance_successors
        FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key`,
       [
         requestedLimit,
@@ -1717,7 +1736,8 @@ export class PostgresWorkQueue {
        ${recordProgressCteSql({
          reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}' ELSE $4::text END`,
        })}
-       SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal
+       SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal,
+         ${cleanupSuccessorsSql} AS cleanup_successors, ${maintenanceSuccessorsSql} AS maintenance_successors
        FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key`,
       [requestedLimit, this.maxAttempts, "failure", "MAX_ATTEMPTS_EXHAUSTED", MAX_BACKOFF_MS],
     );
@@ -1737,6 +1757,8 @@ export class PostgresWorkQueue {
         );
       }
     }
+    this.observeSuccessors(stale.rows[0]);
+    this.observeSuccessors(exhausted.rows[0]);
     const recovered = stale.rows.map(asWork);
     const exhaustedRows = exhausted.rows.map(asWork);
     const exhaustedFailed = exhaustedRows.filter(({ state }) => state === "failed_permanent");
