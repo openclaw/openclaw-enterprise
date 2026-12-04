@@ -142,13 +142,13 @@ Pair `StrandsBoxSandboxDriver` and `StrandsBoxCredentialProxyDriver` for
 GitHub App installation tokens, and approved Connection Template static or OAuth Bearer Sources.
 Refuse personal access tokens, interactive login, and WebSocket credential delivery. The optional
 [receiver profile](strands-box-held-launch.md#receiver-profile-for-the-split-pod) applies only to
-the bundled split Pod driver. The shared Sandbox interface stays unchanged.
+the bundled split Pod driver.
 
 #### Proposed amendment for Dedicated model credentials
 
-Require Credential Proxy for every Dedicated Strands model binding. The stock pilot
-accepts one fixed OpenAI route. Instead, compile the requests and placeholders from
-the admitted `DeploymentPolicy`. For example, a new Responses endpoint must match
+Use Credential Proxy for production Dedicated models. The
+[original stock pilot](../20261130-box-managed-source.md) allowed one fixed OpenAI
+route. Compile requests and placeholders from the admitted `DeploymentPolicy`. For example, a new Responses endpoint must match
 the model Source's Connection Template and the Installation's endpoint list. OCC
 checks both before admitting a new revision. Editing the URL alone grants nothing.
 
@@ -162,8 +162,9 @@ checks both before admitting a new revision. Editing the URL alone grants nothin
   Require network permission and a matching injection rule for that binding and
   presentation. Preserve anonymous routes. Reject rules Box cannot enforce.
 - **Delivery.** Verify all initial values and versions before release. The trusted Box
-  Proxy substitutes the credential for the placeholder. Remove direct key delivery,
-  including the launcher's dedicated-key fallback. Use each Source's type to select
+  Proxy substitutes the credential for the placeholder. Never fall back to a direct
+  key. Retire the separate dedicated-key input once managed delivery covers it.
+  Use each Source's type to select
   fixed or renewable delivery, even when the model is the only binding. Keep refresh
   grants and signing keys in TokenService. Preserve expiry, authorization on renewal,
   withdrawal and retirement checks.
@@ -174,20 +175,44 @@ checks both before admitting a new revision. Editing the URL alone grants nothin
   metadata and HTTPS transport in the Harness. Continue to refuse Codex PATs,
   interactive login inside Box and WebSocket credential delivery.
 
-**Launcher boundary.** The default ARM64 `--receive-container` path still gives
-Codex the key. The [documented receiver build](https://github.com/Kimiyu-186/box/blob/6e46f190d8f953f519ae03d47a342a95f8701beb/crates/box/src/record/config/egress.rs#L3272-L3324)
-uses `credsd://` for signing. It cannot substitute a rotating bearer token.
-Stock Box supports that substitution but requires its own RuntimeClass, unmasked
-procfs and node profiles. Never switch launchers implicitly.
+**Check access before release.** A grant can change while Box verifies launch
+material. Pass a Worker callback, `authorizeStagedRelease`, through
+`ComputeRevisionContext` to `SandboxDriver.activateStagedHarness`. It is
+optional for other profiles. Before issuing a new release, managed stock Box
+must call it after checking the target and material. The Worker rechecks the
+claim, both principals' grants and the revision's Source approvals. If the
+callback is missing or refuses, keep the launcher held. Check owner and expiry
+before writing the release. The IAM check and Kubernetes write are separate
+operations. Revocation after release follows the existing withdrawal procedure.
 
-Before replacing direct delivery to the receiver, qualify a matched build that supports bearer
-substitution and renewal with masked procfs. Keep credentials in the trusted
-interceptor. Verify [descriptor transfer and file-node isolation](strands-box-held-launch.md#trust-boundary)
-separately. The outer process must wait for the Worker to approve the launch
-before it transfers control to the receiver.
-A restart must invalidate the old handshake, even if the Pod keeps the socket
-directory. Refuse unsupported deployments before creating a revision. Never
-fall back from proxy delivery to a direct key.
+#### Development exception for the default receiver
+
+Keep the ARM64 `--receive-container` launcher for development with masked procfs
+and a test Responses endpoint. **Codex and its tools can read and copy the key.**
+A network allowlist cannot confine how they use it. Use a disposable test key.
+Keep the stock launcher separate. Never switch launchers or fall back to a
+direct key if proxy delivery fails.
+
+**Proposed, pending a common Installation setting.** An operator must enable
+development features for the Installation. Selecting the default receiver or
+omitting `stockLauncher` grants no permission. Helm uses production process
+settings even on a local cluster. Keep those startup checks.
+
+For this receiver only, replace the Namespace Secret with an explicit model
+Source. Check development permission at admission and again in the Worker.
+Reject other placements and renewable credentials before delivery. Keep the
+existing Strands pairing with OCC TokenService.
+
+1. Check the deployer and Agent can each operate the exact ready static Source
+   in the Agent's Namespace. Record the receiver and Source on the revision.
+2. The Worker resolves the key through TokenService and rechecks authorization
+   before launch. Kubernetes Compute stages the key for that Harness revision.
+   Strands uses the existing model file in the receiver Pod. Keep this binding
+   out of the separate Gateway and workspace file node. Namespace workload
+   managers can also read the staged copy.
+3. Redeploy for a new value. Withdrawal blocks later managed starts. Stop the
+   receiver before deleting its copy, including on abandoned deployments.
+   Revoke the provider key if copies outside the Pod must stop working.
 
 <a id="alternatives-and-open-decisions"></a>
 
@@ -201,8 +226,8 @@ In a split Pod, NetworkPolicy alone cannot [isolate the file node](strands-box-h
 ## Acceptance Criteria
 
 Run [integration or reproducible manual checks](strands-box-held-launch.md#acceptance-criteria)
-through Installation, Worker, paired Drivers, and real Box `v0.3.3` with invented containment
-credentials.
+through Installation, Worker and paired Drivers. Use real Box `v0.3.3` for stock
+and the matched ARM64 build for the receiver. Use disposable test credentials.
 
 <a id="ac-0"></a>
 
@@ -239,6 +264,11 @@ credentials.
   the value. Reject PATs. Verify a model-only OAuth turn through the proxy. Repeat
   after renewal on the same revision. Deny an expired token and a stale release.
 
+- **AC-4b (Development receiver).** Verify direct use against a test endpoint,
+  rotation on redeploy and cleanup after Stop. Confirm the separate Gateway
+  lacks this binding. Refuse production use, lost grants and nonstatic Sources
+  without starting the receiver. A changed installation must still permit Stop.
+
 <a id="ac-5"></a>
 
 - **AC-5** ([Journey](#goal-journey)). Use clean ARM64 Helm, reviewed images, and authorized
@@ -264,8 +294,9 @@ credentials.
 
 [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191) implements the
 [managed stock launcher](../../../docs/reference/drivers/strands-box.md#use-a-managed-model-source)
-changes for static model Sources and Codex device login. The default receiver and
-the stock launcher's dedicated-key mode still need to move to managed delivery.
+changes for static model Sources and Codex device login. The development
+receiver proposal above is pending implementation. The older stock
+dedicated-key path still needs a route to managed grants.
 
 The API and Worker checks use a controlled issuer and Kubernetes responses.
 On a running Box, verify substitution, refusal before an upstream request and

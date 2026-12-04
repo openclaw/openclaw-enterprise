@@ -28,10 +28,10 @@ the following work remains. Retire the public resource after the last caller mov
   final cleanup below.
 - [ ] **Models.** [#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)
   covers direct delivery of static keys to Embedded OpenClaw. Require a
-  Credential Proxy for Dedicated models. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
+  Credential Proxy for production Dedicated models. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
   covers the managed stock Strands Box launcher. The [Strands plan](20261118-strands-box.md)
-  tracks the receiver, dedicated-key mode and live checks. Reject unsupported
-  placements before deployment.
+  tracks the proposed development receiver exception, dedicated-key mode and
+  live checks. Reject unsupported placements before deployment.
 - [ ] **Configuration and provisioning.** Move remaining environment bindings
   and their Console, CLI, Preset and Worker callers to Sources. Check saved
   drafts and resumed provisioning. Track
