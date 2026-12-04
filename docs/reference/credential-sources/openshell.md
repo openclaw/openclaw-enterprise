@@ -165,8 +165,8 @@ Secret for other accounts. Revoke the upstream grant separately at the issuer.
 
 ## GitHub App custody
 
-For either setup, give the API and Worker the [operator identity](#configure-the-installation)
-through `operatorTls`. Use a generated placement for the Agent's ready Namespace.
+Give the API [operator access](#configure-the-installation) through `operatorTls`.
+Use a generated placement for the Agent's ready Namespace.
 
 ### Manage repositories in the Console
 
@@ -177,19 +177,24 @@ in OCC and leaves the Secret's URLs unchanged. Rotation keeps the URLs.
 Register another Client for a new URL. [OpenShell #6141](https://github.com/ai-openshell/openshell/issues/6141)
 concerns editing them in place.
 
-**Decide whether to allow Secret reveal on this Gateway.** The switch allows
-authorized operators to read other accessible Workspace Secrets too. OCC never
-enables it. For stored-key discovery, TokenService checks the Client, placement
+**Only enable discovery if you trust both the API and Worker as Gateway operators.**
+Set `--enable-secret-reveal true` on the Gateway. This lets authorized operators
+read all accessible Workspace Secrets. OCC never enables it. For discovery
+with a saved key, TokenService checks the Client, placement
 and Secret ownership and calls `RevealSecret` over operator mTLS. The long-lived
 key enters OCC memory to sign a short-lived App JWT. OCC keeps no second copy.
 The JWT carries App-wide authority beyond the approved Provider URLs. OCC uses
 it to check installations and requests a temporary metadata-read token to list
 repositories. It revokes that token after use.
 
+Provision a separate operator certificate for the Worker at its `operatorTls`
+paths. The Worker checks GitHub again before activation. If the API succeeds
+but activation cannot verify membership, check the Worker's certificate,
+Gateway access and connectivity to GitHub. A failed lookup preserves saved grants.
+
 With reveal disabled you can verify a supplied key, register or rotate it and
-remove saved access. Stored discovery, new live grants and deployment checks
-that need the key fail closed. Configured Git and existing Provider renewal can
-continue. [OpenShell #6188](https://github.com/ai-openshell/openshell/issues/6188)
+remove saved access. Checks that require the saved key fail. File-based Git and
+existing Provider renewal work without reveal or a Worker operator certificate. [OpenShell #6188](https://github.com/ai-openshell/openshell/issues/6188)
 could keep the key in OpenShell during discovery. It is optional and does not
 block Credential Design 1.0.
 

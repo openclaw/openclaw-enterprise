@@ -288,8 +288,23 @@ export const CredentialClientListResponse = Type.Object(
         githubAppScopes: Type.Optional(
           Type.Array(Type.Union([Type.Literal("namespace"), Type.Literal("installation")])),
         ),
-        githubAppCustody: Type.Optional(
-          Type.Union([Type.Literal("occ"), Type.Literal("openshell")]),
+        githubDiscovery: Type.Optional(
+          Type.Object(
+            {
+              requiresSecretReveal: Type.Boolean({
+                description:
+                  "Checking GitHub with the saved key requires Gateway-wide Secret reveal. This does not indicate whether the operator has enabled it.",
+              }),
+              fixedTokenUrlLimit: Type.Optional(
+                Type.Integer({
+                  minimum: 1,
+                  description:
+                    "When present, registration fixes up to this many installation token URLs. A new URL requires a separate Client.",
+                }),
+              ),
+            },
+            strict,
+          ),
         ),
         githubAppRegistration: Type.Optional(
           Type.Object({ appId: GitHubNumericId, tokenUrl: HttpsUrl }, strict),

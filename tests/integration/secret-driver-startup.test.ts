@@ -3,21 +3,27 @@ import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import {
   ConfigurationValidationError,
-  GitHubRepositoryDiscoveryError,
-  GitHubInstallationChangedError,
   type CredentialProxyDriver,
 } from "../../packages/contracts/src/index.ts";
 import {
   DependencyUnavailableError,
+  GitHubInstallationChangedError,
+  GitHubRepositoryDiscoveryError,
   InMemoryPlatformState,
   OpenClawController,
   ScopeViolationError,
 } from "../../packages/occ/src/index.ts";
-import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import { createBootstrapAdministratorSeed, NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import {
+  bindGitHubApp,
+  installTokenServiceDriver,
+} from "../../apps/controller/src/composition/token-service.ts";
+import { createGitHubDiscovery } from "../../apps/controller/src/connections/github-app-discovery.ts";
 import {
   KubernetesSecretDriver,
   SecretBackendUnavailableError,
 } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
+import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
@@ -26,9 +32,19 @@ import {
   createInstallationDriverConfiguration as installation,
 } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
+import { registerAndSelectDrivers } from "../helpers/development.ts";
+import { createDevelopmentIAMState } from "../helpers/development-iam-state.ts";
+import {
+  FakeSecretCoreV1Api,
+  useInstallationSecretDriver,
+} from "../helpers/kubernetes-secret-core.ts";
 import { testPool } from "../helpers/postgres-database.mjs";
-import { fixtureAppId, startGitHubFixture } from "../fixtures/repository-credentials/github.ts";
+import {
+  fixtureAppId,
+  fixtureInstallationId,
+  startGitHubFixture,
+  type GitHubFixture,
+} from "../fixtures/repository-credentials/github.ts";
 import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys.ts";
 
 test("secret-driver-startup constructs the bundled KubernetesSecretDriver from Installation YAML", async (t) => {
@@ -216,23 +232,6 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     ),
     ScopeViolationError,
   );
-  // An invalid signing key must be refused before contacting GitHub or storing custody.
-  const countBeforeInvalidClient = core.secrets.size;
-  await assert.rejects(
-    owner.registerClientSecret(
-      {
-        kind: "github-app",
-        allowedTokenUrls: ["https://api.github.com/app/installations/12345/access_tokens"],
-        id: `ccr_${randomUUID()}`,
-        tokenServiceInstanceId: initialInstance,
-        appId: "123",
-      },
-      randomUUID(),
-      AbortSignal.timeout(5_000),
-    ),
-    ScopeViolationError,
-  );
-  assert.equal(core.secrets.size, countBeforeInvalidClient);
   const nextClientSecret = randomUUID();
   await owner.updateClientSecret(client, nextClientSecret, AbortSignal.timeout(5_000));
   assert.equal(
@@ -286,36 +285,69 @@ test("TokenService startup keeps marker ownership with the selected private Secr
   );
 });
 
-function githubOwner(gh: { origin: string; tls: { ca: Uint8Array } }) {
-  const core = new FakeSecretCoreV1Api();
-  const secretDriver = new KubernetesSecretDriver({ authentication: { mode: "inCluster" } });
-  Reflect.set(secretDriver, "client", Promise.resolve(core));
-  const installationId = `ins_${randomUUID()}`;
-  const instanceId = randomUUID();
+async function githubOwner(gh: GitHubFixture) {
+  const state = new InMemoryPlatformState();
+  const installation = {
+    id: `ins_${randomUUID()}`,
+    name: "GitHub App",
+    createdAt: new Date().toISOString(),
+  };
+  await state.transact((unit) => unit.installations.createInstallation(installation));
+  const controller = new OpenClawController(installation, { state });
+  const { core, driver } = useInstallationSecretDriver(controller);
+  const instanceId = await controller.activateTokenServiceInstance("occ", randomUUID());
+  const options = { apiOrigin: gh.origin, ca: gh.tls.ca };
   const owner = new OCCTokenServiceDriver(
     "occ",
-    installationId,
-    secretDriver.privateSecrets,
+    installation.id,
+    driver.privateSecrets,
     instanceId,
-    new InMemoryPlatformState(),
+    state,
     undefined,
     undefined,
-    { apiOrigin: gh.origin, ca: gh.tls.ca },
+    options,
   );
-  const client = {
-    kind: "github-app" as const,
-    id: `ccr_${randomUUID()}`,
-    tokenServiceInstanceId: instanceId,
-    appId: fixtureAppId,
-  };
-  return { owner, core, client, installationId, instanceId, secretDriver };
+  return { owner, core, controller, instanceId, options };
 }
 
-test("TokenService verifies the GitHub App before private custody and hot key replacement", async (t) => {
+test("OCC verifies the configured GitHub App before storing or rotating the Client key", async (t) => {
   const gh = await startGitHubFixture(t, { clock: createSystemClock() });
-  const { owner, core, client, installationId, instanceId, secretDriver } = githubOwner(gh);
+  const { owner, core, controller, instanceId, options } = await githubOwner(gh);
+  const admin = createBootstrapAdministratorSeed(
+    controller.installation.id,
+    "https://identity.example.org",
+    { id: "admin" },
+  );
+  const actor = admin.principal.id;
+  const iam = new NativeIAMDriver({
+    loadNativeIAMState: async () => createDevelopmentIAMState(admin),
+  });
+  registerAndSelectDrivers(controller, [iam, owner]);
+  const registry = {
+    version: 1 as const,
+    backendId: "github",
+    providerInstanceId: "github-fixture",
+    appId: fixtureAppId,
+    githubInstallationId: fixtureInstallationId,
+    maximumDurationSeconds: 3600,
+    repositories: [],
+  };
+  bindGitHubApp(controller, owner, registry, options);
+  const register = (privateKey: string) =>
+    controller.createCredentialClient(actor, {
+      kind: "github-app",
+      displayName: "Repository App",
+      appId: fixtureAppId,
+      privateKey,
+    });
+  await assert.rejects(register(randomUUID()), ScopeViolationError);
+  assert.equal(gh.trace.length, 0);
+  assert.equal(core.secrets.size, 0);
+
   const firstKey = gh.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  await owner.registerClientSecret(client, firstKey, t.signal);
+  const client = await register(firstKey);
+  const rotate = (privateKey: string) =>
+    controller.rotateCredentialClient(actor, client.id, { kind: "github-app", privateKey });
   assert.deepEqual(
     gh.trace.map(({ method, target }) => ({ method, target })),
     [{ method: "GET", target: "/app" }],
@@ -332,21 +364,22 @@ test("TokenService verifies the GitHub App before private custody and hot key re
     return createHash("sha256").update(encoded).digest("hex");
   };
   const firstDigest = privateDigest();
-  const untrustedOwner = new OCCTokenServiceDriver(
-    "occ",
-    installationId,
-    secretDriver.privateSecrets,
-    instanceId,
-    new InMemoryPlatformState(),
-    undefined,
-    undefined,
-    { apiOrigin: gh.origin },
-  );
+  const next = sharedRsaKeyPair("github-app-client-replacement");
+  const nextKey = next.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
+  // Even another trusted endpoint that accepts this key must never receive the Client's JWT.
+  const other = await startGitHubFixture(t, {
+    clock: createSystemClock(),
+    keyPair: next,
+    tls: gh.tls,
+  });
+  bindGitHubApp(controller, owner, registry, { apiOrigin: other.origin, ca: other.tls.ca });
+  await assert.rejects(rotate(nextKey), ScopeViolationError);
+  assert.equal(other.trace.length, 0);
+
+  bindGitHubApp(controller, owner, registry, { apiOrigin: gh.origin });
   const requestsBeforeUntrusted = gh.trace.length;
-  await assert.rejects(
-    untrustedOwner.updateClientSecret(client, firstKey, t.signal),
-    ScopeViolationError,
-  );
+  await assert.rejects(rotate(nextKey), ScopeViolationError);
   assert.equal(
     gh.trace.length,
     requestsBeforeUntrusted,
@@ -354,16 +387,10 @@ test("TokenService verifies the GitHub App before private custody and hot key re
   );
   assert.ok(privateDigest() === firstDigest, "failed TLS verification must preserve custody");
 
-  gh.setAppIdentityId(Number(fixtureAppId) + 1);
-  await assert.rejects(owner.updateClientSecret(client, firstKey, t.signal), ScopeViolationError);
-  assert.ok(privateDigest() === firstDigest, "a mismatched App must preserve the prior key");
-  gh.setAppIdentityId(Number(fixtureAppId));
-
-  const next = sharedRsaKeyPair("github-app-client-replacement");
-  const nextKey = next.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  bindGitHubApp(controller, owner, registry, options);
   // A valid RSA key for another App must reach GitHub verification and leave current custody intact.
   const requestsBeforeWrongKey = gh.trace.length;
-  await assert.rejects(owner.updateClientSecret(client, nextKey, t.signal), ScopeViolationError);
+  await assert.rejects(rotate(nextKey), ScopeViolationError);
   assert.equal(gh.trace.length, requestsBeforeWrongKey + 1);
   assert.deepEqual(
     { method: gh.trace.at(-1)?.method, target: gh.trace.at(-1)?.target },
@@ -375,18 +402,42 @@ test("TokenService verifies the GitHub App before private custody and hot key re
   );
 
   gh.setAppPublicKey(next.publicKey);
-  await owner.updateClientSecret(client, nextKey, t.signal);
+  gh.setAppIdentityId(Number(fixtureAppId) + 1);
+  await assert.rejects(rotate(nextKey), ScopeViolationError);
+  assert.ok(privateDigest() === firstDigest, "a mismatched App must preserve the prior key");
+
+  gh.setAppIdentityId(Number(fixtureAppId));
+  await rotate(nextKey);
   assert.ok(privateDigest() !== firstDigest, "rotation replaces the current private reference");
   assert.equal(gh.issuesOfTokens.length, 0);
 
   // The OAuth resolution operation must never disclose a GitHub App signing key.
   await assert.rejects(
-    Reflect.apply(owner.resolveClientSecret, owner, [client, t.signal]),
+    Reflect.apply(owner.resolveClientSecret, owner, [
+      { ...client, tokenServiceInstanceId: instanceId },
+      t.signal,
+    ]),
     ScopeViolationError,
   );
-  await owner.removeClientSecret(client, t.signal);
+  await controller.deleteCredentialClient(actor, client.id);
+  assert.deepEqual(await controller.cleanupCredentialClients(), []);
   assert.equal(core.secrets.size, 0);
 });
+
+async function githubDiscovery(gh: GitHubFixture) {
+  const { owner, core, instanceId, options } = await githubOwner(gh);
+  const discovery = createGitHubDiscovery(
+    createGitHubAppSourceIssuer(options),
+    owner.signClientAssertion.bind(owner),
+  );
+  const client = {
+    kind: "github-app" as const,
+    id: `ccr_${randomUUID()}`,
+    tokenServiceInstanceId: instanceId,
+    appId: fixtureAppId,
+  };
+  return { owner, core, client, discovery };
+}
 
 test("GitHub discovery pages with the stored OCC key and distinguishes lost access from an incomplete listing", async (t) => {
   let unsafeLink = false;
@@ -395,7 +446,7 @@ test("GitHub discovery pages with the stored OCC key and distinguishes lost acce
     discoveryLink: (link) =>
       unsafeLink ? link.replace("/installation/repositories", "/app/installations") : link,
   });
-  const { owner, client, core } = githubOwner(gh);
+  const { owner, client, core, discovery } = await githubDiscovery(gh);
   const first = gh.installations[0]!;
   for (let i = 2; i <= 21; i++) {
     gh.installations.push({
@@ -406,7 +457,7 @@ test("GitHub discovery pages with the stored OCC key and distinguishes lost acce
     });
   }
   const privateKey = gh.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  const preview = await owner.listGitHubInstallations(
+  const preview = await discovery.listGitHubInstallations(
     { appId: fixtureAppId, privateKey },
     t.signal,
   );
@@ -417,7 +468,7 @@ test("GitHub discovery pages with the stored OCC key and distinguishes lost acce
   await owner.registerClientSecret(saved, privateKey, t.signal);
   const checked = gh.trace.length;
   await assert.rejects(
-    owner.listGitHubInstallations({ ...saved, origin: "https://other.invalid" }, t.signal),
+    discovery.listGitHubInstallations({ ...saved, origin: "https://other.invalid" }, t.signal),
     DependencyUnavailableError,
   );
   assert.equal(gh.trace.length, checked, "never sign against a changed GitHub origin");
@@ -426,7 +477,7 @@ test("GitHub discovery pages with the stored OCC key and distinguishes lost acce
     repository: `fixture/repo-${i}`,
   }));
   gh.setRepositories([...repositories, { repositoryId: "55", repository: "fixture/.github" }]);
-  const read = () => owner.listGitHubRepositories(saved, approved, t.signal);
+  const read = () => discovery.listGitHubRepositories(saved, approved, t.signal);
   assert.deepEqual((await read()).repositories, repositories);
   assert.deepEqual(gh.issuesOfTokens[0]?.permissions, { metadata: "read" });
   assert.equal(gh.issuesOfTokens[0]?.repositoryIds, "installation");
@@ -455,7 +506,7 @@ test("GitHub discovery pages with the stored OCC key and distinguishes lost acce
     owner: { id: 42, login: "elsewhere", type: "Organization" },
   });
   const replacement = [{ ...retained, repositoryId: "99" }];
-  const check = () => owner.listGitHubRepositories(saved, approved, t.signal, assigned);
+  const check = () => discovery.listGitHubRepositories(saved, approved, t.signal, assigned);
   gh.setRepositories(replacement);
   gh.setRepositoriesAfterPage([retained]);
   gh.setRevokeStatus(503);
@@ -512,16 +563,16 @@ test("GitHub discovery revokes rejected and cancelled grants and reports uncerta
       }
     },
   });
-  const { owner, client } = githubOwner(gh);
+  const { owner, client, discovery } = await githubDiscovery(gh);
   const privateKey = gh.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  const preview = await owner.listGitHubInstallations(
+  const preview = await discovery.listGitHubInstallations(
     { appId: fixtureAppId, privateKey },
     t.signal,
   );
   const approved = preview.installations[0]!;
   const saved = { ...client, origin: gh.origin, allowedTokenUrls: [approved.tokenUrl] };
   await owner.registerClientSecret(saved, privateKey, t.signal);
-  const read = (signal: AbortSignal) => owner.listGitHubRepositories(saved, approved, signal);
+  const read = (signal: AbortSignal) => discovery.listGitHubRepositories(saved, approved, signal);
   await assert.rejects(read(t.signal), DependencyUnavailableError);
   assert.equal(gh.tokenState()[0]?.revoked, true);
 

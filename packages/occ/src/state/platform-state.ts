@@ -623,7 +623,7 @@ function matchesGitHubRepositoryGrants(
     source?.ownerCapability !== "token_service" ||
     source.type !== "github-app-installation" ||
     source.state !== "ready" ||
-    source.clientId !== access.githubAppClientId ||
+    source.credentialClientId !== access.githubAppClientId ||
     (access.githubInstallationId !== undefined &&
       access.githubInstallationId !== source.scope.installationId) ||
     revision.harnessAuth.method !== "credential_source" ||
@@ -1565,9 +1565,9 @@ function assertCredentialSource(source: CredentialSource): void {
     : (source.type === "static" ||
         source.type === "oauth2-refresh-token" ||
         (source.type === "github-app-installation" &&
-          typeof source.clientId === "string" &&
+          typeof source.credentialClientId === "string" &&
           /^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-            source.clientId,
+            source.credentialClientId,
           ) &&
           validGitHubAppSourceScope(source.scope))) &&
       typeof source.tokenServiceInstanceId === "string" &&
@@ -1625,29 +1625,9 @@ function updateOAuthConsent(
     Pick<OAuthSourceConsent, "grantedScopes" | "revocationRequestedBy" | "revokedAt">
   >,
 ): OAuthCredentialSource {
-  const common = {
-    id: source.id,
-    namespaceId: source.namespaceId,
-    name: source.name,
-    type: source.type,
-    ownerCapability: source.ownerCapability,
-    tokenServiceInstanceId: source.tokenServiceInstanceId,
-    state: source.state,
-    createdAt: source.createdAt,
-  };
-  if (source.consent.kind === "connection_template") {
-    if (source.connectionTemplateId === undefined) {
-      throw new ResourceStateConflictError(
-        "The OAuth Source requires its configured Template version.",
-      );
-    }
-    return {
-      ...common,
-      connectionTemplateId: source.connectionTemplateId,
-      consent: { ...source.consent, ...update },
-    };
-  }
-  return { ...common, consent: { ...source.consent, ...update } };
+  const updated = { ...source };
+  updated.consent = { ...source.consent, ...update };
+  return updated;
 }
 
 function namespaceResourceExists(
@@ -2002,13 +1982,7 @@ function repositories(
       )) ||
     [...snapshot.credentialSources.values()].some(
       (source) =>
-        (source.type === "oauth2-refresh-token" &&
-          source.ownerCapability === "token_service" &&
-          source.consent.kind === "connection_template" &&
-          source.consent.oauthClientId === registrationId) ||
-        (source.ownerCapability === "token_service" &&
-          source.type === "github-app-installation" &&
-          source.clientId === registrationId),
+        source.ownerCapability === "token_service" && source.credentialClientId === registrationId,
     ) ||
     [...snapshot.authenticationStates.values()].some(
       (state) =>
@@ -2074,7 +2048,7 @@ function repositories(
         immutableCopy({
           ...client,
           installations,
-          ...(!client.registrationRef && {
+          ...(!client.fixedTokenUrls && {
             allowedTokenUrls: installations.map((i) => i.tokenUrl),
           }),
         }),
@@ -3361,7 +3335,7 @@ function repositories(
         }
       }
       if (source.ownerCapability === "token_service" && source.type === "github-app-installation") {
-        const client = snapshot.clientRegistrations.get(source.clientId);
+        const client = snapshot.clientRegistrations.get(source.credentialClientId);
         if (
           client?.kind !== "github-app" ||
           client.cleanupAfter !== undefined ||
@@ -3398,7 +3372,7 @@ function repositories(
           const version = snapshot.connectionTemplateVersions.get(
             versionKey(source.connectionTemplateId, source.consent.version),
           );
-          const client = snapshot.clientRegistrations.get(source.consent.oauthClientId);
+          const client = snapshot.clientRegistrations.get(source.credentialClientId);
           if (
             !version ||
             version.mode === "static" ||

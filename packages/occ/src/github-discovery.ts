@@ -2,17 +2,18 @@ import { isDeepStrictEqual } from "node:util";
 import {
   GitHubRepositoryDiscoveryError,
   GitHubInstallationChangedError,
+  type GitHubAppIntegration,
+} from "./ports/github-app.ts";
+import {
   type GitHubAppInstallation,
   type GitHubAppClient,
   type GitHubAppDiscovery,
   type GitHubNamespaceAccess,
   type GitHubRepositoryDiscovery,
   type GitHubRepositoryLimit,
-  type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { githubAppInstance } from "./credential-client-instance.ts";
 import {
-  DependencyUnavailableError,
   GitHubDiscoveryUnavailableError,
   ResourceStateConflictError,
   ScopeViolationError,
@@ -70,16 +71,13 @@ export function reviewedInstallations(
 }
 
 export async function suppliedApp(
-  driver: TokenServiceDriver,
+  github: GitHubAppIntegration,
   input: { appId: string; privateKey: string },
   signal: AbortSignal,
   ids?: readonly string[],
 ) {
-  if (!driver.githubAppCustody || !driver.listGitHubInstallations) {
-    throw new DependencyUnavailableError("GitHub App discovery is unavailable.");
-  }
   try {
-    const result = await driver.listGitHubInstallations(
+    const result = await github.listGitHubInstallations(
       { appId: input.appId, privateKey: input.privateKey },
       signal,
       ids,
@@ -192,13 +190,12 @@ export async function replaceApprovals(
   state: PlatformUnitOfWork,
   client: LiveClient,
   next: readonly GitHubAppInstallation[],
-  fixedUrls: boolean,
   requestId?: string,
 ) {
   if (next.some((i) => new URL(i.tokenUrl).origin !== client.githubOrigin)) {
     throw changed();
   }
-  if (fixedUrls && next.some((i) => !client.allowedTokenUrls.includes(i.tokenUrl))) {
+  if (client.fixedTokenUrls && next.some((i) => !client.allowedTokenUrls.includes(i.tokenUrl))) {
     throw new ResourceStateConflictError(
       "OpenShell fixes mint URLs at registration. Register a separate Client for this installation.",
     );
@@ -244,7 +241,6 @@ async function observeInstallations(
   state: PlatformUnitOfWork,
   client: LiveClient,
   observed: ReadonlyMap<string, GitHubAppInstallation | undefined>,
-  fixed: boolean,
 ) {
   const next = client.installations.flatMap((old) => {
     // Only an exact check can record a missing installation. An unchecked
@@ -257,27 +253,21 @@ async function observeInstallations(
   });
   if (!isDeepStrictEqual(next, client.installations)) {
     await state.credentialClients.lockGitHubPolicy();
-    await replaceApprovals(state, client, next, fixed);
+    await replaceApprovals(state, client, next);
   }
 }
 
 async function stored(
   state: PlatformUnitOfWork,
   client: LiveClient,
-  owner: (expected?: string) => TokenServiceDriver,
+  integration: (expected?: string) => GitHubAppIntegration,
 ) {
   if (client.namespaceId && (await exactNamespace(state, client.namespaceId)).status !== "ready") {
     throw changed();
   }
-  const driver = owner(client.tokenServiceInstanceId);
-  if (!driver.githubAppCustody) {
-    throw new DependencyUnavailableError(
-      "The selected TokenService cannot discover GitHub access.",
-    );
-  }
+  const github = integration(client.tokenServiceInstanceId);
   return {
-    driver,
-    fixed: driver.githubAppCustody === "openshell",
+    github,
     key: {
       ...githubAppInstance(client),
       origin: client.githubOrigin,
@@ -286,11 +276,11 @@ async function stored(
   };
 }
 
-function unavailable(error: unknown, fixed: boolean) {
+function unavailable(error: unknown, requiresSecretReveal: boolean) {
   if (error instanceof GitHubRepositoryDiscoveryError) {
     return new GitHubDiscoveryUnavailableError(error.reason);
   }
-  return new GitHubDiscoveryUnavailableError(fixed ? "openshell" : "incomplete");
+  return new GitHubDiscoveryUnavailableError(requiresSecretReveal ? "openshell" : "incomplete");
 }
 
 async function auditDiscovery(
@@ -326,20 +316,17 @@ async function auditDiscovery(
 export async function discoverGitHubInstallations(
   state: PlatformUnitOfWork,
   client: LiveClient,
-  owner: (expected?: string) => TokenServiceDriver,
+  integration: (expected?: string) => GitHubAppIntegration,
   signal: AbortSignal,
   actorId: string,
   ids?: readonly string[],
 ) {
   const { id } = client;
-  const { driver, key, fixed } = await stored(state, client, owner);
+  const { github, key } = await stored(state, client, integration);
   const observed = new Map<string, GitHubAppInstallation | undefined>();
   async function read(selected?: readonly string[]) {
     signal.throwIfAborted();
-    if (!driver.listGitHubInstallations) {
-      throw changed();
-    }
-    const result = await driver.listGitHubInstallations(key, signal, selected);
+    const result = await github.listGitHubInstallations(key, signal, selected);
     if (result.appId !== client.appId) {
       throw changed();
     }
@@ -385,9 +372,9 @@ export async function discoverGitHubInstallations(
       }
     }
   } catch (error) {
-    result = unavailable(error, fixed);
+    result = unavailable(error, github.limits.requiresSecretReveal);
   }
-  await observeInstallations(state, client, observed, fixed);
+  await observeInstallations(state, client, observed);
   await auditDiscovery(state, actorId, id, result instanceof Error);
   return result;
 }
@@ -396,39 +383,31 @@ export async function discoverGitHubRepositories(
   state: PlatformUnitOfWork,
   client: LiveClient,
   installationId: string,
-  owner: (expected?: string) => TokenServiceDriver,
+  integration: (expected?: string) => GitHubAppIntegration,
   signal: AbortSignal,
   actorId: string,
 ): Promise<(GitHubRepositoryDiscovery & { paths: ReadonlyMap<string, string> }) | Error> {
   const { id } = client;
-  const { driver, key, fixed } = await stored(state, client, owner);
+  const { github, key } = await stored(state, client, integration);
   const approval = client.installations.find((i) => i.installationId === installationId);
   if (!approval || !client.allowedTokenUrls.includes(approval.tokenUrl)) {
     throw changed();
   }
   let current: GitHubRepositoryDiscovery;
   try {
-    if (!driver.listGitHubRepositories) {
-      throw changed();
-    }
     const policy = await state.credentialClients.githubPolicy(id, installationId);
     const assigned = policy.repositories.map(({ repositoryId, repository }) => ({
       repositoryId,
       repository,
     }));
-    current = await driver.listGitHubRepositories(key, approval, signal, assigned);
+    current = await github.listGitHubRepositories(key, approval, signal, assigned);
     if (!sameAccount(approval, current.installation)) {
       throw changed();
     }
   } catch (error) {
     await auditDiscovery(state, actorId, id, true, installationId);
     if (error instanceof GitHubInstallationChangedError) {
-      await observeInstallations(
-        state,
-        client,
-        new Map([[installationId, error.installation]]),
-        fixed,
-      );
+      await observeInstallations(state, client, new Map([[installationId, error.installation]]));
       return changed();
     }
     if (error instanceof GitHubRepositoryDiscoveryError && error.removed.length) {
@@ -444,7 +423,7 @@ export async function discoverGitHubRepositories(
         (ref, path) => removed.get(ref) === path,
       );
     }
-    return unavailable(error, fixed);
+    return unavailable(error, github.limits.requiresSecretReveal);
   }
   const paths = new Map(
     current.repositories.map((r) => [r.repositoryId, r.repository.toLowerCase()]),

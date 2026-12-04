@@ -124,14 +124,14 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
     reply.send({ data, meta });
   },
   async listCredentialClients({ meta, controller, actorId, reply }) {
-    const { clients, githubAppRegistration, githubAppCustody, githubAppScopes } =
+    const { clients, githubAppRegistration, githubDiscovery, githubAppScopes } =
       await controller.listCredentialClients(actorId);
     reply.send({
       data: clients,
       meta: {
         ...meta,
         ...(githubAppRegistration && { githubAppRegistration }),
-        ...(githubAppCustody && { githubAppCustody }),
+        ...(githubDiscovery && { githubDiscovery }),
         ...(githubAppScopes && { githubAppScopes }),
       },
     });

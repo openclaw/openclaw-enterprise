@@ -1,11 +1,6 @@
 import type {
   AccessBinding,
   CredentialClient,
-  GitHubAppDiscovery,
-  GitHubAppInstallation,
-  GitHubAppRegistration,
-  GitHubDiscoveredRepository,
-  GitHubRepositoryDiscovery,
   CredentialSource,
   CredentialSourceReference,
   Namespace,
@@ -40,41 +35,7 @@ export type OAuthClientSecretInstance = CredentialClientSecretOwner & {
 export type GitHubAppClientSecretInstance = CredentialClientSecretOwner & {
   readonly kind: "github-app";
   readonly appId: string;
-  /** The immutable GitHub origin for a live registration. */
-  readonly origin?: string;
 };
-
-type GitHubDiscoveryClient = GitHubAppClientSecretInstance & {
-  readonly origin: string;
-  readonly allowedTokenUrls: readonly string[];
-};
-
-/** Only a complete GitHub observation can invalidate an existing approval. */
-export class GitHubInstallationChangedError extends Error {
-  readonly installation: GitHubAppInstallation | undefined;
-  constructor(installation?: GitHubAppInstallation) {
-    super("GitHub no longer confirms the approved installation. Review its access.");
-    this.installation = installation;
-  }
-}
-
-/** Refuse the request. Only individually verified losses can narrow existing access. */
-export class GitHubRepositoryDiscoveryError extends Error {
-  readonly reason: "cleanup" | "incomplete";
-  readonly removed: readonly GitHubDiscoveredRepository[];
-  constructor(
-    reason: "cleanup" | "incomplete",
-    removed: readonly GitHubDiscoveredRepository[] = [],
-  ) {
-    super(
-      reason === "cleanup"
-        ? "A temporary GitHub discovery token may remain valid until it expires."
-        : "GitHub repository discovery was incomplete.",
-    );
-    this.reason = reason;
-    this.removed = removed;
-  }
-}
 
 export type CredentialClientSecretInstance =
   OAuthClientSecretInstance | GitHubAppClientSecretInstance;
@@ -102,6 +63,7 @@ type SourceConfig = Readonly<Record<string, string>>;
 export type SourceRegistrationInput =
   | {
       readonly type: "static";
+      readonly credentialClientId?: never;
       readonly namespaceId: string;
       readonly name: string;
       readonly secret: string;
@@ -116,6 +78,7 @@ export type SourceRegistrationInput =
       readonly grant: OAuthConnectionGrant;
     } & (
       | {
+          readonly credentialClientId: CredentialClient["id"];
           readonly connectionTemplateId: string;
           readonly consent: Omit<
             OAuthTemplateSourceConsent,
@@ -123,6 +86,7 @@ export type SourceRegistrationInput =
           >;
         }
       | {
+          readonly credentialClientId?: never;
           readonly connectionTemplateId?: never;
           readonly consent: Omit<
             OAuthBuiltinCodexSourceConsent,
@@ -134,7 +98,7 @@ export type SourceRegistrationInput =
       readonly type: "github-app-installation";
       readonly namespaceId: string;
       readonly name: string;
-      readonly clientId: string;
+      readonly credentialClientId: CredentialClient["id"];
       readonly repositoryRefs: readonly string[];
       /** Required when the Installation manages repository access in OCC. */
       readonly installationId?: string;
@@ -201,24 +165,6 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
   readonly capability: "token_service";
   /** An absent purpose does not support client registration at any scope. */
   readonly clientScopes: TokenServiceClientScopes;
-  /** The configured App and exact signing destination, when registration is available. */
-  readonly githubAppRegistration?: GitHubAppRegistration | undefined;
-  /** Where the selected Driver stores a registered App key. Does not prove read access. */
-  readonly githubAppCustody?: "occ" | "openshell" | undefined;
-  /** Verify the App. Return every installation, or inspect the specified selections on Save. */
-  listGitHubInstallations?(
-    app: { readonly appId: string; readonly privateKey: string } | GitHubDiscoveryClient,
-    signal: AbortSignal,
-    installationIds?: readonly string[],
-  ): Promise<GitHubAppDiscovery>;
-  /** Verify one approved installation. Confirm missing assignments directly before
-   * reporting their absence. Pages can shift even when the total stays the same. */
-  listGitHubRepositories?(
-    client: GitHubDiscoveryClient,
-    installation: GitHubAppInstallation,
-    signal: AbortSignal,
-    assigned?: readonly GitHubDiscoveredRepository[],
-  ): Promise<GitHubRepositoryDiscovery>;
   /** Identify the store without writing material. Supply recoverClientSecret for these reservations. */
   prepareClientSecret?(
     client: CredentialClientSecretRegistration,

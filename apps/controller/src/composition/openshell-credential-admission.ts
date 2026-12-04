@@ -38,7 +38,7 @@ import {
   openShellHostedPluginMethodLimits,
 } from "../drivers/sandbox/openshell/credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
-import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
+import { isGitHubAppSourceScopeCurrent } from "../connections/github-app-enrollment.ts";
 
 function templateAllowsRouteMethod(
   template: ConnectionTemplateVersion,

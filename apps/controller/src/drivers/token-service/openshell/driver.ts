@@ -49,8 +49,12 @@ import {
   lockGitHubEnrollment,
   type GitHubAppEnrollment,
   type GitHubAppPolicy,
-} from "../github-app-source.ts";
-import type { GitHubAppIssuerOptions } from "../github-app-issuer.ts";
+} from "../../../connections/github-app-enrollment.ts";
+import {
+  createGitHubAppSourceIssuer,
+  type GitHubAppIssuerOptions,
+  type GitHubSigningClient,
+} from "../../../connections/github-app-issuer.ts";
 import { buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 import { OpenShellGitHub } from "./github-app.ts";
 import {
@@ -151,10 +155,9 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
   readonly capability = "token_service";
   readonly implementation = OpenShellTokenServiceDriver.implementation;
   readonly clientScopes: TokenServiceDriver["clientScopes"];
+  readonly assertClientSecret = requireClientSecret;
   private readonly clients: OpenShellClientSecrets;
   private readonly github: OpenShellGitHub;
-  readonly listGitHubInstallations;
-  readonly listGitHubRepositories;
   readonly id: string;
   private readonly options: OpenShellTokenServiceOptions;
 
@@ -165,16 +168,16 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     this.clientScopes = options.backend.client.hasOperatorCredentials
       ? { oauth2: ["namespace"], "github-app": ["namespace"] }
       : {};
+    const issuer = createGitHubAppSourceIssuer(options.githubAppIssuerOptions);
     this.clients = new OpenShellClientSecrets({
       driverId: this.id,
       tokenServiceInstanceId: options.tokenServiceInstanceId,
       gateway: options.backend.client,
       workspaceFor: this.providers.workspaceFor.bind(this.providers),
       checkStore: this.providers.checkStore.bind(this.providers),
+      signGitHubApp: issuer.sign,
     });
-    this.github = new OpenShellGitHub(options, this.clients);
-    this.listGitHubInstallations = this.github.discovery.listGitHubInstallations;
-    this.listGitHubRepositories = this.github.discovery.listGitHubRepositories;
+    this.github = new OpenShellGitHub(options, this.clients, issuer.installationTokenUrl);
     if (
       !isNonEmptyString(options.tokenServiceInstanceId) ||
       options.backend.drivers.token_service !== this.id
@@ -183,14 +186,6 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         "The selected OpenShell Backend must declare this TokenService Driver.",
       );
     }
-  }
-
-  get githubAppCustody() {
-    return this.clientScopes["github-app"] ? ("openshell" as const) : undefined;
-  }
-
-  get githubAppRegistration() {
-    return this.clientScopes["github-app"] && this.github.registration;
   }
 
   private assertDeviceEnrollment(context: TokenServiceDeviceAuthorizationContext) {
@@ -234,11 +229,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     namespace?: Readonly<Namespace>,
   ) {
     requireClientSecret(secret);
-    const prepared = await this.clients.prepare(client, signal, namespace);
-    if (client.kind === "github-app") {
-      await this.github.verifyKey(client, secret, signal);
-    }
-    return prepared;
+    return this.clients.prepare(client, signal, namespace);
   }
 
   async registerClientSecret(
@@ -256,10 +247,11 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     signal: AbortSignal,
   ) {
     requireClientSecret(secret);
-    if (client.kind === "github-app") {
-      await this.github.verifyKey(client, secret, signal);
-    }
     return this.clients.rotate(client, secret, signal);
+  }
+
+  signClientAssertion(client: GitHubSigningClient, signal: AbortSignal): Promise<string> {
+    return this.clients.signClientAssertion(client, signal);
   }
 
   resolveClientSecret(client: OAuthClientSecretInstance, signal: AbortSignal) {
@@ -531,10 +523,10 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     workspace: string,
     signal: AbortSignal,
   ) {
-    if (source.consent.kind === "builtin_codex") {
+    if (source.credentialClientId === undefined) {
       return undefined;
     }
-    const stored = await credentialClients.lock(source.consent.oauthClientId);
+    const stored = await credentialClients.lock(source.credentialClientId);
     if (
       !stored ||
       stored.kind !== "oauth2" ||

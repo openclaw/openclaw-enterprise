@@ -4,10 +4,11 @@ import { createServer } from "node:https";
 import test, { type TestContext } from "node:test";
 import type { Locator, Page, Route } from "playwright";
 
+import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
-import type { GitHubAppIssuerOptions } from "../../apps/controller/src/drivers/token-service/github-app-issuer.ts";
+import type { GitHubAppIssuerOptions } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import {
@@ -197,6 +198,12 @@ async function clientConsoleFixture(
   }
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
+  bindGitHubApp(
+    controller,
+    owner,
+    github && enrollment.registry,
+    github?.custody === "occ" ? github.issuer : undefined,
+  );
   return fixture;
 }
 
@@ -1074,7 +1081,7 @@ test("an administrator registers a GitHub App, rotates its key and sees a pendin
       ownerCapability: "token_service",
       tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
       createdAt: new Date().toISOString(),
-      clientId: client.id,
+      credentialClientId: client.id,
       scope: {
         appId: fixtureAppId,
         installationId: fixtureInstallationId,

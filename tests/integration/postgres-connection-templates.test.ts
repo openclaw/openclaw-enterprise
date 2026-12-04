@@ -1,3 +1,4 @@
+import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -17,7 +18,6 @@ import type { ConnectionTemplate } from "../../packages/contracts/src/index.ts";
 import {
   DependencyUnavailableError,
   PostgresCommitOutcomeUnknownError,
-  verifyGitHubMembership,
   type PostgresPlatformState,
   ResourceConflictError,
 } from "../../packages/occ/src/index.ts";
@@ -531,6 +531,7 @@ function reserveOAuthAccount(
         name,
         type,
         connectionTemplateId,
+        credentialClientId: input.credentialClientId,
         ownerCapability: "token_service",
         tokenServiceInstanceId: instanceId,
         state: "registering",
@@ -1603,6 +1604,7 @@ test(
     );
     controller.registerDriver(owner);
     controller.selectDriver("token_service", owner.id);
+    bindGitHubApp(controller, owner, undefined, { apiOrigin, ca: tls.cert, clock });
     const namespace = await inject("POST", "/namespaces", { name: `Git access ${randomUUID()}` });
     assert.equal(namespace.statusCode, 201, namespace.body);
     const namespaceId: string = namespace.json().data.id;
@@ -1834,13 +1836,14 @@ test(
     github.setRepositories([]);
     cancelOnRevoke = new AbortController();
     await assert.rejects(
-      verifyGitHubMembership(
-        (work, options) => state.transact(work, options),
-        () => owner,
+      controller.verifyGitHubMembership(
         client.id,
         fixtureInstallationId,
         cancelOnRevoke.signal,
         principal.id,
+        async (view) => {
+          assert.equal((await view.namespaces.findNamespace(namespaceId))?.status, "ready");
+        },
       ),
       DependencyUnavailableError,
     );

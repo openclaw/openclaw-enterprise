@@ -5,19 +5,13 @@ import type {
   RepositoryAccess,
   RepositoryOption,
   RepositoryNetworkPolicyCeiling,
-  TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import { exactNamespace } from "./resource-scope.ts";
 import { validRepositoryAccess } from "./repository-credential-validation.ts";
-import {
-  discoverGitHubRepositories,
-  effectiveGitHubGrant,
-  requireLiveClient,
-} from "./github-discovery.ts";
+import { effectiveGitHubGrant } from "./github-discovery.ts";
 import { ResourceStateConflictError } from "./errors.ts";
-import type { PlatformStateStore } from "./ports/platform-state-store.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type {
@@ -117,38 +111,6 @@ function verifySelection(access: RepositoryAccess, current: LiveRepositoryPolicy
   }
 }
 
-export async function verifyGitHubMembership(
-  transact: PlatformStateStore["transact"],
-  tokenService: (expectedInstanceId?: string) => TokenServiceDriver,
-  clientId: string,
-  installationId: string,
-  signal: AbortSignal,
-  actorId: string,
-  beforeRead?: (state: PlatformUnitOfWork) => Promise<void>,
-) {
-  // A confirmed loss commits its withdrawal even when the initiating operation is refused.
-  const discovered = await transact(
-    async (state) => {
-      const client = await state.credentialClients.lockForGitHubReview(clientId);
-      requireLiveClient(client);
-      await beforeRead?.(state);
-      return discoverGitHubRepositories(
-        state,
-        client,
-        installationId,
-        tokenService,
-        signal,
-        actorId,
-      );
-    },
-    { readCommitted: true },
-  );
-  if (discovered instanceof Error) {
-    throw discovered;
-  }
-  return discovered.paths;
-}
-
 export type RepositoryDraftReview = Readonly<{
   access: RepositoryAccess;
   current: LiveRepositoryPolicy | undefined;
@@ -172,7 +134,7 @@ export function createLiveRepositoryOperations(
     | "transactions"
     | "getUpdatableAgent"
     | "installationId"
-    | "tokenService"
+    | "verifyGitHubMembership"
     | "tokenServiceInstanceId"
     | "discoveryTimeoutMs"
     | "validateDeploymentGitHubAppClient"
@@ -206,11 +168,8 @@ export function createLiveRepositoryOperations(
       return staleRepositoryPolicy();
     }
     const { githubAppClientId: clientId, githubInstallationId: installationId } = assignment;
-    dependencies.transactions.requireIndependentMutation("GitHub discovery");
     let reviewedVersion: string | undefined;
-    const membership = await verifyGitHubMembership(
-      dependencies.transactions.transact,
-      dependencies.tokenService,
+    const membership = await dependencies.verifyGitHubMembership(
       clientId,
       installationId,
       AbortSignal.timeout(dependencies.discoveryTimeoutMs),

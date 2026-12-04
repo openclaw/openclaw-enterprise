@@ -4,6 +4,7 @@ import type { RuntimeAuditSource } from "./runtime-audit.ts";
 import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
+import type { CredentialClient } from "./credential-clients.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
 import type { PluginConnectionRelease } from "./drivers/plugin/import-package.ts";
 import type {
@@ -635,7 +636,6 @@ interface OAuthSourceConsentBase {
 export interface OAuthTemplateSourceConsent extends OAuthSourceConsentBase {
   readonly kind: "connection_template";
   readonly version: number;
-  readonly oauthClientId: string;
 }
 
 export interface BuiltinCodexOAuthAccount {
@@ -667,6 +667,7 @@ interface TokenServiceCredentialSource {
 }
 
 export interface StaticCredentialSource extends TokenServiceCredentialSource {
+  readonly credentialClientId?: never;
   readonly state: "ready" | "deleting";
   readonly type: "static";
   readonly connectionTemplateId?: string;
@@ -680,8 +681,16 @@ interface OAuthCredentialSourceBase extends TokenServiceCredentialSource {
 
 export type OAuthCredentialSource = OAuthCredentialSourceBase &
   (
-    | { readonly connectionTemplateId: string; readonly consent: OAuthTemplateSourceConsent }
-    | { readonly connectionTemplateId?: never; readonly consent: OAuthBuiltinCodexSourceConsent }
+    | {
+        readonly credentialClientId: CredentialClient["id"];
+        readonly connectionTemplateId: string;
+        readonly consent: OAuthTemplateSourceConsent;
+      }
+    | {
+        readonly credentialClientId?: never;
+        readonly connectionTemplateId?: never;
+        readonly consent: OAuthBuiltinCodexSourceConsent;
+      }
   );
 
 /** The finite installation-token scope reviewed against the Namespace repository registry. */
@@ -696,7 +705,7 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
   readonly state: CredentialSourceState;
   readonly type: "github-app-installation";
   readonly connectionTemplateId?: never;
-  readonly clientId: string;
+  readonly credentialClientId: CredentialClient["id"];
   readonly scope: GitHubAppInstallationScope;
 }
 
@@ -732,6 +741,7 @@ interface OAuthIssuerMetadata {
 
 export interface OAuthTemplateSourceConsentMetadata
   extends OAuthTemplateSourceConsent, OAuthIssuerMetadata {
+  readonly oauthClientId: string;
   readonly destinations: readonly ConnectionEndpoint[];
   readonly resource?: string;
   readonly mcpServerUrl?: string;
@@ -2068,10 +2078,6 @@ export type {
   NamespaceLifecycleParticipant,
 } from "./drivers/namespace-lifecycle.ts";
 
-export {
-  GitHubInstallationChangedError,
-  GitHubRepositoryDiscoveryError,
-} from "./drivers/token-service/index.ts";
 export type {
   CredentialClientPurpose,
   CredentialClientScope,

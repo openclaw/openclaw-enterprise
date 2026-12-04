@@ -48,6 +48,7 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
   };
   if (row.kind === "github-app") {
     const installations = (row.approvals ?? []) as GitHubAppInstallation[];
+    const urls = row.allowed_token_urls as string[];
     return immutableCopy({
       ...common,
       kind: "github-app",
@@ -55,14 +56,14 @@ function registrationFromRow(row: Row): Readonly<StoredCredentialClient> {
       ...(row.github_registration_id != null && {
         registrationId: text(row, "github_registration_id"),
         githubOrigin: text(row, "github_origin"),
+        ...(urls.length > 0 && { fixedTokenUrls: true as const }),
         installations,
       }),
-      // Only the external store has an immutable URL set. For a live OCC key
-      // the approvals are the single authority for the exact mint destinations.
+      // A live Client without fixed URLs derives every destination from current approvals.
       allowedTokenUrls:
-        row.github_registration_id !== null && row.registration_ref === null
+        row.github_registration_id !== null && !urls.length
           ? installations.map((i) => i.tokenUrl)
-          : (row.allowed_token_urls as string[]),
+          : urls,
     });
   }
   if (row.kind !== "oauth2") {
@@ -384,7 +385,7 @@ export function postgresCredentialClients(
           registration.registrationRef ?? null,
           registration.kind === "github-app" &&
           registration.installations &&
-          !registration.registrationRef
+          !registration.fixedTokenUrls
             ? []
             : registration.allowedTokenUrls,
           registration.kind === "github-app" ? (registration.registrationId ?? null) : null,

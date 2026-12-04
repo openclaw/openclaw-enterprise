@@ -10,7 +10,7 @@ import { requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import { credentialValueProblem } from "./credential-value.mjs";
-import { installationChoices } from "./github-app-access.mjs";
+import { installationChoices, type GitHubDiscovery } from "./github-app-access.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
 const option = (value: string, label: string) => element("option", { value }, label);
@@ -143,7 +143,7 @@ export function openCredentialClientRegistration(
     namespaces: readonly Namespace[];
     selected?: OAuthTemplate;
     githubApp?: GitHubAppRegistration;
-    githubAppCustody?: "occ" | "openshell";
+    githubDiscovery?: GitHubDiscovery;
     githubAppScopes?: readonly ("namespace" | "installation")[];
     currentNamespace?: string | null;
     onClose: (created?: CredentialClient) => void;
@@ -233,8 +233,9 @@ export function openCredentialClientRegistration(
     field({ label: "Token endpoint authentication method", control: method }),
     secretField,
   );
-  const { githubApp, githubAppCustody } = options;
-  const discover = !githubApp && !!githubAppCustody;
+  const { githubApp, githubDiscovery } = options;
+  const discover = !githubApp && !!githubDiscovery;
+  const limit = githubDiscovery?.fixedTokenUrlLimit;
   const appId = element("input", {
     type: "text",
     inputmode: "numeric",
@@ -248,7 +249,7 @@ export function openCredentialClientRegistration(
     control: key,
     help: discover
       ? "Choose the PEM file once. The Console sends it for verification and again when you save. The selection expires after five minutes."
-      : "The selected TokenService verifies and stores this key.",
+      : "OCC verifies the key with GitHub before TokenService stores it.",
   });
   const review = element("div", { hidden: true });
   const appField = discover
@@ -274,11 +275,11 @@ export function openCredentialClientRegistration(
         help: "The repository registry sets both values. Register a new client if the App or installation changes.",
       }),
     githubApp || discover ? keyField : null,
-    discover && githubAppCustody === "openshell"
+    discover && githubDiscovery.requiresSecretReveal
       ? element(
           "p",
           { className: "github-notice" },
-          "OpenShell requires a ready Namespace. To list repositories later, OCC must read the stored key into memory. Enabling RevealSecret lets authorized operators read secrets across the entire Gateway, including unrelated credentials. Review all operator access first. Registration does not enable reveal.",
+          "To list repositories later, OCC must read the stored key into memory. Enabling RevealSecret lets authorized operators read secrets across the entire OpenShell Gateway, including unrelated credentials. Review all operator access first. Registration does not enable reveal.",
         )
       : null,
     review,
@@ -322,11 +323,10 @@ export function openCredentialClientRegistration(
     register.textContent = live() && !active ? "Verify App" : "Register client";
   }
   function updateRegistration() {
-    const count = selection?.selected().length ?? 0;
-    register.disabled =
-      uncertain ||
-      (selection !== undefined &&
-        (count === 0 || (githubAppCustody === "openshell" && count > 16)));
+    register.disabled = uncertain || (!!selection && !validCount(selection.selected().length));
+  }
+  function validCount(count: number) {
+    return count > 0 && (limit === undefined || count <= limit);
   }
   // Navigation can unmount an open dialog without firing its close event.
   const removed = new MutationObserver(() => {
@@ -526,13 +526,10 @@ export function openCredentialClientRegistration(
     }
     const verifying = !selection;
     const installations = selection?.selected() ?? [];
-    if (
-      !verifying &&
-      (!installations.length || (githubAppCustody === "openshell" && installations.length > 16))
-    ) {
+    if (!verifying && !validCount(installations.length)) {
       status.textContent =
-        githubAppCustody === "openshell"
-          ? "Select 1 to 16 active installations."
+        limit !== undefined
+          ? `Select 1 to ${limit} active installations.`
           : "Select at least one active installation.";
       return;
     }
@@ -591,8 +588,8 @@ export function openCredentialClientRegistration(
               ? "Choose the GitHub installations this Client can use. Saving stores the key. Agents still need repository access."
               : "No installations found. Install the App on a GitHub account, then verify it again.",
           ),
-          githubAppCustody === "openshell"
-            ? "Select up to 16 installations. OpenShell fixes this Client’s token URLs when you register."
+          limit !== undefined
+            ? `Select up to ${limit} installations. You cannot add token URLs to this Client after registration.`
             : "",
           selection.list,
           button(

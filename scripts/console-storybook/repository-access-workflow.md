@@ -24,8 +24,10 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    GitHub App**. Check retry and cancellation. In **OpenShell discovery
    unavailable**, remove saved access. Check that the empty list describes saved
    grants and says GitHub was not checked. Open registration and check its Namespace
-   choices and reveal warning. **Register a configured GitHub App with OpenShell**
-   also limits GitHub Clients to Namespaces. Switch to OAuth to check its own scopes.
+   choices and Gateway warning. Verify the App with the sample file. Check that
+   the Console explains the limit of 16 installations and the fixed token URLs.
+   **Register a configured GitHub App with OpenShell** also limits GitHub Clients
+   to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check the account,
    **Website** label and Read-only selection. Remove and reselect the repository.
    Check that the selected path remains `acme/site`. Add `acme/docs` and choose

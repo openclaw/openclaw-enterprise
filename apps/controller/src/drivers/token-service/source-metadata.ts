@@ -62,6 +62,7 @@ export function buildOAuthSource(
     }
     return {
       ...common,
+      credentialClientId: input.credentialClientId,
       connectionTemplateId: input.connectionTemplateId,
       consent: { ...input.consent, ...scopes },
     };
@@ -80,7 +81,7 @@ export function buildGitHubAppSource(
     ...sourceMetadata(ref, input.name, tokenServiceInstanceId),
     type: "github-app-installation",
     state,
-    clientId: input.clientId,
+    credentialClientId: input.credentialClientId,
     scope,
     createdAt: new Date().toISOString(),
   };

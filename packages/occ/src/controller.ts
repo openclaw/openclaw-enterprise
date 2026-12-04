@@ -5,7 +5,12 @@ import type {
   LegacyCredentialSourceMetadata,
 } from "./credential-source-metadata.ts";
 import { ScopeViolationError } from "./errors.ts";
-import type { GitHubAppInstallation, RepositoryNetworkGrant } from "@openclaw-enterprise/contracts";
+import type { GitHubAppIntegration } from "./ports/github-app.ts";
+import type {
+  GitHubAppInstallation,
+  RepositoryNetworkGrant,
+  TokenServiceDriver,
+} from "@openclaw-enterprise/contracts";
 import {
   createControllerComposition,
   type ControllerComposition,
@@ -856,6 +861,27 @@ export class OpenClawController {
     );
   }
 
+  bindGitHubApp(owner: TokenServiceDriver, integration: GitHubAppIntegration) {
+    this.composition.credentials.managedCredentialSources.bindGitHubApp(owner, integration);
+  }
+
+  /** Worker activation must check the candidate and caller after acquiring the Client lock. */
+  verifyGitHubMembership(
+    clientId: string,
+    installationId: string,
+    signal: AbortSignal,
+    actorId: string,
+    beforeRead: (state: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    return this.composition.credentials.managedCredentialSources.verifyGitHubMembership(
+      clientId,
+      installationId,
+      signal,
+      actorId,
+      beforeRead,
+    );
+  }
+
   async listCredentialClients(principalId: string) {
     const clients =
       await this.composition.credentials.credentialClientAdministration.listCredentialClients(
@@ -864,11 +890,9 @@ export class OpenClawController {
     const driver = this.composition.drivers.hasSelection("token_service")
       ? this.selectedDriver("token_service")
       : undefined;
-    const live = this.composition.repositoryPolicy.livePolicy() !== undefined;
     return {
       clients,
-      githubAppRegistration: live ? undefined : driver?.githubAppRegistration,
-      githubAppCustody: live ? driver?.githubAppCustody : undefined,
+      ...this.composition.credentials.managedCredentialSources.githubOptions(),
       githubAppScopes: driver?.clientScopes["github-app"],
     };
   }

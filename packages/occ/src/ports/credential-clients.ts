@@ -10,6 +10,8 @@ import type {
 export type StoredCredentialClient = CredentialClient & {
   readonly tokenServiceInstanceId?: string;
   readonly githubOrigin?: string;
+  /** The private store binds this Client to its original, nonempty set of token URLs. */
+  readonly fixedTokenUrls?: true;
   readonly registrationRef?: Readonly<Record<string, string>>;
   readonly backendRef?: Readonly<Record<string, string>>;
 };

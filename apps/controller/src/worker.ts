@@ -135,7 +135,6 @@ import {
   repositoryCleanupRevisionId,
   repositoryAccessAuthorizesStagedRevision,
   repositoryRemovalWorkKey,
-  verifyGitHubMembership,
   revisionAdmittedBeforeWork,
   isRepositoryRuntimeRetirementWork,
   provisioningEffectReceipt as provisioningEffectReceiptForRecord,
@@ -159,7 +158,7 @@ import {
   removedPolicyDetails,
   validateBackendDefinitions,
 } from "@openclaw-enterprise/occ";
-import type { GitHubAppIssuerOptions } from "./drivers/token-service/github-app-issuer.ts";
+import type { GitHubAppIssuerOptions } from "./connections/github-app-issuer.ts";
 import type { InstallationRuntimeDrivers } from "./composition/installation-config.ts";
 import {
   installTokenServiceDriver,
@@ -6947,15 +6946,8 @@ export class ControllerWorker {
       if (load && discovering) {
         // Discovery commits confirmed losses independently. A retry or a later
         // reapproval cannot erase the withdrawal recorded for this revision.
-        const membership = await verifyGitHubMembership(
-          (work, options) => this.state.transact(work, options),
-          (expected) => {
-            if (expected !== instanceId) {
-              throw new DependencyUnavailableError("The GitHub Client owner changed.");
-            }
-            return owner;
-          },
-          source.clientId,
+        const membership = await this.provisioningController.verifyGitHubMembership(
+          source.credentialClientId,
           source.scope.installationId,
           signal,
           claim.actorId,
@@ -6976,7 +6968,7 @@ export class ControllerWorker {
           const selected = await load(
             view,
             revision.namespaceId,
-            source.clientId,
+            source.credentialClientId,
             source.scope.installationId,
           );
           await checkAssignment(view);

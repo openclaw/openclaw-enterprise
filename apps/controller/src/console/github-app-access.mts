@@ -13,6 +13,10 @@ import { button, element, field, setStatusTone } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
+export type GitHubDiscovery = {
+  requiresSecretReveal: boolean;
+  fixedTokenUrlLimit?: number;
+};
 type Installations = {
   version: string;
   approved: GitHubAppInstallation[];
@@ -97,7 +101,7 @@ export function installationChoices(
         hint("Account " + shown.accountId + " · GitHub installation " + id),
         hint("Permissions · " + permissions(shown)),
         element("code", {}, shown.tokenUrl),
-        outside ? hint("Register a separate OpenShell Client to use this URL.") : null,
+        outside ? hint("Register a separate Client to use this URL.") : null,
         review,
       ),
     );
@@ -110,7 +114,7 @@ export function openGitHubAccess(
   parent: HTMLElement,
   client: GitHubAppClient,
   namespaces: readonly Namespace[],
-  openshell: boolean,
+  discovery: GitHubDiscovery | undefined,
   refresh: () => void,
   registered = false,
 ) {
@@ -206,11 +210,9 @@ export function openGitHubAccess(
           (body, done) => void save(url, body, done),
         );
       } else {
-        const choices = installationChoices(
-          data.installations,
-          data.approved,
-          openshell ? client.allowedTokenUrls : undefined,
-        );
+        const fixedUrls =
+          discovery?.fixedTokenUrlLimit !== undefined ? client.allowedTokenUrls : undefined;
+        const choices = installationChoices(data.installations, data.approved, fixedUrls);
         content.append(
           element(
             "p",
@@ -218,10 +220,10 @@ export function openGitHubAccess(
             "Only checked installations stay approved. Removing one blocks new access. Deployed access can continue until withdrawal completes.",
           ),
         );
-        if (openshell) {
+        if (fixedUrls) {
           content.append(
             hint(
-              "OpenShell keeps the original token URLs. Register another Client for a new URL. To remove a URL from OpenShell, move remaining users and retire the old Client.",
+              "This Client keeps its original token URLs. Register another Client for a new URL. To remove a URL, move remaining users and retire the old Client.",
             ),
           );
         }
@@ -260,10 +262,10 @@ export function openGitHubAccess(
       status.textContent =
         failure.serverMessage ||
         "Could not load the complete list. Check your access and try again.";
-      if (openshell && !readSaved) {
+      if (discovery?.requiresSecretReveal && !readSaved) {
         content.append(
           hint(
-            "Stored-key discovery requires Gateway-wide RevealSecret. Review operator access before enabling it.",
+            "Before enabling RevealSecret, review operator access. The setting lets authorized operators read Workspace Secrets across the entire OpenShell Gateway.",
           ),
         );
       }

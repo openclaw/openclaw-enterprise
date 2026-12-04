@@ -1,19 +1,22 @@
+import type {
+  GitHubAppInstallation,
+  GitHubDiscoveredRepository,
+} from "@openclaw-enterprise/contracts";
 import {
+  DependencyUnavailableError,
+  ScopeViolationError,
   GitHubRepositoryDiscoveryError,
   GitHubInstallationChangedError,
-  type GitHubAppInstallation,
-  type GitHubDiscoveredRepository,
-  type TokenServiceDriver,
-} from "@openclaw-enterprise/contracts";
-import { DependencyUnavailableError, ScopeViolationError } from "@openclaw-enterprise/occ";
+  type GitHubAppIntegration,
+} from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 
-import { validateInstallationTokenResponse } from "../repo/github/access/installation-token-response.ts";
+import { validateInstallationTokenResponse } from "../drivers/repo/github/access/installation-token-response.ts";
 import {
   createRepositorySlugPattern,
   parseGitHubNumericId,
-} from "../repo/github/access/repository-grant.ts";
-import { isGitHubWireCredential } from "../repo/github/access/wire-credential.ts";
+} from "../drivers/repo/github/access/repository-grant.ts";
+import { isGitHubWireCredential } from "../drivers/repo/github/access/wire-credential.ts";
 import type { GitHubAppSourceIssuer } from "./github-app-issuer.ts";
 
 const perPage = 20;
@@ -395,9 +398,7 @@ async function repositories(
   }
 }
 
-type Discovery = Required<
-  Pick<TokenServiceDriver, "listGitHubInstallations" | "listGitHubRepositories">
->;
+type Discovery = Pick<GitHubAppIntegration, "listGitHubInstallations" | "listGitHubRepositories">;
 type StoredApp = Parameters<Discovery["listGitHubRepositories"]>[0];
 
 export function createGitHubDiscovery(

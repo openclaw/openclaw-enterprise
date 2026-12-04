@@ -1,3 +1,4 @@
+import type { ManagedCredentialSources } from "./managed-credential-sources.ts";
 import {
   onlyRemovesRepositories,
   createLiveRepositoryOperations,
@@ -12,7 +13,6 @@ import { withdrawAgentRepositoryAccess } from "./github-withdrawal.ts";
 import type { createCredentialSourceDrivers } from "./credential-source-drivers.ts";
 import {
   type ConfigurationDriver,
-  type TokenServiceDriver,
   type ResourceRef,
   type RepositoryNetworkPolicyCeiling,
   isInstallationRepositoryProfile,
@@ -147,7 +147,7 @@ export type StagedRepositoryCredentialAdmission = (input: {
 
 export interface RepositoryPolicyDependencies {
   readonly installationId: string;
-  readonly tokenService: (instanceId?: string) => TokenServiceDriver;
+  readonly verifyGitHubMembership: ManagedCredentialSources["verifyGitHubMembership"];
   readonly tokenServiceInstanceId: () => string;
   readonly discoveryTimeoutMs: number;
   readonly configurationDriver: () => ConfigurationDriver;

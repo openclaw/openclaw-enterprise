@@ -288,13 +288,17 @@ export type { InMemoryPlatformStateOptions, PlatformAuditSink } from "./state/pl
 export type { PlatformOperation } from "./ports/platform-operations.ts";
 export type { OAuthTokenCustody } from "./ports/oauth-credentials.ts";
 export type { PlatformReadView } from "./ports/platform-read-view.ts";
+export type { GitHubAppIntegration } from "./ports/github-app.ts";
+export {
+  GitHubInstallationChangedError,
+  GitHubRepositoryDiscoveryError,
+} from "./ports/github-app.ts";
 export { effectiveGitHubGrant } from "./github-discovery.ts";
 export type {
   LiveRepositoryPolicy,
   LiveRepositorySelection,
   LoadRepositoryPolicy,
 } from "./live-repository-policy.ts";
-export { verifyGitHubMembership } from "./live-repository-policy.ts";
 export type { PlatformStateStore } from "./ports/platform-state-store.ts";
 export type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 export type { ServiceAccountReadRepository } from "./ports/service-accounts.ts";

@@ -640,6 +640,7 @@ function createCredentialServices({
     installationId,
     transactions,
     authority,
+    githubApp: managedCredentialSources.githubApp,
     tokenServiceDriver: managedCredentialSources.ownedTokenServiceDriver,
     tokenServiceInstanceId: managedCredentialSources.currentTokenServiceInstanceId,
     tokenServiceTimeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
@@ -885,7 +886,7 @@ export function createControllerComposition(
   const credentialProxyCapacity: CredentialProxyCapacity = capacity.capacity;
   const backendMap: ReadonlyMap<string, BackendDefinition> = backendDefinitionMap(backends);
   const repositoryPolicy = createRepositoryPolicyOperations({
-    tokenService: managedCredentialSources.ownedTokenServiceDriver,
+    verifyGitHubMembership: managedCredentialSources.verifyGitHubMembership,
     tokenServiceInstanceId: managedCredentialSources.currentTokenServiceInstanceId,
     discoveryTimeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
     installationId: admittedInstallation.id,

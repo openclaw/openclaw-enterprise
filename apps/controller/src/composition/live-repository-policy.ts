@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { GitHubAppEnrollment } from "../drivers/token-service/github-app-source.ts";
+import type { GitHubAppEnrollment } from "../connections/github-app-enrollment.ts";
 import {
   effectiveGitHubGrant,
   type LiveRepositoryPolicy,

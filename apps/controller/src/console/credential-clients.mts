@@ -7,7 +7,7 @@ import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
 import { oauthDeleteButton } from "./oauth-deletion.mjs";
-import { openGitHubAccess } from "./github-app-access.mjs";
+import { openGitHubAccess, type GitHubDiscovery } from "./github-app-access.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import {
   availabilityLabel,
@@ -30,7 +30,7 @@ export async function loadCredentialClients(context: Pick<ConsolePageContext, "r
     data: CredentialClient[];
     meta: {
       githubAppRegistration?: GitHubAppRegistration;
-      githubAppCustody?: "occ" | "openshell";
+      githubDiscovery?: GitHubDiscovery;
       githubAppScopes?: ("namespace" | "installation")[];
     };
   };
@@ -40,7 +40,7 @@ export async function loadCredentialClients(context: Pick<ConsolePageContext, "r
   return {
     clients: data,
     githubApp: meta.githubAppRegistration,
-    custody: meta.githubAppCustody,
+    githubDiscovery: meta.githubDiscovery,
     scopes: meta.githubAppScopes ?? [],
   };
 }
@@ -103,21 +103,17 @@ export function renderCredentialClients(
     "Authentication",
   ]);
   section.classList.add("credential-client-catalog");
-  let githubApp: GitHubAppRegistration | undefined;
-  let custody: "occ" | "openshell" | undefined;
-  let scopes: ("namespace" | "installation")[] = [];
+  let catalog: Awaited<ReturnType<typeof loadCredentialClients>>;
   async function refresh(message?: string) {
     create.disabled = true;
     list.replaceChildren();
     notice.textContent = "Loading credential clients…";
     try {
-      const catalog = await loadCredentialClients(context);
+      const loaded = await loadCredentialClients(context);
       if (!context.isCurrent()) {
         return;
       }
-      githubApp = catalog.githubApp;
-      custody = catalog.custody;
-      scopes = catalog.scopes;
+      catalog = loaded;
       const visible = catalog.clients.filter((item) =>
         availableInNamespace(item, currentNamespace),
       );
@@ -136,7 +132,7 @@ export function renderCredentialClients(
                     section,
                     item,
                     namespaces,
-                    custody === "openshell",
+                    catalog.githubDiscovery,
                     () => void refresh(),
                   ),
                 {
@@ -188,11 +184,12 @@ export function renderCredentialClients(
   }
 
   function edit() {
+    const { githubApp, githubDiscovery, scopes } = catalog;
     openCredentialClientRegistration(context, {
       parent: section,
       namespaces,
       ...(githubApp && { githubApp }),
-      ...(custody && { githubAppCustody: custody }),
+      ...(githubDiscovery && { githubDiscovery }),
       githubAppScopes: scopes,
       currentNamespace,
       onClose(client) {
@@ -203,7 +200,7 @@ export function renderCredentialClients(
             section,
             client,
             namespaces,
-            custody === "openshell",
+            githubDiscovery,
             () => void refresh(),
             true,
           );
@@ -235,7 +232,7 @@ export function renderCredentialClients(
       label: github ? "New private key file" : "New client secret",
       control: value,
       help: github
-        ? "The selected TokenService verifies the key before replacement. Subsequent mints use it without a restart."
+        ? "OCC verifies the replacement key with GitHub. New tokens use the key without a restart."
         : "Subsequent OAuth exchanges use the replacement secret.",
     });
     const cancel = button("Cancel", () => dialog.close());

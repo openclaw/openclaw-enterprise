@@ -1,25 +1,25 @@
 import { constants, createPrivateKey, sign } from "node:crypto";
 import { Agent, request as sendRequest } from "undici";
 
-import type { GitHubAppClientSecretInstance } from "@openclaw-enterprise/contracts";
+import type { CredentialClientSecretRegistration } from "@openclaw-enterprise/contracts";
 import { ResourceStateConflictError, ScopeViolationError } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
-import { parseUnambiguousJson } from "../json-members.ts";
+import { parseUnambiguousJson } from "../drivers/json-members.ts";
 import {
   parseInstallationTokenResponse,
   validateInstallationTokenResponse,
-} from "../repo/github/access/installation-token-response.ts";
-import { tokenLifetimeMs } from "../repo/github/access/driver/lifetime.ts";
-import type { GitHubRepositoryRegistry } from "../repo/github/access/registry.ts";
-import { githubProviderOrigin } from "../repo/github/access/origin.ts";
+} from "../drivers/repo/github/access/installation-token-response.ts";
+import { tokenLifetimeMs } from "../drivers/repo/github/access/driver/lifetime.ts";
+import type { GitHubRepositoryRegistry } from "../drivers/repo/github/access/registry.ts";
+import { githubProviderOrigin } from "../drivers/repo/github/access/origin.ts";
 import {
   createRepositorySlugPattern,
   isGitHubRepositoryPermissions,
   parseGitHubNumericId,
   validateGitHubFiniteInstallationScope,
   type GitHubAppRepositorySelection,
-} from "../repo/github/access/repository-grant.ts";
-import { isGitHubWireCredential } from "../repo/github/access/wire-credential.ts";
+} from "../drivers/repo/github/access/repository-grant.ts";
+import { isGitHubWireCredential } from "../drivers/repo/github/access/wire-credential.ts";
 
 const requestTimeoutMs = 10_000;
 const responseLimitBytes = 256 * 1024;
@@ -30,6 +30,11 @@ export interface GitHubAppIssuerOptions {
   readonly ca?: Uint8Array;
   readonly clock?: { wallNow(): number };
 }
+
+export type GitHubSigningClient = Extract<
+  CredentialClientSecretRegistration,
+  { kind: "github-app" }
+>;
 
 function appJwt(appId: string, pem: string, now: number): string {
   try {
@@ -104,7 +109,7 @@ function selectedScope(selection: GitHubAppRepositorySelection) {
 // Required receipt fields survive a delivery acknowledgment by an older reader.
 export const invalidGitHubGrantExpiry = new Date(0).toISOString();
 
-/** TokenService alone selects the trusted GitHub origin and uses App signing material. */
+/** Discovery and Source issuance use the same trusted GitHub origin and App JWT format. */
 export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}) {
   const origin = githubProviderOrigin(options.apiOrigin ?? "https://api.github.com");
   const now = () => options.clock?.wallNow() ?? Date.now();
@@ -251,7 +256,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
       };
     },
     async verifySigningKey(
-      client: GitHubAppClientSecretInstance,
+      client: { readonly appId: string; readonly origin?: string },
       privateKey: string,
       signal: AbortSignal,
     ): Promise<void> {

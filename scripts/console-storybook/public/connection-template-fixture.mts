@@ -303,7 +303,12 @@ export function createConnectionTemplateFixture(
       return response(oauthClients, 200, undefined, {
         githubAppScopes: openShell ? ["namespace"] : ["installation", "namespace"],
         ...(discovery
-          ? { githubAppCustody: openShell ? "openshell" : "occ" }
+          ? {
+              githubDiscovery: {
+                requiresSecretReveal: openShell,
+                ...(openShell && { fixedTokenUrlLimit: 16 }),
+              },
+            }
           : { githubAppRegistration }),
       });
     }
@@ -339,7 +344,7 @@ export function createConnectionTemplateFixture(
         return error(
           503,
           "DEPENDENCY_UNAVAILABLE",
-          "The Gateway does not allow stored-key discovery.",
+          "Stored GitHub discovery is unavailable. Check GitHub and operator TLS. Discovery requires Gateway-wide Secret reveal. You can still remove saved access.",
         );
       }
       const account = accounts.find((item) => item.installationId === review[2]);

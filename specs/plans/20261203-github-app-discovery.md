@@ -23,7 +23,9 @@ state. Never combine lists or fall back to the file.
 ## 1. The administrator connects the App
 
 Extend [Client registration](../../apps/controller/src/console/credential-clients.mts).
-Offer only scopes the selected TokenService supports. Explain the
+OCC derives the file settings or Console options from the configured GitHub
+integration. Offer only scopes the selected TokenService supports. Show any
+fixed URL limit and explain the
 [OpenShell trust decision](../rfcs/20261203-github-app-discovery.md#where-the-key-goes)
 before the administrator submits a key.
 
@@ -51,16 +53,27 @@ reply and retry. Verify one Client, safe cleanup and an attributable audit.
 
 ## 2. OCC refreshes the account on demand
 
-OCC looks up the published Client and its original store. Serialize reads with
-rotation and retirement. Never return a private key through the public API.
-TokenService signs a short-lived GitHub App JWT inside OCC with the numeric
-App ID. When OCC stores the key, sign inside the private store callback.
+Use one GitHub integration for discovery in the API and Worker. It owns the
+GitHub requests, approval checks and errors. TokenService needs no catalog
+operations or GitHub store selector. Keep public Client reads unchanged.
+
+Preview and rotation verify the supplied key. For discovery after registration,
+OCC loads the Client and checks its scope, original store and trusted origin.
+Serialize reads with rotation and retirement. Use the same signer in both
+cases. Fix the claims and lifetime, including the numeric App ID as issuer.
+Only the trusted integration receives the discovery JWT. When OCC stores the
+key, sign inside the private store callback.
 
 When OpenShell stores the key, an operator must set `--enable-secret-reveal true`
 on the OpenShell Gateway to allow discovery with the saved key. This lets
 authorized operators read all accessible Workspace Secrets on that Gateway.
 The setting cannot be limited to one key. OCC never enables it automatically.
 Existing Providers can renew tokens with it off.
+
+The Worker also checks membership before activation. If it signs locally,
+it needs the same operator authority for this check. Treat that as a separate
+operator decision. Never copy the API identity into the Worker automatically
+or skip verification when credentials are missing.
 
 TokenService calls `RevealSecret` over the operator mutual TLS connection
 (`operatorTls`) for the Client’s registered Workspace Secret. It keeps the
@@ -75,12 +88,13 @@ against the Client registration. It discards the key if any check fails or the
 resource version changes. If a replacement exposed a private key, the App owner
 must revoke that key at GitHub.
 
-For both stores, OCC uses the same [GitHub integration](../../apps/controller/src/drivers/token-service/github-app-issuer.ts).
-It uses the JWT to list and inspect installations. To list repositories, OCC
+OCC uses the JWT to list and inspect installations. To list repositories, it
 requests a temporary token at the approved installation URL with only metadata
 read permission. Omitting permissions can give the token the App’s full access.
-Check scope and expiry. Create no Provider. OCC attempts to revoke this token
-even after rejection or cancellation, with a separate cleanup deadline. Report
+Keep OpenShell’s original URL list even when the last approval is removed.
+Require both a current approval and an allowed URL. Check scope and expiry.
+Create no Provider. OCC attempts to revoke the temporary token even after
+rejection or cancellation, with a separate cleanup deadline. Report
 possible exposure until expiry if cleanup is uncertain.
 
 Follow both lists to completion on the trusted origin and path. Bound time,
@@ -135,16 +149,27 @@ additional Agent REST route is needed.
 
 At [deployment](../../packages/occ/src/agent-deployment-admission.ts), verify
 current GitHub membership and permissions even on [Source reuse](../../packages/occ/src/managed-credential-sources.ts).
-A Source holds the deployed credential. Share only for the same Namespace,
-Client, installation, repository set and token permissions. Each Agent keeps
+Share a Source only for the same TokenService instance, Namespace, Client,
+installation, repository IDs, paths and token permissions. Each Agent keeps
 its own request rules. Refuse mixed permissions or more than 16 repositories.
 
 Check deployment authority, Agent identity and placement. Require Source
 creation rights or `operate` on reuse. OCC captures the policy version itself.
 After discovery, check the draft, authority, version, owner and grants under
 lock before publication. Repeat before Worker activation. Discard unused
-preparations. OCC rechecks delivery and renewal, including Box. OpenShell
-Providers renew independently.
+preparations.
+
+Use the Source’s existing Client reference when a credential depends on a
+registration. Keep one authoritative Client ID for GitHub and template
+OAuth, including public OAuth Clients without a secret. Check the Client kind,
+issuer and scope. For private material, verify the owning TokenService
+instance and store identity. Keep the key private and block Client
+deletion while a Source depends on it.
+
+OCC checks delivery and renewal, including Box. Its GitHub issuer reads the
+current Client key and mints within the saved scope. The OpenShell adapter
+binds a Workspace Secret reference, exact token URL, repository IDs and
+permissions. The Provider can renew without reading the key into OCC.
 
 **Optional shared maximum.** Only a separate administrator API request can
 restrict a repository ID across Clients. Reject mixed edits. An absent limit
@@ -169,6 +194,9 @@ Both Clients must obey it. Clearing it must restore nothing.
 Exercise stale deployments, unauthorized reuse and loss before activation.
 Have an editor discover loss while a Provider renews. Verify withdrawal reaches
 queued and running revisions, survives reapproval and blocks forbidden requests.
-Rotate and retire a shared credential while an authorized reader continues.
+Rotate the Client secret and renew through the same Client. Refuse Client
+deletion until the last dependent Source is gone. Verify both confidential
+and public OAuth Clients. Retire a shared credential while an authorized
+reader continues.
 Check Box delivery separately. Update the Console stories, guides, API,
 Driver references and Source flow with the implementation.

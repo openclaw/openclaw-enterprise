@@ -23,10 +23,11 @@ An Installation administrator opens **Credentials → Credential clients → Reg
 Select **GitHub App**. The available scopes depend on TokenService. OpenShell custody
 requires a ready Namespace.
 
-With OpenShell custody, review operator access before registration. Discovery after
-registration requires `RevealSecret`. It lets authorized operators read secrets
-across the entire Gateway. OCC reads the signing key into memory for discovery.
-Registration leaves this setting unchanged.
+With OpenShell custody, [review operator access](../reference/credential-sources/openshell.md#github-app-custody)
+before using Console discovery. The API and Worker each need an operator
+certificate. Enabling Secret reveal lets operators read accessible secrets
+across the Gateway. OCC reads the key into memory. Registration leaves this
+setting unchanged. File-based Git works with reveal disabled.
 
 1. Enter the numeric **GitHub App ID** and choose the private key file. Select **Verify App**.
    If the form shows a fixed App and token URL, this Installation uses configured

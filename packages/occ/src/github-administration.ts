@@ -6,8 +6,8 @@ import type {
   GitHubInstallationLimitChange,
   GitHubRepositoryChange,
   GitHubRepositoryLimit,
-  TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
+import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { ResourceStateConflictError } from "./errors.ts";
 import {
@@ -57,7 +57,7 @@ export function createGitHubAdministration(
   transactions: Pick<ControllerTransactions, "transact" | "requireIndependentMutation">,
   authorize: (actor: string, state?: PlatformUnitOfWork, hold?: Hold) => Promise<void>,
   holdAuthority: Hold,
-  owner: (expected?: string) => TokenServiceDriver,
+  integration: (expected?: string) => GitHubAppIntegration,
   signal: () => AbortSignal,
 ) {
   const { transact } = transactions;
@@ -113,7 +113,7 @@ export function createGitHubAdministration(
     return review(actor, id, hold, async (state, client) => {
       const current = savedOnly
         ? undefined
-        : await discoverGitHubInstallations(state, client, owner, signal(), actor);
+        : await discoverGitHubInstallations(state, client, integration, signal(), actor);
       if (current instanceof Error) {
         return current;
       }
@@ -147,7 +147,14 @@ export function createGitHubAdministration(
       if (!ids.length) {
         return retained;
       }
-      const result = await discoverGitHubInstallations(state, client, owner, signal(), actor, ids);
+      const result = await discoverGitHubInstallations(
+        state,
+        client,
+        integration,
+        signal(),
+        actor,
+        ids,
+      );
       return result instanceof Error ? result : [...retained, ...result.installations];
     });
     const reviewed = reviewedInstallations(input.installations, current);
@@ -155,17 +162,11 @@ export function createGitHubAdministration(
       const store = state.credentialClients;
       const client = await store.lockForGitHubReview(id);
       requireLiveClient(client);
-      const driver = owner(client.tokenServiceInstanceId);
+      integration(client.tokenServiceInstanceId);
       if ((await store.lockGitHubPolicy()) !== input.version) {
         throw changed();
       }
-      await replaceApprovals(
-        state,
-        client,
-        reviewed,
-        driver.githubAppCustody === "openshell",
-        audit.requestId,
-      );
+      await replaceApprovals(state, client, reviewed, audit.requestId);
       await state.audit.append({
         ...audit,
         details: { ...audit.details, installationIds: reviewed.map((i) => i.installationId) },
@@ -186,7 +187,14 @@ export function createGitHubAdministration(
     return review(actor, id, hold, async (state, client) => {
       const current = savedOnly
         ? undefined
-        : await discoverGitHubRepositories(state, client, installationId, owner, signal(), actor);
+        : await discoverGitHubRepositories(
+            state,
+            client,
+            installationId,
+            integration,
+            signal(),
+            actor,
+          );
       if (current instanceof Error) {
         return current;
       }
@@ -244,7 +252,14 @@ export function createGitHubAdministration(
       if (changes.every((r) => onlyNarrows(r, saved.get(r.repositoryId)))) {
         return undefined;
       }
-      return discoverGitHubRepositories(state, client, installationId, owner, signal(), actor);
+      return discoverGitHubRepositories(
+        state,
+        client,
+        installationId,
+        integration,
+        signal(),
+        actor,
+      );
     });
     return save(actor, hold, async (state) => {
       const store = state.credentialClients;

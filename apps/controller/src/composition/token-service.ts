@@ -39,7 +39,11 @@ import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/str
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
-import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
+import {
+  createGitHubAppSourceIssuer,
+  type GitHubAppIssuerOptions,
+} from "../connections/github-app-issuer.ts";
+import { createGitHubDiscovery } from "../connections/github-app-discovery.ts";
 import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import { supportsOpenShellRenewal } from "../drivers/token-service/openshell/refresh.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
@@ -101,6 +105,25 @@ export function oauthIssuerForTokenService(drivers: InstallationRuntimeDrivers |
   return drivers?.openShellTokenServiceBackend
     ? { ...oauthIssuerOperations, supportsRenewal: supportsOpenShellRenewal }
     : oauthIssuerOperations;
+}
+
+export function bindGitHubApp(
+  controller: OpenClawController,
+  owner: OCCTokenServiceDriver | OpenShellTokenServiceDriver,
+  registry: InstallationRuntimeDrivers["repositoryRegistry"],
+  options?: GitHubAppIssuerOptions,
+) {
+  const issuer = createGitHubAppSourceIssuer(options);
+  controller.bindGitHubApp(owner, {
+    registration: registry && issuer.registration(registry),
+    limits:
+      owner instanceof OpenShellTokenServiceDriver
+        ? { requiresSecretReveal: true, fixedTokenUrlLimit: 16 }
+        : { requiresSecretReveal: false },
+    validateKeyForStorage: owner.assertClientSecret.bind(owner),
+    verifySigningKey: issuer.verifySigningKey,
+    ...createGitHubDiscovery(issuer, owner.signClientAssertion.bind(owner)),
+  });
 }
 
 /** Activate and install the selected TokenService owner. */
@@ -169,6 +192,7 @@ export async function installTokenServiceDriver(
     );
     controller.registerDriver(owner);
     controller.selectDriver("token_service", owner.id);
+    bindGitHubApp(controller, owner, drivers.repositoryRegistry, options.githubAppIssuerOptions);
     return owner;
   }
   const store = drivers.secretDriver.privateSecrets;
@@ -229,6 +253,7 @@ export async function installTokenServiceDriver(
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
+  bindGitHubApp(controller, owner, drivers.repositoryRegistry, options.githubAppIssuerOptions);
 
   const resolveBinding = (input: Parameters<typeof resolveOpenShellRepositoryBinding>[1]) =>
     resolveOpenShellRepositoryBinding(drivers.repositoryRegistry, input);
@@ -244,7 +269,7 @@ export async function installTokenServiceDriver(
   ) {
     const current = live
       ? await state.read((view) =>
-          live(view, source.namespaceId, source.clientId, source.scope.installationId),
+          live(view, source.namespaceId, source.credentialClientId, source.scope.installationId),
         )
       : githubApp;
     if (!current || !revision.credentialDeployment) {

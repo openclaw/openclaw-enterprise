@@ -31,7 +31,6 @@ export function githubAppInstance(client: Extract<StoredCredentialClient, { kind
     ...owner(client),
     kind: client.kind,
     appId: client.appId,
-    ...(client.githubOrigin && { origin: client.githubOrigin }),
   };
 }
 

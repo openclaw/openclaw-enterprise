@@ -209,7 +209,7 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "discovery-unavailable",
     actions: manageApp,
     description:
-      "Stored-key discovery fails. Review saved access, choose No access for Engineering and save. The GitHub account stays approved.",
+      "The Gateway refuses to reveal the saved key. Remove Engineering’s saved access. Then open registration and verify the App with a sample file. The Console shows the Gateway warning and the limit of 16 installations.",
   },
   credentialsRegisterGitHubApp: {
     group: "Pages/Credentials",

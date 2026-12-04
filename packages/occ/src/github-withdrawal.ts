@@ -27,7 +27,7 @@ export async function withdrawGitHubRepositoryAccess(
           (source): source is Readonly<GitHubAppInstallationCredentialSource> =>
             source.ownerCapability === "token_service" &&
             source.type === "github-app-installation" &&
-            source.clientId === clientId &&
+            source.credentialClientId === clientId &&
             source.scope.installationId === installationId,
         )
         .map((source) => [source.id, source]),

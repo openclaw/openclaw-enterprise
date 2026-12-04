@@ -15,7 +15,7 @@ import {
 import {
   admitGitHubAppSourceScope,
   isGitHubAppSourceScopeCurrent,
-} from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
+} from "../../apps/controller/src/connections/github-app-enrollment.ts";
 import { loadGitHubRepositoryRegistry } from "../../apps/controller/src/composition/repository-credentials/registry.ts";
 import { repositoryApprovalFingerprint } from "../../packages/occ/src/repository-approval.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -827,7 +827,7 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     namespaceId: "namespace-a",
     name: "Shared GitHub",
     type: "github-app-installation" as const,
-    clientId: "cli_00000000-0000-4000-8000-000000000001",
+    credentialClientId: "ccr_00000000-0000-4000-8000-000000000001",
     ownerCapability: "token_service" as const,
     tokenServiceInstanceId: "ts-instance",
     state: "ready" as const,

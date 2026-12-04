@@ -131,7 +131,7 @@ import {
   isGitHubAppRepositoriesWithinCeiling,
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
-} from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
+} from "../../apps/controller/src/connections/github-app-enrollment.ts";
 
 test("ordinary fresh selections resolve one or N repositories without broadening explicit historical grants", () => {
   const createRegistry = (bPermissions = grant.permissions) =>
@@ -278,7 +278,7 @@ test("GitHub App Source ceiling check enforces pinned owners even with short reg
     namespaceId: "team",
     name: "GitHub app",
     type: "github-app-installation" as const,
-    clientId: "ccr_1",
+    credentialClientId: "ccr_1",
     ownerCapability: "token_service" as const,
     tokenServiceInstanceId: "tsi_1",
     state: "ready" as const,
@@ -388,7 +388,7 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     namespaceId: "team",
     name: id,
     type: "github-app-installation" as const,
-    clientId: "ccr_1",
+    credentialClientId: "ccr_1",
     ownerCapability: "token_service" as const,
     tokenServiceInstanceId: "tsi_1",
     state: "ready" as const,

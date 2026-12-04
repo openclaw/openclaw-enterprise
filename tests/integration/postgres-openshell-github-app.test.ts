@@ -9,6 +9,8 @@ import { openShellProviderName } from "../../apps/controller/src/backends/opensh
 import {
   ActivationPendingError,
   CredentialDeploymentFailedError,
+  GitHubDiscoveryUnavailableError,
+  type OpenClawController,
 } from "../../packages/occ/src/index.ts";
 import {
   fixtureAppId,
@@ -92,7 +94,7 @@ async function rejectConfiguredEnrollment(
         namespaceId,
         name: "Unapproved installation",
         type: "github-app-installation",
-        clientId,
+        credentialClientId: clientId,
         repositoryRefs: ["selected"],
       },
       t.signal,
@@ -106,12 +108,46 @@ const otherRepositories = Array.from({ length: 20 }, (_, i) => ({
   repository: `fixture/other-${i}`,
 }));
 
+async function checkWorkerDiscovery(
+  t: TestContext,
+  { createDiscoveryWorker, github, namespaceId, principal, state }: Fixture,
+  id: string,
+) {
+  // Exercise the membership check used at activation, without scheduling an Agent.
+  const check = (worker: OpenClawController) =>
+    worker.verifyGitHubMembership(
+      id,
+      fixtureInstallationId,
+      t.signal,
+      principal.id,
+      async (view) => {
+        assert.equal((await view.namespaces.findNamespace(namespaceId))?.status, "ready");
+      },
+    );
+  const policy = () =>
+    state.read((view) => view.credentialClients.githubPolicy(id, fixtureInstallationId));
+  const saved = await policy();
+  const issuer = github.github;
+  const requests = issuer.trace.length;
+  const managementOnly = await createDiscoveryWorker({ mountOperatorTls: false });
+  await assert.rejects(check(managementOnly), new GitHubDiscoveryUnavailableError("openshell"));
+  assert.equal(issuer.trace.length, requests);
+  assert.deepEqual(await policy(), saved);
+
+  const worker = await createDiscoveryWorker({ mountOperatorTls: true });
+  const issued = issuer.issuesOfTokens.length;
+  assert.equal((await check(worker)).get(fixtureRepositoryId), fixtureRepository);
+  assert.equal(issuer.issuesOfTokens.length, issued + 1);
+  assert.equal(issuer.tokenState().at(-1)?.revoked, true);
+}
+
 async function enrollDiscoveredRepository(
   t: TestContext,
-  { github, client, verifier, workspace, namespaceId, inject }: Fixture,
+  fixture: Fixture,
   id: string,
   repos: string,
 ) {
+  const { github, client, verifier, workspace, namespaceId, inject } = fixture;
   const issuer = github.github;
   const discovered = await inject("GET", repos);
   assert.equal(discovered.statusCode, 200, discovered.body);
@@ -131,6 +167,7 @@ async function enrollDiscoveredRepository(
     ],
   });
   assert.equal(allowed.statusCode, 200, allowed.body);
+  await checkWorkerDiscovery(t, fixture, id);
 
   // Move the approved repository onto an already-read page and replace one
   // other entry. Both pages succeed with a stable total and no duplicate IDs.
@@ -268,8 +305,8 @@ async function checkPartialLoss(
   );
   assert.equal(
     failures.length,
-    4,
-    "the page shift, partial loss and both cleanup failures are audited",
+    5,
+    "the missing Worker certificate, page shift, partial loss and both cleanup failures are audited",
   );
 }
 
@@ -302,6 +339,10 @@ test(
     const catalog = await inject("GET", "/credential-clients");
     assert.equal(catalog.statusCode, 200);
     assert.deepEqual(catalog.json().meta.githubAppScopes, ["namespace"]);
+    assert.deepEqual(catalog.json().meta.githubDiscovery, {
+      requiresSecretReveal: true,
+      fixedTokenUrlLimit: 16,
+    });
     const app = appInput(fixture);
     const issuer = github.github;
     issuer.installations.push({
@@ -747,8 +788,9 @@ test(
     const manualId = manual.json().data.id;
     const pending = await owner.createSource(
       {
-        ...selected,
         type: "github-app-installation",
+        credentialClientId: selected.clientId,
+        repositoryRefs: selected.repositoryRefs,
         namespaceId,
         name: "Abandoned deployment",
         deploymentPermissions: { metadata: "read", contents: "read" },

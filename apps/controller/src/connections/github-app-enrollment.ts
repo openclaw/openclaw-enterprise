@@ -1,0 +1,263 @@
+import type {
+  GitHubAppClient,
+  GitHubAppInstallationCredentialSource,
+  RepositoryNetworkPolicyCeiling,
+  SourceRegistrationInput,
+} from "@openclaw-enterprise/contracts";
+import {
+  type PlatformReadView,
+  type PlatformUnitOfWork,
+  repositoryNetworkLimitForSelection,
+  ResourceStateConflictError,
+  TokenServiceSourceInputError,
+} from "@openclaw-enterprise/occ";
+
+import {
+  matchesConfiguredGitHubRepository,
+  resolveGitHubRepositorySourceScope,
+  type GitHubRepositoryRegistry,
+} from "../drivers/repo/github/access/registry.ts";
+import type { GitHubAppRepositorySelection } from "../drivers/repo/github/access/repository-grant.ts";
+
+export interface GitHubAppEnrollment {
+  readonly registry: GitHubRepositoryRegistry;
+  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
+}
+
+export type GitHubAppPolicy = (
+  view: PlatformReadView,
+  namespaceId: string,
+  clientId: string,
+  installationId: string,
+) => Promise<(GitHubAppEnrollment & { readonly version: string }) | undefined>;
+
+type EnrollmentInput = Extract<SourceRegistrationInput, { type: "github-app-installation" }>;
+
+/** Hold the exact Client and reviewed policy through the write. The Namespace is already locked. */
+export async function lockGitHubEnrollment(
+  tx: PlatformUnitOfWork,
+  input: EnrollmentInput,
+  live: boolean,
+): ReturnType<PlatformUnitOfWork["credentialClients"]["lock"]> {
+  const client = await tx.credentialClients.lock(input.credentialClientId);
+  if (
+    live &&
+    (!input.policyVersion ||
+      (await tx.credentialClients.lockGitHubPolicy()) !== input.policyVersion)
+  ) {
+    throw new ResourceStateConflictError(
+      "GitHub policy changed. Review the selected repositories.",
+    );
+  }
+  return client;
+}
+
+/** A live policy can deny access. Never fill a missing approval from startup configuration. */
+async function githubAppEnrollment(
+  view: PlatformReadView,
+  policy: GitHubAppEnrollment | GitHubAppPolicy | undefined,
+  {
+    namespaceId,
+    credentialClientId: clientId,
+    policyVersion,
+  }: {
+    readonly namespaceId: string;
+    readonly credentialClientId: string;
+    readonly policyVersion?: string;
+  },
+  installationId?: string,
+) {
+  let config: GitHubAppEnrollment | undefined;
+  if (typeof policy === "function") {
+    const current = installationId
+      ? await policy(view, namespaceId, clientId, installationId)
+      : undefined;
+    if (policyVersion !== undefined && current?.version !== policyVersion) {
+      throw new ResourceStateConflictError(
+        "GitHub policy changed. Review the selected repositories.",
+      );
+    }
+    config = current;
+  } else {
+    config = policy;
+  }
+  if (
+    !config ||
+    (installationId !== undefined && config.registry.githubInstallationId !== installationId)
+  ) {
+    throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
+  }
+  return config;
+}
+
+/** Both issuers must mint within the current repository grants and network limits. */
+export async function approvedGitHubScope(
+  view: PlatformReadView,
+  policy: GitHubAppEnrollment | GitHubAppPolicy | undefined,
+  input: EnrollmentInput,
+) {
+  if (typeof policy === "function" && !input.policyVersion) {
+    throw new ResourceStateConflictError("Review the selected repositories before enrollment.");
+  }
+  const config = await githubAppEnrollment(view, policy, input, input.installationId);
+  return qualifyGitHubAppSourceScopeWithCeiling(
+    admitGitHubAppSourceScope(input, config.registry),
+    config.repositoryNetworkPolicyCeiling,
+  );
+}
+
+/** A saved Source keeps its original scope. Reject it if today's grants no longer cover it. */
+export async function requireCurrentGitHubScope(
+  view: PlatformReadView,
+  policy: GitHubAppEnrollment | GitHubAppPolicy | undefined,
+  source: Readonly<GitHubAppInstallationCredentialSource>,
+  instanceId: string,
+) {
+  const config = await githubAppEnrollment(view, policy, source, source.scope.installationId);
+  if (
+    source.tokenServiceInstanceId !== instanceId ||
+    source.state !== "ready" ||
+    !isGitHubAppSourceScopeCurrent(source, config.registry, config.repositoryNetworkPolicyCeiling)
+  ) {
+    throw new ResourceStateConflictError("The GitHub App Source scope is no longer approved.");
+  }
+}
+
+/** OpenShell retains its original URLs after removal. A configured registry cannot revive them. */
+export function requireInstallationTokenUrl(
+  client: GitHubAppClient,
+  endpoint: string,
+  live: boolean,
+) {
+  const approved = live
+    ? client.installations?.some((item) => !item.suspended && item.tokenUrl === endpoint)
+    : client.installations === undefined;
+  if (!approved || !client.allowedTokenUrls.includes(endpoint)) {
+    throw new ResourceStateConflictError(
+      "Register a GitHub App Client that allows this installation access token URL.",
+    );
+  }
+}
+
+function withinPermissions(
+  requested: Readonly<Record<string, string>>,
+  approved: Readonly<Record<string, string>>,
+) {
+  return (
+    requested.metadata === "read" &&
+    (requested.contents === "read" || requested.contents === "write") &&
+    Object.entries(requested).every(
+      ([key, level]) => approved[key] === level || (level === "read" && approved[key] === "write"),
+    )
+  );
+}
+
+export function admitGitHubAppSourceScope(
+  {
+    namespaceId,
+    repositoryRefs,
+    deploymentPermissions,
+  }: {
+    readonly namespaceId: string;
+    readonly repositoryRefs: readonly string[];
+    readonly deploymentPermissions?: Readonly<Record<string, string>>;
+  },
+  registry: GitHubRepositoryRegistry,
+): GitHubAppRepositorySelection {
+  try {
+    const { repositories, permissions } = resolveGitHubRepositorySourceScope(
+      registry,
+      namespaceId,
+      repositoryRefs,
+    );
+    if (deploymentPermissions && !withinPermissions(deploymentPermissions, permissions)) {
+      throw new Error("Repository permissions exceed the registry.");
+    }
+    return {
+      appId: registry.appId,
+      installationId: registry.githubInstallationId,
+      repositories,
+      permissions: deploymentPermissions ?? permissions,
+    };
+  } catch {
+    throw new TokenServiceSourceInputError(
+      "The GitHub App repository selection is unavailable in this Namespace.",
+    );
+  }
+}
+
+export function qualifyGitHubAppSourceScopeWithCeiling(
+  scope: GitHubAppRepositorySelection,
+  ceiling: RepositoryNetworkPolicyCeiling,
+): GitHubAppRepositorySelection {
+  const repositories = scope.repositories.map((entry) => {
+    const limit = repositoryNetworkLimitForSelection(ceiling, entry.repository, true);
+    if (limit === undefined) {
+      throw new ResourceStateConflictError(
+        "The GitHub App repository selection exceeds the Installation ceiling.",
+      );
+    }
+    return entry.repository.includes("/") || !limit.repository.includes("/")
+      ? entry
+      : { ...entry, repository: limit.repository };
+  });
+  const pinnedOwners = new Set(
+    repositories
+      .filter(({ repository }) => repository.includes("/"))
+      .map(({ repository }) => repository.slice(0, repository.indexOf("/")).toLowerCase()),
+  );
+  if (pinnedOwners.size > 1) {
+    throw new ResourceStateConflictError(
+      "The GitHub App repository selection exceeds the Installation ceiling.",
+    );
+  }
+  return { ...scope, repositories };
+}
+
+export function isGitHubAppRepositoriesWithinCeiling(
+  repositories: readonly Readonly<{ repository: string; repositoryId?: string }>[],
+  registry: GitHubRepositoryRegistry,
+  ceiling: RepositoryNetworkPolicyCeiling,
+): boolean {
+  return (
+    repositories.length > 0 &&
+    repositories.every((verified) => {
+      const configured = registry.repositories.find((entry) =>
+        matchesConfiguredGitHubRepository(entry, verified),
+      );
+      if (configured === undefined) {
+        return false;
+      }
+      const limit = repositoryNetworkLimitForSelection(ceiling, configured.repository, true);
+      return limit !== undefined && matchesConfiguredGitHubRepository(limit, verified);
+    })
+  );
+}
+
+export function isGitHubAppSourceScopeCurrent(
+  { namespaceId, scope }: Readonly<GitHubAppInstallationCredentialSource>,
+  registry: GitHubRepositoryRegistry,
+  ceiling: RepositoryNetworkPolicyCeiling,
+): boolean {
+  const repositoryRefs = scope.repositories.map(
+    (verified) =>
+      registry.repositories.find((entry) => matchesConfiguredGitHubRepository(entry, verified))
+        ?.repositoryRef,
+  );
+  if (!repositoryRefs.every((ref) => ref !== undefined)) {
+    return false;
+  }
+  if (!isGitHubAppRepositoriesWithinCeiling(scope.repositories, registry, ceiling)) {
+    return false;
+  }
+  try {
+    const current = admitGitHubAppSourceScope({ namespaceId, repositoryRefs }, registry);
+    return (
+      current.appId === scope.appId &&
+      current.installationId === scope.installationId &&
+      withinPermissions(scope.permissions, current.permissions)
+    );
+  } catch {
+    return false;
+  }
+}

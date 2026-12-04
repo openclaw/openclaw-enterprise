@@ -11,21 +11,25 @@ renews them. Code that depends on one store lives in that Driver's directory.
 
 ## Shared code
 
-| File                                                             | Responsibility                                                                                                                      |
-| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| [`source-metadata.ts`](source-metadata.ts)                       | Builds the nonsecret fields of static, OAuth and GitHub App Sources, including consent details or verified repository IDs.          |
-| [`codex-device-authorization.ts`](codex-device-authorization.ts) | Starts and polls Codex device login. Once the caller rechecks authorization, the selected Driver's `createSource` stores the grant. |
-| [`github-app-issuer.ts`](github-app-issuer.ts)                   | Signs GitHub App requests and obtains installation tokens.                                                                          |
-| [`github-app-discovery.ts`](github-app-discovery.ts) | Checks the App and installation identities, lists repositories with a temporary metadata token and revokes it. |
-| [`github-app-source.ts`](github-app-source.ts)                   | Checks repository access for GitHub App Sources and validates stored installation credentials.                                      |
+| File                                                                     | Responsibility                                                                                                                      |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| [`source-metadata.ts`](source-metadata.ts)                               | Builds the nonsecret fields of static, OAuth and GitHub App Sources, including consent details or verified repository IDs.          |
+| [`codex-device-authorization.ts`](codex-device-authorization.ts)         | Starts and polls Codex device login. Once the caller rechecks authorization, the selected Driver's `createSource` stores the grant. |
+| [`github-app-issuer.ts`](../../connections/github-app-issuer.ts)         | Signs App JWTs and sends GitHub requests for discovery and Source issuance.                                                         |
+| [`github-app-enrollment.ts`](../../connections/github-app-enrollment.ts) | Checks the approved repositories and permissions before a Source can serve an Agent.                                                |
+| [`github-app-source.ts`](github-app-source.ts)                           | Validates stored installation credentials.                                                                                          |
 
 For example, both Drivers call `buildOAuthSource` after consent. OCC creates
 the Source in `ready`. OpenShell starts in `registering` so it can save the
 Provider identity before enabling independent renewal. Each Driver decides
 when to persist the record and where to keep the tokens.
 
-The [Installation wiring](../../composition/token-service.ts) selects the Driver
-and supplies its dependencies. With OCC custody, the API renews GitHub Source
-tokens. With [OpenShell custody](openshell/README.md#how-openshell-renews-a-github-installation-token),
+The [Installation wiring](../../composition/token-service.ts) selects the Driver.
+For [GitHub discovery](../../connections/github-app-discovery.ts) after registration,
+the Driver signs a short-lived App JWT with the Client key. OCC uses the JWT to
+check installations and request a temporary token to list repositories.
+
+With OCC custody, the API renews GitHub Source tokens.
+With [OpenShell custody](openshell/README.md#how-openshell-renews-a-github-installation-token),
 the Gateway issues and renews them. OCC retires deployment-created Sources for
 both Drivers when their final references clear.

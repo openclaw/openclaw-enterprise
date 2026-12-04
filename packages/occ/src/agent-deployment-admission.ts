@@ -1292,7 +1292,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       return undefined;
     }
     const sourceId = await dependencies.prepareGitHubAppSource(principalId, agent.namespaceId, {
-      clientId: access.githubAppClientId!,
+      credentialClientId: access.githubAppClientId!,
       appId: registration.appId,
       installationId: registration.installationId,
       ...(live && { policyVersion: live.version }),
