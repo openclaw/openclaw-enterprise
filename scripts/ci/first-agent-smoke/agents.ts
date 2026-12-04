@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
-import type { AgentAuditPage } from "../../../packages/contracts/src/index.ts";
+import type { AgentAuditPage, AuditContentKind } from "../../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import { mountsGatewayRevision } from "../../first-agent-model.ts";
 import {
@@ -1231,6 +1231,58 @@ async function assertRetainedChat(
   assert.ok((await content(ids.completed, "message_output")) === reply, "saved HTTP reply differs");
 }
 
+async function assertSavedRuntime(
+  reader: AuditReader,
+  revisionId: string,
+  turnId: string,
+  expected: readonly [AuditContentKind, string, string][],
+) {
+  const events = await waitFor(
+    "runtime content descriptors for one turn",
+    async () => {
+      const page = await reader.readAudit(undefined, undefined, 6);
+      const records = page.events
+        .filter((e) => e.event === "agent_activity")
+        .filter((e) => e.details.agentRevisionId === revisionId && e.details.turnId === turnId);
+      const state = records.map((e) => ({
+        action: e.action,
+        source: e.source,
+        items: e.content.map(({ kind, status }) => ({ kind, status })),
+      }));
+      return {
+        done: expected.every(([kind, , id]) =>
+          records.some(
+            (e) => e.id === id && e.content.some((d) => d.kind === kind && "ref" in d && d.ref),
+          ),
+        ),
+        value: records,
+        state,
+      };
+    },
+    minute,
+  );
+  assert.ok(events);
+  const metadata = JSON.stringify(events);
+  for (const [kind, marker, id] of expected) {
+    assert.ok(!metadata.includes(marker), `private ${kind} appeared in runtime audit metadata`);
+    let matched = false;
+    for (const event of events.filter((e) => e.id === id)) {
+      for (const item of event.content) {
+        if (item.kind !== kind || !("ref" in item) || !item.ref) {
+          continue;
+        }
+        const saved = await reader.readContent(event.id, item.ref);
+        assert.deepEqual(wireField(saved, "descriptor"), item);
+        const value = wireField(saved, "content");
+        if (typeof value === "string" && value.includes(marker)) {
+          matched = true;
+        }
+      }
+    }
+    assert.ok(matched, `none of the saved ${kind} items contained the expected test value`);
+  }
+}
+
 export async function assertAgentTurnAudit(
   readAudit: () => Promise<AgentAuditPage>,
   {
@@ -1529,13 +1581,15 @@ export async function proveEmbeddedFileToolAudit(
   stack: SmokeStack,
   agent: SmokeAgent,
   revisionId: string,
-  { readAudit, readMessage }: AuditReader,
+  reader: AuditReader,
   scenarios: readonly ("succeeded" | "failed" | "audit-delayed")[] = [
     "succeeded",
     "failed",
     "audit-delayed",
   ],
+  capture = false,
 ) {
+  const { readAudit, readMessage } = reader;
   const gateway = await readyGateway(stack, agent.id, revisionId);
   // OpenClaw refuses to start another turn when an initialized workspace
   // becomes empty. Keep one harmless file until the disposable cluster is
@@ -1600,6 +1654,25 @@ export async function proveEmbeddedFileToolAudit(
       );
       assert.equal(links.length, 1, "expected one saved file request for this turn");
       const link = links[0]!;
+      if (capture && scenario !== "failed") {
+        assert.ok(link.action === "openclaw.runtime.tool_content.linked" && link.details.turnId);
+        const request = events.find(
+          (e) =>
+            e.action === "openclaw.runtime.tool_call.requested" &&
+            e.details.toolCallId === link.details.toolCallId,
+        );
+        const result = events.find(
+          (e) =>
+            e.action === "openclaw.runtime.tool_attempt.completed" &&
+            e.details.toolCallId === link.details.toolCallId,
+        );
+        assert.ok(request && result);
+        await assertSavedRuntime(reader, revisionId, link.details.turnId, [
+          ["tool_arguments", file, request.id],
+          ["tool_result", marker, result.id],
+        ]);
+        log(`${agent.label}: saved tool arguments and result matched the ${scenario} read`);
+      }
       const content = await readMessage(link.id);
       assert.deepEqual(wireField(content, "event"), link);
       const message = wireField(content, "message");
