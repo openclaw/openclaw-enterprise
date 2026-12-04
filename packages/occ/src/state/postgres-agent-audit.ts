@@ -299,8 +299,9 @@ export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEn
         runtime.details,
         row.content,
       );
-      if (!generic)
-        {throw new PersistedStateInvalidError("Persisted protected runtime audit event is invalid.");}
+      if (!generic) {
+        throw new PersistedStateInvalidError("Persisted protected runtime audit event is invalid.");
+      }
       return { ...common, ...generic };
     }
     return {

@@ -352,8 +352,9 @@ export function prepareRuntimeAuditContent(
     !Number.isSafeInteger(maxBytes) ||
     maxBytes < 1 ||
     maxBytes > 8_388_608
-  )
-    {return undefined;}
+  ) {
+    return undefined;
+  }
   try {
     const state: SanitizeState = {
       remaining: maxBytes,
@@ -365,7 +366,9 @@ export function prepareRuntimeAuditContent(
     const safe = sanitize(value, kind === "attachment_details", state, 0);
     const serialized = JSON.stringify(safe);
     const bytes = Buffer.byteLength(serialized);
-    if (bytes > maxBytes + 2) {return undefined;}
+    if (bytes > maxBytes + 2) {
+      return undefined;
+    }
     return { value: safe, redacted: state.redacted, partial: state.truncated, bytes };
   } catch {
     return undefined;

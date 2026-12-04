@@ -405,15 +405,14 @@ export function registerGatewayRuntimeAudit(
       const selected = await withIngestGuard(digest, reply, () =>
         writer.gatewayRuntimeCapturePolicy(digest, typeof source === "string" ? source : undefined),
       );
-      if (!selected)
-        {throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");}
-      return reply
-        .header("cache-control", "no-store")
-        .send({
-          version: selected.version,
-          enabled: selected.enabled,
-          ...(selected.enabled ? { maxItemBytes: selected.maxItemBytes } : {}),
-        });
+      if (!selected) {
+        throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");
+      }
+      return reply.header("cache-control", "no-store").send({
+        version: selected.version,
+        enabled: selected.enabled,
+        ...(selected.enabled ? { maxItemBytes: selected.maxItemBytes } : {}),
+      });
     },
   );
   privateApp.post(
@@ -421,32 +420,36 @@ export function registerGatewayRuntimeAudit(
     { bodyLimit: 9 * 1024 * 1024 },
     async (request, reply) => {
       const digest = credentialDigest(request.headers.authorization);
-      if (!contentSecret)
-        {throw failure(
+      if (!contentSecret) {
+        throw failure(
           503,
           "DEPENDENCY_UNAVAILABLE",
           "Protected runtime audit capture is unavailable.",
-        );}
+        );
+      }
       const source = request.headers["x-openclaw-runtime-audit-source"];
       const saved = await withIngestGuard(digest, reply, () =>
         writer.appendGatewayRuntimeCapture(digest, contentSecret, (installationId, grant) => {
-          if (source !== grant.runtimeSource)
-            {throw failure(
+          if (source !== grant.runtimeSource) {
+            throw failure(
               403,
               "FORBIDDEN",
               "The runtime audit credential does not match the source.",
-            );}
-          if (!Check(CaptureEnvelopeSchema, request.body))
-            {throw failure(400, "INVALID_REQUEST", "The runtime content observation is invalid.");}
+            );
+          }
+          if (!Check(CaptureEnvelopeSchema, request.body)) {
+            throw failure(400, "INVALID_REQUEST", "The runtime content observation is invalid.");
+          }
           const envelope = request.body as CaptureEnvelope;
           const event = parseObservation(envelope.event);
           const allowed = runtimeContentKinds[event.action];
-          if (!allowed || envelope.items.some((item) => !allowed.includes(item.kind)))
-            {throw failure(
+          if (!allowed || envelope.items.some((item) => !allowed.includes(item.kind))) {
+            throw failure(
               400,
               "INVALID_REQUEST",
               "The content kinds do not match the runtime observation.",
-            );}
+            );
+          }
           checkSourceRole(grant, event);
           return {
             event: auditEvidence(installationId, grant, event),
@@ -455,7 +458,9 @@ export function registerGatewayRuntimeAudit(
           };
         }),
       );
-      if (!saved) {throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");}
+      if (!saved) {
+        throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");
+      }
       return reply.code(202).send();
     },
   );
@@ -466,12 +471,13 @@ export function registerGatewayRuntimeAudit(
       const digest = credentialDigest(request.headers.authorization);
       const saved = await withIngestGuard(digest, reply, () =>
         writer.reportGatewayRuntimeCaptureGap(digest, (grant) => {
-          if (request.headers["x-openclaw-runtime-audit-source"] !== grant.runtimeSource)
-            {throw failure(
+          if (request.headers["x-openclaw-runtime-audit-source"] !== grant.runtimeSource) {
+            throw failure(
               403,
               "FORBIDDEN",
               "The runtime audit credential does not match the source.",
-            );}
+            );
+          }
           const body = request.body as { count?: unknown } | null;
           if (
             !body ||
@@ -479,12 +485,15 @@ export function registerGatewayRuntimeAudit(
             !Number.isSafeInteger(body.count) ||
             Number(body.count) < 1 ||
             Number(body.count) > 1_000_000
-          )
-            {throw failure(400, "INVALID_REQUEST", "The runtime content gap is invalid.");}
+          ) {
+            throw failure(400, "INVALID_REQUEST", "The runtime content gap is invalid.");
+          }
           return Number(body.count);
         }),
       );
-      if (!saved) {throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");}
+      if (!saved) {
+        throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");
+      }
       return reply.code(204).send();
     },
   );

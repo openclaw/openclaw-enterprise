@@ -3290,7 +3290,9 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async gatewayRuntimeCapturePolicy(tokenDigest: string, source: string | undefined) {
     return this.withGatewayRuntimeAuditGrant(tokenDigest, async (unit, installationId, grant) => {
-      if (source !== grant.runtimeSource) {return undefined;}
+      if (source !== grant.runtimeSource) {
+        return undefined;
+      }
       const policy = this.auditPolicy(unit);
       const installation = await policy.installation(installationId);
       const namespace = installation.policy.allowNamespaceOverride
@@ -3308,7 +3310,9 @@ export class PostgresPlatformState implements PlatformStateStore {
       tokenDigest,
       async (_unit, _installationId, grant) => validate(grant),
     );
-    if (count === undefined) {return false;}
+    if (count === undefined) {
+      return false;
+    }
     this.auditDelivery.recordContentLoss("RUNTIME_CONTENT_DELIVERY_GAP", count);
     return true;
   }
@@ -3333,7 +3337,9 @@ export class PostgresPlatformState implements PlatformStateStore {
         return { ...observation, policy: effectiveCapturePolicy(installation, namespace) };
       },
     );
-    if (!authorized) {return false;}
+    if (!authorized) {
+      return false;
+    }
     if (authorized.policy.version !== authorized.version) {
       this.auditDelivery.recordContentLoss("AUDIT_CONTENT_POLICY_CHANGED", authorized.items.length);
       this.auditDelivery.enqueue({
