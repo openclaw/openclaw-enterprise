@@ -194,16 +194,15 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     kind: "connection_template",
     ownerPrincipalId: "pr_user",
     version: 1,
-    oauthClientId: id("ccr"),
     requestedScopes: [],
     grantedScopes: [],
   } as const;
-  const slackConsent = { ...consent, oauthClientId: id("ccr") };
   const google: CredentialSource = {
     ...oauth,
     id: id("cs"),
     name: "Google account",
     connectionTemplateId: googleTemplateId,
+    credentialClientId: id("ccr"),
     consent,
   };
   const slack: CredentialSource = {
@@ -211,7 +210,8 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     id: id("cs"),
     name: "Slack account",
     connectionTemplateId: slackTemplateId,
-    consent: slackConsent,
+    credentialClientId: id("ccr"),
+    consent,
   };
   const staticSlack: CredentialSource = {
     ownerCapability: "token_service",

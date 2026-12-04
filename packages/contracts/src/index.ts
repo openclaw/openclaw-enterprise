@@ -4,6 +4,7 @@ import type { RuntimeAuditSource } from "./runtime-audit.ts";
 import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
+import type { CredentialClient } from "./credential-clients.ts";
 import type { DeploymentPolicy } from "./deployment-policy.ts";
 import type { PluginConnectionRelease } from "./drivers/plugin/import-package.ts";
 import type {
@@ -183,10 +184,20 @@ export {
   type RepositoryNetworkPolicy,
 } from "./repository-network-policy.ts";
 
+export { maxGitHubPolicyRepositories } from "./credential-clients.ts";
 export type {
   OAuthClient,
   GitHubAppClient,
   GitHubAppRegistration,
+  GitHubAppInstallation,
+  GitHubAppDiscovery,
+  GitHubDiscoveredRepository,
+  GitHubRepositoryDiscovery,
+  GitHubNamespaceAccess,
+  GitHubRepositoryLimit,
+  GitHubRepositoryPolicy,
+  GitHubRepositoryChange,
+  GitHubInstallationLimitChange,
   CredentialClient,
   OAuthClientAuthMethod,
 } from "./credential-clients.ts";
@@ -625,7 +636,6 @@ interface OAuthSourceConsentBase {
 export interface OAuthTemplateSourceConsent extends OAuthSourceConsentBase {
   readonly kind: "connection_template";
   readonly version: number;
-  readonly oauthClientId: string;
 }
 
 export interface BuiltinCodexOAuthAccount {
@@ -657,6 +667,7 @@ interface TokenServiceCredentialSource {
 }
 
 export interface StaticCredentialSource extends TokenServiceCredentialSource {
+  readonly credentialClientId?: never;
   readonly state: "ready" | "deleting";
   readonly type: "static";
   readonly connectionTemplateId?: string;
@@ -670,23 +681,36 @@ interface OAuthCredentialSourceBase extends TokenServiceCredentialSource {
 
 export type OAuthCredentialSource = OAuthCredentialSourceBase &
   (
-    | { readonly connectionTemplateId: string; readonly consent: OAuthTemplateSourceConsent }
-    | { readonly connectionTemplateId?: never; readonly consent: OAuthBuiltinCodexSourceConsent }
+    | {
+        readonly credentialClientId: CredentialClient["id"];
+        readonly connectionTemplateId: string;
+        readonly consent: OAuthTemplateSourceConsent;
+      }
+    | {
+        readonly credentialClientId?: never;
+        readonly connectionTemplateId?: never;
+        readonly consent: OAuthBuiltinCodexSourceConsent;
+      }
   );
 
-/** The finite installation-token scope reviewed against the Namespace repository registry. */
-export interface GitHubAppInstallationScope {
+/** A configured repository may have only a name until GitHub verifies its ID during issuance. */
+export interface GitHubAppRepositorySelection {
   readonly appId: string;
   readonly installationId: string;
-  readonly repositories: readonly Readonly<{ repositoryId: string; repository: string }>[];
+  readonly repositories: readonly Readonly<{ repository: string; repositoryId?: string }>[];
   readonly permissions: Readonly<Record<string, string>>;
+}
+
+/** A published Source pins every repository ID. */
+export interface GitHubAppInstallationScope extends GitHubAppRepositorySelection {
+  readonly repositories: readonly Readonly<{ repositoryId: string; repository: string }>[];
 }
 
 export interface GitHubAppInstallationCredentialSource extends TokenServiceCredentialSource {
   readonly state: CredentialSourceState;
   readonly type: "github-app-installation";
   readonly connectionTemplateId?: never;
-  readonly clientId: string;
+  readonly credentialClientId: CredentialClient["id"];
   readonly scope: GitHubAppInstallationScope;
 }
 
@@ -722,6 +746,7 @@ interface OAuthIssuerMetadata {
 
 export interface OAuthTemplateSourceConsentMetadata
   extends OAuthTemplateSourceConsent, OAuthIssuerMetadata {
+  readonly oauthClientId: string;
   readonly destinations: readonly ConnectionEndpoint[];
   readonly resource?: string;
   readonly mcpServerUrl?: string;
@@ -2069,6 +2094,9 @@ export type {
   TokenServiceSourceInstance,
   SourceLifecycleConfig,
   SourceRegistrationInput,
+  StaticSourceRegistrationInput,
+  OAuthSourceRegistrationInput,
+  GitHubAppSourceRegistrationInput,
   SourceUpdate,
   ResolvedCredential,
   CredentialRefreshStatus,

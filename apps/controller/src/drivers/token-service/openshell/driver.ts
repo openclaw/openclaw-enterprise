@@ -22,6 +22,8 @@ import {
   type ResolvedCredential,
   type SourceLifecycleConfig,
   type SourceRefreshOperation,
+  type GitHubAppSourceRegistrationInput,
+  type OAuthSourceRegistrationInput,
   type SourceRegistrationInput,
   type SourceUpdate,
   type StoredCredentialSource,
@@ -174,10 +176,6 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         "The selected OpenShell Backend must declare this TokenService Driver.",
       );
     }
-  }
-
-  get githubAppRegistration() {
-    return this.clientScopes["github-app"] && this.github.registration;
   }
 
   private assertDeviceEnrollment(context: TokenServiceDeviceAuthorizationContext) {
@@ -381,7 +379,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
 
   private async enrollGitHub(
     ref: CredentialSourceReference,
-    input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
+    input: GitHubAppSourceRegistrationInput,
     signal: AbortSignal,
   ) {
     const source = this.github.source(ref, input);
@@ -396,7 +394,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         namespace,
         {
           source,
-          deployment: input.deploymentPermissions !== undefined,
+          deployment: input.deployment,
           refreshFor: (workspace) => configure(tx, workspace),
         },
         signal,
@@ -405,6 +403,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     try {
       return await this.options.state.transact(async (tx) => {
         const current = await this.lockSource(tx, ref, "registering");
+        this.github.assertApproved(source);
         await this.providers.configureRenewal(
           current,
           undefined,
@@ -437,7 +436,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
 
   private async enrollOAuth(
     ref: CredentialSourceReference,
-    input: Extract<SourceRegistrationInput, { type: "oauth2-refresh-token" }>,
+    input: OAuthSourceRegistrationInput,
     signal: AbortSignal,
   ) {
     const source = buildOAuthSource(input, ref, this.options.tokenServiceInstanceId, "registering");
@@ -514,10 +513,10 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     workspace: string,
     signal: AbortSignal,
   ) {
-    if (source.consent.kind === "builtin_codex") {
+    if (source.credentialClientId === undefined) {
       return undefined;
     }
-    const stored = await credentialClients.lock(source.consent.oauthClientId);
+    const stored = await credentialClients.lock(source.credentialClientId);
     if (
       !stored ||
       stored.kind !== "oauth2" ||

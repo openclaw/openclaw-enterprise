@@ -228,6 +228,8 @@
 - [`listConnectionTemplates`](../api.md#get-connectiontemplates): List all Installation-wide and Namespace-scoped connection templates.
 - [`listCredentialClients`](../api.md#get-credentialclients): List registered credential clients.
 - [`listEligibleOAuthClients`](../api.md#get-namespacesnamespaceidconnectionsoauthclients): List OAuth clients eligible for a connection template in this Namespace.
+- [`listGitHubAppInstallations`](../api.md#get-credentialclientscredentialclientidgithubappinstallations): Review GitHub installations for a registered App.
+- [`listGitHubAppRepositories`](../api.md#get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories): Review available repositories and saved access for a GitHub installation.
 - [`listUsableConnectionTemplates`](../api.md#get-namespacesnamespaceidconnectiontemplates): List connection templates available in this Namespace.
 - [`completeNamespaceConnection`](../api.md#get-oauthcallback): Complete a browser connection for the signed-in person who started it.
 - [`completeNamespaceConnectionAtCallback`](../api.md#get-oauthcallbackcallbackid): Complete a browser connection for the signed-in person who started it.
@@ -235,7 +237,10 @@
 - [`createConnectionTemplate`](../api.md#post-connectiontemplates): Create an Installation-wide or Namespace-scoped connection template.
 - [`createCredentialClient`](../api.md#post-credentialclients): Register an OAuth or GitHub App credential client.
 - [`updateConnectionTemplate`](../api.md#patch-connectiontemplatesconnectiontemplateid): Rename a connection template or create a version with updated settings.
+- [`updateGitHubAppInstallations`](../api.md#put-credentialclientscredentialclientidgithubappinstallations): Replace approved installations for a GitHub App Client.
+- [`updateGitHubAppRepositories`](../api.md#put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories): Edit Namespace grants for a Client or separately restrict repositories across Clients.
 - [`discoverConnectionTemplate`](../api.md#post-connectiontemplatesdiscover): Read public MCP resource and authorization server metadata.
+- [`previewGitHubApp`](../api.md#post-credentialclientsgithubapppreview): Verify a GitHub App and list installations before storing its key.
 - [`rotateCredentialClient`](../api.md#post-credentialclientscredentialclientidrotate): Rotate credential client private material.
 - [`startNamespaceConnection`](../api.md#post-namespacesnamespaceidconnections): Start consent for a reusable account in this Namespace.
 - [`deleteConnectionTemplate`](../api.md#delete-connectiontemplatesconnectiontemplateid): Delete a connection template.

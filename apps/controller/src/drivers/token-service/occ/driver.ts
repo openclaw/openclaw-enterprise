@@ -15,12 +15,14 @@ import type {
   ErrorDetail,
   GitHubAppClient,
   GitHubAppInstallationCredentialSource,
+  GitHubAppRepositorySelection,
   PrivateSecretRef,
   PrivateSecretStore,
   JSONSchema,
   ResolvedCredential,
   SourceLifecycleConfig,
   SourceRefreshOperation,
+  GitHubAppSourceRegistrationInput,
   SourceRegistrationInput,
   SourceUpdate,
   TokenServiceDriver,
@@ -55,13 +57,12 @@ import {
 } from "../github-app-issuer.ts";
 import {
   type GitHubAppEnrollment,
-  admitGitHubAppSourceScope,
+  requireConfiguredGitHubScope,
   requireInstallationTokenUrl,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
   maximumGitHubAppRenewalLeadMs,
   minimumGitHubAppRenewalLeadMs,
-  qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
 } from "../github-app-source.ts";
 
@@ -237,10 +238,6 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     this.oauth = oauth;
     this.githubApp = githubApp;
     this.githubAppIssuer = createGitHubAppSourceIssuer(githubAppIssuerOptions);
-  }
-
-  get githubAppRegistration() {
-    return this.githubApp && this.githubAppIssuer.registration(this.githubApp.registry);
   }
 
   private ownedRef(source: TokenServiceSourceInstance): CredentialSourceReference {
@@ -455,6 +452,18 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     }
   }
 
+  private assertGitHubAppIssuer(
+    client: (Readonly<CredentialClient> & { readonly tokenServiceInstanceId?: string }) | undefined,
+    namespaceId: string,
+    scope: GitHubAppRepositorySelection,
+  ): asserts client is Readonly<GitHubAppClient> & { readonly tokenServiceInstanceId: string } {
+    this.assertGitHubAppClient(client, namespaceId, scope.appId);
+    requireInstallationTokenUrl(
+      client.allowedTokenUrls,
+      this.githubAppIssuer.installationTokenUrl(scope.installationId),
+    );
+  }
+
   private assertCurrentGitHubAppRegistryScope(
     source: Readonly<GitHubAppInstallationCredentialSource>,
   ): void {
@@ -478,14 +487,14 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   ): Promise<void> {
     this.assertCurrentGitHubAppRegistryScope(source);
     const client = await this.state.read(({ credentialClients }) =>
-      credentialClients.find(source.clientId),
+      credentialClients.find(source.credentialClientId),
     );
     this.assertGitHubAppClient(client, source.namespaceId, source.scope.appId);
     this.clientSecretRef(client);
   }
 
   private async createGitHubAppSource(
-    input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
+    input: GitHubAppSourceRegistrationInput,
     ref: CredentialSourceReference,
     signal: AbortSignal,
   ): Promise<GitHubAppInstallationCredentialSource> {
@@ -493,22 +502,15 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (githubApp === undefined) {
       throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
     }
-    const scope = qualifyGitHubAppSourceScopeWithCeiling(
-      admitGitHubAppSourceScope(input, githubApp.registry),
-      githubApp.repositoryNetworkPolicyCeiling,
-    );
+    const scope = requireConfiguredGitHubScope(input, githubApp);
     const client = await this.state.read(async ({ namespaces, credentialClients }) => {
       const namespace = await namespaces.findNamespace(ref.namespaceId);
       if (namespace?.status !== "ready") {
         throw new ResourceStateConflictError("The credential source Namespace is not ready.");
       }
-      return credentialClients.find(input.clientId);
+      return credentialClients.find(input.credentialClientId);
     });
-    this.assertGitHubAppClient(client, ref.namespaceId, scope.appId);
-    requireInstallationTokenUrl(
-      client.allowedTokenUrls,
-      this.githubAppIssuer.installationTokenUrl(scope.installationId),
-    );
+    this.assertGitHubAppIssuer(client, ref.namespaceId, scope);
     const signingKeyRef = this.clientSecretRef(client);
     const installationToken = await withComputeAbortSignal(signal, () =>
       this.store.withValue(signingKeyRef, (privateKey) =>
@@ -532,22 +534,19 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       const { stored } = encodeGitHubAppCredential(installationToken, {
         projectedDelivery: githubApp.projectedDelivery === true,
       });
-      this.assertCurrentGitHubAppRegistryScope(source);
       return await this.state.transact(async (state) => {
         const namespace = await state.namespaces.lockNamespace(ref.namespaceId);
         if (namespace?.status !== "ready") {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
         }
         // Keep the Client active until the Source reference commits.
-        this.assertGitHubAppClient(
-          await state.credentialClients.lock(source.clientId),
+        this.assertGitHubAppIssuer(
+          await state.credentialClients.lock(source.credentialClientId),
           source.namespaceId,
-          source.scope.appId,
+          source.scope,
         );
-        await state.credentialSources.createCredentialSource(
-          source,
-          input.deploymentPermissions !== undefined,
-        );
+        this.assertCurrentGitHubAppRegistryScope(source);
+        await state.credentialSources.createCredentialSource(source, input.deployment);
         await withComputeAbortSignal(signal, () => this.store.create(this.storageRef(ref), stored));
         signal.throwIfAborted();
         return source;
@@ -1026,12 +1025,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
             }
           }
         }
-        const client = await credentialClients.find(current.clientId);
-        this.assertGitHubAppClient(client, current.namespaceId, current.scope.appId);
-        requireInstallationTokenUrl(
-          client.allowedTokenUrls,
-          this.githubAppIssuer.installationTokenUrl(current.scope.installationId),
-        );
+        const client = await credentialClients.find(current.credentialClientId);
+        this.assertGitHubAppIssuer(client, current.namespaceId, current.scope);
         // Never replace the only record of a rejected grant before retirement.
         // Pending delivery above can still tell the Pod that the grant is unusable.
         if (previous.expiresAt === invalidGitHubGrantExpiry) {
