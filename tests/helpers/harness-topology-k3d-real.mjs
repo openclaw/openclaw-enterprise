@@ -56,6 +56,13 @@ import {
   createEnvoyWorkspaceGatewayPlan,
 } from "../helpers/envoy-workspace-gateway.mjs";
 import { assertKubernetesOtelLogs, reportFailedModelTurn } from "./harness-topology-otel.ts";
+import {
+  gatewayRevisionConfigMapName,
+  hasReadyCondition,
+  readReadyAgentPod,
+  readReadyGatewayPod,
+  readReadyTopologyPods,
+} from "./harness-topology-pods.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { assertDedicatedSkillSourceLifecycle } from "./dedicated-skill-source-lifecycle.ts";
 import { withSkillPolicyRestore } from "./skill-policy-restore.ts";
@@ -1295,6 +1302,15 @@ async function storedAgent(pool, namespaceId, agentId) {
   };
 }
 
+function findSuccessfulWorkerCompletion(events, revisionId) {
+  return events.find(
+    (event) =>
+      event.event === "worker.completed" &&
+      event.revisionId === revisionId &&
+      event.outcome === "success",
+  );
+}
+
 async function topologyPods(topology) {
   const targets = [...new Set([topology.placement, topology.gatewayPlacement])];
   return (await Promise.all(targets.map((target) => resources("pods", target)))).flat();
@@ -2368,12 +2384,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   });
   await waitFor(`production worker completion of ${deployed.data.id}`, () => {
     inClusterWorker?.assertHealthy();
-    return events.find(
-      (event) =>
-        event.event === "worker.completed" &&
-        event.revisionId === deployed.data.id &&
-        event.outcome === "success",
-    );
+    return findSuccessfulWorkerCompletion(events, deployed.data.id);
   });
   // Guided provisioning deploys as the administrator through the worker, which writes its own
   // grants; only the caller's own deploy writes these.
@@ -2442,26 +2453,15 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       "workload identity must not acquire Kubernetes Secret API access",
     );
   }
-  const pods = await waitFor(`production ${mode} workload Pods`, async () => {
-    const running = (await topologyPods({ placement, gatewayPlacement })).filter((pod) => {
-      const conditions = asRecord(asRecord(pod)?.status)?.conditions;
-      if (!Array.isArray(conditions)) {
-        return false;
-      }
-      /** @type {readonly unknown[]} */
-      const observedConditions = conditions;
-      return observedConditions.some((condition) => {
-        const fields = asRecord(condition);
-        return fields?.type === "Ready" && fields.status === "True";
-      });
-    });
-    return running.length === (mode === "dedicated" ? 2 : 1) ? running : undefined;
-  });
-  const workloadRole = (/** @type {unknown} */ pod) =>
-    asRecord(asRecord(asRecord(pod)?.metadata)?.labels)?.["openclaw.dev/workload-role"];
-  const gatewayPod = pods.find((pod) => workloadRole(pod) === "gateway");
-  assert.ok(gatewayPod, "production execution must start the exact Agent-owned real gateway");
-  const harnessPod = pods.find((pod) => workloadRole(pod) === "agent");
+  const { gatewayPod, harnessPod } = await waitFor(`production ${mode} workload Pods`, () =>
+    readReadyTopologyPods(resources, {
+      placement,
+      gatewayPlacement,
+      mode,
+      agentId: agent.data.id,
+      revisionId: deployed.data.id,
+    }),
+  );
   const modelStorage = await storedSecret(observerPool, namespaceId, secretApi.model.id);
   await assertModelRuntimeProjection(
     harnessPod ?? gatewayPod,
@@ -3190,12 +3190,7 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
     return observed.data.activeRevisionId === recovery.data.id ? observed.data : undefined;
   });
   await waitFor(`valid recovery ${recovery.data.id} worker completion`, () =>
-    topology.events.find(
-      (event) =>
-        event.event === "worker.completed" &&
-        event.revisionId === recovery.data.id &&
-        event.outcome === "success",
-    ),
+    findSuccessfulWorkerCompletion(topology.events, recovery.data.id),
   );
   topology.gatewayPod = await waitForReadyGatewayPod(topology, recovery.data.id);
   if (topology.mode === "dedicated") {
@@ -3268,6 +3263,14 @@ async function deleteRevisionPods(topology, revisionId) {
     ),
   );
   return pods;
+}
+
+/**
+ * @param {string} name
+ * @param {string} namespace
+ */
+function deletePodForRestart(name, namespace) {
+  return kubectl("delete", "pod", name, "--namespace", namespace, "--wait=true", "--timeout=120s");
 }
 
 async function assertStartupFailureDeploymentStatusDurable(context, topology, options = {}) {
@@ -3537,12 +3540,7 @@ async function assertDedicatedSkillSources(topology) {
     );
     assert.equal(revision.status, 202, JSON.stringify(revision.error));
     await waitFor(`Skill policy deployment ${revision.data.id}`, () =>
-      topology.events.find(
-        (event) =>
-          event.event === "worker.completed" &&
-          event.revisionId === revision.data.id &&
-          event.outcome === "success",
-      ),
+      findSuccessfulWorkerCompletion(topology.events, revision.data.id),
     );
     topology.gatewayPod = await waitForReadyGatewayPod(topology, revision.data.id);
     topology.harnessPod = await waitForReadyAgentPod(topology, revision.data.id);
@@ -3907,10 +3905,6 @@ async function assertRetainedArtifact(
   return artifact.id;
 }
 
-function hasReadyCondition(pod) {
-  return pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True");
-}
-
 async function assertInterruptedGatewayTurnResumes(context, topology) {
   assert.ok(topology.harnessPod, "restart continuation requires the dedicated Codex topology");
   const configurationPath = `/namespaces/${topology.namespaceId}/configurations/${topology.agent.configurationId}`;
@@ -3940,12 +3934,7 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
     }
     try {
       await waitFor("replacement Agent deployment", () =>
-        topology.events.find(
-          (event) =>
-            event.event === "worker.completed" &&
-            event.revisionId === deployed.data.id &&
-            event.outcome === "success",
-        ),
+        findSuccessfulWorkerCompletion(topology.events, deployed.data.id),
       );
     } catch (error) {
       context.diagnostic(
@@ -4403,24 +4392,8 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
       const previousHarnessUid = topology.harnessPod.metadata.uid;
       // Replace both Pods with the same Agent revision and retained volumes.
       await Promise.all([
-        kubectl(
-          "delete",
-          "pod",
-          topology.gatewayPod.metadata.name,
-          "--namespace",
-          topology.gatewayPlacement,
-          "--wait=true",
-          "--timeout=120s",
-        ),
-        kubectl(
-          "delete",
-          "pod",
-          topology.harnessPod.metadata.name,
-          "--namespace",
-          topology.placement,
-          "--wait=true",
-          "--timeout=120s",
-        ),
+        deletePodForRestart(topology.gatewayPod.metadata.name, topology.gatewayPlacement),
+        deletePodForRestart(topology.harnessPod.metadata.name, topology.placement),
       ]);
       topology.harnessPod = await waitForReadyAgentPod(
         topology,
@@ -4433,15 +4406,7 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
         previousUid,
       );
     } else {
-      await kubectl(
-        "delete",
-        "pod",
-        topology.gatewayPod.metadata.name,
-        "--namespace",
-        topology.gatewayPlacement,
-        "--wait=true",
-        "--timeout=120s",
-      );
+      await deletePodForRestart(topology.gatewayPod.metadata.name, topology.gatewayPlacement);
       topology.gatewayPod = await waitForReadyGatewayPod(
         topology,
         topology.revision.id,
@@ -4667,15 +4632,7 @@ async function assertGatewayPodContinuity(context, topology, privateClaim) {
     // Stop/start replaces both Pods. The rollout lives on the Harness claim, so the Gateway's
     // bound thread resumes instead of silently starting a new one.
     const previousHarnessUid = topology.harnessPod.metadata.uid;
-    await kubectl(
-      "delete",
-      "pod",
-      topology.harnessPod.metadata.name,
-      "--namespace",
-      topology.placement,
-      "--wait=true",
-      "--timeout=120s",
-    );
+    await deletePodForRestart(topology.harnessPod.metadata.name, topology.placement);
     topology.harnessPod = await waitForReadyAgentPod(
       topology,
       topology.revision.id,
@@ -4685,15 +4642,7 @@ async function assertGatewayPodContinuity(context, topology, privateClaim) {
 
   // Deleting the Pod destroys emptyDir state; only the owning durable claim can preserve these outcomes.
   const previousUid = topology.gatewayPod.metadata.uid;
-  await kubectl(
-    "delete",
-    "pod",
-    topology.gatewayPod.metadata.name,
-    "--namespace",
-    topology.gatewayPlacement,
-    "--wait=true",
-    "--timeout=120s",
-  );
+  await deletePodForRestart(topology.gatewayPod.metadata.name, topology.gatewayPlacement);
   topology.gatewayPod = await waitForReadyGatewayPod(topology, topology.revision.id, previousUid);
   const retained = await assertGatewayPrivateResources(topology);
   assert.equal(retained.metadata.uid, privateClaim.metadata.uid);
@@ -5407,35 +5356,15 @@ async function assertDedicatedAgentsInstructionsInFreshSession(topology) {
   assert.match(response.trimEnd(), /enterprise openclaw[.!?]*$/);
 }
 
-function isTopologyAgentPod(pod, topology) {
-  return (
-    pod.metadata.labels?.["openclaw.dev/workload-role"] === "agent" &&
-    pod.metadata.labels?.["openclaw.dev/agent"] === topology.agent.id
-  );
-}
-
 async function waitForReadyAgentPod(topology, revisionId, previousUid) {
-  return waitFor(`dedicated Codex Pod for revision ${revisionId}`, async () =>
-    (await topologyPods(topology)).find(
-      (pod) =>
-        pod.metadata.uid !== previousUid &&
-        isTopologyAgentPod(pod, topology) &&
-        pod.metadata.labels?.["openclaw.dev/revision"] === revisionId &&
-        hasReadyCondition(pod),
-    ),
+  return waitFor(`dedicated Codex Pod for revision ${revisionId}`, () =>
+    readReadyAgentPod(resources, topology, revisionId, previousUid),
   );
 }
 
 async function kubectlInReadyAgentPod(topology, ...args) {
   const result = await waitFor("the current ready dedicated Harness Pod", async () => {
-    const pod = (await topologyPods(topology)).find(
-      (candidate) =>
-        candidate.metadata.deletionTimestamp === undefined &&
-        isTopologyAgentPod(candidate, topology) &&
-        candidate.metadata.labels?.["openclaw.dev/revision"] === topology.revision.id &&
-        candidate.status.phase === "Running" &&
-        hasReadyCondition(candidate),
-    );
+    const pod = await readReadyAgentPod(resources, topology);
     if (pod === undefined) {
       return undefined;
     }
@@ -5462,16 +5391,8 @@ async function kubectlInReadyAgentPod(topology, ...args) {
 }
 
 async function waitForReadyGatewayPod(topology, revisionId, previousUid) {
-  return waitFor(`embedded OpenClaw gateway Pod for revision ${revisionId}`, async () =>
-    (await resources("pods", topology.gatewayPlacement)).find(
-      (pod) =>
-        (previousUid === undefined || pod.metadata.uid !== previousUid) &&
-        !pod.metadata.deletionTimestamp &&
-        pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway" &&
-        pod.metadata.labels?.["openclaw.dev/agent"] === topology.agent.id &&
-        gatewayConsumesRevision(pod, topology.agent.id, revisionId) &&
-        hasReadyCondition(pod),
-    ),
+  return waitFor(`embedded OpenClaw gateway Pod for revision ${revisionId}`, () =>
+    readReadyGatewayPod(resources, topology, revisionId, previousUid),
   );
 }
 
@@ -5495,12 +5416,7 @@ async function deployEmbeddedAgentAndWait(topology, agentId, description, option
     return observation.data.activeRevisionId === deployed.data.id ? observation.data : undefined;
   });
   await waitFor(`worker completion of ${description} ${deployed.data.id}`, () =>
-    topology.events.find(
-      (event) =>
-        event.event === "worker.completed" &&
-        event.revisionId === deployed.data.id &&
-        event.outcome === "success",
-    ),
+    findSuccessfulWorkerCompletion(topology.events, deployed.data.id),
   );
   return {
     revision: deployed.data,
@@ -5515,7 +5431,7 @@ async function deployEmbeddedAgentAndWait(topology, agentId, description, option
 function gatewayConsumesRevision(pod, agentId, revisionId) {
   // Gateways have stable labels; the immutable mounted ConfigMap selects the revision.
   return pod.spec.volumes?.some(
-    ({ configMap }) => configMap?.name === `gateway-${hash(agentId)}-rev-${hash(revisionId)}`,
+    ({ configMap }) => configMap?.name === gatewayRevisionConfigMapName(agentId, revisionId),
   );
 }
 
@@ -6133,13 +6049,15 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   assert.notEqual(modelStorage.backendRef.name, `${modelPrefix}-${hash(topology.agent.id)}`);
   await assertNoLegacyModelSecret(topology);
 
-  const initialProbe = await inspectEnvironmentValue(
-    topology.gatewayPlacement,
-    topology.gatewayPod.metadata.name,
-    secretRotationProbe,
-    initialProbeValue,
-  );
-  assert.deepEqual(initialProbe, { present: true, matches: true });
+  // Resolve the current Pod on each read, including after restart and redeployment.
+  const readProbe = (value) =>
+    inspectEnvironmentValue(
+      topology.gatewayPlacement,
+      topology.gatewayPod.metadata.name,
+      secretRotationProbe,
+      value,
+    );
+  assert.deepEqual(await readProbe(initialProbeValue), { present: true, matches: true });
 
   const rotatedProbeValue = `secret-rotation-rotated-${randomUUID()}`;
   const beforePodUid = topology.gatewayPod.metadata.uid;
@@ -6171,44 +6089,15 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
     beforeRevisions.data.map(({ id }) => id),
     "Secret update must not admit a new revision or restart the running gateway",
   );
-  assert.deepEqual(
-    await inspectEnvironmentValue(
-      topology.gatewayPlacement,
-      topology.gatewayPod.metadata.name,
-      secretRotationProbe,
-      initialProbeValue,
-    ),
-    { present: true, matches: true },
-  );
-  assert.deepEqual(
-    await inspectEnvironmentValue(
-      topology.gatewayPlacement,
-      topology.gatewayPod.metadata.name,
-      secretRotationProbe,
-      rotatedProbeValue,
-    ),
-    { present: true, matches: false },
-  );
+  assert.deepEqual(await readProbe(initialProbeValue), { present: true, matches: true });
+  assert.deepEqual(await readProbe(rotatedProbeValue), { present: true, matches: false });
 
   // A Pod restart reads the existing revision projection; only explicit OCE
   // deployment delivers updated canonical values to a new revision.
-  await kubectl(
-    "delete",
-    "pod",
-    topology.gatewayPod.metadata.name,
-    "--namespace",
-    topology.gatewayPlacement,
-    "--wait=true",
-    "--timeout=120s",
-  );
+  await deletePodForRestart(topology.gatewayPod.metadata.name, topology.gatewayPlacement);
   topology.gatewayPod = await waitForReadyGatewayPod(topology, topology.revision.id, beforePodUid);
   assert.deepEqual(
-    await inspectEnvironmentValue(
-      topology.gatewayPlacement,
-      topology.gatewayPod.metadata.name,
-      secretRotationProbe,
-      initialProbeValue,
-    ),
+    await readProbe(initialProbeValue),
     { present: true, matches: true },
     "same-revision Pod replacement must retain the admitted Secret projection",
   );
@@ -6283,15 +6172,7 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   assert.equal(historical.status, 200);
   assert.deepEqual(historical.data.harnessAuth, previousRevision.harnessAuth);
   await assertActualModelTurn(topology);
-  assert.deepEqual(
-    await inspectEnvironmentValue(
-      topology.gatewayPlacement,
-      topology.gatewayPod.metadata.name,
-      secretRotationProbe,
-      rotatedProbeValue,
-    ),
-    { present: true, matches: true },
-  );
+  assert.deepEqual(await readProbe(rotatedProbeValue), { present: true, matches: true });
   await assertSecretApiNoLeakage(topology, [
     process.env.OPENAI_API_KEY,
     initialProbeValue,
@@ -7030,15 +6911,7 @@ async function assertDedicatedWorkspaceRuntime(context, topology, claim, private
     );
   });
 
-  await kubectl(
-    "delete",
-    "pod",
-    harnessPod,
-    "--namespace",
-    topology.placement,
-    "--wait=true",
-    "--timeout=120s",
-  );
+  await deletePodForRestart(harnessPod, topology.placement);
   const restartedHarness = await waitForReadyAgentPod(
     topology,
     topology.revision.id,
@@ -7072,12 +6945,7 @@ async function assertDedicatedWorkspaceRuntime(context, topology, claim, private
       : undefined;
   });
   await waitFor(`worker completion of second dedicated revision ${secondRevision.data.id}`, () =>
-    topology.events.find(
-      (event) =>
-        event.event === "worker.completed" &&
-        event.revisionId === secondRevision.data.id &&
-        event.outcome === "success",
-    ),
+    findSuccessfulWorkerCompletion(topology.events, secondRevision.data.id),
   );
   const preservedClaim = await resource(
     "persistentvolumeclaim",
