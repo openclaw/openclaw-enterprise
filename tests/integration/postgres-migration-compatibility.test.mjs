@@ -1843,6 +1843,7 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
+      [113, "preAsyncAuditWorkProgress"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3296,6 +3297,7 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
+      [113, "preAsyncAuditWorkProgress"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5687,6 +5689,7 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
+      [113, "preAsyncAuditWorkProgress"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5845,6 +5848,7 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
+      [113, "preAsyncAuditWorkProgress"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6077,6 +6081,7 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
+      [113, "preAsyncAuditWorkProgress"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6105,6 +6110,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [113, "CREATE FUNCTION"],
                 [112, "CREATE INDEX"],
                 [111, "GRANT"],
                 [110, "CREATE FUNCTION"],
@@ -6155,6 +6161,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preAsyncAuditWorkProgress") {
+          // Abort the final function replacement after the progress and tombstone tables exist.
+          failAt = "IF to_regclass('occ.deleted_agents') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubSourceLifecycle") {
           // Reject the cleanup index after 0113 changes the Source constraints and grants.
           failAt = "";

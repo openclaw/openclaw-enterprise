@@ -1301,10 +1301,19 @@
       "72c84f1f252cbcb338c43db4725eba387a72a803291b2f4b461bc8057975934b",
       "a4578b3df350cde138d7c1c90b7c0f52768a7aebd6e662329958e8c433c6ddb3",
       "cd382ac30f58e8fbb56a7a6a20b25d90d419ea898b8c089277d63d33fab96197"
+    ],
+    "e88444d913ddb85eb808c4f6d432aaa1f100ffb01e0e6b1cf6be2f3631a039d2": [
+      "274af87fe7fc47b54b8c1019240375687a3970f88684bfc487c0434735af3159",
+      "2845fe1f6254ece41e0ecbc413a7773e0fda7e3bbaf439fdcfd92ef7c8ef6455",
+      "35d2658758614c0c76a5a57860997c13a19ee372d6a73d7e7642ff033946c4ae",
+      "7fe8140ddacc6004ec24f380f8041a72218935f221044d1aafa7734be363383a",
+      "c68f8602c70cbcb1b92b587aeda8a522ad46557a559f40c0dbb86f15205a6a8f",
+      "d26673afdc890cbf884a5a09db38ab89fe7bb3b0ed201d099017c15cdaaeeb57",
+      "d36c6724cf47ccdea6e7f0f22a37d651d768f86a49c9c4ece4e4c7ca2ba6f4ce"
     ]
   },
   "catalogs": {
-    "completed": "20081d7697deb5f6c9c8e2767020016cd79c1e5ca21ed26c33c954425b4a640f",
+    "completed": "e88444d913ddb85eb808c4f6d432aaa1f100ffb01e0e6b1cf6be2f3631a039d2",
     "empty": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "prePresetsMain": "7fe2e7ccc13ce974d03137b5117752ff03e7c001d2916d50c300ddbdf826207a",
     "main": "bd490d16dd23ec1ea722bb370155e9454fb52187bd2b16cd8a0fe277e3e41bde",
@@ -1392,7 +1401,8 @@
     "preRuntimeAudit": "bd1ffc1e64e661c5b0f81dd6dab8989953d2c9ee2d9481ea017d4ddfa7fd8006",
     "preDirectTemplateCredentialSources": "35165f75a05e36e8127670bb8b92b5f20a3c92f47816d27f68fae0b8bcce9a73",
     "preSandboxAudit": "921ff2d2cfbf9ebcd7f8110f3f01384678871fe61ca78c9ad4e1a40ce4d94e9a",
-    "preGitHubSourceLifecycle": "8633e8a96ef5b03071a51ec94cb471bfacc3a59440a8a65be9bf84b9eac705c8"
+    "preGitHubSourceLifecycle": "8633e8a96ef5b03071a51ec94cb471bfacc3a59440a8a65be9bf84b9eac705c8",
+    "preAsyncAuditWorkProgress": "20081d7697deb5f6c9c8e2767020016cd79c1e5ca21ed26c33c954425b4a640f"
   },
   "ledgerCatalogs": {
     "initialized": "62946da6b1fc2b06df09e97dda4cf1831f170a2f3d5ff35a9f107af206c425dc",
