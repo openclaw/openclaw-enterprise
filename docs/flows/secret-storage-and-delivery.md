@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-04
-last_updated_session: authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96
+last_updated_session: authoring-run/4758b8a4-8580-43fc-856c-2a10fa6f297c
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -153,40 +153,40 @@ execution topology.
 `internal/occdev/kubernetes.go:openShellInstallationConfiguration`;
 `scripts/first-agent.ts:ensureModelCredentialGrant`
 
-The [tool](../../scripts/first-agent.ts) requires its checkout's v3 Kubernetes
+The [tool](../../scripts/first-agent.ts) needs this checkout's v3 Kubernetes
 state and marker, HTTPS Console origin, browser port, Agent domain, and loopback
-OCC HTTP endpoint. Embedded OpenClaw uses `sandboxDriver: "none"`. OpenShell
-requires `--harness codex`. Only OpenShell supports `--control-ui`.
-`loadLocalInstallation` uses the recorded Unix socket and clears inherited
-Docker TLS settings before Compose queries the controller port and PostgreSQL.
-First Agent checks the recorded Installation ID and reads `data.key` from its
-service-key file. It creates the Configuration and Agent through OCC.
-Set `OPENCLAW_FIRST_AGENT_MODEL` to an authorized plain model ID before the first
-run. The default is `openai/gpt-6-astra`. Reruns reject conflicting model choices.
+OCC endpoint. Embedded OpenClaw uses `sandboxDriver: "none"`. OpenShell requires
+`--harness codex` and alone supports `--control-ui`.
+`loadLocalInstallation` clears inherited Docker TLS settings. Compose uses the
+recorded engine socket to find the controller port and run psql. k3d reads the
+saved API port and runs psql through `kubectl`.
+First Agent verifies Installation ID, reads the service-key file's `data.key`,
+and creates Configuration and Agent through OCC. `OPENCLAW_FIRST_AGENT_MODEL`
+selects the initial authorized plain model ID (default `openai/gpt-6-astra`).
+Reruns reject conflicting model choices.
 
-Without OpenShell, First Agent enrolls only when the PostgreSQL Secret lookup
-returns `[]`. If output is missing or invalid, check Local Setup and retry the
-same Agent name. Namespace IAM authorizes exact `secret:operate` grants to the
-Agent's `servicePrincipalId`. The server identifies callers by key and audits
-mutations. Reruns reuse exact bindings and check permissions even on Roles left
-by failed bindings.
+Without OpenShell, enroll only on PostgreSQL lookup result `[]`. If output is
+missing or invalid, check Local Setup and retry the same name. A malformed saved
+Secret ID blocks lookup and `--replace-key`. Keep the record. The Local Setup
+operator runs `occ namespace list` against that same Installation to find the
+default Namespace ID. In the same Installation, check the recorded Secret name
+with `occ --namespace <namespace-id> secret list`.
+OCC audits authenticated writes. Reruns reuse exact `secret:operate` bindings to
+the Agent's `servicePrincipalId` after rechecking permissions, including Roles
+left by failed bindings.
 
-With OpenShell, it registers a static TokenService Source using the `openai`
-or `codex-pat` preset and grants exact `credential_source:operate`. The
-`--replace-key` option PATCHes the existing Source with the replacement value.
-TokenService commits it and notifies Credential Proxy. Without OpenShell,
-the helper updates its Namespace Secret. The private record prevents Harness
-or Sandbox Driver changes on reruns.
-`scripts/first-agent.ts:withRecord` creates the PID lock and atomic record
-replacement with explicit owner read/write mode `0600`, independent of the
-process umask. An existing lock stops the command before record access or
-provisioning; the helper neither reads nor removes another invocation's lock.
-Only successful exclusive creation registers cleanup, including initialization
-failures. A release failure reports the lock path and sets a failing exit status
-without replacing the original action error. A crash can leave a lock that needs
-[inspected recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-reports-an-existing-lock).
-The helper closes the temporary record before renaming and removes a failed
-temporary output without replacing the previous record.
+OpenShell registers static TokenService Sources (preset `openai` or `codex-pat`)
+and grants exact `credential_source:operate`. `--replace-key` PATCHes the Source.
+TokenService commits and notifies Credential Proxy. Without OpenShell,
+replacement updates the Namespace Secret. Reruns preserve Harness and Sandbox Driver.
+`scripts/first-agent.ts:withRecord` uses a PID lock and atomically writes the record
+at `0600` regardless of umask. Existing locks stop record access and provisioning.
+The helper leaves other invocations' locks untouched. Only exclusive creation
+registers cleanup, including on initialization failure. A release failure prints
+the lock path, sets a failing exit status, and preserves the original error.
+A crash can require [inspected recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-reports-an-existing-lock).
+The helper closes the temporary record before renaming. Failed temporary output
+is removed while the previous record stays intact.
 
 The tool provisions runtime credentials and requests deployment through OCC.
 Reruns follow newer revisions after drift checks. A stopped Agent fails immediately
@@ -332,6 +332,7 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-04 17:29: Explain invalid saved Secret references. (authoring-run/4758b8a4-8580-43fc-856c-2a10fa6f297c - fe05e283cfe630415b2a425b961569143d2492de)
 - 2026-12-04 16:03: Require complete Secret lookup output. (authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 
 - 2026-12-04 09:30: Explain Client cleanup and delayed deletion. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 4591ed6aad61218fa9729252e53beb581904a2cd)
