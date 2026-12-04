@@ -8,6 +8,8 @@ This record preserves the dated changes to the credential source lifecycle flow.
 
 ## Changelog
 
+- 2026-12-04 03:21: Trace Plugin HEAD denials and withdrawal of older rules. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 2136eb9482898fd0f99b9f7aef72370244dc5bc6)
+
 - 2026-12-04 00:56: Link OpenShell custody to production startup. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
 
 - 2026-12-03 18:59: Reconcile OpenShell issuance with OCC Box renewal and rejected-grant recovery. (authoring-run/554ced89-ec77-415c-9e80-78bb7d72a331 - 8f970020a1e93918b279bfdf16b479d36dd1a69a)

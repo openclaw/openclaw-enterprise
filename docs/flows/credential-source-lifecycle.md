@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-04
-last_updated_session: authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d
+last_updated_session: authoring-run/e70a416c-91a7-4c7e-a56c-efd1f6fb024d
 ---
 
 # Credential source lifecycle flow
@@ -114,7 +114,7 @@ OCC rechecks model, Plugin and direct Template versions together, then selected 
 
 Compute enrolls an idle Sandbox without model routes. `authorizedCredentialDeployment` rechecks caller and Agent access, matches Source identity, type and TokenService to the revision, checks saved `repositoryAccess` in configured and live modes (`repositoryAccessAuthorizesStagedRevision`), refuses pending withdrawals or unavailable Sources, and records authorized Source IDs in `preparedSourceIds`.
 
-Through the [shared Worker fence](controller-worker.md#5-invoke-compute-while-renewing-the-live-claim) (`dispatchFencedRevisionWrite`), `withStagedHandoffFence` locks IAM, Namespace, Agent and claim before `proxy.configureDeployment`, before each `resolveCredential` call (preventing revoked Sources from exporting material), and after fresh reads. Under lock it rechecks revision currency, repository authority (`repositoryExpiryState`, `repositoryAccessAuthorizesStagedRevision`), and `authorizeRevisionResources(..., preparedSourceIds)`. IAM denials throw `ScopedDeploymentRefusal` (scoped repository candidates) or `CredentialDeploymentAuthorizationError` (also rethrown from `bindAgent`) so `finalizeRevision` records `authorization_denial` audit evidence.
+Under IAM, Namespace, Agent and claim locks, the [Worker](controller-worker.md#5-invoke-compute-while-renewing-the-live-claim) rechecks the revision, repository authority, withdrawals and permissions before it calls `proxy.configureDeployment`. It releases the locks before it waits for the result. Each resolver callback checks authority under the same locks before it returns cached material or starts a read. It checks again after a fresh read. `finalizeRevision` audits IAM refusals as `authorization_denial`.
 
 With OCC custody, Worker resolves each Source once per preparation. OpenShell Proxy checks each version before attachment; mismatches delay activation until fresh delivery. Static updates refresh copies; each binding gets a fresh placeholder.
 
@@ -130,7 +130,9 @@ Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [
 
 `apps/controller/src/worker.ts:authorizedCredentialDeployment`, `apps/controller/src/worker.ts:stagedRevision`, `apps/controller/src/drivers/compute/kubernetes/index.ts:activateRevision`
 
-Worker rechecks Source authorization on each activation and merges `preparedSourceIds` across preparation and activation. `stagedRevision` fences `activateRevision` with `withStagedHandoffFence` to recheck revision currency, active pointer (after publication), repository authority, `preparedSourceIds` withdrawals, and IAM grants under lock before Harness startup, auditing IAM denials as `authorization_denial`. OpenShell OAuth requires eligible custody and a Provider-version readiness receipt. Sandbox starts the Harness; Compute publishes chat and delegated browser routes after authenticated readiness and workspace-node enrollment. Pending readiness delays activation; terminal errors fail it.
+Worker combines `preparedSourceIds` from preparation and activation. It repeats the locked checks when it calls `activateRevision`, including the active revision pointer after publication. Already authorized work can finish while the SDK authenticates or sends. Admitting Stop or withdrawal must block a [first Box release](strands-box-companion.md#managed-source-startup). The entry check alone cannot guarantee this.
+
+OpenShell OAuth requires eligible custody and a Provider-version readiness receipt. Sandbox starts the Harness. Compute publishes chat and delegated browser routes after authenticated readiness and workspace-node enrollment. Pending readiness delays activation. Terminal errors fail it.
 
 On Stop, Compute deletes the Sandbox and retains the saved target until Proxy confirms removal or absence. If cleanup keeps the Sandbox, Sandbox Driver removes the policy Provider reference before Proxy detaches it and retires its delivery copy and profile after the last detach. OpenShell custody retains the authoritative Provider until Source DELETE.
 
@@ -146,7 +148,7 @@ On Box, withdrawing the model Source blocks new OCC HTTP chats; withdrawing only
 
 A separate [Gateway startup binding](../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent) to the same static Source also requires runtime retirement, even after Proxy detaches its copy.
 
-Worker omits optional Plugin, repository, and direct bindings confirmed `revoked` before preparation. Those detached Sources stay out of `preparedSourceIds`, letting maintenance of remaining non-repository routes continue unless `retiring` is recorded. Any withdrawal (pending or `revoked`) for a Source in `preparedSourceIds` makes `authorizeRevisionResources` refuse handoff (`DependencyUnavailableError`), blocking stale material from release or activation. Missing required models or failed readiness also block activation. OpenShell Proxy waits until loaded policy and Provider fingerprint agree.
+Worker omits optional Plugin, repository and direct bindings confirmed `revoked` before preparation. Maintenance of remaining non-repository routes can continue unless the repository is `retiring`. A pending or confirmed withdrawal for a Source in `preparedSourceIds` blocks the next Worker handoff (`DependencyUnavailableError`). Refusal does not confirm removal. Missing required models or failed readiness also block activation. OpenShell Proxy waits until loaded policy and Provider fingerprint agree.
 
 With OCC custody, OpenShell Proxy retires copies and profiles after the last detach; with OpenShell custody, the authoritative Provider and profile remain in the Workspace. TokenService retains the Source credential; already-sent requests can complete. See the [same-name detach limit](../reference/credential-sources.md#implementation-status).
 
@@ -232,7 +234,7 @@ For retry failures, audit and `credential.resolution_failed` or `credential.deli
 
 ## Changelog
 
+- 2026-12-04 12:26: Clarify when Worker checks authority and releases locks. (authoring-run/e70a416c-91a7-4c7e-a56c-efd1f6fb024d - e5a2254cdd6749d2072cfc9ebb8503c713c121c5)
 - 2026-12-04 18:20: Document `preparedSourceIds`, locked staged handoff rechecks, pre- vs. post-preparation withdrawals, and refusal auditing.
-- 2026-12-04 03:21: Trace Plugin HEAD denials and withdrawal of older rules. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 2136eb9482898fd0f99b9f7aef72370244dc5bc6)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { closeSync, constants, openSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -75,6 +76,7 @@ import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import { listen } from "../helpers/listen.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
@@ -424,13 +426,15 @@ async function controlledRetirementTransport(
     ),
   );
   const port = await bindWireServer(server);
-  const client = new GrpcOpenShellGatewayClient({ endpoint: `127.0.0.1:${port}` });
+  const endpoint = `127.0.0.1:${port}`;
+  const client = new GrpcOpenShellGatewayClient({ endpoint });
   t.after(() => {
     client.close();
     server.forceShutdown();
   });
   return {
     client,
+    endpoint,
     seed(sourceId: string, name = openShellProviderName(sourceId)) {
       const ownership = {
         "app.kubernetes.io/managed-by": "openclaw-enterprise",
@@ -3313,14 +3317,26 @@ test(
       },
     );
 
-    await t.test(
-      "OpenShell preserves Source operate IAM refusal during static Provider resolution and persists authorization_denial",
-      async (sub) => {
+    for (const [timing, title] of [
+      [
+        "before-resolution",
+        "OpenShell preserves Source operate IAM refusal during static Provider resolution and persists authorization_denial",
+      ],
+      [
+        "during-auth",
+        "OpenShell rechecks Source operate before activation after revocation during Provider authentication",
+      ],
+      [
+        "unchanged",
+        "OpenShell activates with unchanged Source operate after Provider authentication",
+      ],
+    ] as const) {
+      await t.test(title, async (sub) => {
         const retirementClients = Reflect.get(compute, "apiClients");
         const { iamRevision, iamAgentId, directSourceId } = await (async () => {
           assert.ok(Reflect.set(compute, "apiClients", admissionClients));
           try {
-            const iamModelSource = await createStaticSource("OpenShell IAM refusal model Source", {
+            const iamModelSource = await createStaticSource(`OpenShell IAM model ${timing}`, {
               config: { provider_preset: "openai" },
             });
             const modelSourceId: string = iamModelSource.id;
@@ -3329,7 +3345,7 @@ test(
               "/connection-templates",
               {
                 namespaceId,
-                displayName: "OpenShell IAM Refusal Direct API",
+                displayName: `OpenShell IAM Direct API ${timing}`,
                 mode: "static",
                 destinations: [
                   { host: "api.openai.com", port: 443, path: "/v1/files/**", method: "GET" },
@@ -3337,12 +3353,9 @@ test(
               },
               201,
             );
-            const iamDirectSource = await createStaticSource(
-              "OpenShell IAM refusal direct Source",
-              {
-                connectionTemplateId: iamDirectTemplate.id,
-              },
-            );
+            const iamDirectSource = await createStaticSource(`OpenShell IAM direct ${timing}`, {
+              connectionTemplateId: iamDirectTemplate.id,
+            });
             const iamAgent = await request(
               "POST",
               `${base}/agents`,
@@ -3399,16 +3412,11 @@ test(
           "expected Native IAM operate binding for the Agent ServicePrincipal on directSource",
         );
 
-        const iamSandboxId = "controlled-openshell-iam-refusal-sandbox";
+        const iamSandboxId = `controlled-openshell-iam-${timing}`;
         const iamTargetName = `credential-target-${digest(iamAgentId)}-rev-${digest(iamRevision.id)}`;
         stopTransport.objects.set(
           stopTransport.key("ConfigMap", iamTargetName),
-          buildCredentialTarget(
-            iamRevision,
-            iamTargetName,
-            iamSandboxId,
-            "controlled-openshell-iam-refusal-target",
-          ),
+          buildCredentialTarget(iamRevision, iamTargetName, iamSandboxId),
         );
         const iamSandboxName = sandbox.harnessResource!({
           namespace: placedNamespace,
@@ -3449,33 +3457,100 @@ test(
           },
         );
 
-        // Revoke the Agent's Source operate grant after configureDeployment starts and after
-        // the absent direct Provider imports its profile, immediately before resolveCredential.
-        const importProfile = nativeTransport.client.importProviderProfile.bind(
-          nativeTransport.client,
-        );
         let revokedOperate = false;
-        sub.mock.method(
-          nativeTransport.client,
-          "importProviderProfile",
-          async (
-            workspace: string,
-            profile: Parameters<typeof importProfile>[1],
-            signal: AbortSignal,
-          ) => {
-            const imported = await importProfile(workspace, profile, signal);
-            if (!revokedOperate && profile.id === directProvider) {
-              revokedOperate = true;
-              await request(
-                "DELETE",
-                `${base}/iam/access-bindings/${directOperateBinding.id}`,
+        const revoke = async () => {
+          await request(
+            "DELETE",
+            `${base}/iam/access-bindings/${directOperateBinding.id}`,
+            undefined,
+            204,
+          );
+          revokedOperate = true;
+        };
+        let releaseBearer: (() => Promise<void>) | undefined;
+        if (timing === "before-resolution") {
+          // Remove the grant after profile import and immediately before resolveCredential.
+          const importProfile = nativeTransport.client.importProviderProfile.bind(
+            nativeTransport.client,
+          );
+          sub.mock.method(
+            nativeTransport.client,
+            "importProviderProfile",
+            async (...args: Parameters<typeof importProfile>) => {
+              const imported = await importProfile(...args);
+              if (!revokedOperate && args[1].id === directProvider) {
+                await revoke();
+              }
+              return imported;
+            },
+          );
+        } else {
+          // Only this Provider uses the bearer file. All calls still use the production client
+          // and the same gRPC peer. The Worker has handed off preparation before this read.
+          const path = join(await temporaryDirectory(sub, "openshell-iam-"), "bearer");
+          execFileSync("mkfifo", ["-m", "600", path]);
+          const gated = new GrpcOpenShellGatewayClient({
+            endpoint: nativeTransport.endpoint,
+            auth: { mode: "bearerTokenFile", path },
+          });
+          sub.after(() => gated.close());
+          const create = nativeTransport.client.createProvider.bind(nativeTransport.client);
+          let pauseNext = true;
+          sub.mock.method(
+            nativeTransport.client,
+            "createProvider",
+            (...args: Parameters<typeof create>) => {
+              if (!pauseNext || args[0].name !== directProvider) {
+                return create(...args);
+              }
+              pauseNext = false;
+              return gated.createProvider(...args);
+            },
+          );
+          releaseBearer = async () => {
+            let writer: number | undefined;
+            try {
+              // The nonblocking open proves a reader is present. Keep the writer off the
+              // thread pool, whose only available thread may be waiting in the SDK read.
+              writer = await waitFor("OpenShell Provider bearer read", () => {
+                try {
+                  return openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
+                } catch (error) {
+                  if (error instanceof Error && "code" in error && error.code === "ENXIO") {
+                    return undefined;
+                  }
+                  throw error;
+                }
+              });
+              assert.equal(
+                await nativeTransport.client.getProvider(
+                  kubernetesNamespace,
+                  directProvider,
+                  sub.signal,
+                ),
                 undefined,
-                204,
               );
+              if (timing === "during-auth") {
+                await revoke();
+              }
+              writeFileSync(writer, "fixture-bearer");
+            } finally {
+              if (writer !== undefined) {
+                closeSync(writer);
+              } else {
+                // A reader can start just after the last failed probe. Unblock it and leave
+                // an empty file for later reads so Worker shutdown can finish without a token.
+                const rescue = openSync(path, constants.O_RDWR | constants.O_NONBLOCK);
+                try {
+                  writeFileSync(`${path}.stub`, "", { mode: 0o600, flag: "wx" });
+                  renameSync(`${path}.stub`, path);
+                } finally {
+                  closeSync(rescue);
+                }
+              }
             }
-            return imported;
-          },
-        );
+          };
+        }
 
         sub.mock.method(
           k8sCompute,
@@ -3509,6 +3584,21 @@ test(
         await withWorker(
           iamRuntime,
           async () => {
+            await releaseBearer?.();
+            if (timing === "unchanged") {
+              await waitForReconcileWork(
+                iamAgentId,
+                iamRevision.id,
+                "OpenShell activation with the original grant",
+              );
+              assert.equal(activate.mock.callCount(), 1);
+              assert.ok(
+                (
+                  (nativeTransport.sandbox(iamSandboxName)!.spec as Wire).providers as string[]
+                ).includes(directProvider),
+              );
+              return;
+            }
             const settled = await waitFor(
               "OpenShell static Provider resolution IAM denial",
               async () => {
@@ -3519,42 +3609,45 @@ test(
                 return rows[0]?.state === "failed_permanent" ? rows[0] : undefined;
               },
             );
-            assert.ok(
-              revokedOperate,
-              "expected Source operate grant to be revoked before absent Provider resolution",
-            );
+            assert.ok(revokedOperate);
             assert.equal(settled.state, "failed_permanent");
             assert.equal(
               settled.reason_code,
               "AUTHORIZATION_DENIED",
-              "IAM refusal during OpenShell credential resolution must not be replaced by OpenShellCredentialDeliveryRefusedError",
+              "Source operate refusal must retain its IAM classification",
             );
-            const completed = passCompleted.find(
-              (event) => event.event === "worker.completed" && event.workId === reconcileKey,
+            const completed = await waitFor("OpenShell Source operate denial completion", () =>
+              passCompleted.find(
+                (event) => event.event === "worker.completed" && event.workId === reconcileKey,
+              ),
             );
-            assert.equal(completed?.outcome, "permanent");
-            assert.equal(completed?.code, "AUTHORIZATION_DENIED");
+            assert.equal(completed.outcome, "permanent");
+            assert.equal(completed.code, "AUTHORIZATION_DENIED");
             assert.equal(
               resolvedSources.includes(directSourceId),
-              false,
-              "revoked direct Source must not read custody material",
+              timing === "during-auth",
+              "only the late revocation happens after direct Source resolution",
             );
-            assert.equal(
-              await nativeTransport.client.getProvider(
-                kubernetesNamespace,
-                directProvider,
-                sub.signal,
-              ),
-              undefined,
-              "refused direct Provider must not be created on OpenShell Gateway",
-            );
-            assert.equal(
-              (
-                (nativeTransport.sandbox(iamSandboxName)!.spec as Wire).providers as string[]
-              ).includes(directProvider),
-              false,
-              "refused direct Provider must not be attached to the Sandbox",
-            );
+            // A handoff already in progress may have reached the peer. Only the earlier
+            // refusal, before reading the Source, proves that no copy could have been made.
+            if (timing === "before-resolution") {
+              assert.equal(
+                await nativeTransport.client.getProvider(
+                  kubernetesNamespace,
+                  directProvider,
+                  sub.signal,
+                ),
+                undefined,
+                "refused direct Provider must not be created on OpenShell Gateway",
+              );
+              assert.equal(
+                (
+                  (nativeTransport.sandbox(iamSandboxName)!.spec as Wire).providers as string[]
+                ).includes(directProvider),
+                false,
+                "refused direct Provider must not be attached to the Sandbox",
+              );
+            }
             assert.equal(activate.mock.callCount(), 0);
 
             const auditEvents = await state.transact((unit) => unit.audit.list());
@@ -3579,8 +3672,8 @@ test(
             passCompleted.push(event);
           },
         );
-      },
-    );
+      });
+    }
 
     type StockBoxGrant = {
       profile: "openai-responses";

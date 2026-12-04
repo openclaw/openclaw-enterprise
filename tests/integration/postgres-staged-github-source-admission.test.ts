@@ -4591,6 +4591,26 @@ const boxGitOptions = {
 
 const boxGitCases = [
   [
+    "Strands Box refuses activation when Stop commits after material preparation",
+    { kind: "recheck", during: "activation", change: "stop" },
+  ],
+  [
+    "Strands Box refuses activation when a new deploy supersedes the prepared revision",
+    { kind: "recheck", during: "activation", change: "supersede" },
+  ],
+  [
+    "Strands Box refuses material when repository access narrows during a custody read",
+    { kind: "recheck", during: "custody", change: "downgrade-repo" },
+  ],
+  [
+    "Strands Box checks model authority again before activation after material SDK authentication",
+    { kind: "recheck", during: "sdk-auth", change: "revoke-actor-model" },
+  ],
+  [
+    "Strands Box recovers stored material after losing the SDK reply",
+    { kind: "recheck", during: "sdk-auth", change: "retain-actor-model" },
+  ],
+  [
     "Strands Box refuses material delivery when repository access is downgraded after admission",
     { kind: "recheck", during: "queued", change: "downgrade-repo" },
   ],
@@ -5256,7 +5276,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         : undefined;
     let delegateDeployer = principal.id;
     const deploy = async () => {
-      if (scenario.kind !== "recheck" || scenario.change !== "revoke-actor-model") {
+      if (
+        scenario.kind !== "recheck" ||
+        (scenario.change !== "revoke-actor-model" && scenario.change !== "retain-actor-model")
+      ) {
         return active.request("POST", `${agentPath}/deploy`, {});
       }
       const { id, headers } = await namespaceMember(
@@ -5540,7 +5563,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       const worker =
         liveWorker ??
         makeWorker((event) => {
-          if (changed && event.event === "worker.completed" && event.revisionId === revisionId) {
+          if (
+            changed &&
+            event.event === "worker.completed" &&
+            event.workId === `agent_revision:${revisionId}:reconcile`
+          ) {
             settledAfterChange.resolve(event);
           }
         });
@@ -5549,12 +5576,38 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           if (changed) {
             return;
           }
-          if (scenario.change === "downgrade-repo") {
+          if (scenario.change === "retain-actor-model") {
+            // Keep the exact grant that the paired case removes.
+            changed = true;
+            return;
+          } else if (scenario.change === "stop" || scenario.change === "supersede") {
+            assertSeed();
+            const next =
+              scenario.change === "stop"
+                ? await active.request("POST", `${agentPath}/stop`)
+                : await active.request("POST", `${agentPath}/deploy`, {});
+            assert.equal(next.statusCode, 202, next.body);
+            if (scenario.change === "supersede") {
+              assert.ok(next.json().data.id);
+              assert.notEqual(next.json().data.id, revisionId);
+              const newest = await state.read(async (view) =>
+                (await view.revisions.listRevisionMetadata(namespaceId, agentId)).at(-1),
+              );
+              assert.equal(newest?.id, next.json().data.id);
+            } else {
+              const stopped = await state.read((view) =>
+                view.agents.findAgent(namespaceId, agentId),
+              );
+              assert.equal(stopped?.desiredRuntimeState, "stopped");
+            }
+          } else if (scenario.change === "downgrade-repo") {
             const updated = await active.request("PATCH", `${base}/agents/${agentId}`, {
               configurationId: configRes.json().data.id,
               repositoryAccess: repositoryAccess("read"),
             });
             assert.equal(updated.statusCode, 200, updated.body);
+            const saved = await state.read((view) => view.agents.findAgent(namespaceId, agentId));
+            assert.equal(saved?.repositoryAccess?.repositories[0]?.access, "read");
           } else if (
             scenario.change === "withdraw-repo" ||
             scenario.change === "withdraw-model" ||
@@ -5607,8 +5660,25 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           }
           changed = true;
         };
+        let posts: readonly string[] = [];
         if (scenario.during === "queued") {
           await triggerChange();
+        } else if (scenario.during === "sdk-auth") {
+          posts = await harness.loseMaterialReply(() => settledAfterChange.run(triggerChange));
+        } else if (scenario.during === "custody") {
+          // The API and the Worker install separate instances of the same custody driver.
+          const resolve = OCCTokenServiceDriver.prototype.resolveCredential;
+          t.mock.method(
+            OCCTokenServiceDriver.prototype,
+            "resolveCredential",
+            async function (this: OCCTokenServiceDriver, ...args: Parameters<typeof resolve>) {
+              const credential = await resolve.apply(this, args);
+              if (args[0].sourceRef.id === sourceId) {
+                await settledAfterChange.run(triggerChange);
+              }
+              return credential;
+            },
+          );
         } else {
           const proxy = active.boxed.selectedDriver("credential_proxy");
           const configure = proxy.configureDeployment.bind(proxy);
@@ -5637,6 +5707,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             },
           );
         }
+        const compute = active.runtime.computeDriver;
+        assert.ok(compute instanceof KubernetesComputeDriver);
+        const activate = t.mock.method(compute, "activateRevision");
         const resolveCredentialSpy =
           scenario.during === "material"
             ? t.mock.method(OCCTokenServiceDriver.prototype, "resolveCredential")
@@ -5645,9 +5718,35 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           await worker.start();
           const settled = await settledAfterChange.reached();
           assert.equal(settled.revisionId, revisionId);
-          assert.ok(changed, "authority change must commit before release");
-          if (scenario.during === "queued" || scenario.during === "material") {
+          assert.ok(changed, "the selected handoff must be reached");
+          if (scenario.change === "retain-actor-model") {
+            assert.deepEqual(posts, [`/api/v1/namespaces/${k8sNamespace}/secrets`]);
+            assertSeed();
+            assert.equal(harness.releaseCreates(), 1);
+            assert.ok(release()?.metadata?.uid);
+            return;
+          }
+          if (
+            scenario.during === "queued" ||
+            scenario.during === "material" ||
+            scenario.during === "custody"
+          ) {
+            assert.equal(
+              harness.materialCreates(),
+              0,
+              "no material Secret create after authority loss",
+            );
             assert.equal(materialUid(), undefined, "no material Secret after authority loss");
+          }
+          if (scenario.during === "sdk-auth") {
+            // An already handed-off write can finish. A refusal before send is also safe.
+            // Neither permits retrying a lost write or starting a new release.
+            assert.ok(posts.length <= 1, "no blind retry of an uncertain material write");
+            assert.equal(
+              harness.materialCreates(),
+              posts.length,
+              "every received write reaches storage",
+            );
           }
           if (resolveCredentialSpy !== undefined) {
             assert.equal(
@@ -5656,6 +5755,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               "withdrawn or unauthorized Sources must never export credentials into Worker memory",
             );
           }
+          assert.equal(
+            activate.mock.calls.some(({ arguments: [revision] }) => revision.id === revisionId),
+            false,
+            "the Worker must not dispatch activation of the stale revision",
+          );
           assert.equal(harness.releaseCreates(), 0, "no release ConfigMap after authority loss");
           assert.equal(release(), undefined);
           if (scenario.change === "withdraw-direct") {
