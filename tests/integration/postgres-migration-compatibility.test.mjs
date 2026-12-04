@@ -1874,6 +1874,7 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preUpstreamProxyCredentialSources"],
+      [116, "preEmbeddedModelCredentialSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3474,6 +3475,7 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preUpstreamProxyCredentialSources"],
+      [116, "preEmbeddedModelCredentialSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6049,6 +6051,7 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preUpstreamProxyCredentialSources"],
+      [116, "preEmbeddedModelCredentialSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6210,6 +6213,7 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preUpstreamProxyCredentialSources"],
+      [116, "preEmbeddedModelCredentialSources"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6873,6 +6877,7 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preUpstreamProxyCredentialSources"],
+      [116, "preEmbeddedModelCredentialSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6957,6 +6962,12 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preEmbeddedModelCredentialSources") {
+          // Abort after replacing the execution check, before validation.
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_revisions'::regclass
+              AND conname='agent_revisions_execution_admission' AND NOT convalidated
+          ) THEN RETURN; END IF;`;
         } else if (history === "preUpstreamProxyCredentialSources") {
           // Abort after 0118 renames the Agent draft column.
           failAt = `IF NOT EXISTS (

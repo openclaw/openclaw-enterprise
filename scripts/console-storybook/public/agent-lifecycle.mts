@@ -99,6 +99,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   candidateSelected?: boolean;
   agentId?: string;
   agentName?: string;
+  agentExecutionMode?: "embedded";
   deleting?: boolean;
   stopped?: boolean;
   deployed?: boolean;
@@ -263,7 +264,7 @@ export function createAgentLifecycle(
     status: scenario.deleting ? "deleting" : "active",
     desiredRuntimeState: scenario.stopped ? "stopped" : scenario.deployed ? "running" : "stopped",
     configurationId: config.id,
-    executionMode: "dedicated",
+    executionMode: scenario.agentExecutionMode ?? "dedicated",
     gatewayManagedMode: true,
     ...(scenario.agentNetworkProxy === undefined
       ? {}

@@ -7420,7 +7420,7 @@ async function assertKubernetesOperatorCredentials(production, revision) {
   for (const [mode, accepted] of [
     [
       "embedded",
-      "api_key for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode",
+      "api_key or credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode",
     ],
     [
       "dedicated",

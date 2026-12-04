@@ -1,6 +1,15 @@
 # Gateway startup credentials
 
-Kubernetes Compute delivers ready static Credential Sources to dedicated Gateways, including Slack credentials. Bind each Source explicitly in the same Namespace through [Configuration secret bindings](../../configuration/secrets.md#secret-bindings). Use OCC TokenService or [OpenShell TokenService](#openshell-operator-access).
+Kubernetes Compute delivers ready static Credential Sources to Gateway containers. Channels such as Slack require dedicated execution. Bind each Source explicitly in the same Namespace through [Configuration secret bindings](../../configuration/secrets.md#secret-bindings). Use OCC TokenService or [OpenShell TokenService](#openshell-operator-access).
+
+## Embedded OpenClaw
+
+**Use embedded execution only for testing.** The Gateway, Harness and tools
+share a Pod and can read its credentials. Select a ready static model Source
+in [Harness authentication](../../harness-execution.md#harness-authentication).
+Use Configuration bindings for other Gateway settings such as webhook tokens.
+OCC rejects renewable credentials before it queues deployment. A startup copy
+cannot track OAuth refresh or GitHub App token renewal.
 
 ## Revision copy
 

@@ -60,8 +60,10 @@ export interface ComputeRevisionContext {
   /** Worker-owned authorization and resolution for exported Gateway startup credentials. */
   readonly gatewayStartupCredentials?: {
     authorize(signal: AbortSignal): Promise<void>;
+    /** Compute names the provider variable only for an embedded model. Other names come from Configuration. */
     resolve(
       signal: AbortSignal,
+      embeddedModelEnvironment?: string,
     ): Promise<
       Readonly<Record<string, { readonly value: string; readonly sourceVersion?: string }>>
     >;
@@ -263,7 +265,8 @@ export interface ComputeDriver extends Driver {
   ): Promise<SandboxHarnessObservation>;
   /** Admission capability check, not release authority. Missing support fails closed. */
   validateExecutionAdmission?(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment">,
+    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment"> &
+      Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources">>,
     /** Only the release of a revision already in durable custody can use its historical contract. */
     source?: SelectedDriverRegistration | "stored",
   ): void;

@@ -49,6 +49,7 @@ import {
 import { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } from "../workspace-defaults.mjs";
 import {
   CODEX_SOURCE_DESTINATION_HINT,
+  EMBEDDED_SOURCE_HINT,
   configuredHarnessId,
   credentialSourceOperateDenial,
   modelCredentialSourceSelection,
@@ -459,7 +460,7 @@ function createdStaticSource(
   value: unknown,
   namespaceId: string,
   name: string,
-  preset: "openai" | "codex-pat",
+  preset: "openai" | "codex-pat" | undefined,
 ): RegisteredCredential {
   const source = responseFields(value);
   const config = responseFields(source.config);
@@ -1398,11 +1399,6 @@ function renderAgentForm(
     disabled: Boolean(binding || passwordAuth),
   });
   const modelCredentialField = modelCredentialPicker.field;
-  const embeddedSourceHint = element(
-    "p",
-    { className: "hint", hidden: true },
-    "Credential Sources require Dedicated execution. If this Installation supports it, choose Codex or select Dedicated under Runtime details.",
-  );
   const modelSourcePicker = createCredentialSourcePicker(context, {
     ...modelCredentialSourceSelection,
     id: "agent-model-credential",
@@ -1426,11 +1422,7 @@ function renderAgentForm(
       updateControls();
     },
   });
-  const existingSourceDestinationHint = element(
-    "p",
-    { className: "hint", hidden: true },
-    CODEX_SOURCE_DESTINATION_HINT,
-  );
+  const modelSourceHint = element("p", { className: "hint", hidden: true });
   // The picker owns validation and reports an accepted choice above. Searching its list
   // must not clear the field's validity or mark the draft as edited.
   for (const event of ["input", "change"]) {
@@ -1439,7 +1431,11 @@ function renderAgentForm(
   let secretNameConflict: string | null = null;
   const secretConflictMessage = element("p", { className: "status-body" });
   const ownsSecretRecovery = () =>
-    passwordAuth && !binding && ["api_key", "codex_pat"].includes(authMethod.value) && !savedSecret;
+    passwordAuth &&
+    !binding &&
+    ["api_key", "codex_pat"].includes(authMethod.value) &&
+    !savedSecret &&
+    !usesManagedStatic();
   function clearSecretConflictFeedback() {
     secretNameConflict = null;
     secretConflictMessage.textContent = "";
@@ -1552,13 +1548,11 @@ function renderAgentForm(
             ? "This Preset's saved credential and provider are fixed. Start without a Preset to use a different provider."
             : "This Preset's saved authentication source is preserved.",
         )
-      : null,
+      : modelSourcePicker.field,
+    modelSourceHint,
     ...(!binding
       ? [
-          modelSourcePicker.field,
-          existingSourceDestinationHint,
           modelCredentialField,
-          embeddedSourceHint,
           oauthLogin.section,
           transientCredentialField,
           secretConflictRecovery,
@@ -3113,7 +3107,14 @@ function renderAgentForm(
       readOnly: Boolean(savedConfiguration),
       drawerContext: {
         drafts: context.drafts,
-        baseline: JSON.stringify([values, configurationSecretBindings]),
+        // The Configuration picker can replace the bindings after this tab renders.
+        // Snapshot the current draft when the drawer opens.
+        get baseline() {
+          return JSON.stringify([values, configurationSecretBindings]);
+        },
+        get secretBindings() {
+          return configurationSecretBindings;
+        },
         operatorId: context.operatorId,
         ...(context.installationAdmin == null
           ? {}
@@ -3122,7 +3123,6 @@ function renderAgentForm(
         request,
         agentName: () => name.value,
         creating: true,
-        secretBindings: configurationSecretBindings,
         isCurrent: context.isCurrent,
         onExpired: context.onExpired,
         secretsCreateAllowed: context.secretsCreateAllowed,
@@ -3239,27 +3239,32 @@ function renderAgentForm(
     );
     updateControls();
   }
+  const canUseEmbeddedStatic = () =>
+    harness.value === "openclaw" &&
+    mode.value === "embedded" &&
+    authMethod.value === "api_key" &&
+    installationCapabilities?.openclaw?.embeddedModelSources === true;
+  const usesDedicatedStaticMethod = () =>
+    nativeProvider.value === "openai" &&
+    mode.value === "dedicated" &&
+    (authMethod.value === "api_key" ||
+      (harness.value === "codex" && authMethod.value === "codex_pat"));
   const staticSourceRequired = () =>
-    nativeProvider.value === "openai" &&
-    mode.value === "dedicated" &&
-    (authMethod.value === "api_key" ||
-      (harness.value === "codex" && authMethod.value === "codex_pat")) &&
-    installationCapabilities?.modelCredentialSourcePresets?.includes(
-      authMethod.value === "codex_pat" ? "codex-pat" : "openai",
-    ) === true;
+    canUseEmbeddedStatic() ||
+    (usesDedicatedStaticMethod() &&
+      installationCapabilities?.modelCredentialSourcePresets?.includes(
+        authMethod.value === "codex_pat" ? "codex-pat" : "openai",
+      ) === true);
   const canUseManagedStatic = () =>
-    nativeProvider.value === "openai" &&
-    mode.value === "dedicated" &&
-    (authMethod.value === "api_key" ||
-      (harness.value === "codex" && authMethod.value === "codex_pat")) &&
-    (staticSourceRequired() || !capabilityDiscoveryDone);
+    staticSourceRequired() || (usesDedicatedStaticMethod() && !capabilityDiscoveryDone);
   const usesModelSourcePicker = () =>
     !binding &&
     !passwordAuth &&
-    nativeProvider.value === "openai" &&
-    mode.value === "dedicated" &&
     (canUseManagedStatic() ||
-      (harness.value === "codex" && authMethod.value === "credential_source"));
+      (nativeProvider.value === "openai" &&
+        mode.value === "dedicated" &&
+        harness.value === "codex" &&
+        authMethod.value === "credential_source"));
   const usesManagedStatic = () =>
     savedCredentialSource !== undefined ||
     (!binding &&
@@ -3735,12 +3740,6 @@ function renderAgentForm(
     modelCredentialField.hidden = Boolean(
       binding || passwordAuth || managedStatic || existingSource || usesOAuth,
     );
-    embeddedSourceHint.hidden = Boolean(
-      binding ||
-      nativeProvider.value !== "openai" ||
-      harness.value !== "openclaw" ||
-      mode.value !== "embedded",
-    );
     transientCredentialField.hidden =
       usesOAuth || existingSource || (!passwordAuth && !managedStatic);
     let modelSourcePurpose: ModelSourcePurpose = "openai";
@@ -3748,6 +3747,8 @@ function renderAgentForm(
       modelSourcePurpose = "builtin_codex";
     } else if (usesPat) {
       modelSourcePurpose = "codex-pat";
+    } else if (canUseEmbeddedStatic()) {
+      modelSourcePurpose = "embedded";
     }
     modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : "Add new credential…");
     modelSourcePicker.setAddNewDisabled(Boolean(savedConfiguration));
@@ -3755,8 +3756,19 @@ function renderAgentForm(
     modelSourcePicker.setDisabled(
       planLocked || Boolean(savedAgent || savedCredentialSource || savedSecret),
     );
-    existingSourceDestinationHint.hidden =
-      !existingSource || harness.value !== "codex" || usesPat || usesOAuth;
+    let hint = "";
+    if (harness.value === "openclaw" && mode.value === "embedded") {
+      if (presetModelSource || (!binding && canUseEmbeddedStatic())) {
+        hint = EMBEDDED_SOURCE_HINT;
+      } else if (!binding && capabilityDiscoveryDone && nativeProvider.value === "openai") {
+        hint =
+          "This Installation has not reported model Credential Source delivery for Embedded execution.";
+      }
+    } else if (existingSource && harness.value === "codex" && !usesPat && !usesOAuth) {
+      hint = CODEX_SOURCE_DESTINATION_HINT;
+    }
+    modelSourceHint.textContent = hint;
+    modelSourceHint.hidden = !hint;
     newCredentialHelp.textContent = managedStatic
       ? "This credential will be saved for reuse and bound to the Agent."
       : "Stores the model credential as a Namespace Secret.";
@@ -3963,7 +3975,10 @@ function renderAgentForm(
 
   async function enrollModelSource(agentName: string) {
     const sourceName = `${agentName.slice(0, 150)} model credential`;
-    const preset = authMethod.value === "codex_pat" ? "codex-pat" : "openai";
+    let preset: "openai" | "codex-pat" | undefined;
+    if (!canUseEmbeddedStatic()) {
+      preset = authMethod.value === "codex_pat" ? "codex-pat" : "openai";
+    }
     const response = await request(`${namespacePath(namespaceId)}/credential-sources`, {
       method: "POST",
       expectedStatus: 201,
@@ -3971,7 +3986,7 @@ function renderAgentForm(
         name: sourceName,
         type: "static",
         secret: apiKey.value,
-        config: { provider_preset: preset },
+        ...(preset === undefined ? {} : { config: { provider_preset: preset } }),
       },
     });
     apiKey.value = "";
@@ -4520,7 +4535,11 @@ function renderAgentForm(
       focusConfiguration();
       return;
     }
-    if (usesExistingModelSource() && !modelSourceProvider(values, harness.value, mode.value)) {
+    if (
+      usesExistingModelSource() &&
+      !canUseEmbeddedStatic() &&
+      !modelSourceProvider(values, harness.value, mode.value)
+    ) {
       configurationError.show(
         "The existing Credential Source cannot be used with this model provider or destination. Update the Configuration JSON or choose compatible authentication.",
       );
@@ -4910,7 +4929,7 @@ function renderAgentForm(
         (boundSource?.kind === "secret" ? boundSource : undefined);
       const modelSecret = credential && "ref" in credential ? credential.ref : credential;
       const modelGrant: CredentialReference | undefined =
-        harnessAuth.method === "credential_source"
+        harnessAuth.method === "credential_source" && mode.value === "dedicated"
           ? { kind: "credential_source", namespaceId, id: harnessAuth.sourceId }
           : modelSecret?.kind === "secret"
             ? modelSecret

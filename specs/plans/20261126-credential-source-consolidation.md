@@ -9,6 +9,14 @@ extends the existing dedicated Gateway path. Public Namespace Secrets still
 serve other callers. The [storage amendment](https://github.com/openclaw/openclaw-enterprise/pull/7939)
 proposes a separate change to the Secret Driver contract.
 
+## Deliver static Sources to embedded OpenClaw
+
+Apply the [embedded exception](../rfcs/20261126-credential-source-consolidation.md#embedded-openclaw-delivery)
+to Kubernetes Compute. Keep the model selection on the Agent. Show the
+direct access warning during setup. Refuse renewable Sources at admission.
+Verify the actual Worker stages the key, keeps the running revision pinned
+on rotation and retires its copy. Check a native turn separately.
+
 ## Qualify OpenShell-owned Gateway credentials
 
 Follow the [operator authority decision](../rfcs/20261126-credential-source-consolidation.md#openshell-owned-gateway-credentials)

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-04
-last_updated_session: authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96
+last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -51,14 +51,6 @@ graph TD
     P --> F["Authorize caller and Agent SP; verify backend"]
     F -->|allowed| G["Freeze references in AgentRevision"]
     F -->|denied or unavailable| X["No admitted deployment"]
-    D --> K{"Supported local<br/>Kubernetes profile?"}
-    K -->|Sandbox none| L["Grant Agent use of this exact Secret"]
-    K -->|OpenShell and dedicated Codex| M["Register source and grant Agent exact source access"]
-    K -->|unsupported| X
-    L --> F
-    M --> F
-    L -->|ownership or IAM denied| X
-    M -->|ownership or IAM denied| X
   end
   subgraph Runtime["Worker and Kubernetes"]
     G --> H["Worker resolves OCC metadata for Compute"]
@@ -115,32 +107,23 @@ before sending needs no cleanup read.
 
 `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`
 
-The Agent response exposes its immutable `servicePrincipalId`. An administrator
-grants that identity `operate` on the exact Secret before deployment. OCC checks
-Installation administration, Namespace scope, and target access through the
-selected IAM Driver; policy and audit commit together.
+[Configuration writes](../../packages/occ/src/configuration-operations.ts) keep
+`secretBindings` in OCC metadata, separate from native `values`. Each binding
+selects a same-Namespace Secret or Credential Source and an environment variable.
+OCC defaults delivery to `env` and rejects unsupported modes and reserved names.
+The caller needs `operate` on every binding, including those retained by PATCH.
+[Agent writes](../../packages/occ/src/agent-drafts.ts) also check each binding
+when the caller selects a Configuration.
 
-[createConfiguration and updateConfiguration](../../packages/occ/src/configuration-operations.ts)
-keep `secretBindings` in OCC metadata, separate from native `values`. Each binding
-has a Secret source and an env delivery destination; omitted delivery normalizes
-to `env`. Unsupported sources, substitution modes, and reserved environment
-variables fail closed. All sources must belong to the same Namespace as the
-Configuration. A Configuration create/update whose resulting document contains
-bindings requires `operate` on every selected Secret, including retained bindings
-when PATCH omits `secretBindings`.
-
-[createAgent and updateAgent](../../packages/occ/src/agent-drafts.ts) require the normal
-Agent mutation permission plus `operate` on each exact Secret when selecting a
-Configuration with bindings.
-
-[deployAgent](../../packages/occ/src/agent-deployment-admission.ts) separately authorizes the deploying
-caller and consuming Agent service principal to `operate` every Secret, then
-checks live backend identity through the API-side driver. Namespace locking
-serializes binding/admission changes against deletion. Admission freezes
-normalized refs and the selected SecretDriver identity, not backend locators or
-values, in the Agent revision. Enabled native channel environment SecretRefs must have
-matching bindings at admission; disabled channel provider blocks do not require
-them.
+[Admission](../../packages/occ/src/agent-deployment-admission.ts) checks
+`operate` for both the deploying caller and the Agent's immutable
+`servicePrincipalId`. Managed transactional Native IAM can
+[grant access](../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment)
+during admission. Otherwise the policy must already allow access.
+A Namespace lock serializes admission with deletion. OCC checks the selected
+owner and records references and owner identity in the revision. Values and
+storage locations stay private. Only enabled Channel environment references
+require matching bindings.
 
 Model-auth environment destinations are reserved for Agent `harnessAuth`;
 Configuration bindings cannot select or override model credentials in either
@@ -150,7 +133,7 @@ execution topology.
 
 `scripts/first-agent.ts:main`;
 `scripts/first-agent.ts:assertManagedRevision`;
-`internal/occdev/kubernetes.go:openShellInstallationConfiguration`;
+`internal/occdev/kubernetes.go:writeInstallation`;
 `scripts/first-agent.ts:ensureModelCredentialGrant`
 
 The [tool](../../scripts/first-agent.ts) requires its checkout's v3 Kubernetes
@@ -164,19 +147,20 @@ service-key file. It creates the Configuration and Agent through OCC.
 Set `OPENCLAW_FIRST_AGENT_MODEL` to an authorized plain model ID before the first
 run. The default is `openai/gpt-6-astra`. Reruns reject conflicting model choices.
 
-Without OpenShell, First Agent enrolls only when the PostgreSQL Secret lookup
-returns `[]`. If output is missing or invalid, check Local Setup and retry the
-same Agent name. Namespace IAM authorizes exact `secret:operate` grants to the
-Agent's `servicePrincipalId`. The server identifies callers by key and audits
-mutations. Reruns reuse exact bindings and check permissions even on Roles left
-by failed bindings.
+The helper grants the Agent service principal exact `operate` through Namespace
+IAM. OCC authorizes and audits the change. Reruns verify the Role and reuse the
+binding. The credential depends on the runtime.
 
-With OpenShell, it registers a static TokenService Source using the `openai`
-or `codex-pat` preset and grants exact `credential_source:operate`. The
-`--replace-key` option PATCHes the existing Source with the replacement value.
-TokenService commits it and notifies Credential Proxy. Without OpenShell,
-the helper updates its Namespace Secret. The private record prevents Harness
-or Sandbox Driver changes on reruns.
+- Embedded OpenClaw uses a static OpenAI Source. The Gateway receives a copy for
+  its revision. Use `--replace-key` to update the Source and deploy a new revision.
+- Dedicated Codex with OpenShell uses a static OpenAI or Codex PAT Source.
+  TokenService notifies Credential Proxy when the helper replaces the value.
+- Dedicated Codex without OpenShell uses a Namespace Secret. Only this path reads
+  Secret metadata from PostgreSQL. The helper enrolls a new Secret only when
+  the lookup returns `[]`. If the reply is missing or invalid, check Local Setup
+  and retry with the same Agent name. Use `--replace-key` to update the Secret.
+
+The local record fixes the Harness and Sandbox Driver for reruns.
 `scripts/first-agent.ts:withRecord` creates the PID lock and atomic record
 replacement with explicit owner read/write mode `0600`, independent of the
 process umask. An existing lock stops the command before record access or
@@ -188,6 +172,8 @@ without replacing the original action error. A crash can leave a lock that needs
 The helper closes the temporary record before renaming and removes a failed
 temporary output without replacing the previous record.
 
+For `--replace-key`, the helper reads the latest revision ID before the update
+and saves that ID after it replaces the value. This prevents a retry from accepting an earlier revision with the old key.
 The tool provisions runtime credentials and requests deployment through OCC.
 Reruns follow newer revisions after drift checks. A stopped Agent fails immediately
 with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
@@ -237,14 +223,18 @@ authority before preparation and activation. It passes backend metadata in
   before accepting guided setup or deployment. The [OpenShell Driver](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
   reads the bound Provider through `GetProviderCredentials`.
   Worker passes the value and version in memory. Compute stages a Secret for
-  that revision and projects it only into the dedicated Gateway.
+  that revision and projects it only into the Gateway container.
+  In embedded OpenClaw, this container also runs the Harness. Admission checks
+  that the model Source is static. Worker resolves the exact model binding
+  alongside any explicit Gateway bindings. Compute selects the provider's
+  [model environment variable](../reference/harness-execution.md#harness-authentication).
 - **Namespace Secrets.** [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
   checks the revision, projection, storage Namespace, and source UID. It
   references the admitted Secret directly and rejects a replacement UID.
 
 Both use required `env[].valueFrom.secretKeyRef` entries. A missing key or
-Secret prevents startup. ConfigMaps keep native references. Compute handles
-Agent `harnessAuth` separately. Embedded channels remain unsupported.
+Secret prevents startup. ConfigMaps keep native references. Dedicated model
+delivery stays separate. Embedded channels remain unsupported.
 
 For an embedded replacement, preparation stages its immutable ConfigMap without
 requiring the old gateway to be healthy. The worker commits the selected Agent revision
@@ -272,11 +262,11 @@ Kubernetes checks ownership and the resource version. Updating a value keeps
 the same reference and leaves bindings, revisions and running Pods unchanged.
 
 For coordinated channel replacement, stop the Agent before updating credentials
-individually. If an update fails, repair it before deploying. For Gateway Source
-bindings, update the Source through its TokenService owner and redeploy. A Pod
+individually. If an update fails, repair it before deploying. For Gateway bindings
+and embedded model Sources, update the Source and redeploy each consumer. A Pod
 restart within a running revision reuses the staged copy.
 
-To replace a model key, update the OCC Secret and deploy each consuming Agent.
+If the model uses a Namespace Secret, update it and deploy each consuming Agent.
 `KubernetesComputeDriver.deliverHarnessAuth` stages the current value for the new
 revision before the Harness starts. After activation, verify a model request before
 revoking the old key at its issuer. Pod restarts reuse the existing projection.
@@ -332,6 +322,7 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-04 16:47: Keep the complete PostgreSQL lookup check on the direct Codex path. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 16:03: Require complete Secret lookup output. (authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 
 - 2026-12-04 09:30: Explain Client cleanup and delayed deletion. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 4591ed6aad61218fa9729252e53beb581904a2cd)

@@ -442,14 +442,18 @@ function deploySecretsOperateReason({ names, unreadable }: DeploySecretsDenied) 
     .join(" ");
 }
 
-// The credential an Agent's harness authentication grant covers: its credential source or its
-// Secret, if any.
-function harnessCredential(binding: HarnessAuthBinding | null | undefined, namespaceId: string) {
-  return binding?.method === "credential_source"
-    ? { kind: "credential_source" as const, namespaceId, id: binding.sourceId }
-    : binding && "source" in binding && binding.source.kind === "secret"
-      ? binding.source
-      : null;
+// Embedded model Sources use the Agent grant checked or written by deployment admission.
+function harnessCredentialGrantTarget(
+  binding: HarnessAuthBinding | null | undefined,
+  namespaceId: string,
+  executionMode: AgentRead["executionMode"],
+) {
+  if (binding?.method === "credential_source") {
+    return executionMode === "embedded"
+      ? null
+      : { kind: "credential_source" as const, namespaceId, id: binding.sourceId };
+  }
+  return binding && "source" in binding && binding.source.kind === "secret" ? binding.source : null;
 }
 
 // The draft is the Agent's Configuration: an Agent reader without Configuration read is refused it.
@@ -4345,7 +4349,11 @@ export async function renderAgentDetail(
     let harnessGrantChecking = false;
     let harnessGrantRead: Promise<boolean> | null = null;
     function readHarnessGrant() {
-      const credential = harnessCredential(agent.harnessAuth, context.namespaceId);
+      const credential = harnessCredentialGrantTarget(
+        agent.harnessAuth,
+        context.namespaceId,
+        agent.executionMode,
+      );
       if (
         context.installationAdmin !== true ||
         credential?.namespaceId !== context.namespaceId ||
@@ -4400,7 +4408,7 @@ export async function renderAgentDetail(
         }
       }
       const configurationIds = new Set(bound.keys());
-      const harness = harnessCredential(agent.harnessAuth, namespaceId);
+      const harness = harnessCredentialGrantTarget(agent.harnessAuth, namespaceId, executionMode);
       if (harness?.kind === "secret") {
         bound.set(harness.id, harness);
       }
@@ -6929,7 +6937,11 @@ export async function renderAgentDetail(
         );
       const selectionMatchesSavedGrant = () => {
         const saved = baseline.harnessAuth;
-        const credential = harnessCredential(saved, context.namespaceId);
+        const credential = harnessCredentialGrantTarget(
+          saved,
+          context.namespaceId,
+          agent.executionMode,
+        );
         if (!credential) {
           return false;
         }
@@ -7114,7 +7126,11 @@ export async function renderAgentDetail(
             savedAgent = updated;
             details = null;
           }
-          const credential = harnessCredential(harnessAuth, context.namespaceId);
+          const credential = harnessCredentialGrantTarget(
+            harnessAuth,
+            context.namespaceId,
+            agent.executionMode,
+          );
           if (credential && context.installationAdmin === false) {
             // Granting writes IAM policy, which needs Installation administration. The session
             // already knows this member lacks it, so it sends no grant that would be refused, and

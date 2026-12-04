@@ -595,7 +595,13 @@ export function createAgentCredentialAccess({
     },
   ) {
     const explicit = agent.credentialSources ?? [];
-    if (sandbox === undefined && (explicit.length > 0 || selected.length > 0)) {
+    const auth = agent.harnessAuth;
+    const modelOnly =
+      harness.id === "openclaw" &&
+      harness.mode === "embedded" &&
+      auth?.method === "credential_source" &&
+      explicit.every(({ sourceId }) => sourceId === auth.sourceId);
+    if (sandbox === undefined && (selected.length > 0 || (!modelOnly && explicit.length > 0))) {
       throw new ResourceStateConflictError(
         "Agent credential sources require a selected Sandbox Driver.",
       );

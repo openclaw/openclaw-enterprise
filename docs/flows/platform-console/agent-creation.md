@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
 updated: 2026-12-04
-last_updated_session: authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150
+last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
 ---
 
 # Console Agent creation
@@ -152,45 +152,42 @@ visible-ref descriptions. [Repository admission](../agent-repository-credentials
 REPOSITORY_OPTIONS_UNAVAILABLE` or `meta.notConfigured` (no `repository` settings), with no
 retained selections, allows creation without bindings. Other failures block submission.
 
-Repository access is optional and independent of model authentication. Native
-Git uses its selected GitHub App Client and repository grants. Managed model Sources
-follow [Source admission and delivery](../credential-source-lifecycle.md); legacy protected Git
-follows [Git egress](../credential-source-egress.md).
+Native Git uses its GitHub App Client and repository grants independently of
+[model Source admission](../credential-source-lifecycle.md).
 
 ### 4. Submit provisioning or an ordinary draft
 
 `apps/controller/src/console/agents/create.mts:renderAgentForm`
 
 [Per-repository access](../../guides/topics/agent-sandbox-policy.md#set-github-access-before-the-first-deployment)
-defaults selected repositories to their delegated limits. Console confirms the saved
-Agent before granting credential access. Deployment refuses stale policy versions with `409`.
+defaults to delegated limits. Add a repository to **Save Agent draft**. If you skip
+available repositories, **Create Agent** warns that adding access later can require
+a new Agent. Deployment rejects stale policy versions with `409`.
 
-With eligible scoped choices but none selected, **Create Agent** warns before deployment
-without repository policy: adding per-repository access later can require a new Agent.
-Selecting a repository changes the action to **Save Agent draft**.
+Guided provisioning requires Dedicated support and a ready Namespace. It accepts
+fixed Preset model Sources and Configuration bindings. Picking a model Source,
+setting `agent.credentialSources` directly or adding scoped Git saves a draft.
+**Retry provisioning request** calls `/retry` for a known job or resends the request.
+Recovery reuses the request ID. Retrying a failed job after `409` uses a new ID.
 
-Dedicated provisioning requires a ready Namespace. The Console sends inline Configuration
-and credential references, including fixed Preset model Sources. Interactive model Source selection,
-explicit `agent.credentialSources` and scoped Git require drafts.
+**Model credential** lists readable, ready Namespace Sources.
 
-**Retry provisioning request** uses `/retry` for a known job or resends the saved request
-and ID. On recovery `409`, **Create Agent** reuses that ID. A `409` when retrying a
-failed job triggers a new ID.
+- Dedicated filters by API key or PAT preset and supports built-in Codex device login.
+- With `openclaw.embeddedModelSources`, Embedded accepts static Sources, including
+  Connection Template Sources. This testing mode gives the Gateway the key directly.
+  Redeploy after rotation.
 
-The **Model credential** picker (`createCredentialSourcePicker`) lists readable, ready
-Namespace Sources for API-key/PAT presets or built-in Codex OAuth (`builtin_codex`, no
-Template). **Add new credential…** enrolls through TokenService
-and clears input. **Sign in with OAuth** starts device login. Save checks exact Source
-`operate` and records the ID in `harnessAuth.sourceId` and `credentialSources`.
+**Add new credential…** calls `enrollModelSource` and clears the input. Save records
+the ID in `harnessAuth.sourceId` and `credentialSources`. Known bindings need exact
+Source `operate` without discovery `read`.
 
-Capabilities do not report whether Compute supplies a Preset's fixed `runtime` binding. `checkRuntimeBinding` preflights it; a `harnessAuth.method` refusal disables **Create Agent** and names the required administrator action.
+For a Preset's fixed `runtime`, `checkRuntimeBinding` checks Compute support. A
+`harnessAuth.method` refusal disables **Create Agent** and explains the remedy.
 
-Before writes, `presets.mts:refuseUnused` or `repositories.mts:blocksCreate` blocks submit.
-`renderAgentForm` checks the Agent name (`namespaces.mts:namespaceNameProblem`)
-and workspace files (`agents/workspace.mts:workspaceFileProblem`); file errors select
-their tab. If a readable Secret is denied `operate`, the form disables **Create
-new Secret** and refuses a typed key that would create one. Managed Source
-enrollment, existing Sources, OAuth, and already-saved Secrets are exempt.
+Before writes, `presets.mts:refuseUnused` and `repositories.mts:blocksCreate` reject
+invalid selections. `renderAgentForm` checks names and workspace files. File errors
+select their tab. Denied Secret `operate` blocks creating model Secrets. Reuse,
+Source enrollment and OAuth remain available.
 
 `POST /namespaces/:namespaceId/agents/validate` checks name, unsaved values, staged channel
 `secretBindings`, plugins, and planned `harnessAuth` (method only before enrollment; omitted
@@ -289,6 +286,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-04 16:47: Explain Embedded model Source selection and keep guided Preset eligibility. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 08:00: Trace fixed model Sources. (authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150 - 204c08269b31b4e90eacaea8c68c4ba249dc6910)
 - 2026-12-03 12:46: Trace catalog refusal and reload. (authoring-run/acadd204-2bb5-4e95-b510-6a14e3d7fbac - 0f7b19331790b5e487fb1b1917283b555a5603f1)
 - 2026-11-25 18:02: Trace the Model credential picker. (authoring-run/8e16452d-53c6-4819-8002-1f5cbb5601bc - e80a503b866e06351b5557ef874183d96ab1f6b8)

@@ -5,7 +5,6 @@ import {
   type Configuration,
   type ConfigurationDriver,
   type ConfigurationValidationOptions,
-  type HarnessExecutionMode,
   type HarnessAuthBinding,
   type OpenClawConfigurationDocument,
   type ResourceRef,
@@ -146,21 +145,6 @@ export function storedSecretBindings(input: unknown): SecretBindings {
   } catch {
     throw new ScopeViolationError(
       "Secret bindings require supported exact sources and non-reserved environment destinations.",
-    );
-  }
-}
-
-/** TokenService export is supported only by a separate Gateway workload. */
-export function requireDedicatedGatewaySources(
-  bindings: SecretBindings | undefined,
-  executionMode: HarnessExecutionMode,
-): void {
-  if (
-    executionMode !== "dedicated" &&
-    Object.values(bindings ?? {}).some(({ source }) => source.kind === "credential_source")
-  ) {
-    throw new ResourceStateConflictError(
-      "Gateway Credential Source bindings require dedicated execution.",
     );
   }
 }

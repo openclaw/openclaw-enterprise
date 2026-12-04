@@ -813,6 +813,13 @@
       "when": 1787000000118,
       "tag": "0118_agent_network_proxy_credential_sources",
       "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1787000000121,
+      "tag": "0121_embedded_model_credential_sources",
+      "breakpoints": true
     }
   ]
 }

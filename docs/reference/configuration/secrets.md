@@ -4,7 +4,7 @@ Configure Gateway credential references and native channels for [Namespace Confi
 
 ## Secret bindings
 
-Use `Configuration.secretBindings` to map a stored credential to a Gateway environment variable. Only dedicated Kubernetes Gateways accept Credential Source bindings. Select a ready static Source in the same Namespace as the Configuration and Agent. Use OCC TokenService or configure [OpenShell operator access](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access). The native
+Use `Configuration.secretBindings` to map a stored credential to a Gateway environment variable. Kubernetes accepts these bindings for dedicated Gateways and for [embedded testing](../drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw). Select a ready static Source in the same Namespace as the Configuration and Agent. Use OCC TokenService or configure [OpenShell operator access](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access). The native
 OpenClaw document in `values` then consumes that environment variable with its
 normal `env` SecretRef:
 
@@ -36,7 +36,7 @@ authentication destinations are reserved for `harnessAuth`.
 
 The caller needs `operate` on the exact Source when saving or assigning the Configuration. Deployment checks exact Source `operate` for both the deployer and the Agent service principal. OCC-managed transactional Native IAM can create a missing Agent grant. With other IAM policies, the Agent must already have access. See [Credential Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
-Explicit selection can reuse a Source already used by a model preset, Connection Template, or Credential Proxy. The dedicated Gateway receives a usable copy outside the Proxy's request restrictions. Active Slack credential fields require Source bindings, including the `appToken`, `botToken`, `signingSecret`, `userToken`, and `relay.authToken` fields of named accounts. The Slack Channel Driver validates app and bot tokens. The Gateway consumes the other fields directly.
+Explicit selection can reuse a Source already used by a model preset, Connection Template, or Credential Proxy. The Gateway receives a usable copy outside the Proxy's request restrictions. Active Slack credential fields require Source bindings, including the `appToken`, `botToken`, `signingSecret`, `userToken`, and `relay.authToken` fields of named accounts. The Slack Channel Driver validates app and bot tokens. The Gateway consumes the other fields directly.
 
 Kubernetes Compute stages Source values in a Secret for each Agent revision. A replacement Pod for that running revision reuses the staged value; a managed redeploy reads the current Source. Revocation prevents a later managed start but does not erase the running Gateway's environment. See [Gateway startup credentials](../drivers/kubernetes-compute/gateway-credentials.md) for cleanup and access.
 

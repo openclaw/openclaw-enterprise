@@ -422,6 +422,12 @@ const InstallationCapabilitiesSchema = Type.Object(
             description:
               "The OpenClaw execution modes this Installation's Sandbox Driver and runtime let an Agent deploy. Agent save refuses Embedded with a selected Sandbox Driver, and Dedicated when the Sandbox Driver's settings refuse it (settingRefusals); it saves Dedicated without a Sandbox Driver that can provision it, which deploy refuses. Empty when no mode can deploy: a selected Sandbox Driver refuses Embedded execution, Dedicated needs one that can provision dedicated OpenClaw with settings that allow it, and a selected Sandbox Driver that is unavailable admits neither.",
           }),
+          embeddedModelSources: Type.Optional(
+            Type.Literal(true, {
+              description:
+                "The selected Compute and TokenService can deliver static model Credential Sources to embedded OpenClaw.",
+            }),
+          ),
           settingRefusals: Type.Optional(
             Type.Object(
               { dedicated: Type.Optional(Type.String({ minLength: 1 })) },
