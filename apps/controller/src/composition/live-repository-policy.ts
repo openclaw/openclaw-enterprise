@@ -29,6 +29,7 @@ import {
  * Namespace's policy on the shared Driver, or infer a grant from discovery alone. */
 export function composeLiveRepositoryPolicy(
   input: RepositoryPolicyInput<Readonly<{ sessionDurationSeconds: number }>>,
+  supportsIssueCreation: () => boolean = () => false,
 ) {
   const owner = repositoryPolicyOwner(input);
   const { sessionDurationSeconds } = input.selection.configuration;
@@ -84,7 +85,14 @@ export function composeLiveRepositoryPolicy(
         installation.permissions.pull_requests === "write"
           ? { pull_requests: "write" as const }
           : undefined;
-      const permissions = { metadata: "read", contents: access, ...apiLimits };
+      const permissions = {
+        metadata: "read",
+        contents: access,
+        ...apiLimits,
+        ...(access === "write" &&
+          installation.permissions.issues === "write" &&
+          supportsIssueCreation() && { issues: "write" }),
+      };
       const review = createHash("sha256")
         .update(
           JSON.stringify([
