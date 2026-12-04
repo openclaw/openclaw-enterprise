@@ -1,7 +1,7 @@
 // Feed a rendered Agent Pod or Deployment on stdin. Run on the dedicated lab
 // context as an operator authorized to impersonate the ReplicaSet controller.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { text } from "node:stream/consumers";
 
 const usage =
   "Usage: kubectl get deployment <name> -n <namespace> -o json | node deploy/runtime/strands-box/admission/check.mjs [controller-service-account]";
@@ -17,7 +17,7 @@ if (process.stdin.isTTY) {
   console.error(usage);
   process.exit(1);
 }
-const input = readFileSync(0, "utf8");
+const input = await text(process.stdin);
 if (input.trim().length === 0) {
   console.error(
     "Expected a JSON-encoded rendered Agent Pod or Deployment on stdin (received empty input).",

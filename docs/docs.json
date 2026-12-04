@@ -312,7 +312,7 @@
                   },
                   {
                     "page": "reference/credential-sources/openshell",
-                    "label": "OpenShell Custody Preview"
+                    "label": "OpenShell Custody"
                   },
                   {
                     "page": "guides/credential-proxy",

@@ -91,6 +91,7 @@ export interface PluginFieldsOptions {
   renderAccountConnection?: (
     slot: PluginAccountSlot,
     stage: (sourceId: string) => boolean,
+    canStage: () => boolean,
   ) => HTMLElement | null;
   saveHint?: string;
   createApproverField?: (options: ApproverFieldOptions) => ApproverField;
@@ -1625,15 +1626,17 @@ export function createPluginFields({
           if (stale) {
             options.push(["stale", "Release changed — select an account again", true]);
           }
-          const setAccount = (sourceId: string) => {
+          const canStage = () => {
             const active = selections()?.[entry.id];
-            const activeSource = active && boundAccount(active, slot);
-            if (
-              !active?.enabled ||
-              activeSource !== current ||
-              (active.driverPolicy?.releaseSha256 !== undefined &&
-                active.driverPolicy.releaseSha256 !== slot.releaseSha256)
-            ) {
+            return (
+              active?.enabled === true &&
+              boundAccount(active, slot) === current &&
+              (active.driverPolicy?.releaseSha256 === undefined ||
+                active.driverPolicy.releaseSha256 === slot.releaseSha256)
+            );
+          };
+          const setAccount = (sourceId: string) => {
+            if (!canStage()) {
               return false;
             }
             updateSelection(entry.id, (selection) => bindPluginAccount(selection, slot, sourceId));
@@ -1651,7 +1654,7 @@ export function createPluginFields({
             ),
           );
           if (accountsAvailable && !stale && renderAccountConnection) {
-            const connection = renderAccountConnection(slot, setAccount);
+            const connection = renderAccountConnection(slot, setAccount, canStage);
             if (connection) {
               details.append(connection);
             }
@@ -2330,7 +2333,27 @@ export function createPluginFields({
         }
         loadOrWaitForCatalog();
       } else {
+        // The first catalog page can insert setup guidance above the focused draft control.
+        // Keep its place only if the keyboard reader still had it in view when the reply arrived.
+        const focused =
+          savedAgent && !dialog.open && setupReminder.hidden && value.setup
+            ? section.parentElement?.querySelector(":focus-visible")
+            : null;
+        const before = focused?.getBoundingClientRect();
         render(transition === "refusal", previousCatalog);
+        if (
+          focused &&
+          before &&
+          before.top >= 0 &&
+          before.bottom <= window.innerHeight &&
+          !setupReminder.hidden &&
+          focused === document.activeElement
+        ) {
+          const moved = focused.getBoundingClientRect().top - before.top;
+          if (moved) {
+            window.scrollBy({ top: moved, behavior: "instant" });
+          }
+        }
       }
     },
   };

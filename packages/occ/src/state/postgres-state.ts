@@ -1,3 +1,4 @@
+import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
 import { AuditEventFactory } from "@openclaw-enterprise/audit";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
@@ -127,6 +128,7 @@ import {
   PostgresCommitOutcomeUnknownError,
   ResourceConflictError,
   ResourceStateConflictError,
+  LegacyRepositoryPolicyResetNotReadyError,
   SECRET_NAME_CONFLICT,
   SERVICE_ACCOUNT_NAME_CONFLICT,
   ScopeViolationError,
@@ -141,7 +143,7 @@ import type { IAMPolicyRepository } from "@openclaw-enterprise/contracts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
 import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
-import type { PlatformOperation } from "../ports/platform-operations.ts";
+import type { AgentOperation, PlatformOperation } from "../ports/platform-operations.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type {
   PlatformStateStore,
@@ -766,10 +768,10 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
         : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
     } as const;
     if (type === "static" || type === "github-app-installation") {
-      if (state === "registering") {
-        throw new PersistedStateInvalidError("Only OAuth TokenService Sources may be registering.");
-      }
       if (type === "static") {
+        if (state === "registering") {
+          throw new PersistedStateInvalidError("Static Sources cannot be registering.");
+        }
         return immutableCopy({
           ...owned,
           state,
@@ -784,7 +786,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
         ...owned,
         state,
         type,
-        clientId: text(row, "github_app_client_id"),
+        credentialClientId: text(row, "github_app_client_id"),
         scope: jsonObject(row.github_app_scope) as unknown as GitHubAppInstallationScope,
       });
     }
@@ -813,11 +815,11 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
         state,
         type,
         connectionTemplateId: text(row, "connection_template_id"),
+        credentialClientId: text(row, "oauth_client_id"),
         consent: {
           ...consent,
           kind: "connection_template",
           version: row.oauth_consent_version as number,
-          oauthClientId: text(row, "oauth_client_id"),
         },
       });
     }
@@ -1289,6 +1291,9 @@ function databaseError(error: unknown): Error {
   }
   if (code === "23514" && constraint === "held_authentication_session_is_current") {
     return new CallerStateDeniedError("The assigning session is no longer current.");
+  }
+  if (code === "23514" && constraint === "legacy_repository_policy_reset_not_ready") {
+    return new LegacyRepositoryPolicyResetNotReadyError();
   }
   if (code === "23514" && constraint === "repository_session_admission_not_withdrawn") {
     return new RepositorySessionWithdrawnError();
@@ -1858,6 +1863,39 @@ function prefixPattern(prefix: string): string {
   return `${prefix.replaceAll("_", "\\_")}%`;
 }
 
+/**
+ * Cap transaction-local millisecond GUC timeouts using `current_setting(name)` instead of
+ * scanning `pg_catalog.pg_settings` (which materializes every server GUC on every call).
+ * Preserves `0` as unlimited, unit-suffixed values (`ms`/`s`/`min`/`h`/`d`), tighter caller
+ * `SET LOCAL` values, and transaction-local scope (failing closed on unknown parameters).
+ */
+async function capLocalTimeoutsMs(
+  query: (
+    statement: string,
+    parameters?: readonly unknown[],
+  ) => Promise<{ rows: unknown[]; rowCount: number | null }>,
+  limits: readonly (readonly [name: string, maxMs: number])[],
+): Promise<void> {
+  const names = limits.map(([name]) => name);
+  const maximums = limits.map(([, maxMs]) => maxMs);
+  await query(
+    `SELECT pg_catalog.set_config(
+       limits.name,
+       CASE WHEN limits.current_ms = 0 THEN limits.maximum::text
+            ELSE LEAST(limits.current_ms, limits.maximum)::text END,
+       true
+     )
+     FROM (
+       SELECT
+         v.name,
+         v.maximum,
+         round(EXTRACT(EPOCH FROM pg_catalog.current_setting(v.name)::interval) * 1000)::bigint AS current_ms
+       FROM unnest($1::text[], $2::bigint[]) AS v(name, maximum)
+     ) AS limits`,
+    [names, maximums],
+  );
+}
+
 export interface GatewayRuntimeAuditGrant {
   readonly namespaceId: string;
   readonly agentId: string;
@@ -1906,12 +1944,12 @@ export class PostgresPlatformState implements PlatformStateStore {
           work: async (state, context) => {
             if (auditWriteTimeoutMs !== undefined) {
               // A local setting leaves other transactions on the pooled connection unaffected.
-              await context.client.query(
-                `SELECT pg_catalog.set_config(name,
-                 CASE WHEN setting::integer = 0 THEN $1::text
-                      ELSE LEAST(setting::integer, $1::integer)::text END, true)
-               FROM pg_catalog.pg_settings WHERE name IN ('statement_timeout', 'lock_timeout')`,
-                [String(auditWriteTimeoutMs)],
+              await capLocalTimeoutsMs(
+                (statement, parameters) => context.client.query(statement, parameters),
+                [
+                  ["statement_timeout", auditWriteTimeoutMs],
+                  ["lock_timeout", auditWriteTimeoutMs],
+                ],
               );
             }
             await state.audit.append(event);
@@ -2737,17 +2775,26 @@ export class PostgresPlatformState implements PlatformStateStore {
           intent === "read"
             ? "SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended($1, 0))"
             : "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))";
-        // Respect a stricter caller limit and bound authority acquisition.
+        // Respect a stricter caller limit and bound authority acquisition without scanning
+        // pg_catalog.pg_settings. Materialize the prior value before calling set_config.
         const timeout = await context.client.query(
-          "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'lock_timeout'",
+          `WITH prev AS MATERIALIZED (
+             SELECT
+               raw,
+               round(EXTRACT(EPOCH FROM raw::interval) * 1000)::bigint AS current_ms
+             FROM (SELECT pg_catalog.current_setting('lock_timeout') AS raw) AS s
+           )
+           SELECT prev.raw AS setting,
+                  pg_catalog.set_config(
+                    'lock_timeout',
+                    CASE WHEN prev.current_ms = 0 THEN $1::text
+                         ELSE LEAST(prev.current_ms, $1::bigint)::text END,
+                    true
+                  )
+           FROM prev`,
+          [5000],
         );
         const previousLockTimeout = text(decodeQueryRows(timeout)[0] ?? {}, "setting");
-        await context.client.query(
-          `SELECT pg_catalog.set_config('lock_timeout',
-             CASE WHEN $1::integer = 0 THEN '5000'
-                  ELSE LEAST($1::integer, 5000)::text END, true)`,
-          [previousLockTimeout],
-        );
         await context.client.query(statement, [`native-account-security-v1:${installationId}`]);
         await context.client.query("SELECT pg_catalog.set_config('lock_timeout', $1, true)", [
           previousLockTimeout,
@@ -2784,14 +2831,13 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async boundAgentAuditTransaction(unit: PlatformUnitOfWork): Promise<void> {
     // A caller can configure a lower timeout. Keep it for this transaction too.
-    await this.queryInTransaction(
-      unit,
-      `SELECT pg_catalog.set_config(name,
-          CASE WHEN setting::integer = 0 THEN maximum::text
-               ELSE LEAST(setting::integer, maximum)::text END, true)
-        FROM pg_catalog.pg_settings JOIN (VALUES
-          ('lock_timeout', 1000), ('statement_timeout', 3000), ('transaction_timeout', 5000)
-        ) AS limits(name, maximum) USING (name)`,
+    await capLocalTimeoutsMs(
+      (statement, parameters) => this.queryInTransaction(unit, statement, parameters),
+      [
+        ["lock_timeout", 1000],
+        ["statement_timeout", 3000],
+        ["transaction_timeout", 5000],
+      ],
     );
   }
 
@@ -4250,7 +4296,30 @@ export class PostgresPlatformState implements PlatformStateStore {
         ),
       lockCredentialSource: async (namespaceId, credentialSourceId) =>
         findCredentialSource(namespaceId, credentialSourceId, true),
-      createCredentialSource: async (source) => {
+      listDueGitSources: async (instanceId, now, limit) =>
+        decodeQueryRows(
+          await client.query(
+            `SELECT cs.namespace_id, cs.id FROM occ.credential_sources cs
+           JOIN occ.namespaces n ON n.id=cs.namespace_id
+           WHERE cs.token_service_instance_id=$1 AND cs.type='github-app-installation'
+             AND n.status='ready' AND n.deleted_at IS NULL
+             AND (cs.git_cleanup_after IS NOT NULL OR cs.state='registering')
+             AND coalesce(cs.git_cleanup_after, cs.created_at + $4::integer * interval '1 millisecond') <= $2
+           ORDER BY coalesce(cs.git_cleanup_after, cs.created_at + $4::integer * interval '1 millisecond'), cs.id LIMIT $3`,
+            [instanceId, now, limit, GIT_SOURCE_GRACE_MS],
+          ),
+        ).map((row) => ({ namespaceId: text(row, "namespace_id"), id: text(row, "id") })),
+      deferGitSourceCleanup: async (namespaceId, id, next, dueBy) =>
+        (
+          await client.query(
+            `UPDATE occ.credential_sources SET git_cleanup_after=$3
+           WHERE namespace_id=$1 AND id=$2 AND type='github-app-installation'
+             AND (git_cleanup_after IS NOT NULL OR state='registering')
+             AND ($4::timestamptz IS NULL OR coalesce(git_cleanup_after, created_at + $5::integer * interval '1 millisecond') <= $4)`,
+            [namespaceId, id, next, dueBy ?? null, GIT_SOURCE_GRACE_MS],
+          )
+        ).rowCount === 1,
+      createCredentialSource: async (source, deployment = false) => {
         await this.requireInitialized(context);
         const namespace = await namespaces.lockNamespace(source.namespaceId);
         if (
@@ -4277,8 +4346,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         try {
           await client.query(
             `INSERT INTO occ.credential_sources
-             (id, namespace_id, name, type, config, driver_id, state, created_at, egress, owner_capability, token_service_instance_id, connection_template_id, oauth_provenance, oauth_account, oauth_consent_version, oauth_client_id, oauth_owner_principal_id, oauth_requested_scopes, oauth_granted_scopes, oauth_revocation_requested_by, oauth_revoked_at, github_app_client_id, github_app_scope, backend_ref)
-             VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24::jsonb)`,
+             (id, namespace_id, name, type, config, driver_id, state, created_at, egress, owner_capability, token_service_instance_id, connection_template_id, oauth_provenance, oauth_account, oauth_consent_version, oauth_client_id, oauth_owner_principal_id, oauth_requested_scopes, oauth_granted_scopes, oauth_revocation_requested_by, oauth_revoked_at, github_app_client_id, github_app_scope, backend_ref, git_cleanup_after)
+             VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24::jsonb, CASE WHEN $25::boolean THEN clock_timestamp() + $26::integer * interval '1 millisecond' END)`,
             [
               source.id,
               source.namespaceId,
@@ -4311,9 +4380,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                       ? JSON.stringify(source.consent.account)
                       : null,
                     source.consent.kind === "connection_template" ? source.consent.version : null,
-                    source.consent.kind === "connection_template"
-                      ? source.consent.oauthClientId
-                      : null,
+                    source.credentialClientId ?? null,
                     source.consent.ownerPrincipalId,
                     source.consent.requestedScopes,
                     source.consent.grantedScopes,
@@ -4323,11 +4390,13 @@ export class PostgresPlatformState implements PlatformStateStore {
                 : [null, null, null, null, null, null, null, null, null]),
               ...(source.ownerCapability === "token_service" &&
               source.type === "github-app-installation"
-                ? [source.clientId, JSON.stringify(source.scope)]
+                ? [source.credentialClientId, JSON.stringify(source.scope)]
                 : [null, null]),
               source.ownerCapability === "token_service" && source.backendRef !== undefined
                 ? JSON.stringify(source.backendRef)
                 : null,
+              deployment,
+              GIT_SOURCE_GRACE_MS,
             ],
           );
         } catch (error) {
@@ -6715,12 +6784,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           let agentId: string | undefined;
           let revisionId: string | undefined;
           let namespaceTarget: "ready" | "deleted" | undefined;
-          let agentTarget:
-            | "stopped"
-            | "deleted"
-            | "sandbox_policy"
-            | typeof CREDENTIAL_WITHDRAWAL_TARGET
-            | undefined;
+          let agentTarget: AgentOperation["target"];
           if (operation.kind === "namespace") {
             if (namespaceId !== operation.resourceId) {
               throw new ScopeViolationError("Namespace work does not match its exact owner.");

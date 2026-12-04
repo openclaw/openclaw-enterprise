@@ -122,6 +122,12 @@ export const ADMISSION_LIMIT_DETAILS = "caller has reached the durable mutation 
 export const POD_LABELS_NOT_PERMITTED_DETAILS =
   "pod labels not permitted by the gateway's allowed_pod_labels: ";
 
+// OpenShell's exact policy validation prefixes (crates/openshell-server/src/grpc/validation.rs
+// and crates/openshell-server/src/middleware.rs). Retrying the same revision or policy payload
+// against the gateway cannot succeed, so these INVALID_ARGUMENT rejections fail permanently.
+export const POLICY_SAFETY_DETAILS_PREFIX = "policy contains unsafe content: ";
+export const POLICY_MIDDLEWARE_VALIDATION_DETAILS_PREFIX = "policy middleware validation failed: ";
+
 /**
  * OpenShell refused a mutation because OCC's gateway identity holds the Gateway's limit of
  * durable request admissions (`mutation_admission_limit_per_caller`; OCE's values set 5000,

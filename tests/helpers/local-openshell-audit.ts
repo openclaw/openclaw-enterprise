@@ -116,7 +116,7 @@ export async function enableOpenShellAudit(
                 "app.kubernetes.io/component": "api",
               }),
             ],
-            // Service port 10445 routes to the API Pod's named runtime-audit target port (10445-10448).
+            // Service port 10445 routes to the API Pod's named port, even when its number changes.
             ports: [{ protocol: "TCP", port: "runtime-audit" }],
           },
           {

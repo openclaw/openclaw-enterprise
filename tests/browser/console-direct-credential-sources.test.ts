@@ -104,7 +104,7 @@ async function createDirectSourceFixture(
           implementation: "openshell",
           backend: {
             id: "openshell",
-            drivers: { sandbox: "direct-sandbox", credential_gateway: "direct-credentials" },
+            drivers: { sandbox: "direct-sandbox" },
             client: new OpenShellGateway(
               { serviceName: "openshell-gateway" },
               { gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()) },
@@ -173,8 +173,8 @@ async function createDirectSourceFixture(
         {
           capabilities: {
             sandbox: sandboxDriver,
-            credential_proxy_delivery: {
-              capability: "credential_proxy_delivery" as const,
+            credential_proxy: {
+              capability: "credential_proxy" as const,
               id: sandboxDriver.id,
               implementation: sandboxDriver.implementation,
               async deployProxy() {
@@ -250,7 +250,7 @@ async function createDirectSourceFixture(
   await installDeviceTokenService(fixture.controller, state, secretDriver);
 
   if (sandboxOwner) {
-    fixture.controller.installDriver(sandboxOwner, ["sandbox", "credential_proxy_delivery"]);
+    fixture.controller.installDriver(sandboxOwner, ["sandbox", "credential_proxy"]);
   }
 
   async function createStaticTemplate(displayName: string, host: string, path = "/v1/**") {
@@ -495,6 +495,81 @@ test("creating an Agent with a direct Template-associated credential source pers
   assert.equal(
     await directCard.getByLabel("Credential Source", { exact: true }).inputValue(),
     reportsSource.id,
+  );
+});
+
+test("the direct API credential picker omits a Source whose Template the server refuses", async (t) => {
+  const { fixture, namespace, createStaticTemplate, enrollTemplateSource } =
+    await createDirectSourceFixture(t, "Direct picker filter");
+  const reportsSource = await enrollTemplateSource(
+    "Reports API key",
+    await createStaticTemplate("Reports API", "reports.example.test", "/reports/**"),
+  );
+  // A destination off port 443 is refused for a direct binding.
+  const alternatePort = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Alternate port API",
+      namespaceId: namespace.id,
+      mode: "static",
+      destinations: [{ method: "GET", host: "alternate.example.test", port: 8443, path: "/v1/**" }],
+    },
+  });
+  assert.equal(alternatePort.status, 201, JSON.stringify(alternatePort.body));
+  const refusedSource = await enrollTemplateSource(
+    "Alternate port key",
+    (alternatePort.data as { id: string }).id,
+  );
+  assert.equal(refusedSource.state, "ready");
+
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, createUrl(namespace));
+  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await page.getByRole("button", { name: "Add API credential", exact: true }).click();
+  const sourceSelect = page
+    .locator("section.direct-credentials-section")
+    .getByLabel("Credential Source", { exact: true });
+  await sourceSelect.locator(`option[value="${reportsSource.id}"]`).waitFor({ state: "attached" });
+  assert.equal(await sourceSelect.locator(`option[value="${refusedSource.id}"]`).count(), 0);
+});
+
+test("the direct API credential picker says when no readable Template Source can be attached", async (t) => {
+  const { fixture, namespace, enrollTemplateSource } = await createDirectSourceFixture(
+    t,
+    "Direct picker none attachable",
+  );
+  // A destination off port 443 is refused for a direct binding.
+  const alternatePort = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Alternate port API",
+      namespaceId: namespace.id,
+      mode: "static",
+      destinations: [{ method: "GET", host: "alternate.example.test", port: 8443, path: "/v1/**" }],
+    },
+  });
+  assert.equal(alternatePort.status, 201, JSON.stringify(alternatePort.body));
+  const refusedSource = await enrollTemplateSource(
+    "Alternate port key",
+    (alternatePort.data as { id: string }).id,
+  );
+  assert.equal(refusedSource.state, "ready");
+
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, createUrl(namespace));
+  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await page.getByRole("button", { name: "Add API credential", exact: true }).click();
+  const directSection = page.locator("section.direct-credentials-section");
+  await directSection
+    .getByText(
+      "None of the ready template-associated Credential Sources readable in this Namespace can be attached directly.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(
+    await directSection
+      .getByLabel("Credential Source", { exact: true })
+      .locator(`option[value="${refusedSource.id}"]`)
+      .count(),
+    0,
   );
 });
 

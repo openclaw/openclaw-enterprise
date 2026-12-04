@@ -8,6 +8,7 @@ import { DependencyUnavailableError, ResourceStateConflictError } from "@opencla
 import { asRecord } from "@openclaw-enterprise/utils";
 
 import {
+  GITHUB_APP_INSTALLATION_STRATEGY,
   OAUTH2_REFRESH_TOKEN_STRATEGY,
   type OpenShellGatewayClient,
   type OpenShellProfileCredentialRefresh,
@@ -88,6 +89,10 @@ export function refreshDeclaration(
   };
 }
 
+function strategyFor(key: string) {
+  return key === "GITHUB_TOKEN" ? GITHUB_APP_INSTALLATION_STRATEGY : OAUTH2_REFRESH_TOKEN_STRATEGY;
+}
+
 export function checkRenewableProfile(
   stored: OpenShellStoredProviderProfile,
   key: string,
@@ -111,7 +116,7 @@ export function checkRenewableProfile(
     credential.auth_style !== "bearer" ||
     credential.header_name !== "authorization" ||
     credential.stable_placeholder === true ||
-    refresh?.strategy !== OAUTH2_REFRESH_TOKEN_STRATEGY ||
+    refresh?.strategy !== strategyFor(key) ||
     (expected && refresh.token_url !== expected.tokenUrl)
   ) {
     throw new ResourceStateConflictError(
@@ -130,7 +135,7 @@ export function nativeRefreshStatus(
     status.providerId !== provider.id ||
     status.provider !== provider.name ||
     status.credentialKey !== credentialKey ||
-    status.strategy !== OAUTH2_REFRESH_TOKEN_STRATEGY
+    status.strategy !== strategyFor(credentialKey)
   ) {
     throw new ResourceStateConflictError(
       "OpenShell returned no matching credential refresh state.",

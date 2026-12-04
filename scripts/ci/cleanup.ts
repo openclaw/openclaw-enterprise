@@ -9,6 +9,7 @@ import {
   access,
   chmod,
   lstat,
+  mkdtemp,
   open,
   readFile,
   readdir,
@@ -17,7 +18,8 @@ import {
   rmdir,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startObservabilityPhase } from "./observability-phase-notice.ts";
 import { withStateLock } from "./state-lock.ts";
@@ -455,6 +457,66 @@ async function emptyK3dSharedStorage(resource: CleanupResource & { directory: st
   ]);
 }
 
+// k3d cluster delete rewrites the active kubeconfig and removes its per-cluster
+// kubeconfig under XDG_CONFIG_HOME. Give both writes private temporary targets
+// so cleanup never modifies ~/.kube/config or fails on a read-only KUBECONFIG.
+async function deleteK3dClusterWithPrivateConfig(
+  k3d: string,
+  clusterName: string,
+  run: CommandRunner,
+) {
+  const parent = resolve(tmpdir());
+  if (parent.includes(delimiter)) {
+    throw new Error(
+      `Temporary directory for k3d cluster deletion contains the kubeconfig path list separator "${delimiter}". ` +
+        `Set TMPDIR to the absolute path of a writable directory with no "${delimiter}" in the path. Then retry cleanup.`,
+    );
+  }
+  const dir = await mkdtemp(join(parent, "occ-ci-k3d-delete-"));
+  let deleteError: unknown;
+  let failed = false;
+  try {
+    await chmod(dir, 0o700);
+    const config = join(dir, "kubeconfig");
+    const file = await open(
+      config,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      await file.writeFile("apiVersion: v1\nkind: Config\n", "utf8");
+      await file.chmod(0o600);
+    } finally {
+      await file.close();
+    }
+    await run(k3d, ["cluster", "delete", clusterName], {
+      env: {
+        ...process.env,
+        KUBECONFIG: config,
+        XDG_CONFIG_HOME: dir,
+      },
+    });
+  } catch (error) {
+    deleteError = error;
+    failed = true;
+  }
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch (removeError) {
+    if (failed) {
+      throw new AggregateError(
+        [deleteError, removeError],
+        `k3d cluster delete failed and removing private temporary directory failed: ${String(errorMessage(deleteError) ?? deleteError)}`,
+        { cause: removeError },
+      );
+    }
+    throw removeError;
+  }
+  if (failed) {
+    throw deleteError;
+  }
+}
+
 // Delete an owned cluster and its exact cluster-labelled Docker resources, and
 // verify none remain. Preparation also calls this to discard a cluster whose
 // create timed out before it retries; it keeps the cluster's directory.
@@ -485,7 +547,7 @@ async function deleteOwnedK3dCluster(
     return clusters;
   };
   if ((await listClusters()).some((cluster) => cluster.name === resource.name)) {
-    await run(k3d, ["cluster", "delete", resource.name]);
+    await deleteK3dClusterWithPrivateConfig(k3d, resource.name, run);
   }
   if ((await listClusters()).some((cluster) => cluster.name === resource.name)) {
     throw new Error(`Owned k3d cluster remains after deletion: ${resource.name}`);

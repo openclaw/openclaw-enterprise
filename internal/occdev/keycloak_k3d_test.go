@@ -901,3 +901,45 @@ func TestKeycloakSecondPassUsesControlPlaneEgress(t *testing.T) {
 		}
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestVerifyDevelopmentKeycloakClientReportsEmptyAccessTokenClearly(t *testing.T) {
+	secrets := developmentKeycloakSecrets{AdminPassword: "admin", ClientSecret: "secret"}
+	t.Run("empty access token does not format nil", func(t *testing.T) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		})}
+		err := verifyDevelopmentKeycloakClient(context.Background(), client, "occ-dev-test", secrets, "https://console.example/cb")
+		if err == nil {
+			t.Fatal("expected error for empty access_token")
+		}
+		if strings.Contains(err.Error(), "<nil>") {
+			t.Fatalf("error formatted <nil>: %v", err)
+		}
+		if !strings.Contains(err.Error(), "empty access token") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+	t.Run("HTTP failure is wrapped", func(t *testing.T) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Body:       io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`)),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		})}
+		err := verifyDevelopmentKeycloakClient(context.Background(), client, "occ-dev-test", secrets, "https://console.example/cb")
+		if err == nil || !strings.Contains(err.Error(), "Keycloak administrator sign-in failed:") || !strings.Contains(err.Error(), "HTTP 401") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}

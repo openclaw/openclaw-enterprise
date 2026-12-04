@@ -37,7 +37,12 @@ import {
   ResourceStateConflictError,
 } from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
-import { credsdClient, credsdSocketPath, stagedStockFixture } from "../fixtures/strands-box.ts";
+import {
+  credsdClient,
+  credsdLease,
+  credsdSocketPath,
+  stagedStockFixture,
+} from "../fixtures/strands-box.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -284,7 +289,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   function pair(sandbox: StrandsBoxSandboxDriver, delivery: StrandsBoxCredentialProxyDriver) {
     return new InstalledDriver(
       { id: sandbox.id, implementation: sandbox.implementation, configuration: stagedOptions },
-      { capabilities: { sandbox, credential_proxy_delivery: delivery } },
+      { capabilities: { sandbox, credential_proxy: delivery } },
     );
   }
   const registration = pair(driver, proxy);
@@ -302,7 +307,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         },
       })),
     });
-    controller.installDriver(registration, ["sandbox", "credential_proxy_delivery"]);
+    controller.installDriver(registration, ["sandbox", "credential_proxy"]);
     await installTokenServiceDriver(
       controller,
       { ...runtime, credentialDeliveryRegistration: registration },
@@ -434,7 +439,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
           const tokenService = controller.selectedDriver("token_service");
           controller.selectDriver("sandbox", otherSandbox.id);
           assert.equal(controller.selectedDriver("sandbox"), otherSandbox);
-          assert.equal(controller.selectedDriver("credential_proxy_delivery"), proxy);
+          assert.equal(controller.selectedDriver("credential_proxy"), proxy);
           assert.equal(controller.selectedDriver("token_service"), tokenService);
         },
         error: DependencyUnavailableError,
@@ -446,7 +451,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       },
       {
         action: "delivery change",
-        change: () => controller.selectDriver("credential_proxy_delivery", otherProxy.id),
+        change: () => controller.selectDriver("credential_proxy", otherProxy.id),
         error: DependencyUnavailableError,
       },
       {
@@ -473,7 +478,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         t.after(() => {
           controller.selectDriver("sandbox", driver.id);
           controller.selectDriver("token_service", owner.id);
-          controller.selectDriver("credential_proxy_delivery", proxy.id);
+          controller.selectDriver("credential_proxy", proxy.id);
           proxy.bindProjectionVerifier(verify);
           driver.bindMaterialObserver(observer);
           resources.delete(resourceKey);
@@ -1381,7 +1386,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
                   token: credential === "github_git" ? `x-access-token:${value}` : value,
                   token_type: "Bearer",
                 },
-                expires_at: sourceExpiry,
+                expires_at: credsdLease(sourceExpiry, now),
               },
             };
       assert.ok(
@@ -2884,6 +2889,7 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       kind: "github-app",
       displayName: "GitHub App Client",
       appId: "12345",
+      allowedTokenUrls: ["https://api.github.com/app/installations/67890/access_tokens"],
       tokenServiceInstanceId: instanceId,
       createdAt: now,
     });
@@ -2915,10 +2921,10 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       type: "oauth2-refresh-token",
       tokenServiceInstanceId: instanceId,
       connectionTemplateId: templateId,
+      credentialClientId: oauthClientId,
       consent: {
         kind: "connection_template",
         version: 1,
-        oauthClientId,
         ownerPrincipalId: "operator",
         requestedScopes: ["read"],
         grantedScopes: ["read"],
@@ -2934,7 +2940,7 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       ownerCapability: "token_service",
       type: "github-app-installation",
       tokenServiceInstanceId: instanceId,
-      clientId: githubClientId,
+      credentialClientId: githubClientId,
       scope: {
         appId: "12345",
         installationId: "67890",
@@ -2974,7 +2980,7 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
   const grantProxy = new StrandsBoxCredentialProxyDriver(grantDriver);
   const registration = new InstalledDriver(
     { id: grantDriver.id, implementation: grantDriver.implementation, configuration: grantOptions },
-    { capabilities: { sandbox: grantDriver, credential_proxy_delivery: grantProxy } },
+    { capabilities: { sandbox: grantDriver, credential_proxy: grantProxy } },
   );
 
   const authorization = { header: "authorization" as const };
@@ -3160,7 +3166,7 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
     ),
     ["iam"],
   );
-  controller.installDriver(registration, ["sandbox", "credential_proxy_delivery"]);
+  controller.installDriver(registration, ["sandbox", "credential_proxy"]);
   await installTokenServiceDriver(
     controller,
     { ...runtime, credentialDeliveryRegistration: registration },

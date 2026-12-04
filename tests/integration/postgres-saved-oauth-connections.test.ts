@@ -1464,7 +1464,7 @@ test(
       unit.oauthCredentials.recordTokenSchedule(namespaceId, id, "due"),
     );
     const maintenanceApp = createApp(controller);
-    const stopMaintenance = scheduleTokenServiceMaintenance(maintenanceApp, tokenOwner);
+    const stopMaintenance = scheduleTokenServiceMaintenance(maintenanceApp, tokenOwner, controller);
     maintenanceApp.addHook("onClose", stopMaintenance);
     try {
       await maintenanceApp.ready();

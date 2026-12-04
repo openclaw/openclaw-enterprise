@@ -1520,10 +1520,13 @@ async function diagnose(
         }
         const { url: endpoint, authority, suffix } = selectedEndpoint;
         const port = /^(?:127\.0\.0\.1|\[::1\]):([0-9]+)$/u.exec(authority)?.[1];
-        const tunnel =
-          isPort(Number(port)) && connection["tls-server-name"] === expected.url.hostname;
+        // DNS ignores ASCII case. Preserve the original TLS name in the kubeconfig kubectl uses.
+        const tlsServerName = connection["tls-server-name"]?.replace(/[A-Z]/gu, (letter) =>
+          letter.toLowerCase(),
+        );
+        const tunnel = isPort(Number(port)) && tlsServerName !== undefined;
         const loopback = endpoint.hostname === "127.0.0.1" || endpoint.hostname === "[::1]";
-        const actualHost = connection["tls-server-name"] ?? endpoint.hostname;
+        const actualHost = tlsServerName ?? endpoint.hostname;
         const caData = cluster.certificateAuthority?.data;
         const matches =
           cluster.arn === eks.clusterArn &&

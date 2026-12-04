@@ -135,6 +135,7 @@ export const AuthOAuthStartTabSwitchRefused = story("authOAuthStartTabSwitchRefu
 export const AuthOAuthRestartTabSwitch = story("authOAuthRestartTabSwitch");
 
 export const DirectApiCredentialsEmpty = story("credentialsDirectEmpty");
+export const DirectApiCredentialsIneligible = story("credentialsDirectIneligible");
 export const DirectApiCredentialsAttached = story("credentialsDirectAttached");
 export const DirectApiCredentialsLoading = story("credentialsDirectLoading");
 export const DirectApiCredentialsDenied = story("credentialsDirectDenied");

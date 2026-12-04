@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import {
+  ANY_EXECUTABLE,
   isCanonicalRepositoryGrantList,
   injectionRequestMatch,
   bindingUsesHeader,
@@ -162,6 +163,7 @@ export function openShellRepositoryDeploymentPolicy(
   revision: Readonly<AgentRevision>,
   baseline: Readonly<Record<string, unknown>>,
   routes: readonly OpenShellCredentialRoute[],
+  nativeSourceOwner = false,
 ): {
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
@@ -184,7 +186,10 @@ export function openShellRepositoryDeploymentPolicy(
   for (const route of admittedNonRepoRoutes) {
     const names = replacedByPort.get(route.port) ?? [];
     for (const grant of snapshot.additions) {
-      if (route.binary === grant.binary && route.host.toLowerCase() === grant.host.toLowerCase()) {
+      if (
+        (route.binary === grant.binary || route.binary === ANY_EXECUTABLE) &&
+        route.host.toLowerCase() === grant.host.toLowerCase()
+      ) {
         names.push(`${AGENT_POLICY_PREFIX}${grant.id}`);
       }
     }
@@ -203,6 +208,7 @@ export function openShellRepositoryDeploymentPolicy(
     revision,
     snapshot,
     activeBindingRefs,
+    nativeSourceOwner,
   );
   const genericNetworks = asRecord(generic.network_policies);
   if (!genericNetworks) {
