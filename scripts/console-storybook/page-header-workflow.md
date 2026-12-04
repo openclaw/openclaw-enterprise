@@ -28,7 +28,8 @@ Namespace control. Check each story at 1440, 1101, 1100, 1024 and 390 px.
    **← Agents**. The page stays and says why.
 
    In **Pages / Agent detail / Restore chat with page Refresh**, choose **Refresh
-   access** to hide **Open chat**. Click **Refresh** in the header. When **Open
+   access** to hide **Open chat**. Scroll down slightly while **Refresh** stays fully
+   visible. Click **Refresh** in the header. When **Open
    chat** returns, click again without moving the pointer. The same version
    should refresh. Select **Open draft** to open its Configuration. Check at
    1440 and 390 px.

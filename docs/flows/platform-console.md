@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-11-30
-last_updated_session: authoring-run/b2e838fe-e625-4fad-b121-235bcf871838
+updated: 2026-12-03
+last_updated_session: authoring-run/d8080257-15e6-4476-b356-e6acd84b881e
 ---
 
 # Platform console request flow
@@ -268,10 +268,17 @@ owns DM policies and channel-only reply defaults. Admission snapshots native val
 Kubernetes `prepareRevision` carries them into `openclaw.json` without adding defaults.
 
 `apps/controller/src/console/agents/detail.mts:renderAgentDetail` registers tabs
-with `console.mjs:loadPage`. Within one Agent, Namespace and version, tabs replace
+with `console.mts:loadPage`. Within one Agent, Namespace and version, tabs replace
 content; shell, native-admin and version controls remain mounted. Configuration
 and revision reads are shared; direct Workspace URLs start neither. Refresh,
 version changes and successful channel/authentication edits reload fully.
+
+On **Refresh**, `loadPage` reserves the readable page’s height and disables scroll
+anchoring. Matching session, Namespace, Agent, version and tab preserve the reader’s
+position and header focus. Logs and linked actions manage their own scroll. The
+reservation ends when the initial tab and snapshot render or another view takes over.
+A late refusal returns to the top unless the reader scrolled.
+
 `console.mjs:deniedReadsFor` remembers audited Configuration/revision `403` paths
 in owner-scoped tab `sessionStorage`. Later views show **Configuration unavailable**
 without rereading; **Retry** forgets and rereads. Logout clears denials.
@@ -391,14 +398,6 @@ gateway startup and file availability.
 
 ## Changelog
 
-- 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
+- 2026-12-03 21:13: Trace same-version Agent Refresh. (authoring-run/d8080257-15e6-4476-b356-e6acd84b881e - 270427ba49455404598a79eadada28e0895e0c67)
 
-- 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
-- 2026-11-25 21:19: Blocked repository navigation. (authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c - 2fece6e5c56d39aa228648a166e4d4e6cbc664e9)
-- 2026-11-25 11:30: Trace Namespace Source discovery and write-only registration in Console. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
-
-- 2026-11-25 08:48: Trace runtime status on return to Logs. (authoring-run/dfe9b6d4-0759-4dc0-8ad6-0df4fe70c747 - 1238aef6d77aa4544bfabfd80215ef1ea7414f2d)
-
-- 2026-11-25 02:20: Trace failed replacement refresh. (authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12 - cdd3ab41242cce4734163c6edc4abe115fd90f83)
-
-[Platform console request documentation history](platform-console/history.md) preserves the older dated entries.
+[Earlier entries](platform-console/history.md)
