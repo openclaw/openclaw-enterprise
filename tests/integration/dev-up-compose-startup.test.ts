@@ -191,10 +191,10 @@ test("dev-up builds the default runtime only when real Compose leaves runtime im
     new URL("../../deploy/runtime/openclaw-source.json", import.meta.url),
   );
   const runtimeBuild = dockerLogs.find((entry) => entry.args[0] === "build");
-  // A missing runtime tag means a first build, which compiles Node.js with no build cache.
+  // A missing runtime tag means a first build, which runs with no build cache.
   assert.match(
     result.stderr,
-    /dev-up: Building the runtime image\. With no build cache, this compiles Node\.js/,
+    /dev-up: Building the runtime image\. With no build cache, this can take several minutes; later builds reuse the cache\./,
   );
   assert.deepEqual(runtimeBuild?.args, [
     "build",
@@ -1008,6 +1008,69 @@ test("dev-up selects Podman when no docker command exists and completes the supp
             (entry.args.includes("config") ||
               entry.args.includes("build") ||
               entry.args.includes("up"))),
+      ),
+      false,
+    );
+  });
+});
+
+test("dev-up converts Podman Compose YAML via occ dev yaml-to-json without yq on PATH", async (t) => {
+  const fixture = await createFixture(t, { engine: "podman", podmanYamlConfig: true });
+  const binDirectory = join(fixture.directory, "bin");
+  assert.equal(fixture.env.PATH, binDirectory);
+  await assert.rejects(stat(join(binDirectory, "yq")), { code: "ENOENT" });
+
+  const keyOutput = join(fixture.directory, "podman-yaml-service-key.json");
+  const result = await runDevUp(
+    ["--key-output", keyOutput, "--", ...composeOptions(fixture)],
+    fixture.env,
+  );
+
+  assert.equal(result.status, 0, result.stderr ?? result.error?.message ?? "dev-up did not exit");
+  assert.match(result.stdout, /OpenClaw Enterprise development stack is ready/);
+  assert.match(result.stdout, /Container engine: Podman/);
+  assert.match(result.stdout, /API URL: http:\/\/127\.0\.0\.1:3000/);
+
+  await t.test("occ dev yaml-to-json works outside a repository checkout", async () => {
+    const converted = await runCommand(
+      "/bin/bash",
+      [
+        "-c",
+        'printf "services:\\n  controller:\\n    ports:\\n      - 3000\\n" | "$1" dev yaml-to-json',
+        "_",
+        fixture.cli,
+      ],
+      { cwd: fixture.directory, env: fixture.env },
+    );
+    assert.equal(converted.status, 0, converted.stderr);
+    assert.equal(converted.stdout, '{"services":{"controller":{"ports":[3000]}}}\n');
+  });
+
+  await t.test("fails closed when Podman Compose config emits invalid YAML", async (t) => {
+    const invalid = await createFixture(t, { engine: "podman", scenario: "invalid-compose-yaml" });
+    await assert.rejects(stat(join(invalid.directory, "bin", "yq")), { code: "ENOENT" });
+    const unusedKey = join(invalid.directory, "unused-key.json");
+
+    const invalidResult = await runDevUp(
+      ["--key-output", unusedKey, "--", ...composeOptions(invalid)],
+      invalid.env,
+    );
+
+    assert.equal(invalidResult.status, 1);
+    assert.match(
+      invalidResult.stderr,
+      /configuration failed: could not convert the resolved Podman Compose configuration to JSON/,
+    );
+    assert.match(invalidResult.stderr, /diagnostic: podman compose .* config$/m);
+    assert.deepEqual(await bootstrapInputDirectories(invalid), []);
+    await assert.rejects(stat(unusedKey), { code: "ENOENT" });
+    const calls = await readEngineInvocations(invalid.podmanLog);
+    assert.equal(
+      calls.some(
+        (entry) =>
+          entry.args[0] === "build" ||
+          (entry.args[0] === "compose" &&
+            (entry.args.includes("build") || entry.args.includes("up"))),
       ),
       false,
     );
