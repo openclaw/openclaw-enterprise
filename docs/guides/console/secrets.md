@@ -15,15 +15,16 @@ note under it says so.
    unless the provider returns the exact issuer in `iss` on every authorization
    response, including errors. Expand **API destinations** and include only
    hosts you trust to receive existing accounts’ access tokens. Save the settings.
-3. Open the saved template and copy its **Callback URL**. If you see **Public
-   origin required**, have the Installation operator [configure the public
-   origin](../../reference/connection-templates.md#register-the-callback) first.
+3. In the Google OAuth row, choose **Register client** and copy the **Callback
+   URL**. If you see **Public origin required**, have the Installation operator
+   [configure the public origin](../../reference/connection-templates.md#register-the-callback) first.
    Register the exact URL as an authorized redirect URI for your application
    in Google Cloud.
-4. Choose **Register a new OAuth client**. Check the fixed issuer and
-   **Template token URL** before entering the client ID and secret from Google.
+4. Check the issuer and **Template token URL** before entering the client ID
+   and secret from Google.
    Add another URL only if you trust it to receive this Client’s credentials.
    You cannot edit the URL list after registration.
+5. Choose **Register client**. You can reuse the client with compatible templates.
 
 See [Connection templates](../../reference/connection-templates.md) for setup
 and account sign-in.

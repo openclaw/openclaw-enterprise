@@ -291,6 +291,14 @@ export function openCredentialClientRegistration(
   const fields = element(
     "fieldset",
     { className: "connection-template-fields" },
+    options.selected &&
+      element(
+        "p",
+        { className: "hint" },
+        "Using OAuth settings from ",
+        element("strong", {}, options.selected.displayName),
+        ". You can reuse this client with other compatible templates.",
+      ),
     kindField,
     nameField,
     scopeField,

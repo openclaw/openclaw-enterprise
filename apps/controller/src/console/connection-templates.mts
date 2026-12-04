@@ -345,29 +345,18 @@ export function renderConnectionTemplates(
             details: [
               scope,
               oauth ? "OAuth" : "Static Template",
-              oauth
-                ? element(
-                    "div",
-                    { className: "connection-template-details" },
-                    element(
-                      "div",
-                      {},
-                      `${template.current.issuer} · ${oauthSetupLabel(template.current)}`,
-                    ),
-                    ...(template.current.mode === "manual"
-                      ? [
-                          element(
-                            "div",
-                            { className: "muted" },
-                            oauthDestinationMethodsSummary(template.current.destinations),
-                          ),
-                        ]
-                      : []),
-                  )
-                : `${template.current.destinations.length} ${template.current.destinations.length === 1 ? "destination" : "destinations"}`,
+              templateDetails(template.current),
               String(template.current.version),
             ],
             actions: [
+              ...(oauth && template.current.configured
+                ? [
+                    button("Register client", () => registerClient(template), {
+                      size: "sm",
+                      "aria-label": `Register client using ${template.displayName}`,
+                    }),
+                  ]
+                : []),
               button("Edit", () => edit(template), {
                 size: "sm",
                 "aria-label": `Edit ${template.displayName}`,
@@ -395,6 +384,20 @@ export function renderConnectionTemplates(
     }
   }
 
+  function registerClient(template: OAuthTemplate) {
+    notice.textContent = "";
+    openCredentialClientRegistration(context, {
+      parent: section,
+      namespaces,
+      selected: template,
+      onClose(created) {
+        if (created) {
+          notice.textContent = `Registered ${created.displayName}. Manage it in Credential clients.`;
+        }
+      },
+    });
+  }
+
   function edit(template?: ConnectionTemplate, prefill?: TemplatePrefill) {
     openConnectionTemplateEditor(context, {
       parent: section,
@@ -403,25 +406,16 @@ export function renderConnectionTemplates(
       template,
       ...(prefill && { prefill }),
       onSaved(saved) {
-        void refresh(`Saved ${saved.displayName}, version ${saved.current.version}.`);
+        const message = `Saved ${saved.displayName}, version ${saved.current.version}.`;
+        if (saved.namespaceId && saved.namespaceId !== currentNamespace) {
+          const name =
+            namespaces.find((item) => item.id === saved.namespaceId)?.name ?? saved.namespaceId;
+          void refresh(`${message} Select ${name} in the Namespace menu to see it.`);
+          return;
+        }
+        void refresh(message);
       },
       onUnconfirmed: () => void refresh(),
-      onRegister(saved) {
-        openCredentialClientRegistration(context, {
-          parent: section,
-          namespaces,
-          selected: saved,
-          async onClose(created) {
-            if (!(await refresh(created ? `Registered ${created.displayName}.` : undefined))) {
-              return;
-            }
-            const latest = savedTemplates.find((t) => t.id === saved.id);
-            if (latest && isOAuthTemplate(latest) && context.isCurrent() && section.isConnected) {
-              edit(latest);
-            }
-          },
-        });
-      },
     });
   }
   void refresh().then((loaded) => {
@@ -459,6 +453,27 @@ export function renderConnectionTemplates(
     edit(undefined, prefill);
   });
   return section;
+}
+
+function templateDetails(version: ConnectionTemplate["current"]) {
+  if (version.mode === "static") {
+    const count = version.destinations.length;
+    return `${count} ${count === 1 ? "destination" : "destinations"}`;
+  }
+  const setup = element(
+    "div",
+    { className: "muted" },
+    element("span", {}, oauthSetupLabel(version)),
+  );
+  if (version.mode === "manual") {
+    setup.append(" · ", element("span", {}, oauthDestinationMethodsSummary(version.destinations)));
+  }
+  return element(
+    "div",
+    { className: "connection-template-details" },
+    element("div", {}, version.issuer),
+    setup,
+  );
 }
 
 function oauthSetupLabel(version: OAuthTemplate["current"]) {
@@ -500,7 +515,6 @@ function openConnectionTemplateEditor(
     prefill?: TemplatePrefill;
     onSaved: (saved: ConnectionTemplate) => void;
     onUnconfirmed: () => void;
-    onRegister: (saved: OAuthTemplate) => void;
   },
 ) {
   const { parent, namespaces, currentNamespace, template } = options;
@@ -630,39 +644,21 @@ function openConnectionTemplateEditor(
   const saveHint = element(
     "p",
     { className: "hint" },
-    "Save the template to get its callback URL.",
+    "Save the template to get its callback URL. Then choose Register client in the template list.",
   );
-  const savedOAuth =
-    template && isOAuthTemplate(template) && template.current.configured ? template : undefined;
-  if (savedOAuth) {
-    callback.append(oauthCallback(savedOAuth.current.redirectUri));
+  if (oauthVersion?.configured) {
+    callback.append(oauthCallback(oauthVersion.redirectUri));
   } else if (oauthVersion) {
     callback.append(
       element(
         "p",
         { className: "hint" },
-        "Review the provider settings and destinations. Save this template to get its callback URL and enable sign-in.",
+        "Review the provider settings and destinations. Save this template, then choose Register client in the template list.",
       ),
     );
   } else {
     callback.append(saveHint);
   }
-  let edited = false;
-  const saveAndRegister = template
-    ? "Save and register OAuth client"
-    : "Create template and register OAuth client";
-  const register = button(
-    savedOAuth ? "Register a new OAuth client" : saveAndRegister,
-    () => {
-      if (savedOAuth && !edited) {
-        dialog.close();
-        options.onRegister(savedOAuth);
-      } else {
-        void submit(true);
-      }
-    },
-    { size: "sm" },
-  );
   const save = button(
     template
       ? version?.mode === "static"
@@ -677,7 +673,6 @@ function openConnectionTemplateEditor(
     "fieldset",
     { className: "connection-template-fields" },
     callback,
-    savedOAuth ? register : null,
     field({ label: "OAuth configuration", control: mode }),
     manual,
     remote,
@@ -692,7 +687,6 @@ function openConnectionTemplateEditor(
       control: parameters,
       help: "Enter one name=value per line for additional provider consent parameters.",
     }),
-    savedOAuth ? null : register,
   );
   const staticFields = element(
     "fieldset",
@@ -727,14 +721,9 @@ function openConnectionTemplateEditor(
   inputs.addEventListener("input", markEdited);
   inputs.addEventListener("change", markEdited);
   function markEdited() {
-    if (edited) {
-      return;
-    }
-    edited = true;
     // The provider settings may change the callback. Only show it for saved settings.
-    callback.replaceChildren(saveHint);
-    if (template) {
-      register.textContent = "Save changes and register OAuth client";
+    if (!callback.contains(saveHint)) {
+      callback.replaceChildren(saveHint);
     }
   }
   dialog.addEventListener("close", () => {
@@ -840,7 +829,7 @@ function openConnectionTemplateEditor(
       event.preventDefault();
     }
   });
-  async function submit(continueRegistration = false) {
+  async function submit() {
     const isStatic = authentication.value === "static";
     if (
       busy ||
@@ -949,11 +938,7 @@ function openConnectionTemplateEditor(
         throw Error("Unconfirmed connection template");
       }
       dialog.close();
-      if (continueRegistration && isOAuthTemplate(saved)) {
-        options.onRegister(saved);
-      } else {
-        options.onSaved(saved);
-      }
+      options.onSaved(saved);
     } catch (cause) {
       const code = requestFailure(cause).status;
       uncertain = code === undefined || code >= 500 || code === 408;

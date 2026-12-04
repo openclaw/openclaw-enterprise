@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: 2026-12-03
-last_updated_session: authoring-run/d2fa93b2-ea46-4229-a35b-9e2937bedc9f
+last_updated_session: authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719
 ---
 
 # How OCC saves a connection template
@@ -12,7 +12,7 @@ An Installation administrator saves a Static or OAuth template. When a user conn
 
 ## Entry Points
 
-- An Installation administrator manages templates in **Credentials → Connection templates** or through the Connection Template API, and registers clients and their allowed token URLs in **Credential clients**. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
+- An Installation administrator manages templates in **Credentials → Connection templates** or through the Connection Template API. To register an OAuth client, start from a saved template or enter the settings in **Credential clients**. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
 - A signed-in user with `credential_source:create` in the Namespace starts consent with an available OAuth template. The provider redirects to the saved callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
 
 ## Flow
@@ -90,6 +90,10 @@ the editor and check the catalog before continuing registration.
 <a id="2-register-and-maintain-the-oauth-client"></a>
 
 ### 2. Register and maintain a credential client
+
+**Register client** on a configured OAuth template row opens the form with
+the saved issuer and token URL. The Console submits the client without a
+template ID. Registration leaves the template version unchanged.
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 
@@ -235,6 +239,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 20:43: Move OAuth client registration to the saved template row. (authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719 - b206e5f876e875be91186b0f9afd6b0134dcb260)
 
 - 2026-12-03 05:08: Shorten the template and client setup trace. (authoring-run/d2fa93b2-ea46-4229-a35b-9e2937bedc9f - 7059d4f6eb5f5099bcab798e863b2bbb54b1fd0d)
 

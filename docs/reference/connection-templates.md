@@ -11,7 +11,13 @@ check the Namespace registration and consent limits first.
 
 ## Register a client
 
-In **Credentials → Credential clients → Register client**, select **OAuth 2.0**.
+If you have a configured OAuth template, choose **Register client** in its
+**Actions** column. The form uses the saved issuer and token URL and shows the
+callback URL. Registration leaves the template unchanged. Other compatible
+templates can use the same client.
+
+To enter the settings yourself, open **Credentials → Credential clients →
+Register client** and select **OAuth 2.0**.
 Enter the availability, issuer, provider-issued client ID, authentication method
 and at least one allowed HTTPS token URL (`allowedTokenUrls` in the API). Check
 these URLs against the provider's instructions. OCC sends codes and refresh

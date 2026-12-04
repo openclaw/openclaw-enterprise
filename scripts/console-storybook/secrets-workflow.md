@@ -1,5 +1,15 @@
 # Console Secrets walkthrough
 
+## Register a client from a saved template
+
+Open **Pages/Credentials → Connection templates**. Choose **Register client**
+on the Support MCP row. Check the issuer, token URL and callback. Cancel and
+check that focus returns to the same button. Repeat at phone width.
+Save the Google OAuth starter and check that its row now offers registration.
+Reporting API uses static credentials and has no registration action.
+
+## Manage Secrets
+
 Rebuild Storybook from current source. Open **Pages/Credentials/Secrets → Populated**.
 These fixtures demonstrate UI behavior; they do not prove backend persistence,
 Kubernetes storage, credential delivery, or runtime consumption.
