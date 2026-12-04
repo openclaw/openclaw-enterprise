@@ -6,17 +6,17 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chartPackage } from "./chart-package.ts";
 import {
+  ghcrPackageName,
   github,
   githubPages,
   repository,
   verifyCi,
   verifyEnvironment,
 } from "./container-release.ts";
+import { digestPattern } from "./container-release/metadata.ts";
 
 const cliWorkflow = `${repository}/.github/workflows/cli-release.yml@refs/heads/main`;
 const releaseWorkflow = `${repository}/.github/workflows/release-oce.yml@refs/heads/main`;
-const controllerImageRepository = "ghcr.io/openclaw/openclaw-enterprise-controller";
-const runtimeImageRepository = "ghcr.io/openclaw/openclaw-enterprise-runtime";
 const platforms = [
   ["darwin", "amd64"],
   ["darwin", "arm64"],
@@ -25,8 +25,19 @@ const platforms = [
 ] as const;
 const sourcePattern = /^[a-f0-9]{40}$/u;
 const releaseTagPattern = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
-const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 const nativeArch = process.arch === "x64" ? "amd64" : process.arch;
+
+function preparedImageDestination(reference: string) {
+  const at = reference.indexOf("@");
+  assert.ok(
+    at > 0 && at <= 255,
+    "Expected a digest-pinned image repository of at most 255 characters.",
+  );
+  const destination = reference.slice(0, at);
+  ghcrPackageName(destination);
+  assert.match(reference.slice(at + 1), digestPattern, "Expected a lowercase sha256 image digest.");
+  return destination;
+}
 
 function releaseBuild(version: string, env: NodeJS.ProcessEnv) {
   assert.match(version, releaseTagPattern, "Release version tag must match vX.Y.Z.");
@@ -37,31 +48,24 @@ function releaseBuild(version: string, env: NodeJS.ProcessEnv) {
     `-X github.com/openclaw/openclaw-enterprise/internal/occcli.Version=${version}`,
     `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseChartVersion=${chartVersion}`,
   ];
-  const controllerDigest = env.RELEASE_CONTROLLER_DIGEST ?? "";
-  const runtimeDigest = env.RELEASE_RUNTIME_DIGEST ?? "";
+  const controllerImage = env.RELEASE_CONTROLLER_IMAGE ?? "";
+  const runtimeImage = env.RELEASE_RUNTIME_IMAGE ?? "";
   if (
-    controllerDigest === "" &&
-    runtimeDigest === "" &&
+    controllerImage === "" &&
+    runtimeImage === "" &&
     env.GITHUB_WORKFLOW_REF !== releaseWorkflow
   ) {
     return { ldflags: flags.join(" "), metadata: null };
   }
   assert.ok(
-    controllerDigest !== "" && runtimeDigest !== "",
-    "Both RELEASE_CONTROLLER_DIGEST and RELEASE_RUNTIME_DIGEST must be set together.",
+    controllerImage !== "" && runtimeImage !== "",
+    "Both RELEASE_CONTROLLER_IMAGE and RELEASE_RUNTIME_IMAGE must be set together.",
   );
-  assert.match(
-    controllerDigest,
-    digestPattern,
-    "RELEASE_CONTROLLER_DIGEST must be a lowercase sha256 digest.",
+  assert.notEqual(
+    preparedImageDestination(controllerImage),
+    preparedImageDestination(runtimeImage),
+    "Set distinct controller and runtime repositories.",
   );
-  assert.match(
-    runtimeDigest,
-    digestPattern,
-    "RELEASE_RUNTIME_DIGEST must be a lowercase sha256 digest.",
-  );
-  const controllerImage = `${controllerImageRepository}@${controllerDigest}`;
-  const runtimeImage = `${runtimeImageRepository}@${runtimeDigest}`;
   flags.push(
     `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseControllerImage=${controllerImage}`,
     `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseRuntimeImage=${runtimeImage}`,

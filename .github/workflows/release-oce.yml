@@ -141,8 +141,8 @@ jobs:
     uses: ./.github/workflows/cli-release-prepare.yml
     with:
       source_sha: ${{ inputs.source_sha }}
-      controller_digest: ${{ needs.prepare.outputs.controller_digest }}
-      runtime_digest: ${{ needs.prepare.outputs.runtime_digest }}
+      controller_image: ${{ needs.prepare.outputs.controller_image }}
+      runtime_image: ${{ needs.prepare.outputs.runtime_image }}
 
   qualify:
     name: Record qualified release

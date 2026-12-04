@@ -48,14 +48,18 @@ async function stageSourceFixture(
       ],
       { cwd: main, encoding: "utf8" },
     );
-  for (const path of ["cmd", "internal", "go.mod", "go.sum", "package.json"]) {
+  for (const path of [
+    "cmd",
+    "internal",
+    "go.mod",
+    "go.sum",
+    "package.json",
+    "deploy/helm/openclaw-enterprise",
+    "deploy/runtime/Dockerfile",
+    "scripts/ci/test-suites/images-packaging.json",
+  ]) {
     await cp(path, join(main, path), { recursive: true });
   }
-  await mkdir(join(main, "deploy/helm/openclaw-enterprise"), { recursive: true });
-  await cp(
-    "deploy/helm/openclaw-enterprise/Chart.yaml",
-    join(main, "deploy/helm/openclaw-enterprise/Chart.yaml"),
-  );
   await prepareSource?.(main);
   git("init", "--quiet", "--initial-branch=main");
   // Current-directory packaging on retry must leave the selected commit clean.
@@ -92,8 +96,8 @@ test("CLI release builds four installable platform binaries and rejects changed 
     ...process.env,
     SOURCE_SHA: sha,
     GITHUB_WORKFLOW_REF: "",
-    RELEASE_CONTROLLER_DIGEST: "",
-    RELEASE_RUNTIME_DIGEST: "",
+    RELEASE_CONTROLLER_IMAGE: "",
+    RELEASE_RUNTIME_IMAGE: "",
   };
   // The latest checkout must fail before compilation. Only the selected ancestor
   // can supply the binary bytes and embedded commit shared by the release.
@@ -203,9 +207,9 @@ test("CLI release builds four installable platform binaries and rejects changed 
   assert.match(substituted.stderr, /SHA256SUMS differs from the prepared artifact/u);
 });
 
-test("CLI release stamps digest-pinned image refs and rejects partial or malformed digests", async (t) => {
+test("CLI release stamps the prepared image references and rejects invalid pairs", async (t) => {
   const directory = await temporaryDirectory(t, "oce-cli-release-digests-");
-  const { source, sha } = await stageSourceFixture(directory);
+  const { main, source, sha } = await stageSourceFixture(directory);
   const script = resolve("scripts/ci/cli-release.ts");
   const baseEnv: NodeJS.ProcessEnv = { ...process.env, SOURCE_SHA: sha, GITHUB_WORKFLOW_REF: "" };
   const releaseWorkflow =
@@ -213,74 +217,74 @@ test("CLI release stamps digest-pinned image refs and rejects partial or malform
   const controllerDigest = `sha256:${"a".repeat(64)}`;
   const runtimeDigest = `sha256:${"b".repeat(64)}`;
 
-  const invalidCases: readonly {
-    name: string;
-    env: Record<string, string>;
-    pattern: RegExp;
-  }[] = [
-    {
-      name: "coordinated release without either digest",
-      env: {
-        GITHUB_WORKFLOW_REF: releaseWorkflow,
-        RELEASE_CONTROLLER_DIGEST: "",
-        RELEASE_RUNTIME_DIGEST: "",
-      },
-      pattern: /Both RELEASE_CONTROLLER_DIGEST and RELEASE_RUNTIME_DIGEST must be set together/u,
-    },
-    {
-      name: "controller digest only",
-      env: { RELEASE_CONTROLLER_DIGEST: controllerDigest, RELEASE_RUNTIME_DIGEST: "" },
-      pattern: /Both RELEASE_CONTROLLER_DIGEST and RELEASE_RUNTIME_DIGEST must be set together/u,
-    },
-    {
-      name: "runtime digest only",
-      env: { RELEASE_CONTROLLER_DIGEST: "", RELEASE_RUNTIME_DIGEST: runtimeDigest },
-      pattern: /Both RELEASE_CONTROLLER_DIGEST and RELEASE_RUNTIME_DIGEST must be set together/u,
-    },
-    {
-      name: "uppercase controller digest",
-      env: {
-        RELEASE_CONTROLLER_DIGEST: `sha256:${"A".repeat(64)}`,
-        RELEASE_RUNTIME_DIGEST: runtimeDigest,
-      },
-      pattern: /RELEASE_CONTROLLER_DIGEST must be a lowercase sha256 digest/u,
-    },
-    {
-      name: "short runtime digest",
-      env: {
-        RELEASE_CONTROLLER_DIGEST: controllerDigest,
-        RELEASE_RUNTIME_DIGEST: "sha256:1234",
-      },
-      pattern: /RELEASE_RUNTIME_DIGEST must be a lowercase sha256 digest/u,
-    },
-    {
-      name: "missing algorithm prefix",
-      env: {
-        RELEASE_CONTROLLER_DIGEST: "a".repeat(64),
-        RELEASE_RUNTIME_DIGEST: runtimeDigest,
-      },
-      pattern: /RELEASE_CONTROLLER_DIGEST must be a lowercase sha256 digest/u,
-    },
-    {
-      name: "full image reference instead of digest",
-      env: {
-        RELEASE_CONTROLLER_DIGEST: `ghcr.io/openclaw/openclaw-enterprise-controller@${controllerDigest}`,
-        RELEASE_RUNTIME_DIGEST: runtimeDigest,
-      },
-      pattern: /RELEASE_CONTROLLER_DIGEST must be a lowercase sha256 digest/u,
-    },
+  const controllerDestination = "ghcr.io/openclaw/release-lab/controller";
+  const runtimeDestination = "ghcr.io/openclaw/runtime.test_v2";
+  const controllerImage = `${controllerDestination}@${controllerDigest}`;
+  const runtimeImage = `${runtimeDestination}@${runtimeDigest}`;
+  const pairError = /Both RELEASE_CONTROLLER_IMAGE and RELEASE_RUNTIME_IMAGE/u;
+  const digestError = /lowercase sha256 image digest/u;
+  const repositoryError = /explicit GHCR image in the openclaw organization/u;
+  const invalidCases: readonly [
+    name: string,
+    controller: string,
+    runtime: string,
+    pattern: RegExp,
+  ][] = [
+    ["coordinated release without either image", "", "", pairError],
+    ["controller only", controllerImage, "", pairError],
+    ["runtime only", "", runtimeImage, pairError],
+    [
+      "uppercase digest",
+      `${controllerDestination}@sha256:${"A".repeat(64)}`,
+      runtimeImage,
+      digestError,
+    ],
+    ["short digest", controllerImage, `${runtimeDestination}@sha256:1234`, digestError],
+    ["missing algorithm", `${controllerDestination}@${"a".repeat(64)}`, runtimeImage, digestError],
+    ["bare digest", controllerDigest, runtimeImage, /digest-pinned image repository/u],
+    [
+      "tag and digest",
+      `${controllerDestination}:latest@${controllerDigest}`,
+      runtimeImage,
+      repositoryError,
+    ],
+    ["extra separator", controllerImage, `${runtimeImage}@${controllerDigest}`, digestError],
+    [
+      "wrong organization",
+      `ghcr.io/other/controller@${controllerDigest}`,
+      runtimeImage,
+      repositoryError,
+    ],
+    ["linker option", controllerImage, `${runtimeImage} -X main.Version=bad`, digestError],
+    [
+      "overlong repository",
+      `ghcr.io/openclaw/${"x".repeat(256)}@${controllerDigest}`,
+      runtimeImage,
+      /at most 255/u,
+    ],
+    [
+      "same repository",
+      controllerImage,
+      `${controllerDestination}@${runtimeDigest}`,
+      /distinct controller and runtime/u,
+    ],
   ];
 
-  for (const [index, entry] of invalidCases.entries()) {
+  for (const [index, [name, controller, runtime, pattern]] of invalidCases.entries()) {
     const rejectedOutput = join(directory, `rejected-${index}`);
     const result = spawnSync(process.execPath, [script, "package", rejectedOutput], {
       cwd: source,
-      env: { ...baseEnv, ...entry.env },
+      env: {
+        ...baseEnv,
+        GITHUB_WORKFLOW_REF: releaseWorkflow,
+        RELEASE_CONTROLLER_IMAGE: controller,
+        RELEASE_RUNTIME_IMAGE: runtime,
+      },
       encoding: "utf8",
     });
-    assert.notEqual(result.status, 0, `${entry.name} must fail`);
-    assert.match(result.stderr, entry.pattern, entry.name);
-    assert.equal(existsSync(rejectedOutput), false, `${entry.name} must fail before compilation`);
+    assert.notEqual(result.status, 0, `${name} must fail`);
+    assert.match(result.stderr, pattern, name);
+    assert.equal(existsSync(rejectedOutput), false, `${name} must fail before compilation`);
   }
 
   const defaultOutput = join(directory, "default");
@@ -288,8 +292,8 @@ test("CLI release stamps digest-pinned image refs and rejects partial or malform
     cwd: source,
     env: {
       ...baseEnv,
-      RELEASE_CONTROLLER_DIGEST: "",
-      RELEASE_RUNTIME_DIGEST: "",
+      RELEASE_CONTROLLER_IMAGE: "",
+      RELEASE_RUNTIME_IMAGE: "",
     },
   });
 
@@ -299,8 +303,8 @@ test("CLI release stamps digest-pinned image refs and rejects partial or malform
     env: {
       ...baseEnv,
       GITHUB_WORKFLOW_REF: releaseWorkflow,
-      RELEASE_CONTROLLER_DIGEST: controllerDigest,
-      RELEASE_RUNTIME_DIGEST: runtimeDigest,
+      RELEASE_CONTROLLER_IMAGE: controllerImage,
+      RELEASE_RUNTIME_IMAGE: runtimeImage,
     },
   });
 
@@ -329,10 +333,51 @@ test("CLI release stamps digest-pinned image refs and rejects partial or malform
     chartRepository: "oci://ghcr.io/openclaw/charts/openclaw-enterprise",
     chartVersion: version,
   };
-  const controllerImage = `ghcr.io/openclaw/openclaw-enterprise-controller@${controllerDigest}`;
-  const runtimeImage = `ghcr.io/openclaw/openclaw-enterprise-runtime@${runtimeDigest}`;
   assert.deepEqual(inspect(defaultOutput), { ...chart, controllerImage: null, runtimeImage: null });
   assert.deepEqual(inspect(stampedOutput), { ...chart, controllerImage, runtimeImage });
+
+  // Compare the executable with both the real chart receipt and the outputs
+  // consumed by GitHub Actions. CLI-only checks still run on hosts without Helm.
+  await t.test("the native CLI matches the packaged chart and its workflow outputs", async (t) => {
+    const helm = process.env.OCC_HELM_BIN ?? "helm";
+    if (spawnSync(helm, ["version", "--short"]).status !== 0) {
+      t.skip("Helm is required to compare the prepared chart with the CLI.");
+      return;
+    }
+    const prepared = join(directory, "chart");
+    const output = join(directory, "chart-outputs");
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: main, encoding: "utf8" }).trim();
+    execFileSync(process.execPath, [resolve("scripts/ci/prepare-release-chart.ts"), prepared], {
+      cwd: main,
+      env: {
+        ...baseEnv,
+        GIT_DIR: join(main, ".git"),
+        GITHUB_WORKFLOW_REF: releaseWorkflow,
+        GITHUB_WORKFLOW_SHA: head,
+        GITHUB_RUN_ID: "123",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_OUTPUT: output,
+        GHCR_CONTROLLER_IMAGE: controllerDestination,
+        GHCR_RUNTIME_IMAGE: runtimeDestination,
+        CONTROLLER_DIGEST: controllerDigest,
+        RUNTIME_DIGEST: runtimeDigest,
+      },
+    });
+    const receipt: unknown = JSON.parse(
+      await readFile(join(prepared, "chart-preparation.json"), "utf8"),
+    );
+    assert.ok(
+      receipt && typeof receipt === "object" && "controller" in receipt && "runtime" in receipt,
+    );
+    assert.deepEqual(inspect(stampedOutput), {
+      ...chart,
+      controllerImage: receipt.controller,
+      runtimeImage: receipt.runtime,
+    });
+    const outputs = (await readFile(output, "utf8")).split("\n");
+    assert.ok(outputs.includes(`controller_image=${controllerImage}`));
+    assert.ok(outputs.includes(`runtime_image=${runtimeImage}`));
+  });
 
   // Cross-compiled targets cannot run here. Check the exact image strings
   // in each artifact as well as the native command's interpreted values.
@@ -351,10 +396,10 @@ test("coordinated packaging rejects a selected source that loses a linker assign
   const directory = await temporaryDirectory(t, "oce-cli-release-missing-stamp-");
   const { source, sha } = await stageSourceFixture(directory, async (checkout) => {
     // Model a different source revision that renamed a linker target. Go still
-    // builds a working CLI but silently drops the tool's chart version stamp.
+    // builds a working CLI but silently drops the controller image stamp.
     const path = join(checkout, "internal/occdev/release_defaults.go");
     const original = await readFile(path, "utf8");
-    await writeFile(path, original.replaceAll("ReleaseChartVersion", "SelectedChartVersion"));
+    await writeFile(path, original.replaceAll("ReleaseControllerImage", "SelectedControllerImage"));
   });
   const output = join(directory, "dist");
   const result = spawnSync(
@@ -365,8 +410,8 @@ test("coordinated packaging rejects a selected source that loses a linker assign
       env: {
         ...process.env,
         SOURCE_SHA: sha,
-        RELEASE_CONTROLLER_DIGEST: `sha256:${"a".repeat(64)}`,
-        RELEASE_RUNTIME_DIGEST: `sha256:${"b".repeat(64)}`,
+        RELEASE_CONTROLLER_IMAGE: `ghcr.io/openclaw/release-lab/controller@sha256:${"a".repeat(64)}`,
+        RELEASE_RUNTIME_IMAGE: `ghcr.io/openclaw/runtime.test_v2@sha256:${"b".repeat(64)}`,
       },
       encoding: "utf8",
     },

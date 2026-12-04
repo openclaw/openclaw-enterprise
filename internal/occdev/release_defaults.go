@@ -5,17 +5,9 @@ import (
 	"strings"
 )
 
-const (
-	// ReleaseChartRepository is the published OCI Helm chart repository for
-	// OpenClaw Enterprise releases (matches scripts/ci/chart-package.ts).
-	ReleaseChartRepository = "oci://ghcr.io/openclaw/charts/openclaw-enterprise"
-	// ReleaseControllerRepository is the published GHCR repository for the
-	// OpenClaw Enterprise controller image.
-	ReleaseControllerRepository = "ghcr.io/openclaw/openclaw-enterprise-controller"
-	// ReleaseRuntimeRepository is the published GHCR repository for the
-	// OpenClaw Enterprise runtime image.
-	ReleaseRuntimeRepository = "ghcr.io/openclaw/openclaw-enterprise-runtime"
-)
+// ReleaseChartRepository is the published OCI Helm chart repository for
+// OpenClaw Enterprise releases (matches scripts/ci/chart-package.ts).
+const ReleaseChartRepository = "oci://ghcr.io/openclaw/charts/openclaw-enterprise"
 
 // ReleaseControllerImage, ReleaseRuntimeImage, and ReleaseChartVersion are
 // stamped via -ldflags -X during release packaging and remain empty in

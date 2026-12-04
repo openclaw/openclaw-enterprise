@@ -30,10 +30,12 @@ func TestReleaseDefaultsEmptyInDevBuild(t *testing.T) {
 }
 
 func TestReleaseImages(t *testing.T) {
+	const controllerRepository = "ghcr.io/openclaw/release-lab/controller"
+	const runtimeRepository = "ghcr.io/openclaw/runtime.test_v2"
 	validDigestA := "sha256:" + strings.Repeat("a", 64)
 	validDigestB := "sha256:" + strings.Repeat("0123456789abcdef", 4)
-	validController := ReleaseControllerRepository + "@" + validDigestA
-	validRuntime := ReleaseRuntimeRepository + "@" + validDigestB
+	validController := controllerRepository + "@" + validDigestA
+	validRuntime := runtimeRepository + "@" + validDigestB
 
 	cases := []struct {
 		name       string
@@ -71,19 +73,19 @@ func TestReleaseImages(t *testing.T) {
 		},
 		{
 			name:       "missing digest",
-			controller: ReleaseControllerRepository,
+			controller: controllerRepository,
 			runtime:    validRuntime,
 			wantOK:     false,
 		},
 		{
 			name:       "tag instead of digest",
-			controller: ReleaseControllerRepository + ":0.1.0",
+			controller: controllerRepository + ":0.1.0",
 			runtime:    validRuntime,
 			wantOK:     false,
 		},
 		{
 			name:       "tag and digest rejected",
-			controller: ReleaseControllerRepository + ":0.1.0@" + validDigestA,
+			controller: controllerRepository + ":0.1.0@" + validDigestA,
 			runtime:    validRuntime,
 			wantOK:     false,
 		},
@@ -101,26 +103,26 @@ func TestReleaseImages(t *testing.T) {
 		},
 		{
 			name:       "uppercase hex rejected",
-			controller: ReleaseControllerRepository + "@sha256:" + strings.Repeat("A", 64),
+			controller: controllerRepository + "@sha256:" + strings.Repeat("A", 64),
 			runtime:    validRuntime,
 			wantOK:     false,
 		},
 		{
 			name:       "short digest rejected",
 			controller: validController,
-			runtime:    ReleaseRuntimeRepository + "@sha256:" + strings.Repeat("b", 63),
+			runtime:    runtimeRepository + "@sha256:" + strings.Repeat("b", 63),
 			wantOK:     false,
 		},
 		{
 			name:       "long digest rejected",
 			controller: validController,
-			runtime:    ReleaseRuntimeRepository + "@sha256:" + strings.Repeat("b", 65),
+			runtime:    runtimeRepository + "@sha256:" + strings.Repeat("b", 65),
 			wantOK:     false,
 		},
 		{
 			name:       "wrong digest algorithm rejected",
 			controller: validController,
-			runtime:    ReleaseRuntimeRepository + "@sha512:" + strings.Repeat("b", 64),
+			runtime:    runtimeRepository + "@sha512:" + strings.Repeat("b", 64),
 			wantOK:     false,
 		},
 		{

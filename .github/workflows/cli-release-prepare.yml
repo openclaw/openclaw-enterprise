@@ -9,13 +9,13 @@ on:
       ci_run_id:
         description: Required for the standalone Release OCC CLI workflow
         type: string
-      controller_digest:
-        description: Optional release controller image digest pinned into occ
+      controller_image:
+        description: Digest-pinned controller image from the prepared chart for Release OCE
         required: false
         type: string
         default: ""
-      runtime_digest:
-        description: Optional release runtime image digest pinned into occ
+      runtime_image:
+        description: Digest-pinned runtime image from the prepared chart for Release OCE
         required: false
         type: string
         default: ""
@@ -71,8 +71,8 @@ jobs:
       - name: Cross-compile and verify four CLI binaries
         id: package
         env:
-          RELEASE_CONTROLLER_DIGEST: ${{ inputs.controller_digest }}
-          RELEASE_RUNTIME_DIGEST: ${{ inputs.runtime_digest }}
+          RELEASE_CONTROLLER_IMAGE: ${{ inputs.controller_image }}
+          RELEASE_RUNTIME_IMAGE: ${{ inputs.runtime_image }}
         run: |
           git worktree add --detach "$RUNNER_TEMP/occ-source" "$SOURCE_SHA"
           cd "$RUNNER_TEMP/occ-source"
