@@ -38,7 +38,8 @@ export const connectionTemplateScenarios = {
     group: "Pages/Credentials",
     name: "Connection templates",
     steps: [
-      "Compare the setup method, availability and version. Google OAuth still needs setup. Edit Support MCP to copy its callback URL.",
+      "Choose Register client on the Support MCP row. Check the callback and issuer. Cancel to return to the same row.",
+      "Choose Register client on Google OAuth while it shows Setup required. The form explains how to get the callback. Save the template and open registration again to see the URL.",
       "Open Edit on Reporting API to inspect its HTTP method, host, port, and exact path or subtree. Static templates do not have OAuth clients.",
       "Switch the Namespace in the header. Installation-wide templates remain available in every Namespace.",
     ],
@@ -89,7 +90,7 @@ export const connectionTemplateScenarios = {
       { selector: 'button[aria-label="Delete Google OAuth (Installation-wide)"]', click: true },
     ],
     description:
-      "Review the name and availability before deleting the template. Its OAuth clients stay registered.",
+      "Review the name and availability before deleting the template. Registered OAuth clients stay available.",
   },
   credentialsReferencedClient: {
     group: "Pages/Credentials",
@@ -117,12 +118,12 @@ export const connectionTemplateScenarios = {
     name: "Register a Google OAuth client",
     path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
-    actions: [editGoogle, click("Save and register OAuth client")],
+    actions: [{ selector: '[aria-label="Register client using Google OAuth"]', click: true }],
     description:
-      "Saving the Google starter supplies the callback, issuer and token URL. The preview uses a sample callback and never contacts Google.",
+      "The Google starter supplies the issuer and token URL before setup. This preview never contacts Google.",
     steps: [
-      "Copy the callback URL. In a real setup, register it as an authorized redirect URI with Google.",
       "Check that the issuer and Template token URL are read-only. Add another allowed HTTPS URL. Use only sample values for the client ID and secret in this preview.",
+      "Cancel, edit Google OAuth and save the template. Open Register client again to copy the callback URL for Google.",
     ],
   },
   credentialsRegisterFromMcp: {
@@ -130,7 +131,7 @@ export const connectionTemplateScenarios = {
     name: "Register an MCP OAuth client",
     path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
-    actions: [editMcp, click("Register a new OAuth client")],
+    actions: [{ selector: '[aria-label="Register client using Support MCP"]', click: true }],
     description:
       "This server advertises issuer support. The saved template uses the shared callback. Review the token URL and choose one of the advertised authentication methods.",
   },
