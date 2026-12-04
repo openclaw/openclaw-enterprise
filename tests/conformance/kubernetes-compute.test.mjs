@@ -12,7 +12,9 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
@@ -517,6 +519,7 @@ function dedicatedFirstDeployFixture({
   executionClusterCa,
   gatewayRuntimeAudit,
   gatewayRuntimeAuditTarget,
+  gatewayAuditMode,
   revision: revisionOverrides = {},
 } = {}) {
   const { state, nodeEnrollment } = createDedicatedDeployEnrollmentFixture(clock);
@@ -568,6 +571,7 @@ function dedicatedFirstDeployFixture({
         : {
             gatewayRuntimeAudit: { exists: async () => false, ...gatewayRuntimeAudit },
             gatewayRuntimeAuditTarget,
+            gatewayAuditMode,
           }),
     },
   );
@@ -1488,6 +1492,221 @@ function gatewayAuditTarget(caBundle) {
   };
 }
 
+// Like the API, admit without the worker's enrollment writer or CA mount.
+async function admitGatewayAudit(t, fixture, enabled, toolDelivery) {
+  const installation = createInstallationDriverConfiguration();
+  installation.drivers.compute.id = fixture.driver.id;
+  const path = join(await temporaryDirectory(t, "audit-admission-"), "installation.yaml");
+  await writeFile(path, JSON.stringify(installation));
+  const api = await loadInstallationConfiguration({
+    mode: "production",
+    environment: {
+      OCC_CONFIG_PATH: path,
+      OCC_CONTROL_PLANE_AUDIT_ENABLED: String(enabled),
+      OCC_CHART_RUNTIME_AUDIT: JSON.stringify({
+        namespace: "occ-system",
+        release: "oce",
+        servicePort: 10445,
+        listenerPort: 10445,
+        toolDelivery,
+      }),
+    },
+  });
+  return api.computeDriver.admitRevision(fixture.revision);
+}
+
+function supportGatewayStop(fixture, onDrained = () => {}) {
+  const { revision, clients, objects, key, read, save, gatewayName, agentName } = fixture;
+  // Model Kubernetes deletion and observe when the exact Gateway Pods are gone.
+  const deleteResource =
+    (kind) =>
+    async ({ name, namespace, body }) => {
+      const resource = read(kind, name, namespace);
+      assert.equal(body.preconditions.uid, resource.metadata.uid);
+      objects.delete(key(kind, name, namespace));
+    };
+  for (const kind of ["ConfigMap", "Secret", "Service", "ServiceAccount"]) {
+    clients.core[`deleteNamespaced${kind}`] = deleteResource(kind);
+  }
+  clients.apps.deleteNamespacedDeployment = deleteResource("Deployment");
+  clients.networking.deleteNamespacedNetworkPolicy = deleteResource("NetworkPolicy");
+  clients.objects.patch = async (resource) => {
+    resource.metadata.uid ??= `${resource.metadata.name}-uid`;
+    resource.metadata.resourceVersion ??= "1";
+    save(resource);
+    return resource;
+  };
+  clients.objects.delete = async (...args) => {
+    const [{ kind, metadata }, , , , , , body] = args;
+    return deleteResource(kind)({ ...metadata, body });
+  };
+  const listPods = clients.core.listNamespacedPod;
+  clients.core.listNamespacedPod = async (request) => {
+    const labels = labelSelectorLabels(request.labelSelector);
+    const gateway = labels["openclaw.dev/workload-role"] === "gateway";
+    if (objects.has(key("Deployment", gateway ? gatewayName : agentName))) {
+      return await listPods(request);
+    }
+    if (gateway) {
+      assert.equal(labels["openclaw.dev/revision"], revision.id);
+      onDrained();
+    }
+    return { items: [] };
+  };
+}
+
+test("omitted tool delivery binds collection at admission, including before first prepare and on recreation", async (t) => {
+  const target = gatewayAuditTarget((await harnessTlsFixture(t)).caBundle);
+  const create = (enabled, revision) => {
+    const grants = [];
+    const fixture = dedicatedFirstDeployFixture({
+      revision,
+      gatewayRuntimeAuditTarget: enabled ? target : undefined,
+      gatewayRuntimeAudit: {
+        async register(grant) {
+          grants.push(grant);
+        },
+        async remove() {},
+      },
+    });
+    return { ...fixture, grants };
+  };
+  const verify = async (fixture, enabled) => {
+    await fixture.prepare();
+    const { gateway, gatewayName, revision, grants } = fixture;
+    const name = gatewayAuditSecretName(revision);
+    const pod = gateway.read("Deployment", gatewayName).spec.template;
+    const volumes = pod.spec.volumes;
+    const configName = volumes.find((v) => v.name === "openclaw-configuration").configMap.name;
+    const document = gateway.read("ConfigMap", configName).data["openclaw.json"];
+    const plugin = JSON.parse(document).plugins?.entries?.["oce-runtime-audit"];
+    assert.equal(plugin?.enabled === true, enabled);
+    assert.equal(plugin?.config, undefined);
+    assert.equal(grants.length > 0, enabled);
+    const route = gateway.read("HTTPRoute", gatewayName);
+    assert.equal(
+      route.spec.rules.some((rule) =>
+        rule.matches?.some((match) => match.path?.value.startsWith("/audit-message/")),
+      ),
+      enabled,
+    );
+    assert.equal(gateway.objects.has(gateway.key("Secret", name)), enabled);
+    assert.equal(gateway.objects.has(gateway.key("NetworkPolicy", "allow-" + name)), enabled);
+    assert.equal(gateway.objects.has(gateway.key("ConfigMap", name + "-ca")), enabled);
+    assert.equal(
+      volumes.some((v) => v.name === "runtime-audit"),
+      enabled,
+    );
+    assert.equal(
+      volumes.some((v) => v.name === "runtime-audit-ca"),
+      enabled,
+    );
+    assert.equal(
+      pod.metadata.annotations["openclaw.dev/runtime-audit-credential"] !== undefined,
+      enabled,
+    );
+    if (enabled) {
+      assert.equal(gateway.read("ConfigMap", name + "-ca").data["tool-delivery.json"], undefined);
+    }
+    return document;
+  };
+  for (const enabled of [false, true]) {
+    await t.test(enabled ? "receiver removed" : "receiver added", async () => {
+      const original = create(enabled);
+      const saved = await admitGatewayAudit(t, original, enabled);
+      const changed = async (stopped) => {
+        const worker = create(!enabled);
+        worker.revision.compute.admission = saved;
+        if (stopped) {
+          worker.driver.apiClients = Promise.resolve(stopped.clients);
+          worker.gateway = stopped.gateway;
+        }
+        if (!enabled) {
+          return await verify(worker, false);
+        }
+        await assert.rejects(worker.prepare(), /Restore managed Gateway runtime audit/);
+        assert.equal(worker.grants.length, 0);
+        assert.ok(
+          !worker.gateway.objects.has(worker.gateway.key("Deployment", worker.gatewayName)),
+        );
+      };
+      const first = await changed();
+      original.revision.compute.admission = saved;
+      supportGatewayStop(original);
+      const document = await verify(original, enabled);
+      await original.driver.stopRevision(original.revision);
+      const recreated = await changed(original);
+      if (!enabled) {
+        assert.equal(first, document);
+        assert.equal(recreated, document);
+      }
+      // Strip only the new marker to reconstruct the legacy model-provider admission.
+      const legacy = create(enabled);
+      legacy.revision.compute.admission = saved.replace(/tool-delivery:v1:(off|default):/, "");
+      assert.notEqual(legacy.revision.compute.admission, saved);
+      assert.equal(await verify(legacy, enabled), document);
+      const fresh = create(!enabled, { id: "revision-routed-2", revision: 2 });
+      fresh.revision.compute.admission = await admitGatewayAudit(t, fresh, !enabled);
+      await verify(fresh, !enabled);
+    });
+  }
+});
+
+test("Gateway tool delivery follows saved Compute admission when the Installation changes", async (t) => {
+  const target = gatewayAuditTarget((await harnessTlsFixture(t)).caBundle);
+  const create = (toolDelivery) =>
+    dedicatedFirstDeployFixture({
+      gatewayRuntimeAuditTarget: target,
+      gatewayAuditMode: toolDelivery,
+      gatewayRuntimeAudit: { async register() {}, async remove() {} },
+    });
+  for (const [original, next] of [
+    [undefined, "async"],
+    ["require_ack", "none"],
+    ["async", "require_ack"],
+    ["none", "async"],
+  ]) {
+    const first = create(original);
+    first.revision.compute.admission = await admitGatewayAudit(t, first, true, original);
+    const retained = create(next);
+    // Recreate all Kubernetes objects from the saved revision, as on restart after stop.
+    retained.revision.compute = first.revision.compute;
+    const fresh = create(next);
+    fresh.revision.compute.admission = fresh.driver.admitRevision(fresh.revision);
+    for (const [fixture, expected] of [
+      [first, original],
+      [retained, original],
+      [fresh, next],
+    ]) {
+      await fixture.prepare();
+      const { revision, gateway, gatewayName } = fixture;
+      const key = "tool-delivery.json";
+      const binding = gateway.read("ConfigMap", gatewayAuditSecretName(revision) + "-ca").data[key];
+      const volumes = gateway.read("Deployment", gatewayName).spec.template.spec.volumes;
+      const items = volumes.find((volume) => volume.name === "runtime-audit-ca").configMap.items;
+      const configName = volumes.find((volume) => volume.name === "openclaw-configuration")
+        .configMap.name;
+      const config = JSON.parse(gateway.read("ConfigMap", configName).data["openclaw.json"]);
+      const plugin = config.plugins.entries["oce-runtime-audit"];
+      assert.equal(
+        items.some((item) => item.key === key && item.path === key),
+        expected !== undefined,
+      );
+      if (expected === undefined) {
+        assert.equal(binding, undefined);
+        assert.equal(plugin.config, undefined);
+      } else {
+        assert.deepEqual(JSON.parse(binding), {
+          toolDelivery: expected,
+          source: "codex",
+          revisionId: revision.id,
+        });
+        assert.equal(plugin.config.requireToolDeliverySupport, true);
+      }
+    }
+  }
+});
+
 test("dedicated Gateway refuses a revision audit Secret owned by another revision", async (t) => {
   const recorded = [];
   const fixture = dedicatedFirstDeployFixture({
@@ -1565,45 +1784,12 @@ test("dedicated Gateway suspends the audit grant on stop and retires the owned S
       },
     },
   });
-  const { driver, revision, clients, objects, key, read, save, gatewayName, agentName } = fixture;
+  const { driver, revision, objects, key, read } = fixture;
   const name = gatewayAuditSecretName(revision);
 
-  // Model Kubernetes deletion and observe when the exact Gateway Pods are gone.
-  const deleteResource =
-    (kind) =>
-    async ({ name, namespace, body }) => {
-      const resource = read(kind, name, namespace);
-      assert.equal(body.preconditions.uid, resource.metadata.uid);
-      objects.delete(key(kind, name, namespace));
-    };
-  for (const kind of ["ConfigMap", "Secret", "Service", "ServiceAccount"]) {
-    clients.core[`deleteNamespaced${kind}`] = deleteResource(kind);
-  }
-  clients.apps.deleteNamespacedDeployment = deleteResource("Deployment");
-  clients.networking.deleteNamespacedNetworkPolicy = deleteResource("NetworkPolicy");
-  clients.objects.patch = async (resource) => {
-    resource.metadata.uid ??= `${resource.metadata.name}-uid`;
-    resource.metadata.resourceVersion ??= "1";
-    save(resource);
-    return resource;
-  };
-  clients.objects.delete = async (...args) => {
-    const [{ kind, metadata }, , , , , , body] = args;
-    return deleteResource(kind)({ ...metadata, body });
-  };
-  const listPods = clients.core.listNamespacedPod;
-  clients.core.listNamespacedPod = async (request) => {
-    const labels = labelSelectorLabels(request.labelSelector);
-    const gateway = labels["openclaw.dev/workload-role"] === "gateway";
-    if (objects.has(key("Deployment", gateway ? gatewayName : agentName))) {
-      return await listPods(request);
-    }
-    if (gateway) {
-      assert.equal(labels["openclaw.dev/revision"], revision.id);
-      observedDrained = true;
-    }
-    return { items: [] };
-  };
+  supportGatewayStop(fixture, () => {
+    observedDrained = true;
+  });
 
   await fixture.prepare();
   const uid = read("Secret", name).metadata.uid;

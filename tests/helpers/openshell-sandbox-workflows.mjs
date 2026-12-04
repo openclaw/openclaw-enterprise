@@ -4878,7 +4878,7 @@ async function readScratchAdmission(topology, revision) {
   );
   assert.equal(saved.rowCount, 1);
   const admission = saved.rows[0].admission;
-  const prefix = "http-chat:v1:";
+  const prefix = "http-chat:v1:tool-delivery:v1:off:";
   assert.ok(admission.startsWith(prefix));
   return admission.slice(prefix.length);
 }

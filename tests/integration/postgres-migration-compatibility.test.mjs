@@ -6747,8 +6747,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [113, "CREATE TRIGGER"],
                 [115, "CREATE FUNCTION"],
+                [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
                 [111, "GRANT"],
                 [110, "CREATE FUNCTION"],

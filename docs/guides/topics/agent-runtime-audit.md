@@ -7,38 +7,73 @@ and model records.
 
 ## Tools, approvals, and policy
 
+To choose how a new Agent revision records tools, set
+[`controlPlaneAudit.toolDelivery`](../../reference/settings/production.md#control-plane-audit)
+in Helm. Leave it out to keep current behavior. Fresh installations leave audit
+off. An audited Gateway defaults to `require_ack`.
+
+| Mode          | What happens before a covered tool runs                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `require_ack` | OCC must acknowledge the required records. The Gateway refuses the call if it receives no acknowledgment.                      |
+| `async`       | The Gateway tries to queue records locally. A permitted call can run even if the queue is full or the recorder is unavailable. |
+| `none`        | Skip tool records, including policy, approval, worker observations, and content links. Keep other enabled records.             |
+
+Use compatible controller and Gateway images before setting a mode. Older Gateway
+plugins reject the new configuration key. The setting requires Control Plane
+audit, managed routing, and a Kubernetes Gateway on the control cluster.
+Upgrade the worker before the API starts admitting revisions with this choice.
+For a new revision, Compute saves whether to collect runtime audit even when
+you omit the setting. A revision admitted with collection off stays off if you
+enable the receiver later. If collection was on, restore the receiver before
+preparing or restarting that revision. Deploy a new revision to change the
+choice. Older revisions without this saved choice still use the receiver
+configuration at preparation, as before the upgrade. Redeploy them to pin the
+choice. Changing modes does not erase records or cancel queued deliveries.
+
+Check the Gateway log for missing records. A later successful delivery or an
+empty queue cannot prove that all earlier events arrived. Policy, human review,
+cancellation, and native duplicate checks still apply. The setting leaves HTTP
+chat admission, State writes, disclosure checks, and send receipts unchanged.
+
 Follow a tool call by revision, session, turn, and `toolCallId` (for example, a
 [hosted MCP plugin](plugins-configure.md#configure-a-hosted-mcp-plugin) set to
 **Every action** approval). Without a verified turn, a managed MCP call carries
 revision scope only; without a verified native ID, its `local-` ID groups one
-dispatch. Historical and legacy runtime actions use the `openclaw.runtime.` prefix; new managed-tool authorization uses `agent.tool_attempt.authorized`.
+dispatch. Actions below use the `openclaw.runtime.` prefix unless they start with `agent.`.
 
-| Action                          | Recorded fact                                                                                      |
-| ------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `tool_call.requested`           | Caller requested the named tool.                                                                   |
-| `policy.decided`                | Policy allowed, required review, or refused the request.                                           |
-| `approval.requested`            | Review opened (`approvalId`).                                                                      |
-| `approval.resolved`             | Review decision (human decisions may include `reviewerId`).                                        |
-| `tool_attempt.admitted`         | Historical durable admission under the legacy contract.                                            |
-| `agent.tool_attempt.authorized` | The managed MCP policy owner authorized the attempt; this does not prove execution or persistence. |
-| `tool_attempt.started`          | Managed policy began dispatch, or the runtime reported start.                                      |
-| `tool_attempt.completed`        | Outcome for that `attemptId`.                                                                      |
-| `tool_content.linked`           | Eligible history link; read via the [content request](audit-log.md#open-the-message-for-a-turn).   |
+| Action                          | Recorded fact                                                                                                                       |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `tool_call.requested`           | Caller requested the named tool.                                                                                                    |
+| `policy.decided`                | Policy allowed, required review, or refused the request.                                                                            |
+| `approval.requested`            | Review opened (`approvalId`).                                                                                                       |
+| `approval.resolved`             | Review decision (human decisions may include `reviewerId`).                                                                         |
+| `agent.tool_attempt.authorized` | Managed MCP granted permission after any required approval. This observation can be lost. It does not prove admission or execution. |
+| `tool_attempt.admitted`         | OCC saved admission; later checks can still refuse execution.                                                                       |
+| `tool_attempt.started`          | Managed policy began dispatch, or the runtime reported start.                                                                       |
+| `tool_attempt.completed`        | Outcome for that `attemptId`.                                                                                                       |
+| `tool_content.linked`           | Eligible history link; read via the [content request](audit-log.md#open-the-message-for-a-turn).                                    |
 
 `observedBy` names the reporter: `managed_mcp` (managed MCP policy),
 `gateway_hook` (pre-dispatch check), or `runtime` (runtime observations; the
-only source permitted to emit automatic reviews). Missing start or completion
-leaves execution or outcome unknown. The known-duplicate native attempt guard
-continues to refuse duplicate execution; it does not fabricate a policy denial.
-Human decisions come from OpenClaw’s private decision event or the managed MCP
-approval dialog. Native call IDs are caller-supplied; Codex omits internal retries.
+only source permitted to emit automatic reviews). Missing admission or
+completion alone cannot establish the outcome. Only `require_ack` emits
+`tool_attempt.admitted`. A lost acknowledgment can leave an admission even
+though the tool never ran. With tool capture on, duplicate native attempts record a
+`gateway_tool_audit` denial unless aborted, leaving the original running. Human
+decisions come from OpenClaw’s private decision event or the managed MCP
+approval dialog (shared credentials cannot identify a human). Native call IDs
+are caller-supplied; Codex omits internal tool retries.
 
-All covered paths deliver observations asynchronously. Actual tool policy and
-required human approval still control dispatch. A missing or full audit queue
-cannot refuse a permitted tool. Dedicated OpenClaw Sandbox tools are observed
-by the runtime; Gateway-hosted tools and managed MCP emit only the facts their
-interfaces expose. Wrapper Code Mode `exec` starts are omitted on dedicated
-OpenClaw workers; inner calls keep separate records.
+- **Embedded OpenClaw and dedicated Codex:** with `require_ack`, turn-scoped calls wait for durable
+  `tool_attempt.admitted` (managed MCP also requires durable request, policy,
+  and approval writes) and fail closed when OCC cannot write, including past the
+  90 % [headroom tier](audit-log.md#manage-audit-storage).
+- **Dedicated OpenClaw workers:** Sandbox shell, file, browser, and computer
+  tools skip the Gateway hook, report asynchronously (`runtime`), and run during
+  audit outages. With `none`, the Gateway skips those observations too.
+  Gateway-hosted tools (`sessions_spawn`) and managed MCP follow the selected
+  mode. When collecting, OCE omits wrapper Code Mode `exec` starts only on
+  dedicated OpenClaw workers. Inner tool calls keep separate records.
 
 Automatic reviews set `reviewTrigger` (`unavailable` when omitted, including
 Codex Guardian). Identical automatic verdicts deduplicate; a `classifierReason`
@@ -80,8 +115,11 @@ path does not prove Sandbox access succeeded.
 
 <a id="recover-local-tool-audit-state"></a>
 
-On `Runtime audit could not start`, tool execution continues and observations may be missing. Fix the queue directory or permissions and restart;
-see [Recover delayed runtime events](audit-log.md#recover-delayed-runtime-events).
+On `Runtime audit could not start`, check the configured mode. With
+`require_ack`, the Gateway refuses gated tools. With `async` or `none`,
+permitted tools can run. Worker Sandbox tools can run in all three modes.
+Check the destination, key, queue directory, and permissions. Fix and restart the Gateway.
+See [Recover delayed runtime events](audit-log.md#recover-delayed-runtime-events).
 
 ## Network decisions and external sends
 

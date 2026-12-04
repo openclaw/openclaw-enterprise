@@ -87,12 +87,11 @@ decision is one audit row, and nothing deletes audit rows. At 75 % of the limit
 OCC refuses new decisions with HTTP 503 and logs
 `openshell_audit.batch_rejected` with reason `AUDIT_HEADROOM_EXCEEDED`.
 OpenShell retries, then drops the batch and reports the loss. Gateway runtime
-events stop at 90 % (`gateway_runtime_audit_headroom`). Past 90 %, embedded
-OpenClaw and dedicated Codex Agents (as well as Gateway-hosted and managed MCP
-tools on dedicated OpenClaw) cannot run gated tools because synchronous tool
-admission fails. Between 90 % and 100 %, only control-plane events, OCC
-Repository broker send receipts, and unobserved dedicated OpenClaw
-worker Sandbox tools continue. Increase the limit or free space to record
+events stop at 90 % (`gateway_runtime_audit_headroom`). Past 90 %, `require_ack` refuses covered Gateway
+and managed MCP tool calls because OCC cannot acknowledge admission. With
+`async` or `none`, tools can run if policy and any required approval permit
+them. Dedicated OpenClaw worker Sandbox tools never wait for that receipt.
+Increase the limit or free space to record
 decisions again.
 
 OpenShell gives the exporter credential to each supervisor at launch. The

@@ -25,6 +25,7 @@ export type ToolApprovalInput = ToolScope & {
 
 export type ToolAuditAction =
   | "tool_call.requested"
+  | "tool_attempt.admitted"
   | "tool_attempt.authorized"
   | "tool_attempt.started"
   | "tool_attempt.completed"
@@ -43,6 +44,7 @@ export type ToolAuditSink = {
   source: string;
   revisionId?: string;
   emit(row: RuntimeToolRow): void;
+  requireRecord(row: RuntimeToolRow, signal?: AbortSignal): Promise<void>;
 };
 
 export type ToolContentSink = Pick<ToolAuditSink, "source" | "revisionId" | "emit">;

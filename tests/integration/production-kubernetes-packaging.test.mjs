@@ -78,6 +78,33 @@ import {
 
 const execute = promisify(execFile);
 
+test("Helm supplies the selected audit tool delivery to both processes and rejects unsupported settings", async () => {
+  const enabled = { ...gatewayRoutingValues, "controlPlaneAudit.enabled": "true" };
+  for (const toolDelivery of ["none", "async", "require_ack"]) {
+    const objects = await resources(
+      (await renderProductionChart({ ...enabled, "controlPlaneAudit.toolDelivery": toolDelivery }))
+        .stdout,
+    );
+    for (const component of ["api", "worker"]) {
+      const { spec } = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
+      const container = spec.template.spec.containers.find((item) => item.name === component);
+      const value = container.env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT").value;
+      assert.equal(chartRuntimeAudit(value).toolDelivery, toolDelivery);
+      assert.throws(
+        () => chartRuntimeAudit(JSON.stringify({ ...JSON.parse(value), toolDelivery: "invalid" })),
+        /OCC_CHART_RUNTIME_AUDIT/,
+      );
+    }
+  }
+  for (const values of [
+    { ...enabled, "controlPlaneAudit.toolDelivery": "invalid" },
+    { ...gatewayRoutingValues, "controlPlaneAudit.toolDelivery": "async" },
+    { "controlPlaneAudit.enabled": "true", "controlPlaneAudit.toolDelivery": "async" },
+  ]) {
+    await assert.rejects(renderProductionChart(values), /controlPlaneAudit.toolDelivery/);
+  }
+});
+
 test("the single audit switch configures private Gateway HTTPS and scopes audit Secrets", async () => {
   const cases = [
     { audit: false, routing: true, exporter: true },

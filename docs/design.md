@@ -217,7 +217,10 @@ startup and cleanup operations.
 IAM checks exact resources and protected references. Agent-scoped identities,
 Namespace isolation, and explicit Secret bindings constrain access. Secret
 values stay out of OCC resource responses, Agent revisions, and audit records.
-Required authorization failures block mutations. Audit writer failures do not block otherwise permitted work.
+Required authorization failures block mutations. With
+[strict tool audit](guides/topics/agent-runtime-audit.md#tools-approvals-and-policy),
+the Gateway also refuses covered tools when OCC cannot acknowledge their required
+records. Other audit delivery failures do not block permitted work.
 
 Operators must configure disjoint trusted Gateway and untrusted Harness node
 pools. Sharing a namespace trusts its workload managers with both roles; credential

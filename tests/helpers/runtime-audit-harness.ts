@@ -37,6 +37,7 @@ export interface RuntimeAuditHarnessOptions {
   readonly directory?: string;
   readonly readMessageId?: (sessionId: string, runId: string) => string | undefined;
   readonly isManagedMcpTool?: (toolName: string) => boolean;
+  readonly admissionBudgetMs?: number;
   readonly sessionFor?: (runId: string) => string | undefined;
   readonly workerRunsTools?: boolean;
 }
@@ -68,6 +69,7 @@ export async function createRuntimeAuditHarness(
       targetSink,
       options.readMessageId,
       options.isManagedMcpTool,
+      options.admissionBudgetMs,
       options.sessionFor,
       options.workerRunsTools,
     );

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-04
-last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
+last_updated_session: authoring-run/c113faa7-031f-4311-a90e-e55f163cd8f1
 ---
 
 # Audit ledger flow
@@ -10,8 +10,8 @@ last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
 
 OCC records control-plane and runtime observations in PostgreSQL. Permission,
 claim, approval, and business-state checks determine whether work may proceed.
-Audit delivery runs independently and may be delayed or lost. Historical events
-that describe durable admission retain their original meaning.
+Most observations can be delayed or lost. With `require_ack`, a covered tool
+also needs OCC to acknowledge its required records before dispatch.
 
 ## Entry Points
 
@@ -27,9 +27,13 @@ that describe durable admission retain their original meaning.
 graph TD
   Request["Request or worker dispatch"] --> Auth{"Authorized and business checks pass?"}
   Auth -->|No| Deny["Deny the action"]
-  Auth -->|Yes| Effect["Perform the business action once"]
-  Deny --> Observation["Construct bounded audit observation"]
-  Effect --> Observation
+  Auth -->|Yes| Strict{"Covered tool with require_ack?"}
+  Strict -->|Yes| Ack{"OCC acknowledged required records?"}
+  Ack -->|No| Deny
+  Ack -->|Yes| Effect["Perform the business action once"]
+  Strict -->|No| Effect
+  Deny -->|When collected| Observation["Construct bounded audit observation"]
+  Effect -->|When collected| Observation
   Effect --> Result["Return the business result"]
   Observation --> Buffer["Bounded process queue or Gateway spool"]
   Buffer --> Writer["Independent PostgreSQL writer"]
@@ -50,7 +54,7 @@ graph TD
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   class Ledger,Buffer storage
   class Request,Effect,Observation,Writer,Retry,Health,Gap,Read,Disclose,Result operation
-  class Auth,Grant,Deny gate
+  class Auth,Grant,Deny,Strict,Ack gate
 ```
 
 ## Execution Trace
@@ -78,9 +82,10 @@ rejects invalid actor or scope data.
 queued events and bytes, retries only the same event ID, reports failure and
 loss independently, and attempts a gap record after recovery. The API and
 worker compositions use a separate one-connection pool for audit writes.
-`appendAuditRow` checks scope, capacity, and duplicate identity. Those checks
-apply to the writer, never to permission for the originating action. A process
-crash can lose in-memory events; health counts only losses the process observed.
+`appendAuditRow` checks scope, capacity, and duplicate identity. Business
+transactions run independently of this writer. Covered strict tool calls use
+the direct receipt path below. A crash can lose in-memory events. Health counts
+only losses the process observed.
 
 ### 4. Worker safety depends on work State
 
@@ -112,12 +117,40 @@ policy enforcement remains independent of this receiver.
 
 ### 7. Tool and send owners preserve their actual authority
 
-`deploy/runtime/managed-mcp-policy/index.mjs:mode` checks managed-tool policy and any
-required human approval, then invokes the node once. The recorder emits
-`agent.tool_attempt.authorized` only at that policy owner; started and completed
-remain distinct observations. `tools.ts` keeps the known-duplicate attempt
-guard while missing observation scope or failed delivery cannot block a new
-call. Legacy `openclaw.runtime.tool_attempt.admitted` records remain readable.
+For new managed Gateways, Kubernetes Compute saves the collection choice in
+`admitRevision`. Without collection, it omits the plugin and its transport.
+With collection, preparation requires the managed target even when tool delivery
+defaults to strict. Legacy admissions without a saved choice still follow the
+target available at preparation. Only an explicit `controlPlaneAudit.toolDelivery`
+adds the read-only `tool-delivery.json` mount and plugin compatibility key. Both
+plugins read the revision's mode and identity independently of the destination,
+key, and queue. An Agent configuration cannot select the mode. Without the
+file, a managed audited revision keeps the existing `require_ack` behavior.
+In `async`, the Gateway and managed MCP enqueue request and decision records
+and report execution as observed. They never queue `tool_attempt.admitted`
+or repeat an action to recover a record. In `none`, they keep native attempt
+checks and actual approvals but omit tool records. Session, turn, and model
+observations continue through the same sink.
+
+With `require_ack`, Gateway-gated calls (`before_tool_call` in embedded OpenClaw, dedicated Codex,
+and Gateway-hosted dedicated OpenClaw tools) wait for synchronous
+`tool_attempt.admitted` via `sink.requireRecord`; managed MCP calls also require
+synchronous request, policy, `approval.requested`, and `allow-once`
+`approval.resolved` writes. Failure refuses dispatch, and replay cannot release
+a tool. Dedicated OpenClaw Sandbox tools are only observed asynchronously
+(`runtime`). Revision, session, turn, and `toolCallId` (`local-` UUID when
+managed MCP lacks a verified native ID) identify calls; attempts use `attemptId`
+and reviews use `approvalId`. Codex Guardian (folded into `tools.ts`) watches
+`command`, `applyPatch`, and `mcpToolCall` targets with
+`reviewTrigger: "unavailable"`.
+
+`deploy/runtime/managed-mcp-policy/index.mjs:mode` checks the tool policy.
+After any required approval, `managed-mcp.ts:registerManagedMcpAudit` queues
+`agent.tool_attempt.authorized` in both collecting modes. Only the managed
+policy owns this observation. Authorization, strict admission when required,
+start and completion share one attempt ID. A missing strict receipt stops
+dispatch even if the policy granted permission. Neither replaying evidence nor
+retrying delivery invokes the tool. The native duplicate guard applies in all modes.
 
 `PreparedRepositoryGitStore` keeps durable send receipts and its business
 fences. After a confirmed receipt transition it attempts a `repository_send`
@@ -144,6 +177,8 @@ Credential Proxy requests do not issue those receipts.
 
 ## Changelog
 
+- 2026-12-04 10:24: Distinguish managed permission, strict admission, and observed execution by revision. (authoring-run/c113faa7-031f-4311-a90e-e55f163cd8f1 - 62a6d5542668e2b27ca7ecb9ede98c541187fa88)
+- 2026-12-04 00:00: Trace how Compute saves the tool delivery mode and how the Gateway applies it. (authoring-run/d7206df1-e117-40a9-9e0e-a912eef46184 - c101f83e19a9090acb3a157198d588c2918aaef3)
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 - 2026-12-03 16:26: Trace independent asynchronous delivery, worker recovery State, exact disclosure authorization, tool policy, and receipt observations. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - ed4ef832)
 
