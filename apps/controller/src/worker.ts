@@ -8098,9 +8098,8 @@ export class ControllerWorker {
       return;
     }
     if (compute.requiresStoppedPredecessors?.(revision) !== true) {
-      // Beside a non-exclusive active revision the candidate is left alone: that revision still
-      // serves, and an embedded Kubernetes candidate may own the Agent's shared Gateway route,
-      // which stopping the candidate would delete. Its next deployment, stop or delete retires it.
+      // The active revision can still use resources shared with the candidate.
+      // Leave cleanup to the next deployment, stop or delete.
       if (agent.activeRevisionId !== undefined) {
         return;
       }
