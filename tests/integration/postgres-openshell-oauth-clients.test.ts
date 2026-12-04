@@ -10,6 +10,7 @@ import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/o
 import {
   ActivationPendingError,
   CredentialDeploymentFailedError,
+  DependencyUnavailableError,
 } from "../../packages/occ/src/index.ts";
 import { controlledOAuthIssuer, type ControlledTokenRequest } from "../helpers/oauth-issuer.ts";
 import { createSourceWorkspace } from "../helpers/openshell-token-service.ts";
@@ -181,6 +182,29 @@ async function createTemplate({ inject, issuer }: Fixture, namespaceId?: string)
   assert.equal(template.statusCode, 201, template.body);
   const id: string = template.json().data.id;
   return id;
+}
+
+async function expectConfidentialRegistrationDenied(
+  { controller, principal, issuer, namespaceId }: Fixture,
+  scope: "installation" | "namespace",
+) {
+  // HTTP hides the reason behind a generic 503. Check that OCC rejects the scope itself.
+  await assert.rejects(
+    controller.createCredentialClient(principal.id, {
+      kind: "oauth2",
+      ...(scope === "namespace" && { namespaceId }),
+      displayName: "Confidential OAuth Client",
+      issuer: issuer.issuer,
+      allowedTokenUrls: [issuer.tokenUrl],
+      tokenEndpointAuthMethod: "client_secret_post",
+      clientId: randomUUID(),
+      clientSecret: randomUUID(),
+    }),
+    {
+      name: DependencyUnavailableError.name,
+      message: `The selected TokenService does not support this oauth2 registration at ${scope} scope.`,
+    },
+  );
 }
 
 async function registerConfidentialClient(fixture: Fixture, method: ConfidentialMethod) {
@@ -708,6 +732,7 @@ test(
   options,
   async (t) => {
     const first = await createFixture(t, { operatorTls: false });
+    await expectConfidentialRegistrationDenied(first, "namespace");
     const { inject, issuer, namespaceId } = first;
     const otherUrl = issuer.tokenUrl + "/other";
     const shared = await registerPublicClient(first, [otherUrl, issuer.tokenUrl]);
@@ -770,6 +795,7 @@ test(
   options,
   async (t) => {
     const fixture = await createFixture(t);
+    await expectConfidentialRegistrationDenied(fixture, "installation");
     await exerciseConfidentialClient(t, fixture, "client_secret_basic");
     await exerciseConfidentialClient(t, fixture, "client_secret_post");
     const { issuer, occSecretStorage } = fixture;

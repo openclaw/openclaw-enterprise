@@ -109,9 +109,10 @@ cannot retarget an existing grant.
 OpenShell 0.1.11, a public Client has no Workspace Secret to restrict renewal
 destinations. If you require redirect refusal on every request, use OCC custody.
 
-For either Client type, the Gateway resolves the host independently and cannot
-apply OCC's public-address check during MCP renewal. Restrict Gateway egress or
-use OCC custody if you need that check on each request.
+For both Client types, restrict Gateway egress to trusted destinations.
+The Gateway resolves the host independently. Use OCC custody if each MCP
+renewal must verify that all resolved addresses are public and connect to
+one of those verified addresses.
 [OpenShell #6248](https://github.com/ai-openshell/openshell/issues/6248) tracks
 optional IP policy only.
 

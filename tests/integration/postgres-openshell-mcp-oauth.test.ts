@@ -222,6 +222,10 @@ test(
         token_endpoint_auth_method: method,
         resource,
       });
+      const profile = await client.getProviderProfile(workspace, provider, t.signal);
+      assert.partialDeepStrictEqual(profile?.definition, {
+        credentials: [{ refresh: { token_url: tokenUrl } }],
+      });
       const status = await client.getProviderRefreshStatus(
         workspace,
         provider,
