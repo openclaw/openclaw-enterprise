@@ -720,7 +720,14 @@ async function runtimeAuditSinkFixture(
   respond: (
     path: string | undefined,
     body: Record<string, unknown>,
-  ) => number | { status: number; headers?: Record<string, string>; dropResponse?: boolean },
+  ) =>
+    | number
+    | {
+        status: number;
+        headers?: Record<string, string>;
+        dropResponse?: boolean;
+        holdResponse?: boolean;
+      },
   capturePolicy: { version: string; enabled: boolean; maxItemBytes?: number } = {
     version: "off",
     enabled: false,
@@ -757,6 +764,8 @@ async function runtimeAuditSinkFixture(
         const reply = respond(request.url, body);
         if (typeof reply === "number") {
           response.writeHead(reply).end();
+        } else if (reply.holdResponse) {
+          return;
         } else if (reply.dropResponse) {
           response.destroy();
         } else {
@@ -1308,6 +1317,7 @@ test("runtime shutdown retries the same gap batch after its HTTPS acknowledgemen
   assert.equal(batches.length, 2);
   assert.deepEqual(batches[0], batches[1]);
   assert.equal(batches[0]?.count, 1);
+  assert.equal(batches[0]?.disposition, "lost");
   assert.match(String(batches[0]?.batchId), /^[a-f0-9-]{36}$/u);
   assert.doesNotMatch(JSON.stringify(batches), /never leave in a gap/u);
 });
@@ -1342,6 +1352,48 @@ test("a singleton runtime-side content outage reports only its scoped event iden
   assert.equal(batches[0]?.eventId, eventId);
   assert.equal(batches[0]?.count, 1);
   assert.doesNotMatch(JSON.stringify(batches), /sensitive/u);
+});
+
+test("lost HTTPS acknowledgements and interrupted in-flight shutdown report unconfirmed content", async (t) => {
+  for (const interrupted of [false, true]) {
+    const saved = new Set<string>();
+    const batches: Record<string, unknown>[] = [];
+    let requests = 0;
+    const { openRevisionSink } = await runtimeAuditSinkFixture(
+      t,
+      (path, body) => {
+        if (path === "/internal/runtime-audit/content") {
+          requests++;
+          saved.add(String((body.event as { eventId: string }).eventId));
+          return interrupted
+            ? { status: 202, holdResponse: true }
+            : { status: 202, dropResponse: true };
+        }
+        if (path === "/internal/runtime-audit/content-gap") {
+          batches.push(body);
+        }
+        return 204;
+      },
+      { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+    );
+    const sink = await openRevisionSink(
+      `rev_uncertain_${interrupted}`,
+      randomBytes(32).toString("base64url"),
+    );
+    await waitUntil("initial policy", () => sink.captureStatus()?.enabled === true);
+    const eventId = randomUUID();
+    sink.capture({ action: "openclaw.runtime.tool_call.requested", eventId }, [
+      { kind: "tool_arguments", value: "saved once" },
+    ]);
+    await waitUntil("receiver acceptance without acknowledgement", () => requests >= 1);
+    await sink.close();
+    assert.equal(saved.size, 1);
+    assert.equal(requests, interrupted ? 1 : 3);
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0]?.eventId, eventId);
+    assert.equal(batches[0]?.disposition, "unconfirmed");
+    assert.equal(batches[0]?.count, 1);
+  }
 });
 
 test("runtime preparation keeps a short prompt when model history exceeds the serialized budget", () => {

@@ -91,7 +91,7 @@ another revision or using the credential to read records.
 
 ## Write and read behavior
 
-Runtime content loss uses an immutable revision-scoped batch identity. The receiver commits one exact gap row per batch and updates independent health only once; a lost acknowledgement retries the observation, never the tool or model effect. A singleton may name only the receiver-derived opaque event ID. Shutdown gives metadata and encrypted content a shared bounded flush, then attempts final reporting of discarded content.
+Runtime content loss uses an immutable revision-scoped batch identity. The receiver commits one gap row per batch and updates independent health only once; confirmed local drops use exact loss counts, while missing HTTPS acknowledgements use unconfirmed counts and unknown accuracy. A lost acknowledgement retries the observation, never the tool or model effect. A singleton may name only the receiver-derived opaque event ID. Shutdown gives metadata and encrypted content a shared bounded flush, then attempts final reporting of discarded content.
 
 OCC authenticates each producer and obtains its scope from the saved
 registration. It rejects events for another revision and actions outside the

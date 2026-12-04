@@ -12,6 +12,7 @@ export interface AuditDeliveryHealth {
   /** A write may have committed, but no acknowledgement establishes its outcome. */
   readonly unconfirmedEvents: number;
   readonly lostContentItems: number;
+  readonly unconfirmedContentItems: number;
   readonly firstFailureAt?: string;
   readonly lastFailureAt?: string;
   readonly reasonCode?: string;
@@ -62,6 +63,7 @@ interface PendingEvent {
   readonly bytes: number;
   readonly content?: readonly SealedAuditContent[];
   readonly replayRefs?: readonly (string | null)[];
+  readonly fallbackContentCount?: number;
   attempts: number;
   uncertain: boolean;
   readonly gap?: Incident;
@@ -77,6 +79,7 @@ export class BackgroundAuditDelivery {
   private lostEvents = 0;
   private unconfirmedEvents = 0;
   private lostContentItems = 0;
+  private unconfirmedContentItems = 0;
   private incident: Incident | undefined;
   private gapQueued = false;
   private retryGap: PendingEvent | undefined;
@@ -111,6 +114,15 @@ export class BackgroundAuditDelivery {
     content?: readonly SealedAuditContent[],
     replayRefs?: readonly (string | null)[],
   ): void {
+    this.enqueueInternal(event, content, replayRefs);
+  }
+
+  private enqueueInternal(
+    event: AuditEvent,
+    content?: readonly SealedAuditContent[],
+    replayRefs?: readonly (string | null)[],
+    fallbackContentCount = 0,
+  ): boolean {
     if (
       replayRefs &&
       (replayRefs.length !== event.content?.length ||
@@ -121,7 +133,7 @@ export class BackgroundAuditDelivery {
     ) {
       this.failure("AUDIT_EVENT_INVALID", "lost", 1, event.id);
       this.disposition(event, "lost");
-      return;
+      return false;
     }
     if (content?.length) {
       let estimate = 0;
@@ -140,8 +152,7 @@ export class BackgroundAuditDelivery {
         }
       }
       if (!valid) {
-        this.contentFallback(event, content.length, "AUDIT_CONTENT_QUEUE_FULL");
-        return;
+        return this.contentFallback(event, content.length, "AUDIT_CONTENT_QUEUE_FULL");
       }
     }
     let bytes: number;
@@ -172,8 +183,7 @@ export class BackgroundAuditDelivery {
             );
           })
         ) {
-          this.contentFallback(event, content.length, "AUDIT_CONTENT_INVALID");
-          return;
+          return this.contentFallback(event, content.length, "AUDIT_CONTENT_INVALID");
         }
         const encodedContent = JSON.stringify(content);
         bytes += Buffer.byteLength(encodedContent);
@@ -181,12 +191,12 @@ export class BackgroundAuditDelivery {
       }
     } catch {
       if (content?.length) {
-        this.contentFallback(event, content.length, "AUDIT_CONTENT_INVALID");
+        return this.contentFallback(event, content.length, "AUDIT_CONTENT_INVALID");
       } else {
         this.failure("AUDIT_EVENT_INVALID", "lost", 1, event.id);
         this.disposition(event, "lost");
       }
-      return;
+      return false;
     }
     if (
       this.closed ||
@@ -194,7 +204,7 @@ export class BackgroundAuditDelivery {
       bytes > this.maxBytes - this.bytes
     ) {
       if (content?.length) {
-        this.contentFallback(event, content.length, "AUDIT_CONTENT_QUEUE_FULL");
+        return this.contentFallback(event, content.length, "AUDIT_CONTENT_QUEUE_FULL");
       } else {
         this.failure(
           this.closed ? "AUDIT_DELIVERY_CLOSED" : "AUDIT_QUEUE_FULL",
@@ -204,13 +214,14 @@ export class BackgroundAuditDelivery {
         );
         this.disposition(event, "lost");
       }
-      return;
+      return false;
     }
     this.pending.push({
       event: copy,
       bytes,
       ...(sealed ? { content: sealed } : {}),
       ...(replayRefs ? { replayRefs: [...replayRefs] } : {}),
+      ...(fallbackContentCount ? { fallbackContentCount } : {}),
       attempts: 0,
       uncertain: false,
     });
@@ -218,10 +229,10 @@ export class BackgroundAuditDelivery {
     if (!this.active && !this.timer) {
       void this.deliver();
     }
+    return true;
   }
 
-  private contentFallback(event: AuditEvent, count: number, code: string): void {
-    this.recordContentLoss(code, count);
+  private contentFallback(event: AuditEvent, count: number, code: string): boolean {
     const content =
       event.content && event.content.length <= 16
         ? event.content.map((descriptor) =>
@@ -235,7 +246,17 @@ export class BackgroundAuditDelivery {
           )
         : undefined;
     const { content: _original, ...metadata } = event;
-    this.enqueue(content ? { ...metadata, content } : metadata);
+    const runtime = (event.source === "openclaw" || event.source === "codex") && !!content?.length;
+    const accepted = this.enqueueInternal(
+      content ? { ...metadata, content } : metadata,
+      undefined,
+      undefined,
+      runtime ? count : 0,
+    );
+    if (!runtime || !accepted) {
+      this.recordContentLoss(code, count);
+    }
+    return accepted;
   }
 
   private disposition(event: AuditEvent, outcome: "delivered" | "lost" | "unconfirmed"): void {
@@ -249,7 +270,10 @@ export class BackgroundAuditDelivery {
   health(): AuditDeliveryHealth {
     return Object.freeze({
       state:
-        this.lostEvents || this.unconfirmedEvents || this.lostContentItems
+        this.lostEvents ||
+        this.unconfirmedEvents ||
+        this.lostContentItems ||
+        this.unconfirmedContentItems
           ? "gap"
           : this.reasonCode
             ? "delayed"
@@ -260,6 +284,7 @@ export class BackgroundAuditDelivery {
       lostEvents: this.lostEvents,
       unconfirmedEvents: this.unconfirmedEvents,
       lostContentItems: this.lostContentItems,
+      unconfirmedContentItems: this.unconfirmedContentItems,
       ...(this.incident
         ? { firstFailureAt: this.incident.first, lastFailureAt: this.incident.last }
         : {}),
@@ -285,12 +310,20 @@ export class BackgroundAuditDelivery {
     }
   }
 
-  /** The exact loss already has a durable gap row; update independent health without emitting another gap. */
-  recordPersistedContentLoss(code: string, count: number): void {
+  /** This outcome already has a durable gap row; update independent health without emitting another gap. */
+  recordPersistedContentOutcome(
+    code: string,
+    count: number,
+    disposition: "lost" | "unconfirmed",
+  ): void {
     if (!Number.isSafeInteger(count) || count < 1) {
       return;
     }
-    this.lostContentItems += count;
+    if (disposition === "lost") {
+      this.lostContentItems += count;
+    } else {
+      this.unconfirmedContentItems += count;
+    }
     this.reasonCode = /^AUDIT_[A-Z0-9_]{1,58}$/.test(code) ? code : "AUDIT_WRITER_UNAVAILABLE";
     this.reportHealth(this.reasonCode);
   }
@@ -422,6 +455,9 @@ export class BackgroundAuditDelivery {
         this.scheduleGapRetry();
       } else if (item.attempts >= this.maxAttempts) {
         this.remove(item);
+        if (item.fallbackContentCount) {
+          this.recordContentLoss("AUDIT_CONTENT_QUEUE_FULL", item.fallbackContentCount);
+        }
         const outcome = item.uncertain ? "unconfirmed" : "lost";
         this.failure(code, outcome, 1, item.event.id);
         this.disposition(item.event, outcome);
@@ -569,6 +605,9 @@ export class BackgroundAuditDelivery {
       if (item.gap) {
         this.mergeIncident(item.gap);
       } else {
+        if (item.fallbackContentCount) {
+          this.recordContentLoss("AUDIT_CONTENT_QUEUE_FULL", item.fallbackContentCount);
+        }
         const outcome = item === head || item.uncertain ? "unconfirmed" : "lost";
         this.failure("AUDIT_SHUTDOWN_TIMEOUT", outcome, 1, item.event.id);
         this.disposition(item.event, outcome);

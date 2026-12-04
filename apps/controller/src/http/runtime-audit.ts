@@ -507,10 +507,15 @@ export function registerGatewayRuntimeAudit(
             occurredAt?: unknown;
             count?: unknown;
             eventId?: unknown;
+            disposition?: unknown;
           } | null;
           if (
             !body ||
-            Object.keys(body).length !== (body.eventId === undefined ? 3 : 4) ||
+            Object.keys(body).length !==
+              3 + Number(body.eventId !== undefined) + Number(body.disposition !== undefined) ||
+            (body.disposition !== undefined &&
+              body.disposition !== "lost" &&
+              body.disposition !== "unconfirmed") ||
             (body.eventId !== undefined &&
               (body.count !== 1 ||
                 typeof body.eventId !== "string" ||
@@ -536,6 +541,7 @@ export function registerGatewayRuntimeAudit(
             batchId: body.batchId,
             occurredAt: body.occurredAt,
             count: Number(body.count),
+            disposition: body.disposition === "unconfirmed" ? "unconfirmed" : "lost",
             ...(typeof body.eventId === "string"
               ? { affectedEventId: auditId(installationId, grant, body.eventId) }
               : {}),

@@ -3339,6 +3339,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       batchId: string;
       occurredAt: string;
       count: number;
+      disposition: "lost" | "unconfirmed";
       affectedEventId?: string;
     },
   ): Promise<boolean> {
@@ -3385,9 +3386,11 @@ export class PostgresPlatformState implements PlatformStateStore {
             affectedSource: grant.runtimeSource,
             agentRevisionId: grant.agentRevisionId,
             batchId: batch.batchId,
-            lostContentItemCount: batch.count,
+            ...(batch.disposition === "lost"
+              ? { lostContentItemCount: batch.count }
+              : { unconfirmedContentItemCount: batch.count }),
             ...(batch.affectedEventId ? { affectedEventId: batch.affectedEventId } : {}),
-            countAccuracy: "exact",
+            countAccuracy: batch.disposition === "lost" ? "exact" : "unknown",
             coverage: "partial",
             firstObservedAt: batch.occurredAt,
             lastObservedAt: batch.occurredAt,
@@ -3395,14 +3398,22 @@ export class PostgresPlatformState implements PlatformStateStore {
           },
         });
         await this.appendRuntimeAuditRowInTransaction(unit, event);
-        return { count: batch.count, inserted: decodeQueryRows(prior).length === 0 };
+        return {
+          count: batch.count,
+          disposition: batch.disposition,
+          inserted: decodeQueryRows(prior).length === 0,
+        };
       },
     );
     if (accepted === undefined) {
       return false;
     }
     if (accepted.inserted) {
-      this.auditDelivery.recordPersistedContentLoss("AUDIT_RUNTIME_CONTENT_GAP", accepted.count);
+      this.auditDelivery.recordPersistedContentOutcome(
+        "AUDIT_RUNTIME_CONTENT_GAP",
+        accepted.count,
+        accepted.disposition,
+      );
     }
     return true;
   }

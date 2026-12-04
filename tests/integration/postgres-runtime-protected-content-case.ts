@@ -7,7 +7,8 @@ import type { TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import pg from "pg";
 
-import { runtimeAuditReplayVerifier } from "../../packages/audit/src/index.ts";
+import { auditContentCipher, runtimeAuditReplayVerifier } from "../../packages/audit/src/index.ts";
+import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { createAuditDelivery } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
 import { createToolAudit } from "../../deploy/runtime/managed-runtime-audit/tools.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
@@ -360,6 +361,62 @@ export async function checkRuntimeProtectedContent(
       );
       assert.equal(fixture.state.auditDelivery.health().lostContentItems, before + 1);
     }
+    const pressureWriter = new PostgresPlatformState(fixture.pool, {
+      auditDelivery: { maxBytes: 1800, retryDelayMs: 5 },
+    });
+    try {
+      const installationId = (await fixture.pool.query("SELECT id FROM occ.installation")).rows[0]
+        .id;
+      const eventId = `aud_${randomUUID()}`;
+      const item = auditContentCipher("pressure-fixture-secret-32-byte-minimum").protect(
+        { installationId, namespaceId: namespace.id, agentId: agent.id, eventId },
+        "model_request",
+        "x".repeat(2048),
+        {
+          version: sink.captureStatus().version,
+          enabled: true,
+          contentRetentionDays: 1,
+          maxItemBytes: 4096,
+          capacityBytes: 1048576,
+        },
+      );
+      assert.ok(item.payload);
+      const observed = {
+        id: eventId,
+        installationId,
+        namespaceId: namespace.id,
+        source: "openclaw" as const,
+        schemaVersion: 2,
+        actorId: "unresolved",
+        occurredAt: new Date().toISOString(),
+        kind: "runtime_activity" as const,
+        action: "agent.model_input.observed",
+        resource: { kind: "agent" as const, id: agent.id, namespaceId: namespace.id },
+        outcome: "success" as const,
+        details: {
+          agentRevisionId: revision.id,
+          turnId: randomUUID(),
+          provenance: "llm_input_hook",
+          coverage: "partial",
+        },
+        content: [item.descriptor],
+      };
+      for (let i = 0; i < 2; i++) {
+        pressureWriter.observeProtectedAudit(observed, [item.payload]);
+        await waitUntil(
+          "pressure fallback committed",
+          () => pressureWriter.auditDelivery.health().queuedEvents === 0,
+        );
+      }
+      assert.equal(pressureWriter.auditDelivery.health().lostContentItems, 1);
+      const disposition = await fixture.pool.query(
+        "SELECT original_status FROM occ.audit_content_descriptors WHERE event_id=$1",
+        [eventId],
+      );
+      assert.deepEqual(disposition.rows, [{ original_status: "unavailable" }]);
+    } finally {
+      await pressureWriter.auditDelivery.close(500);
+    }
     const runtimeGap = {
       batchId: randomUUID(),
       occurredAt: new Date().toISOString(),
@@ -391,6 +448,29 @@ export async function checkRuntimeProtectedContent(
     assert.deepEqual(gapReceipts.rows, [
       { count: "1", revision: revision.id, affected: exactOriginal.rows[0].id },
     ]);
+    const uncertainGap = { ...runtimeGap, batchId: randomUUID(), disposition: "unconfirmed" };
+    const beforeUncertain = fixture.state.auditDelivery.health();
+    assert.equal(
+      await post(uncertainGap, token, "openclaw", "/internal/runtime-audit/content-gap"),
+      204,
+    );
+    assert.equal(
+      await post(uncertainGap, token, "openclaw", "/internal/runtime-audit/content-gap"),
+      204,
+    );
+    assert.equal(
+      fixture.state.auditDelivery.health().lostContentItems,
+      beforeUncertain.lostContentItems,
+    );
+    assert.equal(
+      fixture.state.auditDelivery.health().unconfirmedContentItems,
+      beforeUncertain.unconfirmedContentItems + 1,
+    );
+    const uncertain = await fixture.pool.query(
+      "SELECT details->>'unconfirmedContentItemCount' AS count, details->>'countAccuracy' AS accuracy FROM occ.audit_events WHERE details->>'batchId'=$1",
+      [uncertainGap.batchId],
+    );
+    assert.deepEqual(uncertain.rows, [{ count: "1", accuracy: "unknown" }]);
     const beforeReplay = fixture.state.auditDelivery.health();
     const disabled = await fixture.inject("PUT", "/installation/audit-capture-policy", {
       enabled: false,

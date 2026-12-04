@@ -56,8 +56,11 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
   let sending = false;
   let retry;
   let warned = false;
-  let gapCount = 0;
-  let gapEventId;
+  const gaps = {
+    lost: { count: 0, eventId: undefined },
+    unconfirmed: { count: 0, eventId: undefined },
+  };
+  const gapPending = () => gaps.lost.count + gaps.unconfirmed.count > 0;
   let gapBatch;
   let reporting;
   let activeDrain;
@@ -75,16 +78,17 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
     return Buffer.concat([decipher.update(value.subarray(28)), decipher.final()]).toString("utf8");
   }
 
-  function gap(report = false, count = 1, eventId) {
+  function gap(report = false, count = 1, eventId, disposition = "lost") {
     if (report && Number.isSafeInteger(count) && count > 0) {
-      gapEventId =
-        gapCount === 0 &&
+      const bucket = gaps[disposition];
+      bucket.eventId =
+        bucket.count === 0 &&
         count === 1 &&
         typeof eventId === "string" &&
         /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(eventId)
           ? eventId
           : undefined;
-      gapCount = Math.min(Number.MAX_SAFE_INTEGER, gapCount + count);
+      bucket.count = Math.min(Number.MAX_SAFE_INTEGER, bucket.count + count);
     }
     if (!warned) {
       warned = true;
@@ -93,16 +97,19 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
   }
   function reportGap(signal = stop.signal) {
     if (reporting) return reporting;
-    if (!gapBatch && gapCount) {
-      const count = Math.min(1_000_000, gapCount);
-      gapCount -= count;
+    if (!gapBatch && gapPending()) {
+      const disposition = gaps.lost.count ? "lost" : "unconfirmed";
+      const bucket = gaps[disposition];
+      const count = Math.min(1_000_000, bucket.count);
+      bucket.count -= count;
       gapBatch = {
         batchId: randomUUID(),
         occurredAt: new Date().toISOString(),
         count,
-        ...(count === 1 && gapEventId ? { eventId: gapEventId } : {}),
+        disposition,
+        ...(count === 1 && bucket.eventId ? { eventId: bucket.eventId } : {}),
       };
-      gapEventId = undefined;
+      bucket.eventId = undefined;
     }
     if (!gapBatch) return Promise.resolve();
     const batch = gapBatch;
@@ -198,6 +205,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
         const item = pending[0];
         let status = 0;
         try {
+          item.inFlight = true;
           status =
             (
               await send(
@@ -208,8 +216,11 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
                 AbortSignal.any([stop.signal, deliveryStop.signal, AbortSignal.timeout(2000)]),
               )
             ).status ?? 0;
+          if (status >= 500 || status === 408) item.uncertain = true;
         } catch {
-          /* Retry this observation only. */
+          item.uncertain = true;
+        } finally {
+          item.inFlight = false;
         }
         if (stop.signal.aborted || deliveryStop.signal.aborted) break;
         if (status === 202) {
@@ -222,7 +233,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
         ) {
           pending.shift();
           bytes -= item.bytes;
-          gap(true, item.count, item.eventId);
+          gap(true, item.count, item.eventId, item.uncertain ? "unconfirmed" : "lost");
         } else {
           if (closing) continue;
           retry = setTimeout(
@@ -273,6 +284,8 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
       attempts: 0,
       count: prepared.items.length,
       eventId: event?.eventId,
+      uncertain: false,
+      inFlight: false,
     });
     bytes += sealed.length;
     if (!retry) void kickDrain();
@@ -354,7 +367,13 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
           activeDrain,
           Math.min(50, Math.max(0, deadline - performance.now() - reserve)),
         );
-        for (const item of pending) gap(true, item.count, item.eventId);
+        for (const item of pending)
+          gap(
+            true,
+            item.count,
+            item.eventId,
+            item.uncertain || item.inFlight ? "unconfirmed" : "lost",
+          );
         for (const item of held.values()) gap(true, item.count, item.eventId);
         pending.length = 0;
         held.clear();
@@ -362,7 +381,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
         heldBytes = 0;
         for (
           let tries = 0;
-          tries < 3 && (gapBatch || gapCount) && performance.now() < deadline;
+          tries < 3 && (gapBatch || gapPending()) && performance.now() < deadline;
           tries++
         ) {
           const remaining = Math.max(1, Math.floor(deadline - performance.now()));
@@ -371,7 +390,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
             remaining,
           );
         }
-        if (gapBatch || gapCount)
+        if (gapBatch || gapPending())
           process.emitWarning(
             "Protected runtime audit gap reporting did not complete before shutdown.",
           );
