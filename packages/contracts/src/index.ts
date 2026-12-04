@@ -741,17 +741,23 @@ interface CredentialSourceMetadataBase<Source extends CredentialSource> {
   readonly ref: CredentialSourceReference;
 }
 
+/** Set in list results for a template-associated Source: a direct Agent binding would pass its Template checks. */
+interface DirectCapability {
+  readonly directCapable?: boolean;
+}
+
 export type CredentialSourceMetadata =
-  | (CredentialSourceMetadataBase<StaticCredentialSource> & {
-      readonly connectionTemplateId?: string;
-      readonly config: Readonly<Record<string, string>>;
-    })
+  | (CredentialSourceMetadataBase<StaticCredentialSource> &
+      DirectCapability & {
+        readonly connectionTemplateId?: string;
+        readonly config: Readonly<Record<string, string>>;
+      })
   | (CredentialSourceMetadataBase<OAuthCredentialSource> &
       (
-        | {
+        | (DirectCapability & {
             readonly connectionTemplateId: string;
             readonly consent: OAuthTemplateSourceConsentMetadata;
-          }
+          })
         | {
             readonly connectionTemplateId?: never;
             readonly consent: OAuthBuiltinCodexSourceConsentMetadata;
@@ -2074,6 +2080,7 @@ export type {
 } from "./drivers/token-service/index.ts";
 
 export {
+  ANY_EXECUTABLE,
   credentialHeader,
   injectionRequestMatch,
   intersectCredentialRequests,

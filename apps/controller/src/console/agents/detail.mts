@@ -6391,6 +6391,16 @@ export async function renderAgentDetail(
             }
           });
         },
+        onAccountAttached: (plugins, configurationId) => {
+          if (
+            context.isCurrent() &&
+            !deleting &&
+            !agent.configurationReadError &&
+            agent.configurationId === configurationId
+          ) {
+            agent = { ...agent, plugins };
+          }
+        },
         // Saves and reloads rebuild the tab in place (finding 1445's rest).
         onSaved: (savedAgent) => {
           if (!data.draft || agent.configurationReadError) {

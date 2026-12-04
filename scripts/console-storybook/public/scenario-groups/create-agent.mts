@@ -140,6 +140,7 @@ const savedOAuthSources = [
   {
     ...oauthSource(savedTemplateOAuthId, "Template OAuth login"),
     connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000004",
+    directCapable: false,
     consent: {
       kind: "connection_template",
       version: 1,

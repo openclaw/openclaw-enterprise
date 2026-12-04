@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import { cleanupState, deleteOwnedK3dCluster } from "../../scripts/ci/cleanup.ts";
 import { commandCalls, writeCommand } from "../helpers/fake-commands.ts";
@@ -85,6 +85,129 @@ export function registerK3dRemovalCases() {
     assert.doesNotMatch(dockerCommands, /^run /m);
     await assert.rejects(() => stat(statePath), { code: "ENOENT" });
     await assert.rejects(() => stat(clusterDirectory), { code: "ENOENT" });
+  });
+
+  test("cleanup isolates KUBECONFIG and XDG_CONFIG_HOME during k3d cluster delete", async (t) => {
+    for (const deleteFails of [false, true]) {
+      await t.test(
+        deleteFails ? "removes temp directory on delete failure" : "preserves read-only kubeconfig",
+        async (t) => {
+          const root = await fixture(t);
+          const prefix = "openclaw-ci-local-isolated1234567890";
+          const clusterName = "openclaw-k8s-isolated-abc123def456";
+          const clusterDirectory = join(root, `${clusterName}-state`);
+          const cluster = await createK3dClusterResource(
+            { owner: prefix, name: clusterName },
+            clusterDirectory,
+          );
+          const callerKubeconfig = join(root, "caller-kubeconfig");
+          const callerKubeconfigContent = "apiVersion: v1\nkind: Config\n# caller-owned\n";
+          await writeFile(callerKubeconfig, callerKubeconfigContent, { mode: 0o400 });
+          await chmod(callerKubeconfig, 0o400);
+          t.after(() => chmod(callerKubeconfig, 0o600).catch(() => {}));
+          const callerXdg = join(root, "caller-xdg");
+          await mkdir(callerXdg, { mode: 0o500 });
+          t.after(() => chmod(callerXdg, 0o700).catch(() => {}));
+          const tmpRoot = join(root, "tmp");
+          await mkdir(tmpRoot, { mode: 0o700 });
+          const observedPath = join(root, "observed.json");
+          const deletedMarker = join(root, "deleted");
+          const k3dLog = join(root, "k3d.log");
+          await writeCommand(
+            join(root, "bin"),
+            "k3d",
+            [
+              'if [ "$2" = "list" ]; then',
+              `  if [ -e ${JSON.stringify(deletedMarker)} ]; then printf '[]\\n'; else printf '[{"name":"%s"}]\\n' ${JSON.stringify(clusterName)}; fi`,
+              'elif [ "$2" = "delete" ]; then',
+              `  '${process.execPath}' -e '`,
+              '    const { readFileSync, statSync, writeFileSync } = require("node:fs");',
+              "    const kc = process.env.KUBECONFIG;",
+              "    const xdg = process.env.XDG_CONFIG_HOME;",
+              "    writeFileSync(process.argv[1], JSON.stringify({",
+              "      kubeconfig: kc,",
+              "      xdgConfigHome: xdg,",
+              "      dirMode: statSync(xdg).mode & 0o777,",
+              "      fileMode: statSync(kc).mode & 0o777,",
+              '      initialContent: readFileSync(kc, "utf8"),',
+              "    }));",
+              '    writeFileSync(kc, "rewritten-by-k3d\\n");',
+              `  ' ${JSON.stringify(observedPath)}`,
+              deleteFails
+                ? "  echo 'simulated delete failure' >&2; exit 9"
+                : `  touch ${JSON.stringify(deletedMarker)}`,
+              "fi",
+              "",
+            ].join("\n"),
+            { log: k3dLog },
+          );
+          await writeCommand(join(root, "bin"), "docker", "exit 0\n");
+
+          const statePath = join(root, "state.json");
+          await writeState(statePath, { version: 1, repositoryRoot, prefix, resources: [cluster] });
+
+          const result = runCleanup(statePath, {
+            OCC_DOCKER_BIN: join(root, "bin/docker"),
+            OPENCLAW_CI_K3D_BIN: join(root, "bin/k3d"),
+            KUBECONFIG: callerKubeconfig,
+            XDG_CONFIG_HOME: callerXdg,
+            TMPDIR: tmpRoot,
+          });
+
+          if (deleteFails) {
+            assert.notEqual(result.status, 0);
+            assert.match(result.stderr, /simulated delete failure/);
+          } else {
+            assert.equal(result.status, 0, result.stderr);
+          }
+          const observed = JSON.parse(await readFile(observedPath, "utf8")) as {
+            kubeconfig: string;
+            xdgConfigHome: string;
+            dirMode: number;
+            fileMode: number;
+            initialContent: string;
+          };
+          assert.notEqual(observed.kubeconfig, callerKubeconfig);
+          assert.notEqual(observed.xdgConfigHome, callerXdg);
+          assert.equal(observed.kubeconfig, join(observed.xdgConfigHome, "kubeconfig"));
+          assert.ok(observed.xdgConfigHome.startsWith(`${tmpRoot}/occ-ci-k3d-delete-`));
+          assert.equal(observed.dirMode, 0o700);
+          assert.equal(observed.fileMode, 0o600);
+          assert.equal(observed.initialContent, "apiVersion: v1\nkind: Config\n");
+          assert.equal(await readFile(callerKubeconfig, "utf8"), callerKubeconfigContent);
+          await assert.rejects(() => stat(observed.xdgConfigHome), { code: "ENOENT" });
+        },
+      );
+    }
+
+    await t.test("refuses TMPDIR containing the kubeconfig path list separator", async (t) => {
+      const root = await fixture(t);
+      const badTmp = join(root, `tmp${delimiter}bad`);
+      await mkdir(badTmp, { mode: 0o700 });
+      const clusterName = "openclaw-k8s-badtmp-abc123def456";
+      const clusterDirectory = join(root, `${clusterName}-state`);
+      const prefix = "openclaw-ci-local-badtmp1234567890ab";
+      const cluster = await createK3dClusterResource(
+        { owner: prefix, name: clusterName },
+        clusterDirectory,
+      );
+      const k3dLog = join(root, "k3d.log");
+      await writeCommand(
+        join(root, "bin"),
+        "k3d",
+        `if [ "$2" = "list" ]; then printf '[{"name":"%s"}]\\n' ${JSON.stringify(clusterName)}; fi\n`,
+        { log: k3dLog },
+      );
+      const statePath = join(root, "state.json");
+      await writeState(statePath, { version: 1, repositoryRoot, prefix, resources: [cluster] });
+      const result = runCleanup(statePath, {
+        OPENCLAW_CI_K3D_BIN: join(root, "bin/k3d"),
+        TMPDIR: badTmp,
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /kubeconfig path list separator/);
+      assert.deepEqual(await commandCalls(k3dLog), ["cluster list -o json"]);
+    });
   });
 
   test("cleanup empties a fixture lane's shared k3d storage as root after deleting the cluster", async (t) => {
