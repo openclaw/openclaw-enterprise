@@ -1121,7 +1121,11 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           repositoryAccess.githubInstallationId === undefined;
         const expected = input.expectedRepositoryAssignmentVersion;
         const current = agent.repositoryAccess?.assignmentVersion;
-        if ((removesAssignment || expected !== undefined) && (!current || expected !== current)) {
+        // A prepared edit must still use the assignment it observed before discovery.
+        if (
+          (review !== undefined && review.previousAssignmentVersion !== current) ||
+          ((removesAssignment || expected !== undefined) && (!current || expected !== current))
+        ) {
           throw new ResourceStateConflictError(
             "The GitHub account assignment changed. Reload the Agent before saving.",
             [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],

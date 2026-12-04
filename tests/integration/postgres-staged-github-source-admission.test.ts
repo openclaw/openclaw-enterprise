@@ -4952,6 +4952,144 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       };
       const empty = await edit("GET", agentPath);
       assert.equal(empty.statusCode, 200, empty.body);
+      if (scenario.when === "serving") {
+        await t.test(
+          "an in-flight first edit must not adopt a replacement assignment",
+          async () => {
+            const initial = await active.request("GET", agentPath);
+            assert.equal(initial.statusCode, 200, initial.body);
+            assert.deepEqual(initial.json().data.repositoryAccess, assigned);
+            const oldVersion = initial.json().data.repositoryAssignmentVersion;
+            assert.match(oldVersion, /^[a-f0-9]{32}$/);
+            const secondAgent = await active.request("POST", `${base}/agents`, {
+              name: `Independent member Agent ${randomUUID()}`,
+              configurationId: configRes.json().data.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSourceId },
+              credentialSources: [{ sourceId: modelSourceId }],
+            });
+            assert.equal(secondAgent.statusCode, 201, secondAgent.body);
+            assert.equal(secondAgent.json().data.repositoryAccess, undefined);
+            const secondId = secondAgent.json().data.id;
+            const secondPath = `${base}/agents/${secondId}`;
+            const other = {
+              email: `member-${randomUUID()}@example.test`,
+              password: randomUUID(),
+            };
+            const otherActor = await inject("POST", "/api/auth/accounts", {
+              ...other,
+              name: "Independent repository editor",
+            });
+            assert.equal(otherActor.statusCode, 201, otherActor.body);
+            for (const [resourceKind, resourceId, actions] of [
+              ["agent", secondId, ["read", "update"]],
+              ["configuration", configRes.json().data.id, ["read"]],
+              ["credential_source", modelSourceId, ["operate"]],
+              ["namespace", namespaceId, ["read"]],
+            ] as const) {
+              const role = await active.request("POST", `${base}/iam/roles`, {
+                name: `Independent Editor ${resourceKind}`,
+                permissions: actions.map((action) => ({ action, resourceKind })),
+              });
+              assert.equal(role.statusCode, 201, role.body);
+              const binding = await active.request("POST", `${base}/iam/access-bindings`, {
+                subjectKind: "identity",
+                subjectId: otherActor.json().data.principalId,
+                roleId: role.json().data.id,
+                resourceKind,
+                resourceId,
+              });
+              assert.equal(binding.statusCode, 201, binding.body);
+            }
+            const otherSession = await signInToControllerApp(active.app, other);
+            const otherEdit = (method: "GET" | "PATCH", url: string, payload?: object) =>
+              active.app.inject({
+                method,
+                url,
+                headers: {
+                  host: new URL(otherSession.origin).host,
+                  ...authenticatedHeaders(otherSession),
+                },
+                ...(payload && { payload }),
+              });
+            const beforeForbidden = github.issuesOfTokens.length;
+            const unsolicited = await otherEdit("PATCH", secondPath, body(selected));
+            assert.equal(unsolicited.statusCode, 403, unsolicited.body);
+            const crossAgent = await otherEdit("PATCH", agentPath, body(selected));
+            assert.equal(crossAgent.statusCode, 403, crossAgent.body);
+            assert.equal(github.issuesOfTokens.length, beforeForbidden);
+            const secondAssigned = await active.request("PATCH", secondPath, body(assigned));
+            assert.equal(secondAssigned.statusCode, 200, secondAssigned.body);
+            const secondOffered = await otherEdit(
+              "GET",
+              `${secondPath}/repository-options?${new URLSearchParams(pair)}`,
+            );
+            assert.equal(secondOffered.statusCode, 200, secondOffered.body);
+            const [secondChoice] = secondOffered.json().data;
+            const secondSelection = {
+              ...assigned,
+              repositories: [
+                {
+                  repositoryRef: secondChoice.repositoryRef,
+                  repository: secondChoice.githubSelection.repository,
+                  review: secondChoice.githubSelection.review,
+                  access: "read",
+                },
+              ],
+            };
+            const secondSaved = await otherEdit("PATCH", secondPath, body(secondSelection));
+            assert.equal(secondSaved.statusCode, 200, secondSaved.body);
+            assert.deepEqual(secondSaved.json().data.repositoryAccess, secondSelection);
+            const secondSavedVersion = secondSaved.json().data.repositoryAssignmentVersion;
+            assert.match(secondSavedVersion, /^[a-f0-9]{32}$/);
+
+            let replacementVersion: string | undefined;
+            let pauseFirstSave = true;
+            const prepareUpdate = active.boxed.prepareUpdateAgent.bind(active.boxed);
+            const pause = t.mock.method(
+              active.boxed,
+              "prepareUpdateAgent",
+              async (...args: Parameters<typeof prepareUpdate>) => {
+                const save = await prepareUpdate(...args);
+                if (!pauseFirstSave) {
+                  return save;
+                }
+                pauseFirstSave = false;
+                // Leave live discovery and its Client lock before placing the admin writes.
+                // Route commit and all IAM checks still execute through the real callers.
+                const cleared = await active.request("PATCH", agentPath, {
+                  ...body({ defaultProfile: assigned.defaultProfile, repositories: [] }),
+                  expectedRepositoryAssignmentVersion: oldVersion,
+                });
+                assert.equal(cleared.statusCode, 200, cleared.body);
+                const replacement = await active.request("PATCH", agentPath, body(assigned));
+                assert.equal(replacement.statusCode, 200, replacement.body);
+                replacementVersion = replacement.json().data.repositoryAssignmentVersion;
+                assert.notEqual(replacementVersion, oldVersion);
+                return save;
+              },
+            );
+            const firstAttempt = await edit("PATCH", agentPath, body(selected));
+            pause.mock.restore();
+            assert.ok(
+              replacementVersion,
+              "the admin must replace the assignment after preparation",
+            );
+            const firstStored = await active.request("GET", agentPath);
+            const secondStored = await otherEdit("GET", secondPath);
+            assert.equal(firstStored.statusCode, 200, firstStored.body);
+            assert.equal(secondStored.statusCode, 200, secondStored.body);
+            assert.deepEqual(secondStored.json().data.repositoryAccess, secondSelection);
+            assert.equal(secondStored.json().data.repositoryAssignmentVersion, secondSavedVersion);
+            t.diagnostic(
+              `independent-member status=${secondSaved.statusCode}, unassigned/cross-Agent status=${unsolicited.statusCode}/${crossAgent.statusCode}, first stale selection status=${firstAttempt.statusCode}, first repositories=${firstStored.json().data.repositoryAccess.repositories.length}`,
+            );
+            assert.equal(firstAttempt.statusCode, 409, firstAttempt.body);
+            assert.deepEqual(firstStored.json().data.repositoryAccess, assigned);
+            assert.equal(firstStored.json().data.repositoryAssignmentVersion, replacementVersion);
+          },
+        );
+      }
       const saved = await edit("PATCH", agentPath, body(selected));
       assert.equal(saved.statusCode, 200, saved.body);
       assert.deepEqual(saved.json().data.repositoryAccess, selected);
