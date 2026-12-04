@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-04
-last_updated_session: authoring-run/c113faa7-031f-4311-a90e-e55f163cd8f1
+last_updated_session: authoring-run/18a7d0d5-08cf-47fa-af92-bd8c2224f38c
 ---
 
 # Audit ledger flow
@@ -64,8 +64,11 @@ graph TD
 `apps/controller/src/index.ts:requestAuditHooks` queues request admission and
 selected-result observations. `createFastifyApp` wraps sinks in bounded delivery
 so a failed or stalled sink cannot change the selected response. HTTP chat
-queues its own admission and terminal observations. Shutdown waits for active
-handlers and attempts a bounded delivery drain; `queued` does not mean durable.
+queues its own admission and terminal observations. During shutdown, active
+handlers hand off their results before the API gives each delivery queue up to
+one second to drain. State and its writer close afterward. A `queued` result
+can still be lost. The delivery health report distinguishes queued events lost
+at the deadline from writes whose outcome remains unconfirmed.
 
 ### 2. State stages mutation observations separately from business rows
 
@@ -177,6 +180,7 @@ Credential Proxy requests do not issue those receipts.
 
 ## Changelog
 
+- 2026-12-04 10:59: Describe request handoff, bounded delivery and State close order. (authoring-run/18a7d0d5-08cf-47fa-af92-bd8c2224f38c - 0a95ab0ab9c8e5b63dd46682ecc277355084ac52)
 - 2026-12-04 10:24: Distinguish managed permission, strict admission, and observed execution by revision. (authoring-run/c113faa7-031f-4311-a90e-e55f163cd8f1 - 62a6d5542668e2b27ca7ecb9ede98c541187fa88)
 - 2026-12-04 00:00: Trace how Compute saves the tool delivery mode and how the Gateway applies it. (authoring-run/d7206df1-e117-40a9-9e0e-a912eef46184 - c101f83e19a9090acb3a157198d588c2918aaef3)
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)

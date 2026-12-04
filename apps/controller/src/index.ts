@@ -643,8 +643,8 @@ function requestAuditDrain(routes: FastifyInstance) {
     start(requestId: string, operationId: string) {
       if (closing !== undefined) {
         if (!closing.finished) {
-          // Fastify still runs onSend for this 503 response. Hold State open until
-          // its result audit settles so it cannot race State cleanup.
+          // Fastify still runs onSend for this 503. Include its queue handoff
+          // in the handler drain before the delivery queues close.
           pending.set(requestId, operationId);
         }
         throw dependencyUnavailable();
@@ -893,8 +893,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     openResponses.add(response);
     response.once("close", () => openResponses.delete(response));
   });
-  app.addHook("onClose", async () => {
-    await Promise.all([...deliveries.values()].map((delivery) => delivery.close()));
+  // Register before the route scopes so their handlers finish first. Fastify closes
+  // child scopes before the root hooks that release State and its audit writer.
+  void app.register(async (scope) => {
+    scope.addHook("onClose", async () => {
+      await Promise.all([...deliveries.values()].map((delivery) => delivery.close()));
+    });
   });
   app.addHook("preClose", async () => {
     for (const response of openResponses) {
