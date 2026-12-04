@@ -1,7 +1,7 @@
 ---
 created: "2026-11-11"
-updated: "2026-11-22"
-last_updated_session: "authoring-run/ac4e2468-e42e-4789-abc3-09c92e35b753"
+updated: "2026-12-04"
+last_updated_session: "authoring-run/25bb0707-8e0c-478d-97de-2315b5e1c5a2"
 ---
 
 # Interrupted preflight cleanup flow
@@ -126,8 +126,9 @@ The `--cleanup-preflight` branch in `scripts/upgrade-production-images` calls
 a version `1` `preflight-cleanup-result.json` containing `complete` and `unknown`
 in the new invocation directory. Any uncertain create or unconfirmed deletion makes
 `complete` false and exits `1`; confirmed cleanup exits `0`. Invalid evidence
-exits `2` before this directory or Kubernetes operations are created. Interruption
-before a result does not establish completion.
+exits `2` before this directory or Kubernetes operations are created. A failed result
+write is fatal even if the remaining bytes parse as JSON. After a successful
+write, an unavailable stderr stream cannot change the exit status.
 
 The command preserves `.upgrade-lock`, original acknowledgements and prior
 cleanup results. Repeated authorized cleanup verifies already-absent resources
@@ -137,7 +138,10 @@ reconciling database, release and workload state. Cleanup never authorizes resum
 
 ## Debugging and Verification
 
-- Inspect the printed result path and `preflight-cleanup.err` beside it. An
+- Match the exit status to the invocation's `preflight-cleanup.XXXXXXXX/` directory
+  before interpreting its result. Follow the [operator guide](../../guides/deploy/production-preflight-cleanup.md#run-cleanup-against-the-original-evidence)
+  to recover the path if the final notice is missing. Read
+  `preflight-cleanup-result.json` and any `preflight-cleanup.err` there. An
   `unknown` entry identifies the attempt and slot that lack an acknowledgement.
 - Compare original parameters and registered plans without editing them. Missing
   or conflicting facts require operator reconciliation, not a regenerated UID.
@@ -159,6 +163,7 @@ reconciling database, release and workload state. Cleanup never authorizes resum
 
 ## Changelog
 
+- 2026-12-04 15:34: Preserve cleanup exit status when the final notice cannot be delivered. (authoring-run/25bb0707-8e0c-478d-97de-2315b5e1c5a2 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 - 2026-11-22 20:10: Correct the cleanup result source pointer. (authoring-run/ac4e2468-e42e-4789-abc3-09c92e35b753 - bc82a1499fa335fa57e96634a0ff64ff5b82fede)
 
 - 2026-11-18 03:25: Bind cleanup to the selected-image migration helper and chart program. (authoring-run/94311d6d-595a-410d-8621-eb947450804f - 6a4fb6e566fe01b6d5088618531299e02d1686cc)
