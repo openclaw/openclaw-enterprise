@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-04
-last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
+last_updated_session: authoring-run/97141b5f-16aa-4e22-91a3-1f8fa72bc87c
 ---
 
 # Production image upgrade flow
@@ -327,7 +327,9 @@ describes how state migration and retries gate runtime startup.
 Replacement gateways run read-only `openclaw doctor --lint --json --severity-min error`
 serially. `gateway_free_memory` requires one cgroup v2 reading above heap cap
 plus 640 MiB or two above cap plus 256 MiB. After insufficient memory, Doctor requires fresh sufficient readings. A memory
-timeout stops new checks. `revision_pod_change_since_ready` checks required Pods
+timeout stops new checks. `verify_doctor_completion` requires a positive JSON
+report and a fresh receipt printed after Doctor exits successfully.
+`revision_pod_change_since_ready` checks required Pods
 even after Doctor failure. Missing, changed, restarting or unready Pods fail the upgrade.
 See [Doctor recovery](../guides/deploy/production-upgrade-recovery.md#correct-a-doctor-failure).
 
@@ -377,6 +379,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 14:57: Require successful Doctor completion evidence. (authoring-run/97141b5f-16aa-4e22-91a3-1f8fa72bc87c - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 

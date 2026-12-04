@@ -181,9 +181,13 @@ readings must arrive within that Doctor's `--timeout-seconds`. Wait for memory u
 to settle, then resume; consider a larger gateway memory limit if it stays low.
 These readings do not reserve memory or guarantee that the gateway avoids an OOM kill.
 
-A Doctor failure reports its command exit separately from gateway restart
-history. It also names each gateway or agent Pod evicted, deleted, replaced, restarted, or
-not `Ready` since then: an eviction kills Doctor (exit 137) without a restart.
+For `OpenClaw Doctor returned no confirmed successful report`, inspect
+`status/*.doctor.json` and `status/*.doctor.error`.
+
+The upgrade separates command exit and gateway restart diagnostics.
+Its final check names gateway and agent Pods that are no longer Ready or were
+evicted, deleted, replaced, or restarted. Eviction can kill Doctor (exit 137)
+without a restart.
 A higher restart count on the same Pod with last termination
 `OOMKilled` means an OOM restart occurred after the Ready baseline; it does not
 prove Doctor caused it. The restart history is unknown when the gateway Pod was

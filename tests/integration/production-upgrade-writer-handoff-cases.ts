@@ -1614,6 +1614,48 @@ exec "$real_python" "$@"
   const scriptGatewayMemory = (f: RecoveryFixture, reads: (number | string | null)[]) =>
     updateDoctorFixtureState(f, { gatewayFree: reads });
 
+  test("OpenClaw Doctor must confirm success before the upgrade can complete", async (t) => {
+    const f = await fixture(t, { agent: true });
+    for (const fault of [
+      "doctor-empty-output",
+      "doctor-missing-completion",
+      "doctor-truncated-completion",
+      "doctor-stale-completion",
+      "doctor-wrong-completion",
+      "doctor-truncated-report",
+      "doctor-negative-report",
+      "doctor-lost-exit-status",
+    ]) {
+      await f.failNext(fault);
+      const failure = await expectUpgradeFailure(
+        fault === "doctor-empty-output" ? f.run() : f.run("--resume"),
+        `the upgrade must await successful Doctor confirmation after ${fault}`,
+      );
+      assert.match(failure.stderr, /OpenClaw Doctor returned no confirmed successful report/);
+      assert.doesNotMatch(failure.stdout, /Upgraded runtime image/);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    }
+
+    // Resume uses the same recorded deployment and requires fresh confirmation.
+    const completed = await f.run("--resume");
+    assert.match(completed.stdout, /Upgraded runtime image/);
+    assert.equal(existsSync(join(f.evidence, "completed")), true);
+    assert.deepEqual(
+      (await f.events()).filter((event) => event.startsWith("agent-deploy ")),
+      ["agent-deploy agt_test"],
+    );
+    const reportFiles = (await readdir(join(f.evidence, "status"))).filter((name) =>
+      name.endsWith(".doctor.json"),
+    );
+    assert.equal(reportFiles.length, 1);
+    const [reportFile] = reportFiles;
+    assert.ok(reportFile);
+    assert.equal(
+      await f.readEvidence(join("status", reportFile)),
+      '{"ok":true,"checksRun":1,"checksSkipped":0,"findings":[]}\n',
+    );
+  });
+
   // Exit 137 is a kill. Only the gateway container's status, with a restart after the
   // gateway became Ready, shows that the container hit its memory limit.
   test("OpenClaw Doctor waits for free gateway memory and names an OOM kill only from the container status", async (t) => {

@@ -1655,7 +1655,10 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         const used = free === "unlimited" ? 1024 ** 3 : limit - Number(free) * 1024 ** 2 + cache;
         out(`${free === "unlimited" ? "max" : limit}\n${used}\nanon 1\ninactive_file ${cache}\n`);
       } else if (args.includes("exec") && args.includes("doctor")) {
-        log(`doctor ${args.slice(args.indexOf("--") + 1).join(" ")}`);
+        const remote = args.slice(args.indexOf("--") + 1);
+        const commandStart = remote.indexOf("env");
+        assert.notEqual(commandStart, -1);
+        log(`doctor ${remote.slice(commandStart).join(" ")}`);
         // Kubernetes evicts, replaces or restarts the gateway while Doctor runs, as node memory
         // pressure did on a production-shaped cluster (finding 2736). Doctor then passes, or
         // fails as a fault below says.
@@ -1715,7 +1718,62 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
           await new Promise((resolve) => setTimeout(resolve, Number(state.doctorSpanMs)));
           log("doctor-end");
         }
-        out("{}");
+        const report = '{"ok":true,"checksRun":1,"checksSkipped":0,"findings":[]}\n';
+        const losesFailure = take("doctor-lost-exit-status");
+        const missingReceipt = take("doctor-missing-completion");
+        const reply = (stdout: string) => {
+          out(stdout);
+          return io.exit(0);
+        };
+        if (take("doctor-empty-output")) {
+          return reply("");
+        }
+        if (commandStart === 0 || missingReceipt) {
+          return reply(report);
+        }
+        const [shell, shellFlag, script, label, receipt] = remote;
+        assert.ok(shell === "/bin/sh" && shellFlag === "-c");
+        assert.ok(script !== undefined && label !== undefined && receipt !== undefined);
+        assert.match(receipt, /^OCC_DOCTOR_COMPLETE_[0-9a-f]{32}$/u);
+        // Run the submitted shell with a synthetic Doctor process. Faults below
+        // change what the exec client observes after the remote process exits.
+        const result = await spawnResult(
+          shell,
+          [
+            shellFlag,
+            script,
+            label,
+            receipt,
+            "/bin/sh",
+            "-c",
+            'printf "%s" "$1"; exit "$2"',
+            "doctor-fixture",
+            report,
+            losesFailure ? "7" : "0",
+          ],
+          { cwd },
+        );
+        assert.equal(result.status, losesFailure ? 7 : 0);
+        if (take("doctor-truncated-completion")) {
+          state.previousDoctorOutput = result.stdout;
+          save();
+          return reply(result.stdout.slice(0, -8));
+        }
+        if (take("doctor-stale-completion")) {
+          const stale = state.previousDoctorOutput;
+          assert.ok(typeof stale === "string");
+          return reply(stale);
+        }
+        if (take("doctor-wrong-completion")) {
+          return reply(result.stdout.replace(receipt, `wrong-${receipt}`));
+        }
+        if (take("doctor-negative-report")) {
+          return reply(result.stdout.replace('"ok":true', '"ok":false'));
+        }
+        if (take("doctor-truncated-report")) {
+          return reply(result.stdout.replace(report, '{"ok":'));
+        }
+        out(result.stdout);
       } else if (args.includes("exec")) {
         if (args.includes("worker") && state.simulatePair && take("fail-capability")) {
           return fail(9);
