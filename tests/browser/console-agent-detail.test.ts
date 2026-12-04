@@ -339,8 +339,18 @@ test("the Agent Network proxy editor sends a Source reference and refuses URL cr
   await page.getByLabel("Proxy credential Source name").fill("Proxy Basic authentication");
   const credential = `Basic ${Buffer.from(`proxy-user:${password}`).toString("base64")}`;
   await page.getByLabel("Proxy credential value").fill(credential);
+  // The pending response will select the created Source. Keep the editor locked until then.
+  const enrollment = await holdRequests(t, page, fixture.origin + sourcesPath, {
+    method: "POST",
+    afterServer: true,
+    once: true,
+  });
   await page.getByRole("button", { name: "Create credential", exact: true }).click();
+  await enrollment.requested;
+  assert.equal(await picker.isDisabled(), true);
+  enrollment.release();
   await page.getByText(/^Credential Source created:/).waitFor();
+  assert.equal(await picker.isEnabled(), true);
   const sourceId = await picker.inputValue();
   assert.match(sourceId, /^cs_/);
   assert.equal(await page.getByLabel("Proxy credential value").inputValue(), "");

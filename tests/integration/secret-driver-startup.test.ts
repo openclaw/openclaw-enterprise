@@ -192,6 +192,7 @@ test("TokenService startup checks the identity marker in the selected Secret Dri
   });
   assert.throws(() => initial.registerDriver(unsupportedClientScope), /capability contract/);
   assert.deepEqual(owner.clientScopes, {
+    "oauth2-public": ["installation", "namespace"],
     oauth2: ["installation", "namespace"],
     "github-app": ["installation", "namespace"],
   });

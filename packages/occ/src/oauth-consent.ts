@@ -26,7 +26,7 @@ import {
   ScopeViolationError,
 } from "./errors.ts";
 import type { StoredCredentialClient } from "./ports/credential-clients.ts";
-import { clientMetadata } from "./credential-client-administration.ts";
+import { clientMetadata, supportsClientRegistration } from "./credential-client-administration.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
@@ -195,8 +195,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         .filter(
           (client): client is Extract<typeof client, { kind: "oauth2" }> =>
             client.kind === "oauth2" &&
-            matchesConnection(client, namespaceId, version, owner, instanceId) &&
-            supportsRenewal(client, version),
+            matchesConnection(client, namespaceId, version, owner, instanceId),
         )
         .map((client) => clientMetadata(client));
     });
@@ -485,25 +484,12 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     owner: TokenServiceDriver,
     instanceId: string,
   ): boolean {
-    const scope = client.namespaceId === undefined ? "installation" : "namespace";
+    const expectedOwner = client.tokenEndpointAuthMethod === "none" ? undefined : instanceId;
     return (
       (client.namespaceId === undefined || client.namespaceId === namespaceId) &&
-      owner.clientScopes.oauth2?.includes(scope) === true &&
-      (client.tokenEndpointAuthMethod === "none" || client.tokenServiceInstanceId === instanceId) &&
+      supportsClientRegistration(owner, client) &&
+      client.tokenServiceInstanceId === expectedOwner &&
       matchesOAuthTemplate(client, version)
-    );
-  }
-
-  function supportsRenewal(
-    client: Extract<StoredCredentialClient, { kind: "oauth2" }>,
-    version: OAuthConnectionTemplateVersion,
-  ): boolean {
-    return (
-      deps.oauthIssuer?.supportsRenewal?.({
-        tokenUrl: version.tokenUrl,
-        method: client.tokenEndpointAuthMethod,
-        requirePublicAddresses: version.mode === "mcp_discovery",
-      }) !== false
     );
   }
 
@@ -526,9 +512,6 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       )
     ) {
       throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
-    }
-    if (!supportsRenewal(client, version)) {
-      throw new BrowserAuthorizationError("renewal_unsupported", "fix_configuration");
     }
     return clientMetadata(client);
   }

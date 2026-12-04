@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-04
-last_updated_session: authoring-run/36e000e5-1966-495f-a3be-15cba105f312
+last_updated_session: authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -157,9 +157,9 @@ original error. Crashes can require [lock recovery](../guides/operate/local-setu
 The helper closes temporary output before renaming and removes it on failure,
 preserving the previous record.
 
-`--replace-key` updates the Source or Secret and redeploys. The helper saves
-the pre-update revision ID after replacement so retries cannot accept the old
-key. Reruns check drift before following newer revisions. For stopped Agents
+After `--replace-key` updates the Source or Secret, First Agent records the
+latest revision ID. That revision might still use the old key. Retries check
+for drift and reuse only a newer revision or deploy one. For stopped Agents
 the helper exits with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
 `/sandbox/enterprise` workspace and frozen Codex policy: `sandbox: "danger-full-access"`
 and `approvalsReviewer: "user"` for API-key and PAT sources. Prior PAT revisions
@@ -298,6 +298,7 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-04 22:23: Check revisions after key replacement. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)
 - 2026-12-04 20:15: Clarify Source access checks and use the standard flow diagram format. (authoring-run/36e000e5-1966-495f-a3be-15cba105f312 - d9aaaeb458a49fe50e54e15e8fd75aed34300c8f)
 - 2026-12-04 20:15: Distinguish the Embedded Source from the direct Dedicated Secret during recovery. (authoring-run/fa175d4c-facb-41bf-898d-311a35be3d2b - 7a146e82a0fc6acd8e4d2602f0b78de52558654a)
 - 2026-12-04 20:12: Shorten the entry points and First Agent recovery steps. (authoring-run/03af07bf-a661-4afe-9730-faf1513c3e6e - f6441bcd10f3694b9aa1d727827fd915a02d315b)

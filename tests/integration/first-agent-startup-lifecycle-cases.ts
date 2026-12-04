@@ -66,7 +66,7 @@ export function registerFirstAgentDeploymentCases({
         const namespaceId = `ns_${suffix}`;
         const agentId = `agt_${suffix}`;
         const configurationId = `cfg_${suffix}`;
-        const revisionId = `rev_${suffix}`;
+        let revisionId = `rev_${suffix}`;
         const base = `/namespaces/${namespaceId}`;
         const agentPath = `${base}/agents/${agentId}`;
         const name = "state-contract-test";
@@ -125,7 +125,9 @@ export function registerFirstAgentDeploymentCases({
               : undefined;
             let data: Record<string, unknown> | Record<string, unknown>[] | undefined;
             let status = 200;
-            const meta: { requestId: string; nextCursor?: null } = { requestId: `req_${suffix}` };
+            const meta: { requestId: string; nextCursor?: string | null } = {
+              requestId: `req_${suffix}`,
+            };
             switch (`${request.method} ${request.url}`) {
               case "GET /installation":
                 data = { id: installationId };
@@ -169,6 +171,12 @@ export function registerFirstAgentDeploymentCases({
                 break;
               case `PATCH ${base}/credential-sources/${sourceId}`:
                 assert.deepEqual(body, { secret: "replacement-model-key" });
+                assert.equal(replaced, false);
+                // Another operator deployed the same Agent while the helper collected
+                // the key. That revision could already have staged the old value.
+                assert.ok(revision);
+                revisionId = "rev_00000000-0000-4000-8000-000000000002";
+                revision = { ...revision, id: revisionId };
                 replaced = true;
                 data = source;
                 break;
@@ -228,7 +236,7 @@ export function registerFirstAgentDeploymentCases({
                 break;
               case `GET ${agentPath}/revisions?limit=1`:
                 data = revision ? [{ id: revision.id }] : [];
-                meta.nextCursor = null;
+                meta.nextCursor = replaced ? "v1.2" : null;
                 break;
               case `GET ${networkPath}`:
                 data = {
@@ -400,8 +408,8 @@ export function registerFirstAgentDeploymentCases({
           assert.equal(binding.resourceKind, "credential_source");
           assert.equal(binding.resourceId, sourceId);
 
-          // Replacement must request a new revision even when the first ID never
-          // reached the helper. A temporary refusal must leave that Deploy retryable.
+          // The concurrent revision can still use the old key. Retry its replacement
+          // after Deploy refuses, without asking for or saving the credential again.
           await writeFile(credentialFile, "replacement-model-key");
           const refused = /rejected POST .*\/deploy \(HTTP 503 DEPENDENCY_UNAVAILABLE/;
           const replacement = await runFirstAgentAsync(env, "--replace-key");
