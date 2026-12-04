@@ -3577,31 +3577,40 @@ test(
                 configurationId: string;
                 configHash: string;
                 policyHash: string;
+                account?: typeof account;
               };
               assert.equal(releaseData.sandboxId, deployment.metadata?.uid);
               assert.equal(releaseData.podUid, harness.podUid);
               assert.equal(releaseData.configurationId, revision.configurationId);
               assert.equal(releaseData.configHash, sha256Hex(boxToml));
               assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
-              assert.equal(boxToml.includes("api.openai.com"), false);
-              if (custom) {
-                assert.ok(boxToml.includes("llm.example.test:443/v1/responses"));
-              } else {
-                assert.deepEqual(JSON.parse(release!.data!.release!).account, account);
-                assert.deepEqual(
-                  revision.credentialDeployment!.injectionPolicies[0]!.allowedRequests.map(
-                    ({ subject, host, requestPolicy }) => ({ subject, host, requestPolicy }),
-                  ),
-                  [
-                    ["POST", "codex/responses"],
-                    ["GET", "wham/accounts/check"],
-                    ["GET", "wham/config/bundle"],
-                  ].map(([method, path]) => ({
-                    subject: "agent",
-                    host,
-                    requestPolicy: { type: "http", method, path: "/backend-api/" + path },
-                  })),
-                );
+              const requests = custom
+                ? [["POST", "/v1/responses"]]
+                : [
+                    ["POST", "/backend-api/codex/responses"],
+                    ["GET", "/backend-api/wham/accounts/check"],
+                    ["GET", "/backend-api/wham/config/bundle"],
+                  ];
+              assert.deepEqual(
+                revision.credentialDeployment!.injectionPolicies[0]!.allowedRequests.map(
+                  ({ subject, host, requestPolicy }) => ({ subject, host, requestPolicy }),
+                ),
+                requests.map(([method, path]) => ({
+                  subject: "agent",
+                  host,
+                  requestPolicy: { type: "http", method, path },
+                })),
+              );
+              // Check every destination shipped to Box, including any extra default route.
+              const destinations = [...boxToml.matchAll(/^destinations = (.+)$/gmu)].flatMap(
+                ([, list]) => JSON.parse(list!) as string[],
+              );
+              assert.deepEqual(
+                destinations.sort(),
+                requests.map(([, path]) => `${host}:443${path}`).sort(),
+              );
+              if (!custom) {
+                assert.deepEqual(releaseData.account, account);
                 if (!previous) {
                   await subtest.test(
                     "renew the model-only delivery on this running Pod",
