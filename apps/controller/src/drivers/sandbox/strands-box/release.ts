@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { KubernetesObject } from "@kubernetes/client-node";
 import type {
   CredentialDeploymentConfiguration,
+  CredentialProjection,
   SandboxHarnessStatus,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
@@ -79,6 +80,7 @@ export function executionRelease(
     configuration: CredentialDeploymentConfiguration;
   },
   status: LauncherStatus,
+  account?: CredentialProjection["account"],
 ) {
   const { released: _released, materialProof: _proof, ...receipt } = status;
   const release = {
@@ -86,6 +88,15 @@ export function executionRelease(
     sandboxId: target.configuration.targetRef.sandboxId,
     configurationId: target.configuration.configurationId,
     podUid: target.podUid,
+    ...(account
+      ? {
+          account: {
+            accountId: account.accountId,
+            planType: account.planType,
+            isFedramp: account.isFedramp,
+          },
+        }
+      : {}),
   };
   return {
     apiVersion: "v1",

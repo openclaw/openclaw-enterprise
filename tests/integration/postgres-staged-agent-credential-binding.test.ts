@@ -82,8 +82,10 @@ import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
 } from "./sandbox-driver-installation-fixture.ts";
+import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
+import { DEVICE_ACCOUNT_ID, DEVICE_OAUTH_ACCESS_TOKEN } from "../helpers/device-token-service.ts";
+import { redirectProviderFetch, startProviderServer } from "../helpers/provider-http-transport.ts";
 import { attachStagedBoxKubernetesHarness } from "./strands-box-staged-fixture.ts";
-import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 type Wire = Record<string, unknown>;
@@ -2986,7 +2988,6 @@ test(
     });
 
     type StockBoxGrant = {
-      profile: "openai-responses";
       agentId: string;
       sourceId: string;
       allowRepositoryAccess?: boolean;
@@ -3120,21 +3121,24 @@ test(
         const wrong = await mountStockBox(
           subtest,
           stockBoxInstallation({
-            agentGrants: [
-              { profile: "openai-responses", agentId: approved.id, sourceId: nativeSource.id },
-            ],
+            agentGrants: [{ agentId: approved.id, sourceId: nativeSource.id }],
           }),
         );
         const mismatch = await assertRefusedBoxDeploy(approved, wrong.app, model.id);
         assert.match(mismatch.message, /Staged Strands Box requires the configured Agent/);
         await assertStopped();
         const agentGrant: StockBoxGrant = {
-          profile: "openai-responses",
           agentId: approved.id,
           sourceId: model.id,
         };
         const stagedConfig = (overrides: Parameters<typeof stockBoxInstallation>[0] = {}) =>
           stockBoxInstallation({ agentGrants: [agentGrant], ...overrides });
+        // An old Responses-only approval cannot opt the Agent into other model routes.
+        const priorGrant = { ...agentGrant, profile: "openai-responses" };
+        await assert.rejects(
+          loadInstallationFile(subtest, stagedConfig({ agentGrants: [priorGrant] })),
+          /Review the named Agent, model Source and allowed endpoints/,
+        );
         await assert.rejects(
           loadInstallationFile(
             subtest,
@@ -3342,7 +3346,14 @@ test(
         // workload inputs for the previous Source in its tenant.
         const retained = {
           metadata: { name: "previous-target" },
-          data: { "workload.json": JSON.stringify({ stockStaged: { sourceId: model.id } }) },
+          data: {
+            "workload.json": JSON.stringify({
+              stockStaged: validateStockRevision(
+                revision,
+                stagedConfig().drivers.sandbox.configuration,
+              ),
+            }),
+          },
         };
         Reflect.set(
           replacement.sandboxDriver,
@@ -3398,11 +3409,49 @@ test(
       },
     ] as const) {
       await t.test(name, async (subtest) => {
-        // Rotate only this case's Source. Other Agents still use nativeSource.
-        const model =
-          mode === "pod-spec"
-            ? await createStaticSource("Box AMD64 model", { config: { provider_preset: "openai" } })
-            : nativeSource;
+        // Exercise both model presentations through the same real admission and Worker paths.
+        const account = { accountId: DEVICE_ACCOUNT_ID, planType: "plus", isFedramp: false };
+        const custom = mode === "pod-spec";
+        const host = custom ? "llm.example.test" : "chatgpt.com";
+        const overrides = custom
+          ? {
+              harnessOverrides: {
+                modelProvider: { protocol: "openai-responses", baseUrl: "https://" + host + "/v1" },
+              },
+            }
+          : {};
+        const model = custom
+          ? await createStaticSource("Box AMD64 model", {
+              connectionTemplateId: (
+                await request(
+                  "POST",
+                  "/connection-templates",
+                  {
+                    namespaceId,
+                    displayName: "Box model endpoint",
+                    mode: "static",
+                    destinations: [{ method: "POST", host, port: 443, path: "/v1/responses" }],
+                  },
+                  201,
+                )
+              ).id,
+            })
+          : await owner.createSource(
+              {
+                type: "oauth2-refresh-token",
+                namespaceId,
+                name: "Box Codex account",
+                consent: { kind: "builtin_codex", ownerPrincipalId: principal.id, account },
+                grant: {
+                  accessToken: randomUUID(),
+                  refreshToken: randomUUID(),
+                  expiresAt: new Date(Date.now() + 1_800_000).toISOString(),
+                  requestedScopes: ["openid"],
+                  grantedScopes: ["openid"],
+                },
+              },
+              subtest.signal,
+            );
         const createCodexAgent = () =>
           createDedicatedAgent(`Box AMD64 Codex ${randomUUID()}`, {
             configurationId: codexConfiguration.id,
@@ -3414,9 +3463,8 @@ test(
           stockBoxInstallation({
             arch: "amd64",
             providerHarness: mode,
-            agentGrants: [
-              { profile: "openai-responses", agentId: approved.id, sourceId: model.id },
-            ],
+            endpoints: [{ host, ports: [443] }],
+            agentGrants: [{ agentId: approved.id, sourceId: model.id }],
           }),
         );
         const replacement = mode === "pod-spec" ? randomUUID() : undefined;
@@ -3438,12 +3486,18 @@ test(
           await assertRefusedBoxDeploy(await createCodexAgent(), box.app, model.id);
         }
 
+        if (custom) {
+          // The default OpenAI route no longer has this Template's permission.
+          const denied = await assertRefusedBoxDeploy(approved, box.app, model.id);
+          assert.match(denied.message, /Connection Template/);
+        }
+
         type Harness = Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
         const deployAndStop = async (previous?: Harness) => {
           const deployed = await request(
             "POST",
             `${base}/agents/${approved.id}/deploy`,
-            {},
+            overrides,
             202,
             box.app,
           );
@@ -3537,6 +3591,62 @@ test(
               assert.equal(releaseData.configurationId, revision.configurationId);
               assert.equal(releaseData.configHash, sha256Hex(boxToml));
               assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
+              assert.doesNotMatch(boxToml, /api\.openai\.com/u);
+              if (custom) {
+                assert.ok(boxToml.includes("llm.example.test:443/v1/responses"));
+              } else {
+                assert.deepEqual(JSON.parse(release!.data!.release!).account, account);
+                assert.deepEqual(
+                  revision.credentialDeployment!.injectionPolicies[0]!.allowedRequests.map(
+                    ({ subject, host, requestPolicy }) => ({ subject, host, requestPolicy }),
+                  ),
+                  [
+                    ["POST", "codex/responses"],
+                    ["GET", "wham/accounts/check"],
+                    ["GET", "wham/config/bundle"],
+                  ].map(([method, path]) => ({
+                    subject: "agent",
+                    host,
+                    requestPolicy: { type: "http", method, path: "/backend-api/" + path },
+                  })),
+                );
+                if (!previous) {
+                  await subtest.test(
+                    "renew the model-only delivery on this running Pod",
+                    async (renew) => {
+                      const issuer = await startProviderServer(renew, (_req, response) => {
+                        response.setHeader("content-type", "application/json");
+                        response.end(
+                          JSON.stringify({
+                            access_token: DEVICE_OAUTH_ACCESS_TOKEN,
+                            token_type: "Bearer",
+                          }),
+                        );
+                      });
+                      redirectProviderFetch(
+                        renew,
+                        new Set(["https://auth.openai.com/oauth/token"]),
+                        "http://127.0.0.1:" + issuer.port,
+                      );
+                      await box.owner.forceRefresh(
+                        {
+                          sourceRef: { kind: "credential_source", namespaceId, id: model.id },
+                          tokenServiceInstanceId: instanceId,
+                        },
+                        renew.signal,
+                      );
+                      const refresh = harness.getObject<V1Secret>(
+                        "Secret",
+                        harness.harnessName + "-refresh",
+                      );
+                      const payload = JSON.parse(
+                        Buffer.from(refresh!.data!["tokens.json"]!, "base64").toString(),
+                      );
+                      assert.ok(payload.tokens[model.id].value === DEVICE_OAUTH_ACCESS_TOKEN);
+                    },
+                  );
+                }
+              }
 
               const path = `${base}/agents/${approved.id}`;
               const held = mode === "pod-spec" && !previous ? harness.holdPodOnDelete() : undefined;
@@ -3777,7 +3887,6 @@ test(
             arch: "amd64",
             agentGrants: [
               {
-                profile: "openai-responses",
                 agentId: directBoxAgent.id,
                 sourceId: nativeSource.id,
               },
@@ -3799,7 +3908,6 @@ test(
             arch: "amd64",
             agentGrants: [
               {
-                profile: "openai-responses",
                 agentId: directBoxAgent.id,
                 sourceId: nativeSource.id,
               },
@@ -3831,7 +3939,6 @@ test(
             providerHarness: "pod-spec",
             agentGrants: [
               {
-                profile: "openai-responses",
                 agentId: directBoxAgent.id,
                 sourceId: nativeSource.id,
               },
@@ -4462,7 +4569,7 @@ test(
         const admissionApp = createApp(admissionController);
 
         const wholeAgentController = buildStagedController({
-          agentModelGrant: () => STOCK_RESPONSES_MATCH,
+          agentModelGrant: () => "agent",
           supportsCredentialDeployment: () => true,
         });
         assert.equal(
@@ -7142,7 +7249,6 @@ test(
 
           await codex.test("a delivery owner swap during the final Template read", async (race) => {
             const agentGrant: StockBoxGrant = {
-              profile: "openai-responses",
               agentId: agent.id,
               sourceId: source.id,
             };

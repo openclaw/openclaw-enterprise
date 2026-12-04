@@ -35,10 +35,7 @@ import {
   connectStockControl,
   pipeStockBox,
 } from "../../deploy/runtime/strands-box/stock-launch-transport.mjs";
-import {
-  holdStockCredentials,
-  holdStockKey,
-} from "../../deploy/runtime/strands-box/stock-stage.mjs";
+import { holdStockCredentials } from "../../deploy/runtime/strands-box/stock-stage.mjs";
 import { nativeStatus } from "../../deploy/runtime/strands-box/status.mjs";
 import {
   readWorkspaceOutcome,
@@ -1552,13 +1549,33 @@ test(
     const tls = await harnessTlsFixture(t);
     const { directory } = tls;
     const { listener, launcher } = await controlPair(t, tls, "control.sock");
-    const target = { sourceId: `cs_${randomUUID()}`, configurationId: `cfg_${randomUUID()}` };
+    const sourceId = `cs_${randomUUID()}`;
+    const target = {
+      sourceId,
+      configurationId: `cfg_${randomUUID()}`,
+      sources: [
+        {
+          sourceId,
+          bindingRef: "model",
+          environment: "CODEX_ACCESS_TOKEN",
+          presentation: "bearer",
+          rotating: true,
+          credsd: ["model"],
+        },
+      ],
+    };
     const owner = {
       configurationId: target.configurationId,
       podUid: randomUUID(),
       sandboxId: randomUUID(),
     };
-    const delivery = { sourceId: target.sourceId, version: randomUUID(), value: randomUUID() };
+    const account = { accountId: randomUUID(), planType: "plus", isFedramp: false };
+    const initial = {
+      version: randomUUID(),
+      value: randomUUID(),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    };
+    const delivery = { sourceId, ...initial };
     const { diagnostic, server } = await supervisor(t, {
       staged: { tls, control: listener, target },
     });
@@ -1583,7 +1600,15 @@ test(
     const materialPath = join(directory, "material.json");
     const releasePath = join(directory, "release");
     const hold = (control: Socket) =>
-      holdStockKey(control, target, owner.podUid, "config", "policy", materialPath, releasePath);
+      holdStockCredentials(
+        control,
+        target,
+        owner.podUid,
+        "config",
+        "policy",
+        materialPath,
+        releasePath,
+      );
     const proofKey = createHash("sha256").update(randomUUID()).digest("hex");
     await writeFile(materialPath, JSON.stringify({ ...owner, proofKey, deliveries: [delivery] }));
     const stagedRecord = once(listener, "data");
@@ -1602,8 +1627,12 @@ test(
     assert.equal(receipt.policyHash, createHash("sha256").update("policy").digest("hex"));
     assert.deepEqual(receipt.versions, { [target.sourceId]: delivery.version });
     const releasedRecord = once(listener, "data");
-    await writeFile(releasePath, JSON.stringify({ ...owner, ...receipt }));
-    assert.equal(await pending, delivery.value);
+    await writeFile(releasePath, JSON.stringify({ ...owner, ...receipt, account }));
+    const held = await pending;
+    assert.deepEqual(held.account, account);
+    assert.deepEqual(held.credsd, [
+      { credential: "model", sourceId, rotating: true, format: "bearer", initial },
+    ]);
     await releasedRecord;
     // Release alone cannot assert native readiness. Workload frames cannot change the receipt.
     assert.deepEqual(await status(), {
@@ -1697,7 +1726,7 @@ test(
 );
 
 test(
-  "stock staging routes direct static and rotating Sources to credsd, binds multi-static materialProof, and inner.mjs enforces phantoms",
+  "stock staging routes direct static and rotating Sources to credsd, binds all initial deliveries, and inner.mjs enforces phantoms",
   { timeout: 10000 },
   async (t) => {
     const tls = await harnessTlsFixture(t);
@@ -1716,6 +1745,7 @@ test(
           environment: "OPENAI_API_KEY",
           presentation: "bearer",
           rotating: false,
+          credsd: ["model"],
         },
         {
           sourceId: staticDirectId,
@@ -1790,14 +1820,7 @@ test(
     };
     const expectedProof = createHmac("sha256", Buffer.from(proofKey, "hex"))
       .update(body.staged.challenge)
-      .update("\0")
-      .update(modelDelivery.sourceId)
-      .update("\0")
-      .update(modelDelivery.value)
-      .update("\0")
-      .update(staticDelivery.sourceId)
-      .update("\0")
-      .update(staticDelivery.value)
+      .update(JSON.stringify([modelDelivery, staticDelivery, oauthDelivery]))
       .digest("hex");
     assert.equal(body.staged.materialProof, expectedProof);
     assert.deepEqual(body.staged.versions, {
@@ -1811,12 +1834,14 @@ test(
       JSON.stringify({ ...owner, challenge, configHash, policyHash, versions }),
     );
     const held = await pending;
-    // Outer launcher env holds ONLY OPENAI_API_KEY; direct static and OAuth keys go exclusively to stock-credsd.
-    assert.deepEqual(held.env, {
-      OPENAI_API_KEY: modelDelivery.value,
-    });
-    assert.equal(Object.hasOwn(held.env, "STRIPE_API_KEY"), false);
     assert.deepEqual(held.credsd, [
+      {
+        credential: "model",
+        sourceId: modelSourceId,
+        rotating: false,
+        format: "bearer",
+        initial: { version: modelDelivery.version, value: modelDelivery.value },
+      },
       {
         credential: "api_0",
         sourceId: staticDirectId,

@@ -217,25 +217,31 @@ Keep `agentGrants` omitted for a dedicated key; add the [saved pair](#use-a-mana
 
 [Apply changes](../../guides/deploy/production-installation-changes.md) with matching chart and images. On an immutable startup Secret, stage a successor Secret (`installation.secretName`, same Installation ID and key) and retain the original until rollout and API/Worker startup checks pass.
 
-Keep workload identity disabled (`servicePrincipalCredentials: { mode: disabled }`; the stock launcher rejects projected service account tokens) and use the OpenAI defaults above rather than a custom receiver `baseUrl`.
+Keep workload identity disabled (`servicePrincipalCredentials: { mode: disabled }`; the stock launcher rejects projected service account tokens) and use the OpenAI defaults above for dedicated-key mode.
 
 Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key on unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Verify release artifacts and requalify profiles per [stock launcher requirements](../../flows/strands-box-companion.md#stock-launcher). Box issues a placeholder substituted only on `POST api.openai.com/v1/responses`; set OpenAI spending limits since every container process can call it. It uses `unprotected` admission (no Git, extra endpoints, standalone search or managed plugins). When migrating from another launcher, stop old revisions first using a fresh Agent and key while retaining the original Worker for cleanup. Stop halts execution; rotate static keys after retirement or revoke immediately at OpenAI. Omit `stockLauncher` to keep the receiver.
 
-### Use a managed OpenAI Source
+<a id="use-a-managed-openai-source"></a>
 
-Before replacing or rolling back controller software, [retire running managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). This applies when the controller changes. For dedicated keys, follow the image-pair steps.
+### Use a managed model Source
 
-Use an OCE-managed Namespace, `occ` TokenService, migration 0103 (after approval), and the pinned companion image in both the Installation and admission policy. [Register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source), save a stopped dedicated Codex Agent with `harnessAuth: { method: "credential_source", sourceId }` and `credentialSources[0].sourceId`, grant deployer and Agent `credential_source:operate` on each attached Source, and configure `kubernetes.stockLauncher.agentGrants`:
+Before changing controller or companion versions, [retire running revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). The Installation rejects the old Responses-only `profile`. Review the Agent, Source and destinations before replacing its grant.
+
+Use an OCE-managed Namespace and the `occ` TokenService. Pin the matching companion in the Installation and admission policy. Choose the model Source and list its host on port 443 in `policy.network.endpoints`:
+
+- [Static OpenAI API key](../credential-sources/managed-static.md#register-a-source) or compatible static Template. Approve the configured Responses endpoint.
+- Codex OAuth. Approve `chatgpt.com`. Under `/backend-api/`, Codex can send `POST codex/responses`, `GET wham/accounts/check` and `GET wham/config/bundle` over HTTPS. Imported PATs are unsupported.
+
+Save a stopped dedicated Codex Agent. List the Source in `credentialSources` and set `harnessAuth: { method: "credential_source", sourceId }`. Grant the deployer and Agent `credential_source:operate` on each Source. Set `kubernetes.stockLauncher.agentGrants` only if **every process in that Agent** may use those requests with the credential:
 
 ```yaml
 agentGrants:
   - agentId: <saved Agent ID>
-    sourceId: <OpenAI Source ID>
-    profile: openai-responses
-    allowRepositoryAccess: true # optional: GitHub App repository access
+    sourceId: <model Source ID>
+    allowRepositoryAccess: true # optional for GitHub App access
 ```
 
-Only the named Agent uses this Source under `v8` `standalone` admission. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins and executable-specific rules remain unavailable.
+Box checks the admitted request before replacing a placeholder. Listing a host alone grants no credential access. Leave `sandboxNetworkPolicyCeiling` empty. Managed Plugins and executable restrictions remain unsupported.
 
 #### Repository access and direct API Sources
 

@@ -128,33 +128,37 @@ policy must remain in force for the full lifetime of the exemption.
    exemption before removing the guard. Deleting the policy or binding first
    removes protection even with `failurePolicy: Fail`.
 
-Box starts the workload in private Linux namespaces. The launcher replaces
-present sensitive procfs entries with empty mounts. Startup checks the masks
-and enforced profiles. No application sandbox is required. The listener waits
-up to 180 seconds for its pinned certificate receipt. A mismatch prevents
-Box from starting. The launcher then has 60 seconds to connect over the
-private socket for Harness frames. Loss of supervision ends the
-workload. If the [stock launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
-receives `SIGTERM` or `SIGINT` during the version check, it stops the probe
-and waits for it to exit. If it is waiting for the control socket, it cancels
-the connection. In both cases it exits without launching Box. After launch,
-it forwards shutdown to Box.
-The key remains a startup snapshot.
+Box starts the workload in private Linux namespaces. The launcher masks
+sensitive procfs entries with empty mounts. Startup checks the masks and
+profiles. The listener waits 180 seconds for its pinned certificate receipt.
+A mismatch prevents launch. The launcher has 60 seconds to connect the
+private Harness socket. Loss of supervision ends the workload.
+
+On `SIGTERM` or `SIGINT`, the [launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
+stops and waits for the version probe, cancels a pending connection or forwards
+shutdown to a running Box. Dedicated keys remain startup snapshots.
 
 ### Managed Source startup
 
 In [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source),
-the Worker authenticates the idle launcher. Only the trusted launcher mounts
-credentials. Over pinned TLS it reports Source versions, policy and config hashes,
-a challenge and an HMAC. The Worker verifies the HMAC of the challenge and model
-key with a fresh key from the Secret. Neither proof nor key enters the release
-ConfigMap. Verify procfs masks separately.
+the [Box compiler](../../apps/controller/src/drivers/sandbox/strands-box/model.ts)
+uses the admitted network policy for connections. For each Source, only its
+injection rules allow Box to replace the placeholder. The operator must allow
+the destination in the Installation and approve the Agent and model Source.
+
+Only the trusted launcher mounts credentials. Over pinned TLS it reports
+Source versions and policy and configuration hashes. The Worker checks
+an HMAC over its challenge and every initial delivery, including expiry when
+present. Neither the proof nor the credentials enter the release ConfigMap.
+
+For Codex OAuth, the Worker releases the account ID, plan and FedRAMP setting
+from the Source. Codex forms its account headers and sends the placeholder
+over HTTPS. Verify procfs masks separately.
 
 Credential Proxy checks CREATE replies, rereads the Secret even after lost
 replies and preserves it on adoption. TokenService verifies values and versions.
-The Worker rechecks authority. Immediately before each Secret or release CREATE,
-it rechecks the selected Drivers, verifier and observer. For first release it
-matches staged Git expiry against TokenService and checks the earliest deadline.
+Before each Secret or release CREATE, the Worker checks the selected Drivers, verifier and observer. For first release it
+matches rotating token expiry against TokenService and checks the earliest deadline.
 Expiry blocks CREATE (`CREDENTIAL_ACTIVATION_PENDING`). Persistent delay fails
 at the convergence deadline (normally 15 minutes). Static credentials have no
 staged deadline. Validity can change during the write.
@@ -163,7 +167,9 @@ Sandbox can recover a matching release after expiry. A replacement launcher
 cannot reuse it. Stop and redeploy to replace the immutable seed. Retirement
 confirms Pod and credential removal before settling withdrawal.
 
-### Git renewal after release
+<a id="git-renewal-after-release"></a>
+
+### Token renewal after release
 
 TokenService saves the replacement before the Proxy writes the refresh Secret.
 The Worker checks custody before and after reading it. Version, value and effective
@@ -173,9 +179,8 @@ If delivery was pending or the version changed during the read, the Worker retri
 a stale version on the next pass. Pending delays DNS refresh without retiring the
 revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
 
-A released OAuth Source has no Git delivery version. If custody's renewal push has not reached
-the Pod or was refused, the projection reads `pending` until the Pod's token expires, then fails
-with `CREDENTIAL_SOURCE_VERSION_CHANGED`.
+If an OAuth renewal does not reach the Pod, the projection stays `pending`
+until the Pod's token expires, then fails with `CREDENTIAL_SOURCE_VERSION_CHANGED`.
 
 After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
 reads `-refresh` on each rotating token lookup. Git and draft requests share

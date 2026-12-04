@@ -81,7 +81,18 @@ function procEntries() {
   return entries;
 }
 
-export function prepareStockConfig(config = readFileSync("/etc/strands-box/box.toml", "utf8")) {
+export function prepareStockConfig(
+  config = readFileSync("/etc/strands-box/box.toml", "utf8"),
+  account,
+) {
+  if (account !== undefined) {
+    // Only the trusted release supplies account metadata. Box supplies the access placeholder.
+    const field = "OCE_CODEX_CHATGPT_ACCOUNT = " + JSON.stringify(JSON.stringify(account)) + "\n";
+    const table = "\n[agent.env]\n";
+    config = config.includes(table)
+      ? config.replace(table, () => table + field)
+      : config + table + field;
+  }
   const sections = config.split("\n[agent.filesystem]\n");
   if (sections.length !== 2) throw new Error("Invalid stock Strands Box configuration");
   const paths = procEntries().map(({ path }) => path);

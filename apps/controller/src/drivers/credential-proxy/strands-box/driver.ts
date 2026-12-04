@@ -8,6 +8,7 @@ import {
 } from "@kubernetes/client-node";
 import {
   CredentialSourceId,
+  revisionCredentialSourceSnapshot,
   type CredentialDeploymentConfiguration,
   type CredentialDeploymentContext,
   type CredentialDeploymentReadiness,
@@ -40,12 +41,14 @@ type ProjectionCheck =
       version: "current" | "changed";
       expiresAt?: string;
       gitDelivery?: GitDelivery;
+      account?: CredentialProjection["account"];
       checkSelection: () => { unavailable: string } | undefined;
     }
   | ProjectionFailure;
 type ProjectionStatus = {
   current: boolean;
   gitDelivery: GitDelivery | undefined;
+  account: CredentialProjection["account"];
   expiresAt: string | undefined;
   requireOwner: () => undefined;
 };
@@ -120,7 +123,7 @@ function bindingSourceType(
   context: CredentialDeploymentContext,
   sourceId: string,
 ): string | undefined {
-  return context.revision.credentialSources?.find((s) => s.sourceId === sourceId)?.sourceType;
+  return revisionCredentialSourceSnapshot(context.revision, sourceId)?.sourceType;
 }
 
 function resource(target: Pick<Target, "name" | "namespace">, suffix: "-material" | "-refresh") {
@@ -268,26 +271,21 @@ function matchesSecret(secret: V1Secret, desired: ReturnType<typeof material>) {
 }
 
 // The immutable Pod-owned Secret records the intended versions and a one-time
-// proof key. The launcher's HMAC proves it read this Secret's exact static values
+// proof key. The launcher's HMAC proves it read this Secret's initial deliveries
 // for the current diagnostic challenge without exposing secret bytes on the wire.
 function matchesLauncher(
   status: NonNullable<Target["status"]>,
   versions: Record<string, string>,
   proofKey: string,
-  staticDeliveries: readonly Pick<DeliveryEntry, "sourceId" | "value">[],
+  deliveries: readonly DeliveryEntry[],
 ) {
-  if (staticDeliveries.length === 0 || !isDeepStrictEqual(status.versions, versions)) {
+  if (!isDeepStrictEqual(status.versions, versions)) {
     return false;
   }
-  const hmac = createHmac("sha256", Buffer.from(proofKey, "hex")).update(status.challenge);
-  if (staticDeliveries.length === 1) {
-    hmac.update(staticDeliveries[0]!.value);
-  } else {
-    for (const entry of staticDeliveries) {
-      hmac.update("\0").update(entry.sourceId).update("\0").update(entry.value);
-    }
-  }
-  const proof = hmac.digest();
+  const proof = createHmac("sha256", Buffer.from(proofKey, "hex"))
+    .update(status.challenge)
+    .update(JSON.stringify(deliveries))
+    .digest();
   const reported = Buffer.from(status.materialProof, "hex");
   return proof.length === reported.length && timingSafeEqual(proof, reported);
 }
@@ -354,17 +352,7 @@ function inspectMaterial(
   if (sentData !== undefined && !isDeepStrictEqual(secret.data, sentData)) {
     return undefined;
   }
-  const modelSourceId = context.revision.credentialDeployment!.bindings.find(
-    ({ consumer }) => consumer.kind === "model",
-  )?.sourceRef.id;
-  const modelDelivery = deliveries.find((entry) => entry.sourceId === modelSourceId);
-  const staticDeliveries = deliveries.filter(
-    (entry) => !isRotatingSourceType(bindingSourceType(context, entry.sourceId)),
-  );
-  if (!modelDelivery || !staticDeliveries.some((entry) => entry.sourceId === modelSourceId)) {
-    return undefined;
-  }
-  if (target.status && !matchesLauncher(target.status, versions, proofKey, staticDeliveries)) {
+  if (target.status && !matchesLauncher(target.status, versions, proofKey, deliveries)) {
     return undefined;
   }
   return { uid, deliveries, versions };
@@ -491,27 +479,17 @@ interface ManifestStagedSource {
 
 function stagedSourcesFromManifest(raw: string): readonly ManifestStagedSource[] {
   const staged = asRecord(asRecord(JSON.parse(raw))?.stockStaged);
-  if (!staged) {
+  if (!Array.isArray(staged?.sources) || staged.sources.length === 0) {
     refuse();
   }
-  if (Array.isArray(staged.sources)) {
-    if (staged.sources.length === 0) {
+  return staged.sources.map((entry) => {
+    const record = asRecord(entry);
+    const sourceId = record?.sourceId;
+    if (!Check(CredentialSourceId, sourceId) || typeof record?.rotating !== "boolean") {
       refuse();
     }
-    return staged.sources.flatMap((entry) => {
-      const record = asRecord(entry);
-      const sourceId = record?.sourceId;
-      if (!Check(CredentialSourceId, sourceId)) {
-        refuse();
-      }
-      return [{ sourceId, rotating: record?.rotating === true }];
-    });
-  }
-  const sourceId = staged.sourceId;
-  if (!Check(CredentialSourceId, sourceId)) {
-    refuse();
-  }
-  return [{ sourceId, rotating: false }];
+    return { sourceId, rotating: record.rotating };
+  });
 }
 
 /** Delivery only. Stock Box handles authorized provider requests inside the Pod. */
@@ -525,7 +503,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   private renewalAuthorizer?: RenewalAuthorizer;
 
   constructor(sandbox: StrandsBoxSandboxDriver) {
-    if (!sandbox.agentResponsesGrant) {
+    if (!sandbox.agentModelGrant) {
       refuse();
     }
     this.sandbox = sandbox;
@@ -584,6 +562,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     return {
       current: check.version === "current",
       gitDelivery: check.gitDelivery,
+      account: check.account,
       expiresAt: check.expiresAt,
       requireOwner: () => {
         if (!bound()) {
@@ -622,6 +601,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     const ownerChecks: (() => undefined)[] = [];
     const states: DeliveryState[] = [];
     let releaseBefore: SeedDeadline = Infinity;
+    let account: CredentialProjection["account"];
     for (const delivery of projected.deliveries) {
       const sourceRef = sourceById.get(delivery.sourceId);
       if (!sourceRef) {
@@ -633,6 +613,13 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
           credential: delivery.value,
         }),
       );
+      const auth = context.revision.harnessAuth;
+      if (auth.method === "credential_source" && auth.sourceId === delivery.sourceId) {
+        account = status.account;
+        if ((auth.sourceType === "oauth2-refresh-token") !== (account !== undefined)) {
+          refuse();
+        }
+      }
       ownerChecks.push(status.requireOwner);
       if (status.current) {
         if (status.expiresAt !== delivery.expiresAt) {
@@ -642,7 +629,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         }
         continue;
       }
-      // A held launcher needs its exact immutable seed. Only a released launcher reloads Git.
+      // A held launcher needs its exact immutable seed. Only a released launcher reloads tokens.
       if (
         target.status?.released === true &&
         isRotatingSourceType(bindingSourceType(context, delivery.sourceId))
@@ -685,6 +672,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     }
     return {
       uid: projected.uid,
+      account,
       current: !changed && !pending,
       pending,
       requireOwner: () => {

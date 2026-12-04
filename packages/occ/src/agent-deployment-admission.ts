@@ -169,13 +169,13 @@ export interface ModelCredentialPreset {
   readonly projection: DeploymentCredentialBinding["projection"];
 }
 
-/** Installation approval for one model request by every process of this Agent. */
+/** Installation approval for every process in this Agent to use the approved model routes. */
 export type AgentModelGrant = (input: {
   readonly sandbox: SandboxDriver | undefined;
   readonly agent: Readonly<Agent>;
   readonly source: Readonly<CredentialSource> | undefined;
   readonly harness: RevisionHarnessDescriptor;
-}) => Extract<DeploymentRequestMatch, { subject: "agent" }> | undefined;
+}) => "agent" | undefined;
 
 type ModelCredentialAuthority =
   | { readonly kind: "preset"; readonly presetId: SourceProviderPresetId | "builtin_codex" }
@@ -541,17 +541,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         requestPolicy: { type: "http", method: destination.method, path: destination.path },
       } satisfies Omit<DeploymentRequestMatch, "binary">;
       if (agentGrant) {
-        if (
-          networkGrants.length !== 0 ||
-          preset.destinations.length !== 1 ||
-          !isDeepStrictEqual({ ...route, subject: "agent" }, agentGrant)
-        ) {
+        if (networkGrants.length !== 0) {
           throw new ResourceStateConflictError(
-            "The whole-Agent model grant requires its exact route without other network grants.",
+            "A whole-Agent model grant cannot replace executable-specific network grants.",
           );
         }
-        automaticNetwork.push(agentGrant);
-        return { ...agentGrant, presentation: destination.presentation };
+        const match = { ...route, subject: agentGrant };
+        automaticNetwork.push(match);
+        return { ...match, presentation: destination.presentation };
       }
       const destinationGrants = networkGrants.filter((grant) =>
         sandboxNetworkGrantsWithinCeiling([{ ...route, binary: grant.binary }], [grant]),
@@ -711,7 +708,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       extraNetwork.push(...automaticNetwork);
       modelAllowedRequests = injectionPolicy.allowedRequests;
       if (stagedModel.agentGrant) {
-        agentCeiling.push(stagedModel.agentGrant);
+        agentCeiling.push(...automaticNetwork);
       }
       bindings.push(binding);
       injections.push(injectionPolicy);

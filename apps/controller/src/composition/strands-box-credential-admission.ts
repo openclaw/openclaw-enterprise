@@ -17,7 +17,6 @@ import {
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
 import { gitOperationsForGrant } from "../drivers/sandbox/strands-box/config.ts";
 import {
-  STOCK_RESPONSES_MATCH,
   supportsStockPolicy,
   validateStockRevision,
 } from "../drivers/sandbox/strands-box/model.ts";
@@ -85,7 +84,7 @@ export function admitStrandsBoxRepositoryCredentials(
     const sandbox = input.sandbox;
     if (
       !(sandbox instanceof StrandsBoxSandboxDriver) ||
-      !sandbox.agentResponsesGrant?.allowRepositoryAccess
+      !sandbox.agentModelGrant?.allowRepositoryAccess
     ) {
       return undefined;
     }
@@ -120,10 +119,10 @@ export function strandsBoxAgentModelGrant({
   sandbox,
   source,
   harness,
-}: Omit<GrantInput, "agent"> & { agent: GrantInput["agent"] | Readonly<AgentRevision> }):
-  typeof STOCK_RESPONSES_MATCH | undefined {
-  const grant =
-    sandbox instanceof StrandsBoxSandboxDriver ? sandbox.agentResponsesGrant : undefined;
+}: Omit<GrantInput, "agent"> & {
+  agent: GrantInput["agent"] | Readonly<AgentRevision>;
+}): "agent" | undefined {
+  const grant = sandbox instanceof StrandsBoxSandboxDriver ? sandbox.agentModelGrant : undefined;
   if (!grant) {
     return undefined;
   }
@@ -177,17 +176,23 @@ export function strandsBoxAgentModelGrant({
     source?.id !== grant.sourceId ||
     source.namespaceId !== agent.namespaceId ||
     source.state !== "ready" ||
-    source.type !== "static" ||
-    source.connectionTemplateId !== undefined ||
-    source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] !== "openai" ||
+    !(
+      (source.type === "static" &&
+        (source.connectionTemplateId !== undefined ||
+          source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "openai")) ||
+      (source.type === "oauth2-refresh-token" &&
+        source.consent.kind === "builtin_codex" &&
+        source.consent.revocationRequestedBy === undefined &&
+        source.consent.revokedAt === undefined)
+    ) ||
     harness.id !== "codex" ||
     harness.mode !== "dedicated"
   ) {
     throw new ResourceStateConflictError(
-      "Staged Strands Box requires the configured Agent and its approved OpenAI Source on a dedicated Codex Harness without unapproved consumers.",
+      "Staged Strands Box requires the configured Agent and its approved model Source on a dedicated Codex Harness without unapproved consumers.",
     );
   }
-  return STOCK_RESPONSES_MATCH;
+  return "agent";
 }
 
 export const supportsStrandsBoxCredentialDeployment: NonNullable<
@@ -199,7 +204,7 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
   ) {
     return false;
   }
-  const grant = sandbox.agentResponsesGrant;
+  const grant = sandbox.agentModelGrant;
   const model = policy.bindings.find(({ consumer }) => consumer.kind === "model");
   return (
     grant !== undefined &&

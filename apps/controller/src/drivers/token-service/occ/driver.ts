@@ -3,6 +3,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { isName, SecretValue } from "@openclaw-enterprise/contracts";
 import type {
   AccessBinding,
+  BuiltinCodexOAuthAccount,
   CredentialRefreshStatus,
   CredentialProxyDriver,
   CredentialSource,
@@ -173,6 +174,7 @@ type SourceProjectionCheck =
       version: "current" | "changed";
       expiresAt?: string;
       gitDelivery?: { version: string; pending: boolean };
+      account?: BuiltinCodexOAuthAccount;
     }
   | { conflict: string };
 
@@ -719,7 +721,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       if (!this.oauth) {
         return { conflict: "OAuth custody is unavailable." };
       }
-      return this.oauth.verifyProjection(
+      const check = await this.oauth.verifyProjection(
         this.oauthAccount(ref),
         projected,
         (actualValue, candidateValue) => {
@@ -729,6 +731,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         },
         signal,
       );
+      return "version" in check && found.consent.kind === "builtin_codex"
+        ? { ...check, account: found.consent.account }
+        : check;
     }
     if (found.type === "github-app-installation") {
       try {

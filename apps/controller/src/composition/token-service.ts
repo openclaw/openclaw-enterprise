@@ -301,7 +301,7 @@ export async function installTokenServiceDriver(
 
   if (delivery instanceof StrandsBoxCredentialProxyDriver) {
     const sandbox = drivers.credentialDeliveryRegistration!.require("sandbox");
-    const grant = sandbox instanceof StrandsBoxSandboxDriver && sandbox.agentResponsesGrant;
+    const grant = sandbox instanceof StrandsBoxSandboxDriver && sandbox.agentModelGrant;
     if (!grant) {
       throw new DependencyUnavailableError("The selected delivery pair has no Agent grant.");
     }
@@ -408,14 +408,24 @@ export async function installTokenServiceDriver(
         const managedSource = source?.ownerCapability === "token_service" ? source : undefined;
         const isRepositorySource =
           managedSource?.type === "github-app-installation" && grant.allowRepositoryAccess === true;
-        const isDirectOAuthSource =
+        const oauth =
           managedSource?.type === "oauth2-refresh-token" &&
-          managedSource.connectionTemplateId !== undefined &&
-          managedSource.consent.kind === "connection_template" &&
           managedSource.consent.revocationRequestedBy === undefined &&
-          managedSource.consent.revokedAt === undefined &&
+          managedSource.consent.revokedAt === undefined
+            ? managedSource
+            : undefined;
+        const isModelOAuthSource =
+          oauth?.consent.kind === "builtin_codex" &&
+          grant.sourceId === sourceRef.id &&
+          deployment?.bindings.some(
+            ({ consumer, sourceRef: bound }) =>
+              consumer.kind === "model" && isDeepStrictEqual(bound, sourceRef),
+          ) === true;
+        const isDirectOAuthSource =
+          oauth?.consent.kind === "connection_template" &&
+          oauth.connectionTemplateId !== undefined &&
           revision !== undefined &&
-          managedSource.connectionTemplateId ===
+          oauth.connectionTemplateId ===
             revisionCredentialSourceSnapshot(revision, sourceRef.id)?.connectionTemplate?.id &&
           deployment?.bindings.some(
             ({ consumer, sourceRef: bound }) =>
@@ -439,7 +449,7 @@ export async function installTokenServiceDriver(
           source?.ownerCapability !== "token_service" ||
           source.state !== "ready" ||
           source.tokenServiceInstanceId !== instanceId ||
-          (!isRepositorySource && !isDirectOAuthSource) ||
+          (!isRepositorySource && !isDirectOAuthSource && !isModelOAuthSource) ||
           !credentialSourceMatchesSnapshot(
             source,
             revisionCredentialSourceSnapshot(revision, sourceRef.id),

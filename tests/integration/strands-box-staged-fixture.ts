@@ -141,16 +141,10 @@ async function startStagedBoxReadinessListener(
           expiresAt?: string;
         }>;
       };
-      const staticDeliveries = parsed.deliveries.filter((entry) => entry.expiresAt === undefined);
-      const proofHmac = createHmac("sha256", Buffer.from(parsed.proofKey, "hex")).update(challenge);
-      if (staticDeliveries.length === 1) {
-        proofHmac.update(staticDeliveries[0]!.value);
-      } else {
-        for (const entry of staticDeliveries) {
-          proofHmac.update("\0").update(entry.sourceId).update("\0").update(entry.value);
-        }
-      }
-      const materialProof = proofHmac.digest("hex");
+      const materialProof = createHmac("sha256", Buffer.from(parsed.proofKey, "hex"))
+        .update(challenge)
+        .update(JSON.stringify(parsed.deliveries))
+        .digest("hex");
       const versions = Object.fromEntries(
         parsed.deliveries.map((entry) => [entry.sourceId, entry.version]),
       );

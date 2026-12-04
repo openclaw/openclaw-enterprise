@@ -589,12 +589,25 @@ test("a held stock revision projects material only on its launcher and refuses m
   const { staged, stagedOptions, context, route, allowed, deployment, sourceId, configurationId } =
     await stagedStockFixture();
   const { pod, workload, data } = render(staged, stagedOptions);
-  assert.deepEqual(workload.stockStaged, { sourceId, configurationId });
+  assert.deepEqual(workload.stockStaged, {
+    sourceId,
+    configurationId,
+    sources: [
+      {
+        sourceId,
+        bindingRef: "model",
+        environment: "OPENAI_API_KEY",
+        presentation: "bearer",
+        rotating: false,
+        credsd: ["model"],
+      },
+    ],
+  });
   assert.deepEqual(workload.secretEnvironment, {});
   assert.doesNotMatch(data["box.toml"]!, /strands-material|strands-release/u);
   const legacy = render(context);
   assert.equal(data["policy.dw"], legacy.data["policy.dw"]);
-  assert.equal(data["box.toml"], legacy.data["box.toml"]);
+  assert.ok(data["box.toml"]!.includes('secret.ref = "credsd://model"'));
   assert.ok(!pod.containers.some((c) => c.env?.some((e) => e.valueFrom?.secretKeyRef)));
   for (const suffix of ["material", "release"]) {
     const volume = pod.volumes!.find(
@@ -1024,6 +1037,7 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
         environment: "OPENAI_API_KEY",
         presentation: "bearer",
         rotating: false,
+        credsd: ["model"],
       },
       {
         sourceId: repoSourceId,
@@ -1911,6 +1925,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
         environment: "OPENAI_API_KEY",
         presentation: "bearer",
         rotating: false,
+        credsd: ["model"],
       },
       {
         sourceId: staticDirectId,

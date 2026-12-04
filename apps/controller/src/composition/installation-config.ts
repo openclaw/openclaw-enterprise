@@ -277,7 +277,7 @@ export function installationControllerOptions(
       const strandsBoxPair =
         sandbox instanceof StrandsBoxSandboxDriver &&
         proxy instanceof StrandsBoxCredentialProxyDriver &&
-        sandbox.agentResponsesGrant?.allowRepositoryAccess === true &&
+        sandbox.agentModelGrant?.allowRepositoryAccess === true &&
         harness.id === "codex" &&
         harness.mode === "dedicated" &&
         proxy.id === sandbox.id &&
@@ -1104,6 +1104,15 @@ async function composeInstallationConfiguration(
       ? asRecord(asRecord(sandboxSelection.configuration)?.kubernetes)?.stockLauncher
       : undefined;
   const boxGrants = asRecord(boxLauncher)?.agentGrants;
+  if (
+    sandboxSelection?.package === undefined &&
+    Array.isArray(boxGrants) &&
+    boxGrants.some((grant) => asRecord(grant)?.profile !== undefined)
+  ) {
+    throw new Error(
+      "Strands Box agentGrants no longer accepts profile. Stop existing revisions with the original installation. Review the named Agent, model Source and allowed endpoints before removing profile to approve whole-Agent access.",
+    );
+  }
   const stagedStrandsBoxGit =
     tokenServiceId === "occ" &&
     Array.isArray(boxGrants) &&
@@ -1579,7 +1588,7 @@ async function composeInstallationConfiguration(
     boxPackage &&
     sandbox &&
     sandboxDriver instanceof boxPackage.StrandsBoxSandboxDriver &&
-    sandboxDriver.agentResponsesGrant
+    sandboxDriver.agentModelGrant
   ) {
     const deliveryProxy = new StrandsBoxCredentialProxyDriver(sandboxDriver);
     credentialDeliveryRegistration = new InstalledDriver(sandbox, {
