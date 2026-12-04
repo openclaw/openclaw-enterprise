@@ -385,11 +385,11 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       namespaceId: namespace.id,
       name: "Google",
       connectionTemplateId: googleTemplate.id,
+      credentialClientId: client.id,
       consent: {
         kind: "connection_template",
         ownerPrincipalId: principal.id,
         version: googleTemplate.current.version,
-        oauthClientId: client.id,
       },
       grant: {
         accessToken: randomUUID(),

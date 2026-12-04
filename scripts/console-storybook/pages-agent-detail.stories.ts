@@ -51,6 +51,8 @@ export const NetworkProxySecretError = {
 export const FailedFirstVersion = story("failedFirstVersion");
 export const EditCurrentConfiguration = story("editCurrentConfiguration");
 export const CurrentConfigurationReader = story("currentConfigurationReader");
+export const LimitedAgentOperator = story("limitedAgentOperator");
+export const RuntimeStatusOnly = story("agentRuntimeStatusOnly");
 export const HeaderActions = story("agentHeaderActions");
 export const EarlierFailedVersion = story("earlierFailedVersion", { openInNewTab: true });
 export const EarlierSupersededVersion = story("earlierSupersededVersion");
@@ -370,6 +372,7 @@ export const BootstrapContainerStatusAndLogs = story("runtimeBootstrapContainers
 
 export const PolicyDenials = story("policyDenials");
 export const PolicyRepositoryRecovery = story("policyRepositoryRecovery");
+export const PolicyRepositoryReset = story("policyRepositoryReset");
 export const PolicyRepositoryLimits = story("policyRepositoryLimits");
 export const PolicyRepositoryEditor = story("policyRepositoryEditor");
 export const PolicyRepositoryEditorConcurrent = story("policyRepositoryEditorConcurrent");

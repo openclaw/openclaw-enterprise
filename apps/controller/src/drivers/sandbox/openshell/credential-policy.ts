@@ -52,13 +52,14 @@ type McpCredentialRoute = OpenShellCredentialRouteBase & {
 
 export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
 
-/** OpenShell treats HEAD as GET. Deny it on hosted reads and direct credential source routes without changing retained model policies. */
-export function openShellHostedPluginMethodLimits(route: OpenShellCredentialRoute) {
+/** OpenShell also matches HEAD on GET. Keep it out of read grants unless explicitly admitted. */
+export function openShellCredentialMethodLimits(route: OpenShellCredentialRoute) {
   const denyHeadWhenGetOnly =
     (route.binding.consumer.kind === "model" &&
       route.host === CODEX_HOSTED_PLUGIN_API.host &&
       route.port === CODEX_HOSTED_PLUGIN_API.port &&
       route.path.startsWith(CODEX_HOSTED_PLUGIN_API.pathPrefix)) ||
+    route.binding.consumer.kind === "plugin" ||
     route.binding.consumer.kind === "credential_source";
   if (
     denyHeadWhenGetOnly &&
@@ -531,18 +532,19 @@ export function compileOpenShellCredentialPolicy(
       ) {
         continue;
       }
-      // Model routes replace their saved L4 grant with approved requests from that same binding.
-      // New credential-free grants must not be silently narrowed by that replacement mechanism.
+      // Model routes replace their saved L4 grant (or, when scoped to every process, a lone
+      // exact L4 grant on the model host) with approved requests from that same binding.
+      // Other routes or unrelated credential-free grants must not be silently narrowed.
       const model = credentialRoutes.find(
         (candidate) =>
           candidate.binding.consumer.kind === "model" &&
-          candidate.binary === grant.binary &&
+          (candidate.binary === grant.binary || candidate.binary === ANY_EXECUTABLE) &&
           candidate.host.toLowerCase() === grant.host.toLowerCase() &&
           candidate.port === route.port,
       );
       if (
         !model ||
-        (route.binary === grant.binary &&
+        ((model.binary === ANY_EXECUTABLE || route.binary === grant.binary) &&
           (!("binding" in route) || route.binding.bindingRef !== model.binding.bindingRef)) ||
         ("binding" in route && route.binding.consumer.kind === "credential_source") ||
         policy.networkAccessPolicy.allowed.filter(

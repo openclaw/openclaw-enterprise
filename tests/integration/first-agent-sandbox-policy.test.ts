@@ -449,6 +449,20 @@ test(
         args: ["-e", "console.log('untrusted output');process.exitCode=17"],
         message: "The owned OpenShell policy port-forward exited (17)",
       },
+      {
+        executable: process.execPath,
+        args: [
+          "-e",
+          `
+            const { closeSync, writeSync } = require("node:fs");
+            // No complete line can arrive after EOF, even though the child stays alive.
+            writeSync(1, "Forwarding from 127.0.0.1:43210 -> 8443");
+            closeSync(1);
+            setInterval(() => {}, 1_000);
+          `,
+        ],
+        message: "The owned OpenShell policy port-forward output ended before announcing a port",
+      },
     ];
     for (const { executable, args, message } of cases) {
       const forward = spawn(executable, args, { stdio: ["ignore", "pipe", "ignore"] });
