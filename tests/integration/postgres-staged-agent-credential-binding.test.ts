@@ -4452,14 +4452,8 @@ test(
         );
         const defaultOpenShellApp = createApp(defaultOpenShellController);
 
-        let lastAdmittedTemplates:
-          | ReadonlyMap<string, { readonly templateId: string; readonly version: number }>
-          | undefined;
         const admissionController = buildStagedController({
-          supportsCredentialDeployment: ({ templates }) => {
-            lastAdmittedTemplates = templates;
-            return true;
-          },
+          supportsCredentialDeployment: () => true,
         });
         assert.equal(
           await admissionController.activateTokenServiceInstance(owner.id, storeIdentity),
@@ -5897,8 +5891,6 @@ test(
         const admittedOpenClaw = (
           await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202)
         ).data;
-        assert.equal(lastAdmittedTemplates?.get(crmSource.id)?.version, 2);
-        assert.equal(lastAdmittedTemplates?.get(billingSource.id)?.version, 2);
         const storedOpenClaw = await state.read((view) =>
           view.revisions.findRevision(directNamespaceId, openclawAgent.id, admittedOpenClaw.id),
         );

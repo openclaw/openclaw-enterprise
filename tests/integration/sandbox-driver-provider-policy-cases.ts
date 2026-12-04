@@ -10,32 +10,14 @@ import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import { openShellPluginPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/plugin-policy.ts";
-import type {
-  AgentRevision,
-  HarnessWorkloadRequirements,
-  ProxyPlan,
-  RepositoryRevisionState,
-  SandboxNetworkGrant,
-} from "../../packages/contracts/src/index.ts";
+import type { AgentRevision, SandboxNetworkGrant } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
-import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { verifyManagedMcpProjection } from "./sandbox-driver-managed-mcp-rules-cases.ts";
 import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
-
-const negotiatedGoogleGuard = () => ({
-  kind: 4,
-  configured_name: "oce-plugin-requests",
-  implementation_name: "oce/managed-plugin-requests",
-  implementation_version: managedGoogleInstall.releaseSha256,
-  protocol_major: 1,
-  supported_capabilities: ["openshell.supervisor-middleware.contract"],
-  required_capabilities: ["openshell.supervisor-middleware.contract"],
-});
 
 type PolicyRevision = Omit<AgentRevision, "plugins" | "sandboxPolicy" | "credentialSources"> & {
   -readonly [Key in "plugins" | "sandboxPolicy" | "credentialSources"]?: NonNullable<
@@ -109,19 +91,9 @@ function admitSlackProvider(
 }
 
 export function registerManagedPluginPolicyCases(): void {
-  test("a selected Google account keeps its request guard alongside an independently bound Slack MCP server", async () => {
-    const managedSlackInstall = managedMcpInstalls.find(
-      ({ id }) => id === "occ-plugin:slack@1.0.0",
-    );
-    assert.ok(managedSlackInstall);
-    const registration = "oce-plugin-requests";
-    const configuration = buildSandboxInstallation().drivers.sandbox.configuration;
-    const managedPluginMiddleware = "https://authority.test:443";
+  test("OpenShell refuses legacy CLI account delivery and policy changes on a retained Sandbox", async () => {
     const client = workspaceGatewayClient();
-    const driver = openShellDriver(client, {
-      ...configuration,
-      gateway: { ...configuration.gateway, managedPluginMiddleware },
-    });
+    const driver = openShellDriver(client);
     const {
       context,
       revision: fixture,
@@ -129,283 +101,8 @@ export function registerManagedPluginPolicyCases(): void {
     } = runtimeSandboxFixture(driver, {
       harnessId: "openclaw",
     });
-    const revision: PolicyRevision = completeSandboxRevision(fixture);
     const sourceId = "cs_00000000-0000-4000-8000-000000000005";
-    const slackId = "cs_00000000-0000-4000-8000-000000000006";
-    revision.plugins = {
-      driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      plugins: {
-        [managedGoogleInstall.id]: {
-          enabled: true,
-          driverPolicy: {
-            releaseSha256: managedGoogleInstall.releaseSha256,
-            credentials: { account: sourceId },
-          },
-        },
-        [managedSlackInstall.id]: {
-          enabled: true,
-          driverPolicy: {
-            releaseSha256: managedSlackInstall.releaseSha256,
-            credentials: { account: slackId },
-            toolNames: ["slack_search_public"],
-          },
-        },
-      },
-    };
-    const google = {
-      sourceId,
-      ref: openShellProviderName(sourceId),
-      requestScope: {
-        host: "gmail.googleapis.com",
-        port: 443,
-        path: "/gmail/v1/users/me/messages",
-        scopes: ["https://www.googleapis.com/auth/gmail.readonly"],
-      },
-    };
-    const slack = {
-      sourceId: slackId,
-      ref: openShellProviderName(slackId),
-      requestScope: {
-        host: "mcp.slack.com",
-        port: 443,
-        path: "/mcp",
-        scopes: [],
-      },
-    };
-    const { requestScope } = google;
-    requirements.credentialAttachments = [google, slack];
-    const provision = () => driver.provisionHarness({ ...context, revision, requirements });
-    let created: ReturnType<typeof storedSandbox> | undefined;
-    const getCreated = () => {
-      assert.ok(created, "Expected the gateway to have recorded CreateSandbox.");
-      return created;
-    };
-    let observedGuard = true;
-    const credentialedHosts = new Set<string>();
-    let endpoint = managedPluginMiddleware;
-    const provider = "_provider_" + openShellProviderName(sourceId).replaceAll("-", "_");
-    const providerEndpoint = {
-      host: "gmail.googleapis.com",
-      port: 443,
-      path: "/gmail/v1/users/me/messages",
-      protocol: "rest",
-      enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-      access: "NETWORK_ACCESS_PRESET_READ_WRITE",
-      provider_credentialed: true,
-    };
-    const providerRule = {
-      name: provider,
-      binaries: [{ path: managedGoogleInstall.binaryPath }],
-      endpoints: [providerEndpoint],
-    };
-    const independentEndpoint = {
-      host: "independent.example",
-      ports: [8443],
-      provider_credentialed: true,
-    };
-    const independentProvider = {
-      name: "_provider_independent",
-      binaries: [{ path: "/usr/bin/curl" }],
-      endpoints: [independentEndpoint],
-    };
-    client.createSandbox = async (request) => {
-      created = storedSandbox(request, { serviceUrls: {} });
-      return created;
-    };
-    client.getSandbox = async () => created;
-    client.getSandboxConfig = async (workspace) => {
-      const { spec } = getCreated();
-      const policy = observedRecord(structuredClone(spec.policy), "policy");
-      const routes = networkPolicies(policy);
-      if (observedProviders(spec).includes(openShellProviderName(sourceId))) {
-        for (const ep of observedEndpoints(routes["oce-google-requests"])) {
-          const { host } = ep;
-          assert.ok(typeof host === "string");
-          if (credentialedHosts.has(host)) {
-            ep.provider_credentialed = true;
-          }
-        }
-        routes[provider] = providerRule;
-      }
-      admitSlackProvider(routes, slack.ref, managedSlackInstall);
-      routes[independentProvider.name] = independentProvider;
-      if (!observedGuard) {
-        policy.network_middlewares = {};
-      }
-      return {
-        workspace,
-        policy_source: 1,
-        configuration_admitted: true,
-        policy_validation_failure_mode: "fail_closed",
-        extension_authentication_enabled: true,
-        supervisor_middleware_services: [
-          {
-            name: registration,
-            grpc_endpoint: endpoint,
-            audience: "urn:openshell:extension:middleware:" + registration,
-          },
-        ],
-        policy,
-      };
-    };
-    await driver.ensureNamespace(context);
-    await assert.rejects(
-      () =>
-        driver.provisionHarness({
-          ...context,
-          revision,
-          requirements: { ...requirements, credentialAttachments: [] },
-        }),
-      /selected OpenShell provider/,
-    );
-    // A lookalike extension cannot authorize creation or provider reconciliation.
-    const service = negotiatedGoogleGuard();
-    client.getGatewayInfo = async () => ({ extensions: [service] });
-    service.implementation_name = "other/response-only";
-    await assert.rejects(provision, /has not negotiated/);
-    assert.equal(created, undefined);
-    assert.equal(client.providers.size, 0);
-    assert.equal(client.profiles.size, 0);
-    Object.assign(service, negotiatedGoogleGuard());
-    revision.sandboxPolicy = driver.admitNetworkPolicy(
-      [
-        {
-          id: "wide",
-          host: "gmail.googleapis.com",
-          ports: [{ from: 443, to: 443 }],
-          binary: "/usr/bin/curl",
-        },
-      ],
-      1,
-      {},
-    );
-    await assert.rejects(provision, /bypass the managed plugin/);
-    delete revision.sandboxPolicy;
-    await provision();
-    const { spec } = getCreated();
-    const providers = observedProviders(spec);
-    assert.ok(providers.includes(openShellProviderName(sourceId)));
-    assert.ok(providers.includes(slack.ref));
-    const policy = observedRecord(spec.policy, "policy");
-    const routes = networkPolicies(policy);
-    const slackNetwork = routes["oce-slack-mcp"];
-    const slackRules = observedRecords(observedSlackEndpoint(slackNetwork).rules, "Slack rules");
-    assert.deepEqual(slackRules.at(-1), {
-      allow: { method: "tools/call", params: { name: { glob: "slack_search_public" } } },
-    });
-    const environment = observedRecord(spec.environment, "environment");
-    assert.equal(environment.OPENCLAW_MANAGED_CREDENTIAL_ENV, "GOG_ACCESS_TOKEN");
-    assert.equal(environment.GOG_ACCESS_TOKEN, undefined);
-    const middlewares = observedRecord(policy.network_middlewares, "network_middlewares");
-    const guard = observedRecord(middlewares[registration], registration);
-    const fields = observedRecord(observedRecord(guard.config, "guard config").fields, "fields");
-    assert.equal(
-      observedRecord(fields.binding_id, "binding_id").stringValue,
-      managedGoogleInstall.releaseSha256,
-    );
-    assert.equal(guard.on_error, "fail_closed");
-    assert.deepEqual(observedRecord(guard.endpoints, "guard endpoints").include, [
-      "gmail.googleapis.com",
-      "www.googleapis.com",
-    ]);
-    const rule = observedRecord(routes["oce-google-requests"], "Google route");
-    assert.deepEqual(rule.binaries, [{ path: managedGoogleInstall.binaryPath }]);
-    const [gmail, discovery] = observedEndpoints(rule);
-    assert.ok(gmail && discovery);
-    assert.deepEqual(observedRecords(gmail.rules, "Gmail rules")[0]?.allow, {
-      method: "GET",
-      path: "/gmail/v1/users/me/messages",
-    });
-    assert.deepEqual(
-      observedRecords(discovery.rules, "discovery rules").map(
-        ({ allow }) => observedRecord(allow, "allow").path,
-      ),
-      ["/discovery/v1/apis", "/discovery/v1/apis/gmail/v1/rest"],
-    );
-    independentEndpoint.host = "gmail.googleapis.com";
-    await assert.rejects(provision, /Another credential provider uses a guarded Google host/);
-    independentEndpoint.host = "independent.example";
-    providerEndpoint.path = "/**";
-    await assert.rejects(provision, /exact Google provider route/);
-    providerEndpoint.path = "/gmail/v1/users/me/messages";
-    endpoint = "https://other.test:443";
-    await assert.rejects(provision, /has not admitted.*request guard/);
-    endpoint = managedPluginMiddleware;
-    observedGuard = false;
-    await assert.rejects(provision, /has not admitted.*request guard/);
-    observedGuard = true;
-
-    // For a host-wide source, stock OpenShell also marks the matching operation
-    // endpoint credentialed in GetSandboxConfig. The saved CreateSandbox spec stays raw.
-    requirements.credentialAttachments = [
-      { ...google, requestScope: { ...requestScope, path: "/**" } },
-      slack,
-    ];
-    providerEndpoint.path = "/**";
-    created = undefined;
-    await assert.rejects(provision, /pinned Google request routes/);
-    credentialedHosts.add(requestScope.host);
-    await provision();
-    assert.ok(
-      observedEndpoints(
-        networkPolicies(observedRecord(getCreated().spec.policy, "policy"))["oce-google-requests"],
-      ).every((ep) => ep.provider_credentialed === undefined),
-    );
-    credentialedHosts.add("www.googleapis.com");
-    await assert.rejects(provision, /pinned Google request routes/);
-    credentialedHosts.delete("www.googleapis.com");
-
-    // The worker dispatches the same admitted revision without the withdrawn tool source.
-    revision.credentialSources = [
-      {
-        sourceId,
-        credentialGatewayId: "openshell-credentials",
-        sourceType: "oauth2-refresh-token",
-      },
-      {
-        sourceId: slackId,
-        credentialGatewayId: "openshell-credentials",
-        sourceType: "bearer-token",
-      },
-    ];
-    requirements.credentialAttachments = [slack];
-    await assert.rejects(provision, /exact AgentRevision ownership and content/);
-    // OpenShell's detach removes the provider from a standing Sandbox. Its immutable launch
-    // environment and policy still describe the original request. It can be safely adopted.
-    const standing = getCreated();
-    created = {
-      ...standing,
-      spec: {
-        ...standing.spec,
-        providers: observedProviders(standing.spec).filter(
-          (ref) => ref !== openShellProviderName(sourceId),
-        ),
-      },
-    };
-    await provision();
-    created = undefined;
-    await provision();
-    const { spec: detached } = getCreated();
-    const detachedProviders = observedProviders(detached);
-    const detachedPolicy = observedRecord(detached.policy, "policy");
-    const detachedNetworks = networkPolicies(detachedPolicy);
-    assert.ok(detachedProviders.includes(slack.ref));
-    assert.deepEqual(detachedNetworks["oce-slack-mcp"], slackNetwork);
-    assert.ok(!detachedProviders.includes(openShellProviderName(sourceId)));
-    assert.equal(
-      observedRecord(detached.environment, "environment").OPENCLAW_MANAGED_CREDENTIAL_ENV,
-      undefined,
-    );
-    assert.equal(asRecord(detachedPolicy.network_middlewares)?.[registration], undefined);
-    assert.equal(detachedNetworks["oce-google-requests"], undefined);
-  });
-
-  test("a managed Google plugin is refused with repository credentials or an egress plan", () => {
-    const { revision: fixture, requirements } = runtimeSandboxFixture(
-      openShellDriver(workspaceGatewayClient()),
-      { harnessId: "openclaw" },
-    );
-    const sourceId = "cs_00000000-0000-4000-8000-000000000005";
+    const ref = openShellProviderName(sourceId);
     const revision: AgentRevision = {
       ...completeSandboxRevision(fixture),
       plugins: {
@@ -421,57 +118,47 @@ export function registerManagedPluginPolicyCases(): void {
         },
       },
     };
-    const admitted = {
-      ...requirements,
-      credentialAttachments: [
+    await driver.ensureNamespace(context);
+    await assert.rejects(
+      driver.provisionHarness({
+        ...context,
+        revision,
+        requirements: { ...requirements, credentialAttachments: [{ sourceId, ref }] },
+      }),
+      { code: "SANDBOX_HARNESS_UNSUPPORTED", message: /staged Credential Proxy delivery/ },
+    );
+    assert.equal(client.providers.size, 0);
+
+    // A retained Provider cannot acquire new network grants, even if the middleware is gone.
+    const snapshot = driver.admitNetworkPolicy([], 1, {});
+    const middleware: Record<string, unknown> = { "oce-plugin-requests": {} };
+    client.getSandbox = async ({ name, workspace }) =>
+      storedSandbox(
         {
-          sourceId,
-          ref: openShellProviderName(sourceId),
-          requestScope: {
-            host: "gmail.googleapis.com",
-            port: 443,
-            path: "/gmail/v1/users/me/messages",
-            scopes: ["https://www.googleapis.com/auth/gmail.readonly"],
+          name,
+          workspace,
+          labels: {},
+          annotations: {
+            "openclaw.dev/namespace-id": revision.namespaceId,
+            "openclaw.dev/agent-id": revision.agentId,
+            "openclaw.dev/revision-id": revision.id,
+          },
+          spec: {
+            providers: [ref],
+            policy: { network_policies: snapshot.defaults, network_middlewares: middleware },
           },
         },
-      ],
-    };
-    const endpoint = "https://authority.test:443";
-    assert.ok(openShellPluginPolicy(revision, admitted, endpoint, [])?.middlewares);
-    const repositoryCredentials: RepositoryRevisionState = {
-      driver: { id: "repository", implementation: "github" },
-      deadlineWallMs: Date.now() + 600_000,
-      bindings: [],
-    };
-    const plan: ProxyPlan = {
-      id: "00000000-0000-4000-8000-000000000001",
-      generation: 1,
-      routes: [],
-      sandboxDriverId: "openshell",
-      egressDriverId: "openshell",
-      execution: {
-        installationId: "ins_fixture",
-        namespaceId: revision.namespaceId,
-        agentId: revision.agentId,
-        servicePrincipalId: revision.servicePrincipalId,
-        revisionId: revision.id,
-        executionId: "00000000-0000-4000-8000-000000000002",
-      },
-    };
-    const cases: Array<[string, AgentRevision, HarnessWorkloadRequirements]> = [
-      ["repository credentials", { ...revision, repositoryCredentials }, admitted],
-      ["an egress plan", { ...revision, egressPlan: plan }, admitted],
-    ];
-    for (const [condition, refused, launch] of cases) {
-      assert.throws(
-        () => openShellPluginPolicy(refused, launch, endpoint, []),
-        {
-          code: "SANDBOX_HARNESS_UNSUPPORTED",
-          message: /requires its selected OpenShell provider, the dedicated OpenClaw worker/,
-        },
-        `A managed Google plugin must be refused with ${condition}.`,
+        { resourceVersion: "1" },
       );
-    }
+    client.updatePolicy = async () => assert.fail("A legacy policy must not be updated.");
+    const apply = () =>
+      driver.applyNetworkPolicy(
+        { ...context, revision },
+        { snapshot, expectedProviderVersion: "1", operationId: "legacy-policy-update" },
+      );
+    await assert.rejects(apply, /retired Plugin request guard/);
+    delete middleware["oce-plugin-requests"];
+    await assert.rejects(apply, /staged Credential Proxy delivery/);
   });
 
   test("OpenShell builds managed MCP rules for the declared endpoint and upstream tool name", () => {

@@ -1613,6 +1613,7 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
     protocol: "rest",
     enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
     rules: [{ allow: { method: "GET", path: "/drive/v3/files" } }],
+    deny_rules: [{ method: "HEAD", path: "/drive/v3/files" }],
     credential_binding: { provider: pluginName },
     provider_credentialed: true,
   };
@@ -1646,6 +1647,15 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
   });
   f.state.additionalProviderStatuses.set(pluginName, pluginStatus);
   assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), { state: "ready" });
+
+  // A loaded GET without the HEAD denial also grants a method absent from admission.
+  const denies = pluginEndpoint.deny_rules;
+  Reflect.deleteProperty(pluginEndpoint, "deny_rules");
+  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
+    state: "failed",
+    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
+  });
+  pluginEndpoint.deny_rules = denies;
 
   // A ready Plugin cannot establish deployment readiness after the required model has detached.
   const networks = record(evidence.policy.network_policies);
@@ -3493,16 +3503,21 @@ async function repositoryDelivery(t: TestContext) {
     })),
   };
   const optionalPlugin = {
-    bindingRef: "slack-default",
-    sourceRef: { kind: "credential_source", id: "cs_slack", namespaceId: namespace.id },
-    consumer: { kind: "plugin", pluginId: "slack", requirement: "account", connection: "default" },
-    projection: { environment: "SLACK_TOKEN" },
+    bindingRef: "google-default",
+    sourceRef: { kind: "credential_source", id: "cs_google", namespaceId: namespace.id },
+    consumer: {
+      kind: "plugin",
+      pluginId: managedGoogleInstall.id,
+      requirement: "account",
+      connection: "default",
+    },
+    projection: { environment: "GOG_ACCESS_TOKEN" },
   } as const;
   const pluginRequest: DeploymentRequestMatch = {
-    binary: "/usr/local/bin/node",
-    host: "slack.com",
+    binary: managedGoogleInstall.binaryPath,
+    host: "gmail.googleapis.com",
     ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "POST", path: "/api/chat.postMessage" },
+    requestPolicy: { type: "http", method: "GET", path: "/gmail/v1/users/me/messages" },
   };
   const pluginInjection = {
     bindingRef: optionalPlugin.bindingRef,
@@ -3653,12 +3668,29 @@ test("the OpenShell Proxy binds Git and PR routes to the native GitHub Provider 
     ]),
     [["/repos/fixture/write/pulls", git]],
   );
+  const [gmail] = forHost(pluginInjection.allowedRequests[0]!.host);
+  assert.ok(gmail);
+  assert.equal(record(gmail.credential_binding).provider, plugin);
+
+  // Model a Sandbox that predates explicit Plugin HEAD denials. Withdrawing Git
+  // must also narrow the retained read, without detaching the Google Provider.
+  Reflect.deleteProperty(gmail, "deny_rules");
+  f.state.config = { workspace: namespace.name };
+  await proxy.removeDeployment(context, {
+    targetRef: configuration.targetRef,
+    bindingRefs: [repository.bindingRef],
+  });
+  assert.deepEqual(f.sandbox.spec.providers, [plugin]);
+  const remaining = Object.values(record(record(f.state.config.policy).network_policies))
+    .flatMap((rule) => record(rule).endpoints as Wire[])
+    .filter((endpoint) => endpoint.credential_binding);
   assert.deepEqual(
-    forHost(pluginInjection.allowedRequests[0]!.host).map(
-      (endpoint) => record(endpoint.credential_binding).provider,
-    ),
+    remaining.map((endpoint) => record(endpoint.credential_binding).provider),
     [plugin],
   );
+  assert.deepEqual(remaining[0]!.deny_rules, [
+    { method: "HEAD", path: "/gmail/v1/users/me/messages" },
+  ]);
 });
 
 test("OpenShell requires Git and pull request endpoint paths to match the admitted route", async (t) => {
