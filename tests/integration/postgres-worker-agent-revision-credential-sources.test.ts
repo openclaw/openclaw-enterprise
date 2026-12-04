@@ -3073,7 +3073,7 @@ cases.revisionTest(
 );
 
 cases.revisionTest(
-  "a proxy Source withdrawn from a revision without enabled channels does not require Stop",
+  "Deploy rechecks the saved proxy Source grant and withdrawal needs no Stop without channels",
   async (fixture, context) => {
     const scenario = await gatewaySourceWorkerFixture(fixture, context, { channelRuntime: true });
     const { compute, controller, core, transport, namespace, namespaceId, enroll } = scenario;
@@ -3109,34 +3109,60 @@ cases.revisionTest(
         configurationId: configuration.id,
         executionMode: "dedicated",
         harnessAuth: { method: "codex_pat", source: model.ref },
-        networkProxy: { url: "https://proxy.example:8443", credentialSourceId: source.id },
       },
       resolveApprovedHarness,
     );
     const { app, headers, principalId } = await authenticatedSourceOperator(fixture, controller);
     context.after(() => app.close());
     const grant = grantOperator.bind(null, controller, actorId, namespaceId, principalId);
+    await grant("update", "agent", agent.id);
     await grant("read", "agent", agent.id);
     await grant("operate", "agent", agent.id);
     await grant("deploy", "agent", agent.id);
     await grant("read", "configuration", configuration.id);
     await grant("operate", "secret", model.id);
     const sourceGrant = await grant("operate", "credential_source", source.id);
+    const path = `/namespaces/${namespaceId}/agents/${agent.id}`;
+    const saved = await app.inject({
+      method: "PATCH",
+      url: path,
+      headers,
+      payload: {
+        networkProxy: { url: "https://proxy.example:8443", credentialSourceId: source.id },
+      },
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+
+    // Keep the Agent authorized so its own denial cannot mask a missing caller check.
+    await grantOperator(
+      controller,
+      actorId,
+      namespaceId,
+      agent.servicePrincipalId,
+      "operate",
+      "credential_source",
+      source.id,
+    );
     const deploy = () =>
       app.inject({
         method: "POST",
-        url: `/namespaces/${namespaceId}/agents/${agent.id}/deploy`,
+        url: `${path}/deploy`,
         headers,
         payload: {},
       });
-    // The persisted draft still selects the Source after the deploy caller loses its exact grant.
     await controller.deleteIAMAccessBinding(actorId, namespaceId, sourceGrant.id);
     const denied = await deploy();
     assert.equal(denied.statusCode, 403, denied.body);
+    assert.equal(denied.json<{ error: { code: string } }>().error.code, "FORBIDDEN");
     assert.deepEqual(
       await fixture.state.read((view) => view.revisions.listRevisions(namespaceId, agent.id)),
       [],
     );
+    const work = await fixture.observerPool.query(
+      "SELECT idempotency_key FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2",
+      [namespaceId, agent.id],
+    );
+    assert.deepEqual(work.rows, []);
     await grant("operate", "credential_source", source.id);
     const accepted = await deploy();
     assert.equal(accepted.statusCode, 202, accepted.body);
