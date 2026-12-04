@@ -247,10 +247,15 @@ export class BackgroundAuditDelivery {
         : undefined;
     const { content: _original, ...metadata } = event;
     const runtime = (event.source === "openclaw" || event.source === "codex") && !!content?.length;
+    const replayRefs = runtime
+      ? event.content!.map((descriptor) =>
+          "ref" in descriptor && descriptor.ref ? descriptor.ref : null,
+        )
+      : undefined;
     const accepted = this.enqueueInternal(
       content ? { ...metadata, content } : metadata,
       undefined,
-      undefined,
+      replayRefs,
       runtime ? count : 0,
     );
     if (!runtime || !accepted) {

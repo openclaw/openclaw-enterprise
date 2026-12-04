@@ -367,51 +367,81 @@ export async function checkRuntimeProtectedContent(
     try {
       const installationId = (await fixture.pool.query("SELECT id FROM occ.installation")).rows[0]
         .id;
-      const eventId = `aud_${randomUUID()}`;
-      const item = auditContentCipher("pressure-fixture-secret-32-byte-minimum").protect(
-        { installationId, namespaceId: namespace.id, agentId: agent.id, eventId },
-        "model_request",
-        "x".repeat(2048),
-        {
-          version: sink.captureStatus().version,
-          enabled: true,
-          contentRetentionDays: 1,
-          maxItemBytes: 4096,
-          capacityBytes: 1048576,
-        },
-      );
-      assert.ok(item.payload);
-      const observed = {
-        id: eventId,
-        installationId,
-        namespaceId: namespace.id,
-        source: "openclaw" as const,
-        schemaVersion: 2,
-        actorId: "unresolved",
-        occurredAt: new Date().toISOString(),
-        kind: "runtime_activity" as const,
-        action: "agent.model_input.observed",
-        resource: { kind: "agent" as const, id: agent.id, namespaceId: namespace.id },
-        outcome: "success" as const,
-        details: {
-          agentRevisionId: revision.id,
-          turnId: randomUUID(),
-          provenance: "llm_input_hook",
-          coverage: "partial",
-        },
-        content: [item.descriptor],
-      };
-      for (let i = 0; i < 2; i++) {
-        pressureWriter.observeProtectedAudit(observed, [item.payload]);
-        await waitUntil(
-          "pressure fallback committed",
-          () => pressureWriter.auditDelivery.health().queuedEvents === 0,
+      const makeObservation = () => {
+        const id = `aud_${randomUUID()}`;
+        const item = auditContentCipher("pressure-fixture-secret-32-byte-minimum").protect(
+          { installationId, namespaceId: namespace.id, agentId: agent.id, eventId: id },
+          "model_request",
+          "x".repeat(2048),
+          {
+            version: sink.captureStatus().version,
+            enabled: true,
+            contentRetentionDays: 1,
+            maxItemBytes: 4096,
+            capacityBytes: 1048576,
+          },
         );
+        assert.ok(item.payload);
+        return {
+          item,
+          observed: {
+            id,
+            installationId,
+            namespaceId: namespace.id,
+            source: "openclaw" as const,
+            schemaVersion: 2,
+            actorId: "unresolved",
+            occurredAt: new Date().toISOString(),
+            kind: "runtime_activity" as const,
+            action: "agent.model_input.observed",
+            resource: { kind: "agent" as const, id: agent.id, namespaceId: namespace.id },
+            outcome: "success" as const,
+            details: {
+              agentRevisionId: revision.id,
+              turnId: randomUUID(),
+              provenance: "llm_input_hook",
+              coverage: "partial",
+            },
+            content: [item.descriptor],
+          },
+        };
+      };
+      const settle = (writer: PostgresPlatformState) =>
+        waitUntil(
+          "protected writer settled",
+          () => writer.auditDelivery.health().queuedEvents === 0,
+        );
+      const captured = makeObservation();
+      fixture.state.observeProtectedAudit(captured.observed, [captured.item.payload!]);
+      await settle(fixture.state);
+      pressureWriter.observeProtectedAudit(captured.observed, [captured.item.payload!]);
+      await settle(pressureWriter);
+      assert.equal(
+        pressureWriter.auditDelivery.health().lostContentItems,
+        0,
+        "pressure on an exact replay cannot downgrade a committed capture",
+      );
+      const preserved = await fixture.pool.query(
+        "SELECT original_status,ref FROM occ.audit_content_descriptors WHERE event_id=$1",
+        [captured.observed.id],
+      );
+      assert.ok("ref" in captured.item.descriptor);
+      assert.deepEqual(preserved.rows, [
+        { original_status: "captured", ref: captured.item.descriptor.ref },
+      ]);
+      const refused = makeObservation();
+      for (let i = 0; i < 2; i++) {
+        pressureWriter.observeProtectedAudit(refused.observed, [refused.item.payload!]);
+        await settle(pressureWriter);
       }
       assert.equal(pressureWriter.auditDelivery.health().lostContentItems, 1);
+      const healthyBefore = fixture.state.auditDelivery.health().lostContentItems;
+      fixture.state.observeProtectedAudit(refused.observed, [refused.item.payload!]);
+      await settle(fixture.state);
+      assert.equal(fixture.state.auditDelivery.health().lostContentItems, healthyBefore);
       const disposition = await fixture.pool.query(
         "SELECT original_status FROM occ.audit_content_descriptors WHERE event_id=$1",
-        [eventId],
+        [refused.observed.id],
       );
       assert.deepEqual(disposition.rows, [{ original_status: "unavailable" }]);
     } finally {

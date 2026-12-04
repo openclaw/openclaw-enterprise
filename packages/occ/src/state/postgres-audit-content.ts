@@ -84,7 +84,10 @@ export async function appendProtectedAuditContent(
   if (
     replayRefs &&
     (replayRefs.length !== descriptors.length ||
-      descriptors.some((d) => d.status !== "unavailable"))
+      descriptors.some(
+        (d, ordinal) =>
+          d.status !== "unavailable" && !(d.status === "disabled" && replayRefs[ordinal] === null),
+      ))
   ) {
     throw new ScopeViolationError("Runtime replay proof does not match unavailable descriptors.");
   }
@@ -258,7 +261,7 @@ export async function appendProtectedAuditContent(
       if (
         inserted.rowCount &&
         (staleDisabled ||
-          replayRefs ||
+          (replayRefs && descriptor.status === "unavailable") ||
           ((event.source === "openclaw" || event.source === "codex") &&
             (descriptor.status === "unavailable" || descriptor.status === "truncated")))
       ) {
