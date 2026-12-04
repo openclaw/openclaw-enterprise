@@ -16,6 +16,7 @@ import {
   openShellWorkspaceChartSkip,
 } from "../fixtures/openshell-workspace-chart.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { kubernetesNotFound, type KubernetesSdkResponse } from "../helpers/kubernetes-sdk-api.ts";
 import { callCount } from "./sandbox-driver-gateway-response-fixture.ts";
 import { buildOperatorIngressManifests } from "./sandbox-driver-operator-chart-case.ts";
 import { backendFor, openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
@@ -77,6 +78,7 @@ function objectApi(
   discovery: Discovery,
   read?: (path: string) => Resource,
   afterRead?: (value: sdk.KubernetesObject) => void,
+  respond?: (method: string, path: string) => KubernetesSdkResponse | undefined,
 ) {
   const writes: { method: string; body: unknown }[] = [];
   const writeAttempts: string[] = [];
@@ -87,8 +89,9 @@ function objectApi(
       async send(request) {
         const method = request.getHttpMethod();
         const path = new URL(request.getUrl()).pathname;
-        let response: unknown;
-        if (method === "GET") {
+        const supplied = respond?.(method, path);
+        let response: unknown = supplied?.body;
+        if (supplied === undefined && method === "GET") {
           const resources = discovery[path];
           if (resources !== undefined) {
             response = { resources };
@@ -98,7 +101,7 @@ function objectApi(
             assert.ok(read, `Unexpected Kubernetes read at ${path}`);
             response = read(path);
           }
-        } else {
+        } else if (supplied === undefined) {
           writeAttempts.push(method);
           assert.equal(method, "PATCH", `Unexpected Kubernetes write at ${path}`);
           const data = request.getBody();
@@ -109,7 +112,7 @@ function objectApi(
         }
         const json = JSON.stringify(response);
         return new sdk.ResponseContext(
-          200,
+          supplied?.status ?? 200,
           { "content-type": "application/json" },
           {
             text: async () => json,
@@ -182,6 +185,58 @@ function operatorOwnedDriver(configuration: OpenShellSandboxDriverOptions, gatew
 }
 
 export function registerSandboxDriverOperatorKubernetesCases() {
+  test("OpenShell finishes Namespace cleanup after Kubernetes removes the worker's tenant grants", async () => {
+    const gateway = workspaceGatewayClient();
+    const driver = openShellDriver(
+      gateway,
+      sandboxConfiguration({
+        operatorWorkspaceResources: [
+          { apiVersion: "v1", kind: "ServiceAccount", metadata: { name: "openshell-workspace" } },
+        ],
+      }),
+    );
+    const backingPath = `/api/v1/namespaces/${namespace.name}`;
+    let deletionDenied = false;
+    let missingNamespace: KubernetesSdkResponse | undefined;
+    const { context } = objectApi(coreDiscovery, undefined, undefined, (method, path) => {
+      if (method === "GET" && path === backingPath) {
+        return missingNamespace;
+      }
+      if (method === "DELETE") {
+        assert.equal(path, `${backingPath}/serviceaccounts/openshell-workspace`);
+        return deletionDenied
+          ? {
+              status: 403,
+              body: {
+                apiVersion: "v1",
+                kind: "Status",
+                status: "Failure",
+                reason: "Forbidden",
+                code: 403,
+              },
+            }
+          : { body: { apiVersion: "v1", kind: "Status", status: "Success", code: 200 } };
+      }
+      return undefined;
+    });
+    await driver.ensureNamespace(context);
+    assert.equal(gateway.workspaces.size, 1);
+    await driver.cleanup(context);
+    assert.equal(gateway.workspaces.size, 0);
+
+    // Kubernetes checks RBAC before resource existence. A lost grant is still an
+    // error while the backing namespace exists or the response names another one.
+    deletionDenied = true;
+    await assert.rejects(driver.cleanup(context), { code: 403 });
+    missingNamespace = kubernetesNotFound("namespaces", "other-tenant");
+    await assert.rejects(driver.cleanup(context), { code: 403 });
+
+    // After Compute deletes this exact namespace, its namespaced objects are gone.
+    missingNamespace = kubernetesNotFound("namespaces", namespace.name);
+    await driver.cleanup(context);
+    assert.equal(callCount(gateway, "deleteWorkspace"), 1);
+  });
+
   test("OpenShell verifies operator NetworkPolicy from actual KubernetesObjectApi deserialization", async () => {
     const policy = {
       apiVersion: "networking.k8s.io/v1",
