@@ -10,7 +10,7 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261118-strands-box
 - **Created:** 2026-11-18
-- **Last updated:** 2026-11-30
+- **Last updated:** 2026-12-04
 - **RFC PR:** [#6505](https://github.com/openclaw/openclaw-enterprise/pull/6505)
 - **Implementation plan:** [Implementation plan](../../plans/20261118-strands-box.md)
 - **Related:** [RFC-0023: Credential Proxy and credential lifecycle](../0023-egress-proxy-credential-lifecycle/index.md) · [Credential Design 1.0](../20261124-credential-design-1-0/index.md) · [Native GitHub PR publication](../20261126-native-github-pr-publication.md)
@@ -106,8 +106,9 @@ every staged Source for the same execution. Sandbox renders the Box configuratio
 Box applies the [route and credential rules](strands-box-agent-policy.md#policy-and-credential-boundary)
 and sends directly over verified TLS. GitHub enforces ref rules.
 
-Box asks TokenService for replacement GitHub App and OAuth tokens through the local `credsd://`
-bridge. The static model key stays fixed for the run. During
+TokenService renews GitHub App and OAuth tokens. The Worker updates the delivery copy.
+Box reads replacements through the local `credsd://` bridge. Static credentials stay
+fixed for the run. During
 [pending withdrawal](strands-box-held-launch.md#withdraw-with-stop), a valid cached credential can
 still authorize a new send.
 
@@ -134,6 +135,8 @@ Persist startup identity and retirement state.
 
 ### Driver contracts
 
+#### Original pilot
+
 Pair `StrandsBoxSandboxDriver` and `StrandsBoxCredentialProxyDriver` for
 [staged startup](strands-box-held-launch.md) under
 [Credential Design 1.0](../20261124-credential-design-1-0/index.md). V1 supports HTTP API keys,
@@ -141,6 +144,43 @@ GitHub App installation tokens, and approved Connection Template static or OAuth
 Refuse personal access tokens, interactive login, and WebSocket credential delivery. The optional
 [receiver profile](strands-box-held-launch.md#receiver-profile-for-the-split-pod) applies only to
 the bundled split Pod driver. The shared Sandbox interface stays unchanged.
+
+#### Proposed amendment for Dedicated model credentials
+
+Require Credential Proxy for every Dedicated Strands model binding. The stock pilot
+accepts one fixed OpenAI route. Instead, compile the requests and placeholders from
+the admitted `DeploymentPolicy`. For example, a new Responses endpoint must match
+the model Source's Connection Template and the Installation's endpoint list. OCC
+checks both before admitting a new revision. Editing the URL alone grants nothing.
+
+- **Operator approval.** Keep the limit of one Namespace, Agent and model Source per
+  stock Installation, the repository opt-in and the existing IAM checks. An operator
+  can enroll the Source and save a stopped Agent before configuring the grant. Remove
+  the fixed `profile: openai-responses` field from `stockLauncher.agentGrants`.
+  Reject the old selection until the operator explicitly updates it. Never convert
+  executable restrictions into whole-Agent permissions.
+- **Requests.** Presets and Templates specify which requests may use the Source.
+  Require network permission and a matching injection rule for that binding and
+  presentation. Preserve anonymous routes. Reject rules Box cannot enforce.
+- **Delivery.** Verify all initial values and versions before release. The trusted Box
+  Proxy substitutes the credential for the placeholder. Remove direct key delivery,
+  including the launcher's dedicated-key fallback. Use each Source's type to select
+  fixed or renewable delivery, even when the model is the only binding. Keep refresh
+  grants and signing keys in TokenService. Preserve expiry, authorization on renewal,
+  withdrawal and retirement checks.
+- **Codex accounts.** Propose lifting the pilot's PAT exclusion for an explicitly
+  granted Codex PAT Source and supporting a Codex device OAuth Source. Every process
+  in the Agent could use the preset's inference and account requests. Require that
+  scope to be acceptable. Keep login, verified account metadata and HTTPS transport
+  in the Harness. Continue to refuse interactive login inside Box and WebSocket
+  credential delivery.
+
+**Launcher boundary.** Today's default ARM64 `--receive-container` launcher passes
+a key into Codex. It lacks the [proposed verified handoff](strands-box-held-launch.md#receiver-profile-for-the-split-pod).
+Qualify that handoff separately with masked procfs and file-node isolation. Stock
+uses its own RuntimeClass, unmasked procfs and node profiles. Never switch launchers
+implicitly or fall back to direct credentials. Require a working replacement before
+retiring the receiver path. Refuse unsupported deployments before creating a revision.
 
 <a id="alternatives-and-open-decisions"></a>
 
@@ -185,6 +225,12 @@ credentials.
   verify injection for two subprocesses sharing one `subject: "agent"` route and binding without
   credential disclosure. Remove either permission, then both. Require zero injections and zero
   forwarded requests. Reject mixed `subject: "agent"` and `binary` rules before provisioning.
+
+- **AC-4a (Model delivery).** Deploy through the Worker. Change the approved endpoint and verify
+  the new destination receives the intended value. Deny injection on the old route, on
+  an anonymous route and without the grant. Check that Codex and its tools cannot read
+  the value. Verify a PAT login and a model-only OAuth turn through the proxy. Repeat
+  after renewal on the same revision. Deny an expired token and a stale release.
 
 <a id="ac-5"></a>
 
