@@ -34,6 +34,7 @@ import {
   type AgentRecheckHandler,
 } from "./agents/detail.mjs";
 import { clearRuntimeDenials, forgetRuntimeDenials } from "./agents/logs.mjs";
+import { renderNativeReturnAccess } from "./agents/native-return.mjs";
 import {
   ASK_INSTALLATION_ADMINISTRATOR,
   askForGrant,
@@ -198,6 +199,10 @@ const oidcLabelStorageKey = "occ.console.oidcLabel";
 const loginIntentStorageKey = "occ.console.loginIntent";
 const loginIntentLifetimeMs = 10 * 60 * 1000;
 let pendingIntent: Intent | null = null;
+// The Agent a native link resolved for this account, so its page can offer the launch even when
+// the account cannot read the Namespace. It outlives a session that expires, not a sign-out or
+// another account.
+let nativeReturn: { userId: string; agentId: string; namespaceId: string } | null = null;
 // A retained view revalidates each read it made. A paged read keeps its cursor, so it compares
 // data and meta, without the request ID that differs on every call.
 function readSignature(result: unknown, includeMeta = false) {
@@ -783,7 +788,7 @@ function rememberLoginIntent(intent: Intent | null, attemptId: string) {
   try {
     sessionStorage.setItem(
       loginIntentStorageKey,
-      JSON.stringify({ intent, attemptId, time: Date.now() }),
+      JSON.stringify({ intent, nativeReturn, attemptId, time: Date.now() }),
     );
   } catch {
     // Sign-in still works without tab storage.
@@ -799,14 +804,24 @@ function takeLoginIntent(attemptId: string | undefined) {
   }
   forgetLoginIntent();
   const age = Date.now() - Number(stored.time);
-  return attemptId &&
+  const fresh =
+    attemptId &&
     stored?.attemptId === attemptId &&
     Number.isFinite(age) &&
     age >= 0 &&
-    age <= loginIntentLifetimeMs &&
-    validIntent(stored.intent)
-    ? stored.intent
-    : null;
+    age <= loginIntentLifetimeMs;
+  const returned = responseFields(stored.nativeReturn);
+  return {
+    intent: fresh && validIntent(stored.intent) ? stored.intent : null,
+    // The session check still binds it to the same account.
+    nativeReturn:
+      fresh &&
+      typeof returned.userId === "string" &&
+      typeof returned.agentId === "string" &&
+      typeof returned.namespaceId === "string"
+        ? { userId: returned.userId, agentId: returned.agentId, namespaceId: returned.namespaceId }
+        : null,
+  };
 }
 
 // The recovery fragment contains an opaque key, not an address or authority. Remove it
@@ -2438,7 +2453,7 @@ async function loadPage({
   const providerError = hasKey(externalProviders, authError) ? externalProviders[authError] : null;
   const authReason = current.url.searchParams.get("authReason");
   const externalAttempt = takeExternalAttempt();
-  const externalIntent = takeLoginIntent(externalAttempt?.attemptId);
+  const external = takeLoginIntent(externalAttempt?.attemptId);
   if (externalAttempt !== null && providerError === null) {
     // Adopt only the session this tab's own provider attempt created.
     try {
@@ -2455,7 +2470,8 @@ async function loadPage({
         throw new Error("Missing session binding");
       }
       pinSessionKey(confirmed.sessionKey);
-      pendingIntent = externalIntent;
+      pendingIntent = external.intent;
+      nativeReturn = external.nativeReturn;
     } catch (error) {
       if (lifetime.isCurrent(active)) {
         showLogin(
@@ -2502,6 +2518,9 @@ async function loadPage({
     sessionResolved = true;
     rememberSignedIn(true);
     const owner = sessionOwnerKey(session);
+    if (nativeReturn?.userId !== session.user.id) {
+      nativeReturn = null;
+    }
     // Drafts belong to the session that wrote them: a read retried after an unavailable check
     // keeps them (finding 1935); any other session clears them.
     if (!owner || draftUserId !== owner) {
@@ -2538,6 +2557,20 @@ async function loadPage({
           tab: null,
         };
         pendingIntent = null;
+        nativeReturn =
+          owner && typeof resolved?.agentId === "string" && typeof resolved.namespaceId === "string"
+            ? {
+                userId: session.user.id,
+                agentId: resolved.agentId,
+                namespaceId: resolved.namespaceId,
+              }
+            : null;
+        // The return check just allowed this Agent, so a cached status denial is stale.
+        if (nativeReturn) {
+          deniedReadsFor(owner).forget(
+            `/namespaces/${encodeURIComponent(nativeReturn.namespaceId)}/agents/${encodeURIComponent(nativeReturn.agentId)}/native-admin`,
+          );
+        }
         replaceUrl(intentUrl(target) ?? "/console/agents");
       } catch (error) {
         if (!lifetime.isCurrent(active)) {
@@ -3108,7 +3141,27 @@ async function loadPage({
     }
     if (scopedNamespaceUnavailable) {
       clearRetainedViewsForNamespace(namespaceId);
-      if (namespaceId === null) {
+      const returnedView = shell.view;
+      if (
+        owner &&
+        namespaceId !== null &&
+        nativeReturn !== null &&
+        nativeReturn.userId === session?.user.id &&
+        nativeReturn.agentId === current.agentId &&
+        nativeReturn.namespaceId === namespaceId
+      ) {
+        renderNativeReturnAccess(
+          {
+            request,
+            isCurrent: viewIsCurrent,
+            onExpired: () => showExpiredLogin(),
+            deniedReads: deniedReadsFor(owner),
+          },
+          `/namespaces/${encodeURIComponent(namespaceId)}/agents/${encodeURIComponent(nativeReturn.agentId)}`,
+          returnedView,
+          () => namespaceUnavailablePanel(returnedView),
+        );
+      } else if (namespaceId === null) {
         // With nothing to switch to, the header's Refresh is the one way to look again, so the
         // panel adds no second Refresh (finding 2371).
         namespaceAccessPanel(
@@ -4654,6 +4707,7 @@ function showAdmissionUnavailable(
 async function logout() {
   loggingOut = true;
   pendingIntent = null;
+  nativeReturn = null;
   forgetLoginIntent();
   takeExternalAttempt();
   clearDrafts();

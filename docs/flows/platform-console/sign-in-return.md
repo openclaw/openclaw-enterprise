@@ -10,7 +10,8 @@ last_updated_session: authoring-run/9f7e7f75-a9d9-41c1-9261-57b348b67fa5
 
 The console authenticates a browser session and restores a requested supported
 page when the user can still access it. Agent recovery resolves an opaque key
-only after session admission and ends at ordinary Agent detail.
+only after session admission and ends at Agent detail, or at the browser UI launch when the
+caller cannot read the Namespace.
 
 ## Entry Points
 
@@ -113,7 +114,11 @@ A native Agent recovery link can supply a 32-character lowercase hexadecimal key
 in the console root fragment. `loadPage` removes the fragment before sign-in and
 retains it across a failed session check, and resolves it only after session
 confirmation with `GET /native-admin/return/:key`.
-A valid authorized response routes to ordinary Agent detail; failed or malformed
+A valid authorized response routes to Agent detail. If the account cannot read that Namespace,
+`renderNativeReturnAccess` shows the Agent's browser UI launch instead of a Namespace refusal, also
+after the same account signs in again, also through a provider, which keeps it with the login intent; a refused or disabled launch, including on Refresh access,
+shows the refusal. A valid response also forgets the session's cached
+denial for that Agent's native status, so the launch checks access again. Failed or malformed
 responses open Agents, and a failed lookup says so once. The [native Agent host](../agent-native-admin.md) redirects
 a qualifying root or chat navigation here. Opening native chat still requires a separate user action.
 `authError=<provider>` shows a generic, one-time error. With Google or OIDC,
