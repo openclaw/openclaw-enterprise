@@ -34,6 +34,11 @@ export interface BackgroundAuditDeliveryOptions {
     content?: readonly SealedAuditContent[],
   ) => Promise<void>;
   readonly report?: (health: AuditDeliveryHealth) => void;
+  /** One terminal disposition per ordinary event; callbacks cannot affect delivery. */
+  readonly onDisposition?: (
+    event: AuditEvent,
+    outcome: "delivered" | "lost" | "unconfirmed",
+  ) => void;
   readonly maxEvents?: number;
   readonly maxBytes?: number;
   readonly maxAttempts?: number;
@@ -155,6 +160,7 @@ export class BackgroundAuditDelivery {
         this.contentFallback(event, content.length, "AUDIT_CONTENT_INVALID");
       } else {
         this.failure("AUDIT_EVENT_INVALID", "lost");
+        this.disposition(event, "lost");
       }
       return;
     }
@@ -167,6 +173,7 @@ export class BackgroundAuditDelivery {
         this.contentFallback(event, content.length, "AUDIT_CONTENT_QUEUE_FULL");
       } else {
         this.failure(this.closed ? "AUDIT_DELIVERY_CLOSED" : "AUDIT_QUEUE_FULL", "lost");
+        this.disposition(event, "lost");
       }
       return;
     }
@@ -199,6 +206,14 @@ export class BackgroundAuditDelivery {
         : undefined;
     const { content: _original, ...metadata } = event;
     this.enqueue(content ? { ...metadata, content } : metadata);
+  }
+
+  private disposition(event: AuditEvent, outcome: "delivered" | "lost" | "unconfirmed"): void {
+    try {
+      this.options.onDisposition?.(event, outcome);
+    } catch {
+      /* Diagnostics cannot affect delivery. */
+    }
   }
 
   health(): AuditDeliveryHealth {
@@ -311,6 +326,9 @@ export class BackgroundAuditDelivery {
         return;
       }
       this.remove(item);
+      if (!item.gap) {
+        this.disposition(item.event, "delivered");
+      }
       if (item.gap) {
         this.gapQueued = false;
       }
@@ -347,7 +365,9 @@ export class BackgroundAuditDelivery {
         this.scheduleGapRetry();
       } else if (item.attempts >= this.maxAttempts) {
         this.remove(item);
-        this.failure(code, item.uncertain ? "unconfirmed" : "lost");
+        const outcome = item.uncertain ? "unconfirmed" : "lost";
+        this.failure(code, outcome);
+        this.disposition(item.event, outcome);
       } else {
         delay = this.retryDelayMs * 2 ** (item.attempts - 1);
       }
@@ -486,10 +506,9 @@ export class BackgroundAuditDelivery {
       if (item.gap) {
         this.mergeIncident(item.gap);
       } else {
-        this.failure(
-          "AUDIT_SHUTDOWN_TIMEOUT",
-          item === head || item.uncertain ? "unconfirmed" : "lost",
-        );
+        const outcome = item === head || item.uncertain ? "unconfirmed" : "lost";
+        this.failure("AUDIT_SHUTDOWN_TIMEOUT", outcome);
+        this.disposition(item.event, outcome);
       }
     }
     if (head || this.incident) {

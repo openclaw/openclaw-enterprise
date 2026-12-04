@@ -2195,7 +2195,9 @@ test("audit shutdown bounds an active writer and never retries after closure", a
   let rejectWrite: ((error: Error) => void) | undefined;
   let attempts = 0;
   let aborted = false;
+  const dispositions: Array<[string, string]> = [];
   const queue = new BackgroundAuditDelivery({
+    onDisposition: (event, outcome) => dispositions.push([event.id, outcome]),
     maxEvents: 2,
     retryDelayMs: 5,
     write: async (_event, signal) => {
@@ -2220,6 +2222,13 @@ test("audit shutdown bounds an active writer and never retries after closure", a
   rejectWrite?.(new Error("late rejection"));
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(attempts, 1);
+  queue.enqueue(deliveryEvent("after-close"));
+  assert.deepEqual(dispositions, [
+    ["overflow", "lost"],
+    ["active", "unconfirmed"],
+    ["queued", "lost"],
+    ["after-close", "lost"],
+  ]);
 });
 
 test("audit gaps distinguish rejected writes from uncertain acknowledgements and reset incident details", async () => {

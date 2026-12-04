@@ -688,7 +688,9 @@ function requestAuditDrain(routes: FastifyInstance) {
         });
       }
     },
-    backgroundFinish(unsettled: AuditEvent | undefined) {
+    backgroundFinish(
+      disposition: { event: AuditEvent; outcome: "lost" | "unconfirmed" } | undefined,
+    ) {
       if (!announced || !closing || reported) {
         return;
       }
@@ -699,8 +701,12 @@ function requestAuditDrain(routes: FastifyInstance) {
       };
       const reconcile =
         closing.reconcile ??
-        (unsettled
-          ? { requestId: unsettled.requestId, code: "AUDIT_RESULT_UNCONFIRMED" as const }
+        (disposition
+          ? {
+              requestId: disposition.event.requestId,
+              code:
+                disposition.outcome === "lost" ? "AUDIT_RESULT_LOST" : "AUDIT_RESULT_UNCONFIRMED",
+            }
           : undefined);
       if (reconcile) {
         report("warn", { ...event, outcome: "reconcile", ...reconcile });
@@ -768,13 +774,21 @@ function agentChatDrain(routes: FastifyInstance) {
 export function createFastifyApp(options: ControllerAppOptions): FastifyInstance {
   const deliveries = new Map<AuditSink, BackgroundAuditDelivery>();
   const pendingResults = new Map<string, AuditEvent>();
+  let drainingDeliveries = false;
+  let drainDisposition: { event: AuditEvent; outcome: "lost" | "unconfirmed" } | undefined;
   const backgroundSink = (sink: AuditSink): AuditSink => {
     let delivery = deliveries.get(sink);
     if (delivery === undefined) {
       delivery = new BackgroundAuditDelivery({
         write: async (event) => {
           await sink.append(event);
+        },
+        onDisposition: (event, outcome) => {
+          const result = pendingResults.get(event.id);
           pendingResults.delete(event.id);
+          if (drainingDeliveries && result && outcome !== "delivered") {
+            drainDisposition ??= { event: result, outcome };
+          }
         },
         report: (health) => {
           try {
@@ -946,9 +960,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   // before the request/chat drains so producers finish before their queues close.
   void app.register(async (scope) => {
     scope.addHook("onClose", async () => {
+      drainingDeliveries = true;
       drain?.backgroundStart(pendingResults.values().next().value, pendingResults.size);
       await Promise.all([...deliveries.values()].map((delivery) => delivery.close()));
-      drain?.backgroundFinish(pendingResults.values().next().value);
+      drain?.backgroundFinish(drainDisposition);
     });
   });
   app.addHook("preClose", async () => {
