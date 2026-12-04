@@ -4507,7 +4507,7 @@ const boxGitCases = [
     { kind: "recheck", during: "activation", change: "withdraw-model" },
   ],
   [
-    "Strands Box refuses activation when direct Source is withdrawn after preparation",
+    "Strands Box refuses activation when direct Source withdrawal is pending after preparation",
     { kind: "recheck", during: "activation", change: "withdraw-direct" },
   ],
   [
@@ -4541,6 +4541,10 @@ const boxGitCases = [
   [
     "A GitHub withdrawal committed after Box publication prevents activation dispatch",
     { kind: "discovery", when: "dispatch" },
+  ],
+  [
+    "Active staged revision rethrows bindAgent IAM denial and persists authorization_denial",
+    { kind: "discovery", when: "bind-agent" },
   ],
   [
     "Strands Box whole-Agent deployment releases Git without a GitHub API endpoint",
@@ -5202,7 +5206,57 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         payload: {},
       });
     };
-    const deployed = deployer?.deployed ?? (await deploy());
+    let bindDeployer:
+      | {
+          id: string;
+          deployed: Awaited<ReturnType<typeof active.request>>;
+          revoke: () => Promise<void>;
+        }
+      | undefined;
+    if (scenario.kind === "discovery" && scenario.when === "bind-agent") {
+      const { id, headers } = await namespaceMember(
+        { app: active.app, pool, inject, namespaceId },
+        "Live bindAgent deployer",
+        [
+          ...liveDeploymentPermissions.filter(
+            ({ action, resourceKind }) => !(action === "deploy" && resourceKind === "agent"),
+          ),
+          { action: "operate", resourceKind: "agent" },
+        ],
+      );
+      const deployRole = await active.request("POST", `${base}/iam/roles`, {
+        name: "Temporary Agent deployer",
+        permissions: [{ action: "deploy", resourceKind: "agent" }],
+      });
+      assert.equal(deployRole.statusCode, 201, deployRole.body);
+      const deployGrant = await active.request("POST", `${base}/iam/access-bindings`, {
+        subjectKind: "identity",
+        subjectId: id,
+        roleId: deployRole.json().data.id,
+        resourceKind: "agent",
+        resourceId: agentId,
+      });
+      assert.equal(deployGrant.statusCode, 201, deployGrant.body);
+      const admitted = await active.app.inject({
+        method: "POST",
+        url: `${agentPath}/deploy`,
+        headers,
+        payload: {},
+      });
+      assert.equal(admitted.statusCode, 202, admitted.body);
+      bindDeployer = {
+        id,
+        deployed: admitted,
+        async revoke() {
+          const revoked = await active.request(
+            "DELETE",
+            `${base}/iam/access-bindings/${deployGrant.json().data.id}`,
+          );
+          assert.equal(revoked.statusCode, 204, revoked.body);
+        },
+      };
+    }
+    const deployed = deployer?.deployed ?? bindDeployer?.deployed ?? (await deploy());
     await deployer?.revoke();
     if (scenario.kind === "missing-git") {
       assert.equal(deployed.statusCode, 409, deployed.body);
@@ -5411,6 +5465,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 : scenario.change === "withdraw-model"
                   ? modelSourceId
                   : directSourceId!;
+            // Box per-binding withdrawal stays pending until runtime retirement;
+            // confirmed per-binding withdrawal before activation is proved on OpenShell
+            // in postgres-staged-agent-credential-binding.test.ts.
             await state.transact(async (unit) => {
               await unit.credentialSources.requestCredentialWithdrawal({
                 namespaceId,
@@ -5421,16 +5478,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 requestedBy: principal.id,
                 requestedAt: new Date().toISOString(),
               });
-              if (scenario.change === "withdraw-direct") {
-                // Confirm the direct withdrawal after preparation so authorizedCredentialDeployment
-                // skips it and only the preparedSourceIds handoff recheck blocks activation.
-                await unit.credentialSources.markCredentialWithdrawalRevoked(
-                  namespaceId,
-                  revisionId,
-                  targetId,
-                  new Date().toISOString(),
-                );
-              }
             });
           } else {
             const subjectId =
@@ -5486,6 +5533,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             },
           );
         }
+        const resolveCredentialSpy =
+          scenario.during === "material"
+            ? t.mock.method(OCCTokenServiceDriver.prototype, "resolveCredential")
+            : undefined;
         try {
           await worker.start();
           const settled = await settledAfterChange.reached();
@@ -5494,8 +5545,29 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           if (scenario.during === "queued" || scenario.during === "material") {
             assert.equal(materialUid(), undefined, "no material Secret after authority loss");
           }
+          if (resolveCredentialSpy !== undefined) {
+            assert.equal(
+              resolveCredentialSpy.mock.callCount(),
+              0,
+              "withdrawn or unauthorized Sources must never export credentials into Worker memory",
+            );
+          }
           assert.equal(harness.releaseCreates(), 0, "no release ConfigMap after authority loss");
           assert.equal(release(), undefined);
+          if (scenario.change === "withdraw-direct") {
+            const withdrawal = await state.read((view) =>
+              view.credentialSources.findCredentialWithdrawal(
+                namespaceId,
+                revisionId,
+                directSourceId!,
+              ),
+            );
+            assert.equal(
+              withdrawal?.state,
+              "pending",
+              "Box direct Source withdrawal must remain pending until runtime retirement",
+            );
+          }
           if (scenario.change === "revoke-actor-model" || scenario.change === "revoke-agent-repo") {
             const expectedPrincipalId =
               scenario.change === "revoke-actor-model"
@@ -5621,6 +5693,106 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           }
           assert.equal(activation.mock.callCount(), 0);
           assert.equal(release(), undefined);
+          return;
+        }
+        if (scenario.when === "bind-agent") {
+          assert.ok(bindDeployer && liveWorker);
+          resume.resolve();
+          const initial = await settled(reconcile);
+          assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
+          assert.equal(
+            (await state.read((view) => view.agents.findAgent(namespaceId, agentId)))
+              ?.activeRevisionId,
+            revisionId,
+          );
+          await liveWorker.stop();
+          stopLiveWorker = undefined;
+
+          const bindStacks: string[] = [];
+          const bindAgentSpy = t.mock.fn(async () => {
+            bindStacks.push(new Error("bindAgent called").stack ?? "");
+          });
+          assert.ok(Reflect.set(active.runtime.computeDriver, "bindAgent", bindAgentSpy));
+          t.after(() => {
+            Reflect.deleteProperty(active.runtime.computeDriver, "bindAgent");
+          });
+          let revokedDeploy = false;
+          const baseDrivers = withInstallationSecret(active.runtime, driver);
+          const maintenanceWorker = createControllerWorker({
+            pool: new pg.Pool({ connectionString: databaseUrl }),
+            drivers: {
+              ...baseDrivers,
+              createIAMDriver: (iamState) => {
+                const iam = baseDrivers.createIAMDriver(iamState);
+                const authorize = iam.authorize.bind(iam);
+                t.mock.method(
+                  iam,
+                  "authorize",
+                  async (request: Parameters<typeof authorize>[0]) => {
+                    const decision = await authorize(request);
+                    if (
+                      !revokedDeploy &&
+                      decision.allowed &&
+                      request.principalId === bindDeployer.id &&
+                      request.action === "deploy" &&
+                      request.resource.kind === "agent" &&
+                      request.resource.id === agentId
+                    ) {
+                      revokedDeploy = true;
+                      await bindDeployer.revoke();
+                    }
+                    return decision;
+                  },
+                );
+                return iam;
+              },
+            },
+            githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock },
+            pollIntervalMs: 15,
+            maxAttempts: 5,
+            emit() {},
+          });
+          const due = await pool.query<{ idempotency_key: string }>(
+            `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2
+               AND starts_with(idempotency_key,$3) AND state='queued'
+             RETURNING idempotency_key`,
+            [namespaceId, revisionId, `agent_revision:${revisionId}:maintenance:`],
+          );
+          assert.equal(due.rowCount, 1);
+          try {
+            await maintenanceWorker.start();
+            const denied = await settled(due.rows[0]!.idempotency_key);
+            assert.ok(revokedDeploy, "expected deployer IAM revocation before bindAgent fence");
+            assert.equal(denied.state, "failed_permanent");
+            assert.equal(
+              denied.reasonCode,
+              "AUTHORIZATION_DENIED",
+              "bindAgent IAM denial must not be swallowed into COMPUTE_BINDING_INCOMPLETE",
+            );
+            assert.equal(
+              bindAgentSpy.mock.callCount(),
+              0,
+              `bindAgent should be fenced (live=${Boolean(active.runtime.repositoryAdmission?.live)}, repoCreds=${Boolean(revision.repositoryCredentials)}, stacks=${bindStacks.join("\n---\n")})`,
+            );
+            const events = await state.transact((unit) => unit.audit.list());
+            const auditDenial = events.find(
+              (event) =>
+                event.kind === "authorization_denial" &&
+                event.namespaceId === namespaceId &&
+                event.details?.revisionId === revisionId &&
+                event.authorization?.principalId === bindDeployer.id &&
+                event.authorization?.action === "deploy" &&
+                event.authorization?.resource.kind === "agent" &&
+                event.authorization?.resource.id === agentId,
+            );
+            assert.ok(
+              auditDenial,
+              `expected persisted authorization_denial for ${bindDeployer.id} on ${agentId}`,
+            );
+          } finally {
+            await maintenanceWorker.stop();
+          }
           return;
         }
         if (scenario.when !== "serving") {

@@ -5664,6 +5664,7 @@ export class ControllerWorker {
         } catch (error) {
           if (
             error instanceof ScopedDeploymentRefusal ||
+            error instanceof CredentialDeploymentAuthorizationError ||
             error instanceof WorkClaimLostError ||
             agent.activeRevisionId !== revision.id
           ) {
@@ -7087,6 +7088,7 @@ export class ControllerWorker {
       throw new DependencyUnavailableError("The staged Sandbox placement is unavailable.");
     }
     const resolved = new Map<string, Promise<ResolvedCredential>>();
+    const settled = new Map<string, ResolvedCredential>();
     let open = true;
     const requireOpen = () => {
       signal.throwIfAborted();
@@ -7106,6 +7108,19 @@ export class ControllerWorker {
         ) {
           throw new DependencyUnavailableError("The authorized staged source is unavailable.");
         }
+        await this.withStagedHandoffFence(
+          claim,
+          revision,
+          false,
+          preparedSourceIds,
+          async () => {},
+          signal,
+        );
+        requireOpen();
+        const cached = settled.get(binding.sourceRef.id);
+        if (cached !== undefined) {
+          return cached;
+        }
         let value = resolved.get(binding.sourceRef.id);
         if (!value) {
           value = current.owner.resolveCredential(
@@ -7118,6 +7133,7 @@ export class ControllerWorker {
           resolved.set(binding.sourceRef.id, value);
         }
         const credential = await value;
+        settled.set(binding.sourceRef.id, credential);
         requireOpen();
         await this.withStagedHandoffFence(
           claim,
