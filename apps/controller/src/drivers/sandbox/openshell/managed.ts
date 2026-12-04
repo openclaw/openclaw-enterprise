@@ -40,7 +40,6 @@ import {
   type OpenShellPolicyRequest,
 } from "../../../backends/openshell/gateway-client.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
-import type { openShellPluginPolicy } from "./plugin-policy.ts";
 import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 
@@ -170,7 +169,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     runtimeProvider: string,
     providerEnvironment: ReadonlySet<string>,
     binding?: WorkspaceNodeBinding,
-    plugin?: ReturnType<typeof openShellPluginPolicy>,
     mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
   ) {
     if (
@@ -263,7 +261,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
           ],
         },
       },
-      plugin,
       mcpPolicies,
     );
   }
@@ -701,6 +698,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     sandbox: OpenShellSandboxResponse,
     revision: Readonly<AgentRevision>,
     signal: AbortSignal,
+    operation?: "withdraw",
   ): Promise<Readonly<Record<string, unknown>>> {
     if (client.getPolicyStatus === undefined) {
       throw new Error("Managed Sandbox requires current policy observation.");
@@ -724,8 +722,9 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       return policy;
     }
 
-    // Attachment can add HTTP rules after creation. Exclude only exact additions
-    // to the idle policy. A fixed rule can have the same prefix as a generated one.
+    // Check the fixed rules against the creation digest. A fixed rule can share
+    // the generated prefix. For withdrawal, the reducer checks the full contents
+    // of each attachment separately, including reads from earlier revisions.
     if (staged && !stagedRepository && revision.sandboxPolicy) {
       const attached = this.stagedPolicyForAttachments(
         revision,
@@ -737,7 +736,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       for (const [name, rule] of Object.entries(attached.admitted.network_policies)) {
         if (
           !Object.hasOwn(attached.idle.network_policies, name) &&
-          sameOpenShellPolicy(fixed[name], rule)
+          (operation === "withdraw" || sameOpenShellPolicy(fixed[name], rule))
         ) {
           delete fixed[name];
         }

@@ -125,7 +125,6 @@
         "the chart runs the migration selected by each controller image in the same process",
         "the staged sign-in chart preserves the historical worker probes for both Helm operations",
         "the production image executes the chart worker probes as the worker user",
-        "the plugin request guard installs beside OpenShell without control-plane access",
         "the optional ChatGPT Backend isolates admin credentials and tenant Secrets to the API",
         "Helm leaves API and Worker egress unrestricted without widening other workloads",
         "the real Helm renderer rejects mutable images, broad dependencies, and shared credentials",

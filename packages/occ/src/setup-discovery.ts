@@ -60,9 +60,10 @@ interface SetupDiscoveryDependencies {
   ) => Promise<{ readonly configuration: DriverConfigurationDescriptor | undefined }>;
   readonly selectCompute: () => ComputeDriver;
   readonly channelDriver: (provider: string) => ChannelDriver | undefined;
-  readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
-  readonly gatewayStartupSourceDelivery:
-    ((compute: ComputeDriver, owner: TokenServiceDriver) => boolean) | undefined;
+  readonly requireGatewaySourceDelivery: (instanceId: string) => {
+    owner: TokenServiceDriver;
+    compute: ComputeDriver;
+  };
 }
 
 function validateChannelDirectoryInput(
@@ -385,13 +386,9 @@ export class SetupDiscovery {
           "Channel directory lookup requires a ready static TokenService Credential Source.",
         );
       }
-      const owner = this.dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
-      const compute = this.dependencies.selectCompute();
-      if (this.dependencies.gatewayStartupSourceDelivery?.(compute, owner) !== true) {
-        throw new ResourceStateConflictError(
-          "The selected Compute and TokenService do not support Gateway Source delivery.",
-        );
-      }
+      const { owner, compute } = this.dependencies.requireGatewaySourceDelivery(
+        source.tokenServiceInstanceId,
+      );
       return {
         ref: { kind: "credential_source", namespaceId: namespace.id, id: source.id },
         source,

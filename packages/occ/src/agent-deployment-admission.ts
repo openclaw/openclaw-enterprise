@@ -199,8 +199,6 @@ export type SupportsCredentialDeployment = (input: {
   readonly sandbox: SandboxDriver;
   readonly proxy: CredentialProxyDriver;
   readonly policy: DeploymentPolicy;
-  /** Current Source Templates supplied at admission; required when native qualification depends on Template method bounds (for example OpenShell GET-implies-HEAD). */
-  readonly templates?: ReadonlyMap<string, ConnectionTemplateVersion>;
   /** Receives a refusal reason the Agent's owner can act on. The result alone decides support. */
   readonly explain?: (reason: string) => void;
 }) => boolean;
@@ -258,8 +256,7 @@ export interface DeploymentAdmissionDependencies {
     ReturnType<typeof createConfigurationOperations>,
     "authorizeBindings"
   >;
-  readonly gatewayStartupSourceDelivery:
-    ((compute: ComputeDriver, owner: TokenServiceDriver) => boolean) | undefined;
+  readonly requireGatewaySourceDelivery: (instanceId: string, compute: ComputeDriver) => void;
   readonly modelPolicyAgent: (
     mode: HarnessExecutionMode,
     resolveHarness: HarnessResolver,
@@ -437,16 +434,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
 
   async function lockModelCredentialSource(
     state: PlatformUnitOfWork,
-    agent: Readonly<Agent>,
+    namespaceId: string,
     auth: HarnessAuthSnapshot,
   ): Promise<CredentialSource | undefined> {
     if (auth.method !== "credential_source" || auth.tokenServiceInstanceId === undefined) {
       return undefined;
     }
-    const source = await state.credentialSources.lockCredentialSource(
-      agent.namespaceId,
-      auth.sourceId,
-    );
+    const source = await state.credentialSources.lockCredentialSource(namespaceId, auth.sourceId);
     if (
       !isManagedTokenServiceSource(source) ||
       source.state !== "ready" ||
@@ -461,14 +455,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
 
   async function resolveModelCredentialAuthority(
     state: PlatformUnitOfWork,
-    agent: Readonly<Agent>,
+    namespaceId: string,
     source: CredentialSource,
   ): Promise<ModelCredentialAuthority> {
     if (source.type === "static") {
       if (source.connectionTemplateId !== undefined) {
         const template = await qualifyStaticModelTemplate(
           state,
-          agent.namespaceId,
+          namespaceId,
           source.connectionTemplateId,
         );
         return { kind: "static_template", template };
@@ -486,14 +480,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   }
 
   function prepareModelCredentialDeployment(
-    agent: Readonly<Agent>,
+    agent: Readonly<Agent> | undefined,
     source: CredentialSource | undefined,
     authority: ModelCredentialAuthority | undefined,
     harness: RevisionHarnessDescriptor,
     configuration: OpenClawConfigurationDocument,
     sandbox: SandboxDriver | undefined,
   ): PreparedModelCredentialDeployment | undefined {
-    const agentGrant = dependencies.agentModelGrant?.({ agent, source, harness, sandbox });
+    const agentGrant = agent && dependencies.agentModelGrant?.({ agent, source, harness, sandbox });
     if (!source || !authority) {
       return undefined;
     }
@@ -521,6 +515,82 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
     }
     return { source, authority, preset, agentGrant, ...delivery };
+  }
+
+  function prepareHarnessDeployment(
+    compute: ComputeDriver,
+    harness: RevisionHarnessDescriptor,
+    auth: HarnessAuthSnapshot,
+    configuration: OpenClawConfigurationDocument,
+    sandbox: SandboxDriver | undefined,
+    modelSource: CredentialSource | undefined,
+    authority: ModelCredentialAuthority | undefined,
+    agent?: Readonly<Agent>,
+  ) {
+    const presetId = authority?.kind === "preset" ? authority.presetId : undefined;
+    const revisionHarness = immutableCopy({
+      ...harness,
+      overrides: harness.overrides ?? {},
+      configuration:
+        compute.resolveHarnessConfiguration?.(
+          harness,
+          auth,
+          configuration,
+          presetId === "builtin_codex" ? undefined : presetId,
+        ) ?? {},
+    });
+    return {
+      revisionHarness,
+      stagedModel: prepareModelCredentialDeployment(
+        agent,
+        modelSource,
+        authority,
+        revisionHarness,
+        configuration,
+        sandbox,
+      ),
+    };
+  }
+
+  async function validateProvisioningModel(
+    state: PlatformUnitOfWork,
+    namespaceId: string,
+    auth: HarnessAuthSnapshot,
+    compute: ComputeDriver,
+    harness: RevisionHarnessDescriptor,
+    values: OpenClawConfigurationDocument,
+    secretBindings: SecretBindings | undefined,
+  ): Promise<void> {
+    const source = await lockModelCredentialSource(state, namespaceId, auth);
+    const sandbox = dependencies.sandboxDriver();
+    const { revisionHarness, stagedModel } = prepareHarnessDeployment(
+      compute,
+      harness,
+      auth,
+      values,
+      sandbox,
+      source,
+      source && (await resolveModelCredentialAuthority(state, namespaceId, source)),
+    );
+    if (!stagedModel) {
+      throw new ResourceStateConflictError(
+        "Guided provisioning requires an approved model Source.",
+      );
+    }
+    validateAgentHarnessAuth(
+      compute,
+      revisionHarness,
+      auth,
+      agentRuntimeConfiguration(
+        values,
+        revisionHarness,
+        compute,
+        sandbox,
+        dependencies.loggingLevel,
+      ),
+      secretBindings,
+    );
+    admitCredentialPolicy(stagedModel, stagedModel, new Map(), new Map(), []);
   }
 
   function admitModelCredentialBinding(
@@ -920,7 +990,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           sandbox: delivery.sandbox,
           proxy: delivery.proxy,
           policy,
-          templates,
           explain: (reason) => {
             refusal ??= reason;
           },
@@ -932,9 +1001,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       throw new ResourceStateConflictError(
         refusal ??
           (descriptions.size > 0 && directBindings.length > 0
-            ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin or credential source policy. On OpenShell, a Plugin Template that permits GET must also permit HEAD for the same host, port and path."
+            ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin or credential source policy."
             : descriptions.size > 0
-              ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path."
+              ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy."
               : directBindings.length > 0
                 ? "The selected Sandbox and Credential Proxy cannot enforce the credential source policy."
                 : "The staged model credential and network policy cannot be enforced."),
@@ -1011,7 +1080,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       secretBindings,
     );
     if (bound.gatewayTokenServiceInstanceId !== undefined) {
-      requireGatewaySourceDelivery(compute, bound.gatewayTokenServiceInstanceId);
+      dependencies.requireGatewaySourceDelivery(bound.gatewayTokenServiceInstanceId, compute);
     }
     const proxySecret = await authorizeNetworkProxySecret(
       state,
@@ -1057,18 +1126,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       secretDriver,
       gatewayTokenServiceInstanceId: bound.gatewayTokenServiceInstanceId,
     };
-  }
-
-  function requireGatewaySourceDelivery(compute: ComputeDriver, instanceId: string): void {
-    const owner = dependencies.ownedTokenServiceDriver(instanceId);
-    if (
-      dependencies.selectedCompute() !== compute ||
-      dependencies.gatewayStartupSourceDelivery?.(compute, owner) !== true
-    ) {
-      throw new ResourceStateConflictError(
-        "The selected Compute and TokenService do not support Gateway Source delivery.",
-      );
-    }
   }
 
   async function ensureRuntimeCredentials(
@@ -1584,37 +1641,30 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           "Replacing an active Agent revision with a staged managed credential is not supported.",
         );
       }
-      const modelSource = await lockModelCredentialSource(state, lockedAgent, harnessAuth);
+      const modelSource = await lockModelCredentialSource(
+        state,
+        lockedAgent.namespaceId,
+        harnessAuth,
+      );
       const modelAuthority =
-        modelSource && (await resolveModelCredentialAuthority(state, lockedAgent, modelSource));
-      const modelPreset =
-        modelAuthority?.kind === "preset" && modelAuthority.presetId !== "builtin_codex"
-          ? modelAuthority.presetId
-          : undefined;
-      const fixedPat = modelPreset === "codex-pat";
-      const revisionHarness = immutableCopy({
-        ...requestedHarness,
-        configuration:
-          compute.resolveHarnessConfiguration?.(
-            requestedHarness,
-            harnessAuth,
-            configuration.values,
-            modelPreset,
-          ) ?? {},
-      });
+        modelSource &&
+        (await resolveModelCredentialAuthority(state, lockedAgent.namespaceId, modelSource));
+      const fixedPat = modelAuthority?.kind === "preset" && modelAuthority.presetId === "codex-pat";
+      const { revisionHarness, stagedModel } = prepareHarnessDeployment(
+        compute,
+        requestedHarness,
+        harnessAuth,
+        configuration.values,
+        sandbox,
+        modelSource,
+        modelAuthority,
+        lockedAgent,
+      );
       dependencies.harnessAuth.requireModelSource(
         compute,
         revisionHarness,
         harnessAuth,
         configuration.values,
-      );
-      const stagedModel = prepareModelCredentialDeployment(
-        lockedAgent,
-        modelSource,
-        modelAuthority,
-        revisionHarness,
-        configuration.values,
-        sandbox,
       );
       dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
       const modelTemplate =
@@ -2024,7 +2074,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const candidate = prepareComputeRevision(compute, revisionDraft);
       await admittedSources.assertTemplatesCurrent();
       if (gatewayTokenServiceInstanceId !== undefined) {
-        requireGatewaySourceDelivery(compute, gatewayTokenServiceInstanceId);
+        dependencies.requireGatewaySourceDelivery(gatewayTokenServiceInstanceId, compute);
       }
       // Database locks do not freeze process-local selections across awaited Driver calls.
       if (prepared !== undefined) {
@@ -2128,5 +2178,5 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }
   }
 
-  return admitAgentDeployment;
+  return { admitAgentDeployment, validateProvisioningModel };
 }
