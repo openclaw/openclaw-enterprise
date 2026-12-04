@@ -4604,8 +4604,20 @@ const boxGitCases = [
     { kind: "recheck", during: "custody", change: "downgrade-repo" },
   ],
   [
-    "Strands Box checks model authority again before activation after material SDK authentication",
+    "Strands Box refuses the material POST when model authority is lost during SDK authentication",
     { kind: "recheck", during: "sdk-auth", change: "revoke-actor-model" },
+  ],
+  [
+    "Strands Box refuses the release POST when model authority is lost during SDK authentication",
+    { kind: "recheck", during: "release-auth", change: "revoke-actor-model" },
+  ],
+  [
+    "Strands Box sends one authenticated release POST when model authority is retained",
+    { kind: "recheck", during: "release-auth", change: "retain-actor-model" },
+  ],
+  [
+    "Strands Box refuses activation when model authority is lost after the authenticated material POST",
+    { kind: "recheck", during: "stored", change: "revoke-actor-model" },
   ],
   [
     "Strands Box recovers stored material after losing the SDK reply",
@@ -5664,8 +5676,21 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         let posts: readonly string[] = [];
         if (scenario.during === "queued") {
           await triggerChange();
-        } else if (scenario.during === "sdk-auth") {
-          posts = await harness.loseMaterialReply(() => settledAfterChange.run(triggerChange));
+        } else if (
+          scenario.during === "sdk-auth" ||
+          scenario.during === "stored" ||
+          scenario.during === "release-auth"
+        ) {
+          posts = await harness.observeStagedCreate(scenario.during, () =>
+            settledAfterChange.run(async () => {
+              if (scenario.during === "stored" || scenario.during === "release-auth") {
+                assertSeed();
+                assert.ok(materialUid());
+                assert.equal(release(), undefined);
+              }
+              await triggerChange();
+            }),
+          );
         } else if (scenario.during === "custody") {
           // The API and the Worker install separate instances of the same custody driver.
           const resolve = OCCTokenServiceDriver.prototype.resolveCredential;
@@ -5711,6 +5736,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const compute = active.runtime.computeDriver;
         assert.ok(compute instanceof KubernetesComputeDriver);
         const activate = t.mock.method(compute, "activateRevision");
+        const prepared =
+          scenario.during === "stored"
+            ? t.mock.method(active.boxed.selectedDriver("credential_proxy"), "configureDeployment")
+            : undefined;
         const resolveCredentialSpy =
           scenario.during === "material"
             ? t.mock.method(OCCTokenServiceDriver.prototype, "resolveCredential")
@@ -5720,8 +5749,20 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const settled = await settledAfterChange.reached();
           assert.equal(settled.revisionId, revisionId);
           assert.ok(changed, "the selected handoff must be reached");
+          const activated = activate.mock.calls.some(
+            ({ arguments: [revision] }) => revision.id === revisionId,
+          );
+          if (scenario.during === "release-auth") {
+            assert.ok(
+              activated,
+              "the Worker must enter activation for this revision before release authentication",
+            );
+            assert.equal(harness.materialCreates(), 1);
+          }
           if (scenario.change === "retain-actor-model") {
-            assert.deepEqual(posts, [`/api/v1/namespaces/${k8sNamespace}/secrets`]);
+            const collection = scenario.during === "release-auth" ? "configmaps" : "secrets";
+            assert.deepEqual(posts, [`/api/v1/namespaces/${k8sNamespace}/${collection}`]);
+            assert.equal(harness.materialCreates(), 1);
             assertSeed();
             assert.equal(harness.releaseCreates(), 1);
             assert.ok(release()?.metadata?.uid);
@@ -5739,15 +5780,19 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             );
             assert.equal(materialUid(), undefined, "no material Secret after authority loss");
           }
-          if (scenario.during === "sdk-auth") {
-            // An already handed-off write can finish. A refusal before send is also safe.
-            // Neither permits retrying a lost write or starting a new release.
-            assert.ok(posts.length <= 1, "no blind retry of an uncertain material write");
-            assert.equal(
-              harness.materialCreates(),
-              posts.length,
-              "every received write reaches storage",
-            );
+          if (scenario.during === "release-auth") {
+            assert.deepEqual(posts, [], "the final dispatch check must refuse the release POST");
+          } else if (scenario.during === "sdk-auth") {
+            assert.deepEqual(posts, [], "the final dispatch check must refuse the material POST");
+            assert.equal(harness.materialCreates(), 0);
+            assert.equal(materialUid(), undefined);
+          } else if (scenario.during === "stored") {
+            assert.deepEqual(posts, [`/api/v1/namespaces/${k8sNamespace}/secrets`]);
+            assert.equal(harness.materialCreates(), 1);
+            // The Driver recovered the lost reply. The Worker must independently refuse
+            // activation even though material preparation succeeded.
+            assert.equal(prepared?.mock.callCount(), 1);
+            assert.ok(await prepared?.mock.calls[0]?.result);
           }
           if (resolveCredentialSpy !== undefined) {
             assert.equal(
@@ -5756,11 +5801,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               "withdrawn or unauthorized Sources must never export credentials into Worker memory",
             );
           }
-          assert.equal(
-            activate.mock.calls.some(({ arguments: [revision] }) => revision.id === revisionId),
-            false,
-            "the Worker must not dispatch activation of the stale revision",
-          );
+          if (scenario.during !== "release-auth") {
+            assert.equal(
+              activated,
+              false,
+              "the Worker must not dispatch activation of the stale revision",
+            );
+          }
           assert.equal(harness.releaseCreates(), 0, "no release ConfigMap after authority loss");
           assert.equal(release(), undefined);
           if (scenario.change === "withdraw-direct") {

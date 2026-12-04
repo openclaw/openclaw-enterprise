@@ -2400,12 +2400,12 @@ export class ControllerWorker {
       validateRepositoryNetworkPolicy(this.compute, revision);
     }
     signal.throwIfAborted();
-    const applyStage = async () => {
+    const applyStage = async (stageContext = context) => {
       if (operation === "activateRevision") {
         this.stoppedPredecessors.delete(revision.id);
       }
       try {
-        await Reflect.apply(stage, this.compute, [revision, context]);
+        await Reflect.apply(stage, this.compute, [revision, stageContext]);
       } catch (error) {
         throw primaryComputeFailure(error);
       }
@@ -2420,14 +2420,28 @@ export class ControllerWorker {
         revision,
         activating,
         preparedSourceIds,
-        applyStage,
+        () =>
+          applyStage(
+            context && {
+              ...context,
+              dispatchStagedWrite: (send) =>
+                this.withStagedHandoffFence(
+                  claim,
+                  revision,
+                  activating,
+                  preparedSourceIds,
+                  send,
+                  signal,
+                ),
+            },
+          ),
         signal,
       );
     } else if (
       operation === "activateRevision" &&
       revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined
     ) {
-      await this.withRevisionDispatch(claim, revision, applyStage);
+      await this.withRevisionDispatch(claim, revision, () => applyStage());
     } else {
       await applyStage();
     }
@@ -7176,7 +7190,25 @@ export class ControllerWorker {
         preparedSourceIds,
         () =>
           proxy.configureDeployment(
-            { namespace, revision, signal } satisfies CredentialDeploymentContext,
+            {
+              namespace,
+              revision,
+              signal,
+              dispatchStagedWrite: (send) => {
+                requireOpen();
+                return this.withStagedHandoffFence(
+                  claim,
+                  revision,
+                  false,
+                  preparedSourceIds,
+                  () => {
+                    requireOpen();
+                    return send();
+                  },
+                  signal,
+                );
+              },
+            } satisfies CredentialDeploymentContext,
             {
               ...expected,
               injectionPolicies: current.policy.injectionPolicies,

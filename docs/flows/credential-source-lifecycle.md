@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-04
-last_updated_session: authoring-run/e70a416c-91a7-4c7e-a56c-efd1f6fb024d
+last_updated_session: authoring-run/8e8cc703-1bba-4379-b538-c7aa1153dbfb
 ---
 
 # Credential source lifecycle flow
@@ -112,9 +112,9 @@ OCC rechecks model, Plugin and direct Template versions together, then selected 
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevisionWorkloads`, `apps/controller/src/worker.ts:configureCredentialDeployment`, `apps/controller/src/worker.ts:withStagedHandoffFence`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:configureDeployment`
 
-Compute enrolls an idle Sandbox without model routes. `authorizedCredentialDeployment` rechecks caller and Agent access, matches Source identity, type and TokenService to the revision, checks saved `repositoryAccess` in configured and live modes (`repositoryAccessAuthorizesStagedRevision`), refuses pending withdrawals or unavailable Sources, and records authorized Source IDs in `preparedSourceIds`.
+Compute enrolls an idle Sandbox without model routes. `authorizedCredentialDeployment` checks caller and Agent access, matches Source identity, type and TokenService to the revision, validates saved `repositoryAccess` against configured and live authority, refuses pending withdrawals or unavailable Sources, and records authorized IDs in `preparedSourceIds`.
 
-Under IAM, Namespace, Agent and claim locks, the [Worker](controller-worker.md#5-invoke-compute-while-renewing-the-live-claim) rechecks the revision, repository authority, withdrawals and permissions before it calls `proxy.configureDeployment`. It releases the locks before it waits for the result. Each resolver callback checks authority under the same locks before it returns cached material or starts a read. It checks again after a fresh read. `finalizeRevision` audits IAM refusals as `authorization_denial`.
+Under IAM, Namespace, Agent and claim locks, the [Worker](controller-worker.md#5-invoke-compute-while-renewing-the-live-claim) checks the revision, repository authority, withdrawals and permissions before `proxy.configureDeployment`, then releases locks before awaiting its result. Resolvers repeat these checks before cached delivery or a read, and after fresh reads. `finalizeRevision` audits IAM refusals as `authorization_denial`.
 
 With OCC custody, Worker resolves each Source once per preparation. OpenShell Proxy checks each version before attachment; mismatches delay activation until fresh delivery. Static updates refresh copies; each binding gets a fresh placeholder.
 
@@ -130,7 +130,7 @@ Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [
 
 `apps/controller/src/worker.ts:authorizedCredentialDeployment`, `apps/controller/src/worker.ts:stagedRevision`, `apps/controller/src/drivers/compute/kubernetes/index.ts:activateRevision`
 
-Worker combines `preparedSourceIds` from preparation and activation. It repeats the locked checks when it calls `activateRevision`, including the active revision pointer after publication. Already authorized work can finish while the SDK authenticates or sends. Admitting Stop or withdrawal must block a [first Box release](strands-box-companion.md#managed-source-startup). The entry check alone cannot guarantee this.
+Worker combines `preparedSourceIds` from preparation and activation. It rechecks authority and the active revision at handoff. For new Box material and first release, it checks again after SDK authentication, just before POST. A [release already sent](strands-box-companion.md#managed-source-startup) can still reach the launcher after Stop.
 
 OpenShell OAuth requires eligible custody and a Provider-version readiness receipt. Sandbox starts the Harness. Compute publishes chat and delegated browser routes after authenticated readiness and workspace-node enrollment. Pending readiness delays activation. Terminal errors fail it.
 
@@ -234,6 +234,7 @@ For retry failures, audit and `credential.resolution_failed` or `credential.deli
 
 ## Changelog
 
+- 2026-12-04 21:32: Document staged Box dispatch and the Stop limitation. (authoring-run/8e8cc703-1bba-4379-b538-c7aa1153dbfb - 30f9db8f151eb15bcab682c414e7dcd707abb132)
 - 2026-12-04 12:26: Clarify when Worker checks authority and releases locks. (authoring-run/e70a416c-91a7-4c7e-a56c-efd1f6fb024d - e5a2254cdd6749d2072cfc9ebb8503c713c121c5)
 - 2026-12-04 18:20: Document `preparedSourceIds`, locked staged handoff rechecks, pre- vs. post-preparation withdrawals, and refusal auditing.
 

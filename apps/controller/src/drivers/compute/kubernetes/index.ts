@@ -230,6 +230,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import {
   createKubernetesClientConfiguration,
+  createKubernetesObjectClient,
   KubernetesApiUnavailableError,
 } from "../../kubernetes/client.ts";
 import {
@@ -8444,6 +8445,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private async activateCredentialDeployment(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
+    dispatchStagedWrite: ComputeRevisionContext["dispatchStagedWrite"],
   ): Promise<void> {
     const target = await this.credentialDeploymentTarget(
       revision,
@@ -8477,6 +8479,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     await sandbox.activateStagedHarness!({
       ...sandboxContext,
       revision,
+      dispatchStagedWrite,
     });
   }
 
@@ -8555,7 +8558,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const sandboxDriver = this.sandboxDriverForRevision(revision);
     const providerOwnsHarnessEndpoint = sandboxDriver?.harnessEndpoint !== undefined;
     if (revision.credentialDeployment !== undefined) {
-      await this.activateCredentialDeployment(revision, namespace);
+      await this.activateCredentialDeployment(revision, namespace, context?.dispatchStagedWrite);
       // Enrollment and the Gateway's node binding depend on the launched Harness. Reconcile
       // them after activation while keeping public Agent routes unpublished.
       const observation = await this.prepareRevisionWorkloads(revision, context, true);
@@ -11546,7 +11549,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       authorization: new sdk.AuthorizationV1Api(clientConfiguration),
       discovery: new sdk.DiscoveryV1Api(clientConfiguration),
       networking: new sdk.NetworkingV1Api(clientConfiguration),
-      objects: new sdk.KubernetesObjectApi(clientConfiguration),
+      objects: createKubernetesObjectClient(sdk, clientConfiguration),
       server,
     };
   }
