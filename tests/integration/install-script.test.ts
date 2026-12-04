@@ -248,7 +248,11 @@ function standardRoutes(
   };
 }
 
-async function createMinimalToolPath(dir: string, extras: Record<string, string> = {}) {
+async function createMinimalToolPath(
+  dir: string,
+  extras: Record<string, string> = {},
+  omit: readonly string[] = [],
+) {
   const shimDir = join(dir, "path-bin");
   await mkdir(shimDir, { recursive: true });
   const required = [
@@ -266,7 +270,7 @@ async function createMinimalToolPath(dir: string, extras: Record<string, string>
     "gzip",
   ];
   for (const name of required) {
-    if (Object.hasOwn(extras, name)) {
+    if (Object.hasOwn(extras, name) || omit.includes(name)) {
       continue;
     }
     const resolved = execFileSync("bash", ["-c", 'command -v "$1"', "_", name], {
@@ -286,13 +290,17 @@ async function createMinimalToolPath(dir: string, extras: Record<string, string>
 
 test("install.sh passes bash -n, is executable (0755), and wraps execution in main", async () => {
   const info = await stat(installScriptPath);
-  assert.equal(info.mode & 0o777, 0o755);
+  assert.ok((info.mode & 0o111) !== 0, "install.sh must be executable");
+  assert.equal(info.mode & 0o755, 0o755);
+  assert.equal(info.mode & 0o002, 0, "install.sh must not be world-writable");
   execFileSync("bash", ["-n", installScriptPath]);
   const source = await readFile(installScriptPath, "utf8");
   assert.match(source, /^#!\/usr\/bin\/env bash\nset -euo pipefail\n/);
   assert.match(source, /^main\(\) \{/m);
   assert.match(source.trimEnd(), /\nmain "\$@"$/);
   assert.match(source, /--proto '=https' --proto-redir '=https' --tlsv1\.2/);
+  assert.match(source, /tar -xzof /);
+  assert.match(source, /trap 'exit 129' HUP/);
 });
 
 test("install.sh tool versions and SHA-256 pins match repository manifests", async () => {
@@ -401,7 +409,10 @@ test("end-to-end download verifies checksums for explicit version and latest red
   assert.equal(explicit.code, 0, explicit.stderr);
   assert.equal(observedStageDirMode, 0o700);
   assert.equal(observedStageFileMode, 0o600);
-  assert.match(explicit.stdout, new RegExp(`export PATH="${binExplicit}:\\$PATH"`));
+  assert.ok(
+    explicit.stdout.includes(`  export PATH=${binExplicit}:"$PATH"\n`),
+    `expected escaped PATH hint in stdout:\n${explicit.stdout}`,
+  );
   assert.match(explicit.stdout, /^Next step: occ dev up$/m);
   assert.deepEqual((await readdir(binExplicit)).sort(), ["helm", "k3d", "kubectl", "occ"]);
   assert.deepEqual(await readFile(join(binExplicit, "occ")), artifacts.occBytes);
@@ -519,6 +530,29 @@ test("tool reuse, --force-tools, and --skip-tools control pinned tool downloads"
     [`/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`],
   );
   assert.deepEqual(await readFile(join(binStale, "k3d")), artifacts.k3dBytes);
+
+  // Near-miss tool versions (e.g. v1.35.00, v1.35.0-rc.1) are NOT reused.
+  for (const nearVersion of ["v1.35.00", "v1.35.0-rc.1"]) {
+    requests.length = 0;
+    const binNear = join(dir, `bin-near-${nearVersion}`);
+    await mkdir(binNear, { recursive: true });
+    await writeFile(
+      join(binNear, "kubectl"),
+      `#!/bin/sh\nprintf 'Client Version: ${nearVersion}\\n'\n`,
+      { mode: 0o755 },
+    );
+    const nearRes = await runBash(
+      patchedScript,
+      ["--version", "v0.1.0", "--bin-dir", binNear, "--no-start"],
+      { ...mirrorEnv(origin), PATH: `${binDir}:${minimalPath}` },
+    );
+    assert.equal(nearRes.code, 0, nearRes.stderr);
+    assert.deepEqual(
+      requests.filter((u) => !u.startsWith("/releases/")),
+      [`/kubectl/v1.35.0/bin/${platform.os}/${platform.arch}/kubectl`],
+    );
+    assert.deepEqual(await readFile(join(binNear, "kubectl")), artifacts.kubectlBytes);
+  }
 });
 
 test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed without temp debris", async (t) => {
@@ -595,6 +629,25 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
   assert.match(dupEntry.stderr, /Duplicate SHA-256 entries/);
   assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
   assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+
+  // CRLF, uppercase hex, single-space separator, and binary-mode '*' entries are rejected.
+  for (const [label, body, expectedErr] of [
+    ["CRLF", `${artifacts.occSha}  ${asset}\r\n`, /Missing SHA-256 entry/],
+    ["uppercase hex", `${artifacts.occSha.toUpperCase()}  ${asset}\n`, /Malformed SHA-256 entry/],
+    ["single space", `${artifacts.occSha} ${asset}\n`, /Missing SHA-256 entry/],
+    ["binary mode star", `${artifacts.occSha} *${asset}\n`, /Missing SHA-256 entry/],
+  ] as const) {
+    overrides = { "/releases/download/v0.1.0/SHA256SUMS": body };
+    const badSums = await runBash(
+      patchedScript,
+      ["--version", "v0.1.0", "--bin-dir", binDir, "--skip-tools", "--no-start"],
+      env,
+    );
+    assert.notEqual(badSums.code, 0, `expected rejection for SHA256SUMS ${label}`);
+    assert.match(badSums.stderr, expectedErr, `unexpected stderr for ${label}`);
+    assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
+    assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+  }
 
   // k3d checksum mismatch preserves existing k3d and leaves no temp files.
   overrides = { [`/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`]: "tampered-k3d" };
@@ -681,6 +734,21 @@ test("security validations reject invalid URLs, versions, bin-dirs, flags, and p
     "http://example.com/releases",
     "http://127.0.0.1:@evil.example/releases",
     "http://127.0.0.1/releases",
+    "http://127.0.0.1:0/releases",
+    "http://127.0.0.1:00080/releases",
+    "http://127.0.0.1:65536/releases",
+    "http://127.0.0.1:99999/releases",
+    "http://127.0.0.1:80.evil.com/releases",
+    "http://127.0.0.1:8080/releases?x=1",
+    "http://127.0.0.1:8080/releases#frag",
+    "https://user:topsecret@example.com/releases",
+    "https://github.com\\@evil.example/releases",
+    "https://example.com/releases?query=1",
+    "https://example.com/releases#fragment",
+    "https://?foo",
+    "https://example.com:65536/releases",
+    "https://example.com:0/releases",
+    "https://example.com/releases\r\n",
     "ftp://example.com/releases",
   ]) {
     const res = await runBash(
@@ -689,7 +757,8 @@ test("security validations reject invalid URLs, versions, bin-dirs, flags, and p
       { OCC_INSTALL_RELEASES_URL: badUrl },
     );
     assert.notEqual(res.code, 0, `expected rejection for ${badUrl}`);
-    assert.match(res.stderr, /must use https:\/\//);
+    assert.match(res.stderr, /OCC_INSTALL_RELEASES_URL/);
+    assert.ok(!res.stderr.includes("topsecret"), "URL credentials must not leak to stderr");
   }
 
   for (const badVersion of ["../evil", "v01.0.0", "1.0.0", "v1.0", "v1.0.0-rc1", ""]) {
@@ -704,7 +773,15 @@ test("security validations reject invalid URLs, versions, bin-dirs, flags, and p
     assert.match(res.stderr, /Invalid version/);
   }
 
-  for (const badBin of ["relative/path", "/tmp/../tmp/occ-bin", "/tmp/occ-bin/..", ""]) {
+  for (const badBin of [
+    "/",
+    "///",
+    "/tmp/foo:bar",
+    "relative/path",
+    "/tmp/../tmp/occ-bin",
+    "/tmp/occ-bin/..",
+    "",
+  ]) {
     const res = await runBash(installScriptPath, [
       "--version",
       "v0.1.0",
@@ -754,7 +831,7 @@ test("security validations reject invalid URLs, versions, bin-dirs, flags, and p
   assert.equal(curlArgs[curlArgs.indexOf("--proto") + 1], "=https");
   assert.equal(curlArgs[curlArgs.indexOf("--proto-redir") + 1], "=https");
 
-  // Verify IPv6 loopback http://[::1]:<port> is accepted and uses --proto =http without --tlsv1.2.
+  // Verify IPv6 loopback http://[::1]:<port> uses --proto =http without --tlsv1.2 or --location.
   const v6Spy = await runBash(
     installScriptPath,
     ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
@@ -763,8 +840,22 @@ test("security validations reject invalid URLs, versions, bin-dirs, flags, and p
   assert.equal(v6Spy.code, 99);
   const v6Args = (await readFile(curlLog, "utf8")).trim().split("\n");
   assert.ok(!v6Args.includes("--tlsv1.2"));
+  assert.ok(!v6Args.includes("--location"));
   assert.equal(v6Args[v6Args.indexOf("--proto") + 1], "=http");
-  assert.equal(v6Args[v6Args.indexOf("--proto-redir") + 1], "=http");
+
+  // On Linux without --skip-tools, missing gzip fails upfront before downloading.
+  const noGzipPath = await createMinimalToolPath(
+    join(dir, "no-gzip"),
+    { uname: '#!/bin/sh\nif [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi\n' },
+    ["gzip"],
+  );
+  const noGzip = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+    { PATH: noGzipPath },
+  );
+  assert.notEqual(noGzip.code, 0);
+  assert.match(noGzip.stderr, /Missing required command: gzip/);
 });
 
 test("start behavior handles --no-start, container engine detection, podman shim, and --open", async (t) => {
@@ -843,7 +934,11 @@ test("start behavior handles --no-start, container engine detection, podman shim
   assert.equal(openRun.code, 0, openRun.stderr);
   const openRecorded = await readFile(openLog, "utf8");
   assert.match(openRecorded, /^ARGS:dev up --open$/m);
-  assert.match(openRecorded, new RegExp(`^PATH:${openBin}:`, "m"));
+  const recordedPath = openRecorded
+    .split("\n")
+    .find((line) => line.startsWith("PATH:"))
+    ?.slice("PATH:".length);
+  assert.ok(recordedPath?.startsWith(`${openBin}:`), `unexpected PATH: ${String(recordedPath)}`);
   assert.deepEqual(await readdir(openBin), ["occ"]);
 
   // --no-open omits --open even when occ supports it.
@@ -879,6 +974,20 @@ test("start behavior handles --no-start, container engine detection, podman shim
   );
   assert.notEqual(brokenShim.code, 0);
   assert.match(brokenShim.stderr, /No running container engine/);
+
+  // podman-docker shim writing to stderr without working podman info fails cleanly.
+  const stderrShimPath = await createMinimalToolPath(join(dir, "podman-shim-stderr"), {
+    docker:
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo \'Emulate Docker CLI using podman.\' >&2; exit 0; fi\nexit 0\n',
+    podman: "#!/bin/sh\nexit 1\n",
+  });
+  const stderrShim = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-shim-stderr"), "--skip-tools"],
+    { ...mirrorEnv(openOrigin), PATH: stderrShimPath },
+  );
+  assert.notEqual(stderrShim.code, 0);
+  assert.match(stderrShim.stderr, /No running container engine/);
 
   // podman-docker shim with working podman info succeeds.
   const okShimPath = await createMinimalToolPath(join(dir, "podman-shim-ok"), {
@@ -928,4 +1037,87 @@ test("404 or non-tag redirect on /releases/latest reports a friendly no-publishe
   assert.notEqual(redirectedToIndex.code, 0);
   assert.match(redirectedToIndex.stderr, /No published occ CLI release was found yet/);
   await assert.rejects(stat(missingBin), { code: "ENOENT" });
+});
+
+test("PATH hint safely escapes metacharacters and loopback redirects never leave loopback", async (t) => {
+  const platform = currentPlatform();
+  if (!platform) {
+    t.skip("unsupported test host platform");
+    return;
+  }
+  const dir = await temporaryDirectory(t, "install-script-hardening-");
+  const artifacts = await createSyntheticArtifacts(dir, platform);
+  const minimalPath = await createMinimalToolPath(dir);
+  const { origin } = await startFixtureServer(t, standardRoutes(artifacts, platform));
+
+  // Spaces, quotes, and command substitution in --bin-dir must be safely %q-escaped.
+  const marker = join(dir, "pwned");
+  const weirdBin = join(dir, `bin with space "$(touch ${marker})" 'q'`);
+  const weirdRun = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", weirdBin, "--skip-tools", "--no-start"],
+    { ...mirrorEnv(origin), PATH: minimalPath },
+  );
+  assert.equal(weirdRun.code, 0, weirdRun.stderr);
+  const exportLine = weirdRun.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.startsWith("export PATH="));
+  assert.ok(exportLine, `missing export PATH hint in:\n${weirdRun.stdout}`);
+  const evaluatedPath = execFileSync(bashPath, ["-c", `${exportLine}; printf '%s' "$PATH"`], {
+    encoding: "utf8",
+    env: { PATH: "/usr/bin:/bin" },
+  });
+  assert.equal(evaluatedPath, `${weirdBin}:/usr/bin:/bin`);
+  await assert.rejects(stat(marker), { code: "ENOENT" });
+
+  // Spy proxy captures any attempted off-loopback HTTP request.
+  const { origin: proxyOrigin, requests: proxyRequests } = await startFixtureServer(
+    t,
+    (_req, res) => {
+      res.writeHead(502).end("unexpected off-loopback request");
+    },
+  );
+  let redirectLocation = "http://example.com/releases/tag/v0.1.0";
+  const { origin: redirectOrigin } = await startFixtureServer(t, (req, res) => {
+    if (req.url === "/releases/latest" || req.url === "/releases/download/v0.1.0/SHA256SUMS") {
+      res.writeHead(302, { location: redirectLocation }).end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const proxyEnv = {
+    ...mirrorEnv(redirectOrigin),
+    PATH: minimalPath,
+    ALL_PROXY: proxyOrigin,
+    HTTP_PROXY: proxyOrigin,
+    http_proxy: proxyOrigin,
+    NO_PROXY: "127.0.0.1,::1",
+    no_proxy: "127.0.0.1,::1",
+  };
+
+  for (const location of [
+    "http://example.com/releases/tag/v0.1.0",
+    "https://example.com/releases/tag/v0.1.0",
+    "//example.com/releases/tag/v0.1.0",
+  ]) {
+    redirectLocation = location;
+    const latestBlocked = await runBash(
+      installScriptPath,
+      ["--bin-dir", join(dir, "bin-redir-latest"), "--skip-tools", "--no-start"],
+      proxyEnv,
+    );
+    assert.notEqual(latestBlocked.code, 0, `expected rejection for redirect to ${location}`);
+    assert.match(latestBlocked.stderr, /Refusing off-loopback redirect/);
+  }
+
+  redirectLocation = "http://example.com/evil/SHA256SUMS";
+  const dlBlocked = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-redir-dl"), "--skip-tools", "--no-start"],
+    proxyEnv,
+  );
+  assert.notEqual(dlBlocked.code, 0);
+  assert.match(dlBlocked.stderr, /Refusing HTTP 302 redirect/);
+  assert.deepEqual(proxyRequests, []);
 });

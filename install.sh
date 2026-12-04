@@ -5,7 +5,6 @@ KUBECTL_VERSION="v1.35.0"
 K3D_VERSION="v5.8.3"
 HELM_VERSION="v3.19.2"
 WORK_DIR=""
-CURL_PROTO_ARGS=()
 
 cleanup() {
   if [[ -n "${WORK_DIR}" && -d "${WORK_DIR}" ]]; then
@@ -59,53 +58,101 @@ validate_bin_dir() {
   local dir="$1"
   [[ -n "${dir}" ]] || die "Install directory (--bin-dir) must not be empty."
   [[ "${dir}" != *$'\n'* && "${dir}" != *$'\r'* ]] || die "Install directory (--bin-dir) must not contain newlines."
+  [[ "${dir}" != *:* ]] || die "Install directory (--bin-dir) must not contain ':': ${dir}"
   [[ "${dir}" == /* ]] || die "Install directory (--bin-dir) must be an absolute path: ${dir}"
   case "${dir}/" in
     */../*) die "Install directory (--bin-dir) must not contain '..' segments: ${dir}" ;;
   esac
   while [[ "${dir}" != "/" && "${dir}" == */ ]]; do dir="${dir%/}"; done
+  [[ "${dir}" != "/" ]] || die "Install directory (--bin-dir) must not be '/'."
   printf '%s\n' "${dir}"
+}
+
+is_loopback_http_url() {
+  local url="$1"
+  local re_ctrl='[[:cntrl:][:space:]]'
+  local re_loop='^http://(127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})(/.*)?$'
+  case "${url}" in
+    *@*|*\?*|*\#*|*\\*) return 1 ;;
+  esac
+  [[ ! "${url}" =~ ${re_ctrl} ]] || return 1
+  [[ "${url}" =~ ${re_loop} ]] && [[ "${BASH_REMATCH[2]}" -le 65535 ]]
 }
 
 validate_url() {
   local name="$1" url="$2"
-  local re_https='^https://[^/[:space:]]+(/[^[:space:]]*)?$'
-  local re_loopback='^http://(127\.0\.0\.1|\[::1\]):[0-9]+(/[^[:space:]]*)?$'
+  local re_ctrl='[[:cntrl:][:space:]]'
+  local re_https='^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])(:([1-9][0-9]{0,4}))?(/.*)?$'
   [[ -n "${url}" ]] || die "${name} must not be empty."
-  if [[ ! "${url}" =~ ${re_https} && ! "${url}" =~ ${re_loopback} ]]; then
-    die "${name} must use https:// (or loopback http://127.0.0.1:<port> / http://[::1]:<port>): ${url}"
+  [[ ! "${url}" =~ ${re_ctrl} ]] || die "${name} must not contain whitespace or control characters."
+  case "${url}" in
+    *@*|*\?*|*\#*|*\\*)
+      die "${name} must not contain userinfo, query, fragment, or backslash characters."
+      ;;
+  esac
+  if [[ "${url}" =~ ${re_https} ]]; then
+    if [[ -n "${BASH_REMATCH[3]:-}" && "${BASH_REMATCH[3]}" -gt 65535 ]]; then
+      die "${name} port must be between 1 and 65535."
+    fi
+  elif ! is_loopback_http_url "${url}"; then
+    die "${name} must use https:// (or loopback http://127.0.0.1:<port> / http://[::1]:<port>)."
   fi
   while [[ "${url}" == */ ]]; do url="${url%/}"; done
   printf '%s\n' "${url}"
 }
 
-set_curl_proto() {
-  if [[ "$1" == https://* ]]; then
-    CURL_PROTO_ARGS=(--proto '=https' --proto-redir '=https' --tlsv1.2)
-  else
-    CURL_PROTO_ARGS=(--proto '=http' --proto-redir '=http')
-  fi
-}
-
 download_url() {
-  local url="$1" dest="$2"
-  set_curl_proto "${url}"
+  local url="$1" dest="$2" http_code="" re_ok='^2[0-9][0-9]$'
   (umask 077 && : >"${dest}")
   chmod 0600 "${dest}"
-  curl --fail --show-error --silent --location --globoff --retry 3 --retry-delay 2 \
-    --connect-timeout 20 --max-time 300 "${CURL_PROTO_ARGS[@]}" \
-    --output "${dest}" -- "${url}"
+  if [[ "${url}" == https://* ]]; then
+    curl --fail --show-error --silent --location --globoff --retry 3 --retry-delay 2 \
+      --connect-timeout 20 --max-time 300 \
+      --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --output "${dest}" -- "${url}"
+  else
+    http_code="$(curl --fail --show-error --silent --globoff --retry 3 --retry-delay 2 \
+      --connect-timeout 20 --max-time 300 --proto '=http' \
+      --write-out '%{http_code}' --output "${dest}" -- "${url}")"
+    [[ "${http_code}" =~ ${re_ok} ]] || die "Refusing HTTP ${http_code:-unknown} redirect or non-2xx response for loopback download: ${url}"
+  fi
 }
 
 resolve_latest_version() {
   local latest_url="$1/latest" meta="" status=0 http_code="" effective_url="" tag=""
-  local re_ok='^2[0-9][0-9]$'
-  set_curl_proto "${latest_url}"
-  meta="$(curl --silent --show-error --location --globoff --retry 3 --retry-delay 2 \
-    --connect-timeout 20 --max-time 300 "${CURL_PROTO_ARGS[@]}" \
-    --output /dev/null --write-out '%{http_code} %{url_effective}' -- "${latest_url}")" || status=$?
-  http_code="${meta%% *}"
-  effective_url="${meta#* }"
+  local re_ok='^2[0-9][0-9]$' re_ctrl='[[:cntrl:][:space:]]'
+  if [[ "${latest_url}" == https://* ]]; then
+    meta="$(curl --silent --show-error --location --globoff --retry 3 --retry-delay 2 \
+      --connect-timeout 20 --max-time 300 \
+      --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      --output /dev/null --write-out '%{http_code} %{url_effective}' -- "${latest_url}")" || status=$?
+    http_code="${meta%% *}"
+    effective_url="${meta#* }"
+  else
+    local current_url="${latest_url}" hops=0 target=""
+    while :; do
+      meta="$(curl --silent --show-error --globoff --retry 3 --retry-delay 2 \
+        --connect-timeout 20 --max-time 300 --proto '=http' \
+        --output /dev/null --write-out '%{http_code} %{redirect_url}' -- "${current_url}")" || status=$?
+      http_code="${meta%% *}"
+      target="${meta#* }"
+      [[ "${status}" -eq 0 ]] || break
+      case "${http_code}" in
+        301|302|303|307|308)
+          hops=$((hops + 1))
+          [[ "${hops}" -le 5 ]] || die "Too many redirects resolving ${latest_url}."
+          [[ -n "${target}" ]] || die "Redirect from ${current_url} missing Location header."
+          [[ ! "${target}" =~ ${re_ctrl} ]] || die "Invalid redirect target while resolving ${latest_url}."
+          is_loopback_http_url "${target%%[?#]*}" || die "Refusing off-loopback redirect while resolving ${latest_url}."
+          current_url="${target}"
+          ;;
+        *)
+          effective_url="${current_url}"
+          break
+          ;;
+      esac
+    done
+  fi
   if [[ "${http_code}" == "404" ]]; then
     die "No published occ CLI release was found yet at ${latest_url} (HTTP 404). Pass --version vX.Y.Z once a release is available."
   fi
@@ -216,7 +263,7 @@ install_tool() {
     local extract_dir="${WORK_DIR}/helm-extract" member="${os}-${arch}/helm"
     rm -rf "${extract_dir}"
     mkdir -m 0700 "${extract_dir}"
-    tar -xzf "${staged}" -C "${extract_dir}" "${member}"
+    tar -xzof "${staged}" -C "${extract_dir}" "${member}"
     [[ -d "${extract_dir}/${os}-${arch}" && ! -L "${extract_dir}/${os}-${arch}" ]] || die "Unexpected helm archive directory: ${member}"
     [[ -f "${extract_dir}/${member}" && ! -L "${extract_dir}/${member}" ]] || die "Extracted helm binary is not a regular file: ${member}"
     staged="${extract_dir}/${member}"
@@ -228,8 +275,8 @@ install_tool() {
 container_engine_ready() {
   local docker_version=""
   if command -v docker >/dev/null 2>&1; then
-    docker_version="$(docker --version 2>/dev/null || true)"
-    if printf '%s\n' "${docker_version}" | grep -qi podman; then
+    docker_version="$(docker --version 2>&1 || true)"
+    if printf '%s\n' "${docker_version}" | grep -i podman >/dev/null; then
       command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1
       return $?
     fi
@@ -276,6 +323,9 @@ main() {
     aarch64|arm64) arch="arm64" ;;
     *) die "Unsupported CPU architecture: ${raw_arch} (expected x86_64, aarch64, or arm64)." ;;
   esac
+  if [[ "${os}" == "linux" && "${skip_tools}" -eq 0 ]]; then
+    command -v gzip >/dev/null 2>&1 || die "Missing required command: gzip"
+  fi
   bin_dir="$(validate_bin_dir "${bin_dir}")"
   [[ "${version}" == "latest" ]] || validate_version "${version}"
 
@@ -289,6 +339,7 @@ main() {
   [[ ( ! -e "${bin_dir}" && ! -L "${bin_dir}" ) || -d "${bin_dir}" ]] || die "Install directory exists and is not a directory: ${bin_dir}"
   mkdir -p "${bin_dir}"
 
+  trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap cleanup EXIT
@@ -313,7 +364,7 @@ main() {
 
   case ":${PATH:-}:" in
     *":${bin_dir}:"*) ;;
-    *) printf "Add %s to your PATH:\n  export PATH=\"%s:\$PATH\"\n" "${bin_dir}" "${bin_dir}" ;;
+    *) printf "Add %s to your PATH:\n  export PATH=%q:\"\$PATH\"\n" "${bin_dir}" "${bin_dir}" ;;
   esac
 
   if [[ "${no_start}" -eq 1 ]]; then
@@ -335,7 +386,7 @@ main() {
   local dev_up_args=() dev_up_help=""
   if [[ "${no_open}" -eq 0 ]]; then
     dev_up_help="$("${bin_dir}/occ" dev up --help 2>/dev/null || true)"
-    if printf '%s\n' "${dev_up_help}" | grep -Eq '(^|[^[:alnum:]_-])--open([^[:alnum:]_-]|$)'; then
+    if printf '%s\n' "${dev_up_help}" | grep -E '(^|[^[:alnum:]_-])--open([^[:alnum:]_-]|$)' >/dev/null; then
       dev_up_args+=(--open)
     fi
   fi
