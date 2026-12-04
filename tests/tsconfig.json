@@ -296,6 +296,7 @@
     "integration/production-kubernetes-native-access-cases.ts",
     "integration/production-kubernetes-secret-cases.ts",
     "helpers/kubernetes-openshell-network-policy.ts",
+    "helpers/local-openshell-gateway.ts",
     "helpers/provisioning-repository-status.ts",
     "helpers/provisioning-source-status.ts",
     "helpers/codex-preparation-caller.ts",
