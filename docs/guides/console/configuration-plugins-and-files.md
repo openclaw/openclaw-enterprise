@@ -81,7 +81,8 @@ Configuration on their next deployment.
    the setting, its default, and a documentation link. Select **Reset to
    default** (↺) to remove the value. The runtime then uses its default. A text
    box that you clear sets empty text if the setting accepts it; the box then
-   shows **Empty**. A credential box that you clear removes the value.
+   shows **Empty**. A credential box that you clear removes the value. A list or
+   a set of named entries stays, empty, when you remove its last item.
 4. Select **JSON** to read the document that the save sends, then select
    **Save Configuration**.
 
