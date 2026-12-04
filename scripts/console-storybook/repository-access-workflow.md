@@ -17,7 +17,8 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    Engineering appears. Select **Write** to see the pull request option, then
    choose **Read** and save. Leave `acme/payroll` unassigned.
 3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
-   Client. Keep Engineering at **Read**. Check the explanations for read-only
+   Client. Give Operations **Write**, enable issue creation, save and reopen.
+   Check that the issue and pull request choices are independent. Keep Engineering at **Read**. Check the explanations for read-only
    `handbook` and blocked `payroll`. Use **All installations → Review installations**
    to approve another account and check that it starts without assignments.
 4. Try **No GitHub installations**, **GitHub preview failed** and **Verifying a

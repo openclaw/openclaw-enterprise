@@ -48,7 +48,8 @@ function onlyNarrows(
       (before) =>
         before.namespaceId === grant.namespaceId &&
         (before.access === "write" || grant.access === "read") &&
-        (!grant.apiLimits || !!before.apiLimits),
+        (!grant.apiLimits?.pull_requests || !!before.apiLimits?.pull_requests) &&
+        (!grant.apiLimits?.issues || !!before.apiLimits?.issues),
     ),
   );
 }

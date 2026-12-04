@@ -88,6 +88,7 @@ export async function approvedGitHubScope(
     input.scope,
     (entry, requested) =>
       entry.repository === requested.repository && entry.repositoryId === requested.repositoryId,
+    input.deployment && typeof policy === "function",
   );
 }
 
@@ -103,6 +104,7 @@ export async function requireCurrentGitHubScope(
     !current ||
     source.tokenServiceInstanceId !== instanceId ||
     source.state !== "ready" ||
+    (source.scope.permissions.issues !== undefined && typeof policy !== "function") ||
     !isGitHubAppSourceScopeCurrent(source, current.registry, current.repositoryNetworkPolicyCeiling)
   ) {
     throw new ResourceStateConflictError("The GitHub App Source scope is no longer approved.");
@@ -142,6 +144,7 @@ export function admitGitHubAppSourceScope(
   { registry, repositoryNetworkPolicyCeiling }: GitHubAppEnrollment,
   namespaceId: string,
   selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
+  issueCreation = false,
 ): GitHubAppRepositorySelection {
   let approved: ReturnType<typeof resolveGitHubRepositorySourceScope>;
   try {
@@ -155,7 +158,17 @@ export function admitGitHubAppSourceScope(
     {
       appId: registry.appId,
       installationId: registry.githubInstallationId,
-      ...approved,
+      repositories: approved.repositories,
+      permissions:
+        issueCreation &&
+        approved.allowsIssueCreation &&
+        approved.repositories.every(
+          ({ repository }) =>
+            repositoryNetworkLimitForSelection(repositoryNetworkPolicyCeiling, repository, true)
+              ?.access === "write",
+        )
+          ? { ...approved.permissions, issues: "write" }
+          : approved.permissions,
     },
     repositoryNetworkPolicyCeiling,
   );
@@ -194,8 +207,14 @@ function checkedGitHubScope(
   namespaceId: string,
   scope: GitHubAppRepositorySelection,
   matchesRepository: typeof matchesConfiguredGitHubRepository,
+  deployment: boolean,
 ): GitHubAppRepositorySelection {
-  const approved = admitGitHubAppSourceScope(config, namespaceId, scope.repositories);
+  const approved = admitGitHubAppSourceScope(
+    config,
+    namespaceId,
+    scope.repositories,
+    deployment && scope.permissions.contents === "write" && scope.permissions.issues === "write",
+  );
   if (
     approved.appId !== scope.appId ||
     approved.installationId !== scope.installationId ||
@@ -223,6 +242,7 @@ export function isGitHubAppSourceScopeCurrent(
       namespaceId,
       scope,
       matchesConfiguredGitHubRepository,
+      true,
     );
     return true;
   } catch {

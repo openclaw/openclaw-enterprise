@@ -2916,6 +2916,7 @@ export const githubRepositoryAssignments = occSchema.table(
       .references(() => namespaces.id, { onDelete: "cascade" }),
     access: text("access").notNull(),
     publishPullRequest: boolean("publish_pull_request").notNull(),
+    createIssue: boolean("create_issue").notNull().default(false),
   },
   (t) => [
     primaryKey({ columns: [t.clientId, t.installationId, t.repositoryId, t.namespaceId] }),
@@ -2935,6 +2936,10 @@ export const githubRepositoryAssignments = occSchema.table(
     check(
       "github_repository_assignments_check",
       sql`NOT ${t.publishPullRequest} OR ${t.access}='write'`,
+    ),
+    check(
+      "github_repository_assignments_issue_write",
+      sql`NOT ${t.createIssue} OR ${t.access}='write'`,
     ),
     index("github_assignments_by_repository").on(t.repositoryId),
   ],

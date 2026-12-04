@@ -12,6 +12,7 @@ import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts"
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import {
   githubCredentialRule,
+  githubIssueCreationRequest,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
@@ -100,6 +101,11 @@ export function admitStrandsBoxRepositoryCredentials(
     const publication = apiEndpointConfigured
       ? eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest)
       : [];
+    if (apiEndpointConfigured && eligibility.issueRepositoryIds) {
+      for (const id of eligibility.issueRepositoryIds) {
+        publication.push(githubIssueCreationRequest(id));
+      }
+    }
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];

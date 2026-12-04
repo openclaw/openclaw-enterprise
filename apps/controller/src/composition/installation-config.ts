@@ -1447,10 +1447,19 @@ async function composeInstallationConfiguration(
           "Live GitHub policy requires TokenService delivery and no configured repository network ceiling.",
         );
       }
-      repositoryRuntime = composeLiveRepositoryPolicy({
-        backend: repositoryBackend,
-        selection: repoSelection,
-      });
+      repositoryRuntime = composeLiveRepositoryPolicy(
+        {
+          backend: repositoryBackend,
+          selection: repoSelection,
+        },
+        () =>
+          tokenServiceId === "occ" &&
+          sandboxDriver instanceof StrandsBoxSandboxDriver &&
+          sandboxDriver.agentResponsesGrant?.allowRepositoryAccess === true &&
+          sandboxDriver.configuredNetworkEndpoints.some(
+            ({ host, ports }) => host === "api.github.com" && ports.includes(443),
+          ),
+      );
     } else if (nativeRepositorySelection !== undefined) {
       const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");
       repositoryRuntime = await composeRepositoryAccess(

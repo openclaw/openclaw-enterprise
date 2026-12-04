@@ -4457,11 +4457,95 @@ function withInstallationSecret(
   };
 }
 
+// Use the real saved revision. Substituting an otherwise identical Source must
+// not let persisted requests outlive their permission or select a wider token.
+async function checkIssueSource(
+  t: TestContext,
+  pool: pg.Pool,
+  namespaceId: string,
+  agentId: string,
+  revisionId: string,
+) {
+  const client = await pool.connect();
+  try {
+    for (const change of ["same", "without Issues", "additional repository"] as const) {
+      await t.test("Issue Source " + change, async () => {
+        await client.query("BEGIN");
+        try {
+          const { rows } = await client.query<{
+            admitted_spec: {
+              credential_deployment: {
+                bindings: { bindingRef: string; sourceRef: { id: string } }[];
+              };
+              credential_sources: { sourceId: string }[];
+            };
+          }>(
+            "SELECT admitted_spec FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2 AND id=$3",
+            [namespaceId, agentId, revisionId],
+          );
+          const spec = rows[0]!.admitted_spec;
+          const binding = spec.credential_deployment.bindings.find(
+            (b) => b.bindingRef === "repository",
+          )!;
+          const id = binding.sourceRef.id;
+          const replacement = "cs_" + randomUUID();
+          const cloned = await client.query(
+            `INSERT INTO occ.credential_sources SELECT (jsonb_populate_record(NULL::occ.credential_sources,
+             to_jsonb(c) || jsonb_build_object('id',$2::text,'name',$2::text,'github_app_scope',
+               CASE $3::text
+                 WHEN 'without Issues' THEN github_app_scope #- '{permissions,issues}'
+                 WHEN 'additional repository' THEN jsonb_set(github_app_scope,'{repositories}',(github_app_scope->'repositories') || '[{"repositoryId":"77","repository":"fixture/other"}]')
+                 ELSE github_app_scope END))).*
+             FROM occ.credential_sources c WHERE id=$1`,
+            [id, replacement, change],
+          );
+          assert.equal(cloned.rowCount, 1);
+          spec.credential_sources.find((c) => c.sourceId === id)!.sourceId = replacement;
+          binding.sourceRef.id = replacement;
+          const insert = () =>
+            client.query(
+              `INSERT INTO occ.agent_revisions
+              (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+              SELECT $4,namespace_id,agent_id,revision_number+1,$5::jsonb,admitted_at,backend_id,gateway_managed_mode
+              FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2 AND id=$3`,
+              [namespaceId, agentId, revisionId, "rev_" + randomUUID(), JSON.stringify(spec)],
+            );
+          if (change === "same") {
+            assert.equal((await insert()).rowCount, 1);
+          } else {
+            await assert.rejects(insert, {
+              code: "23514",
+              message:
+                "Issue creation requires Issues write on the exact repositories of the GitHub App Source",
+            });
+          }
+        } finally {
+          await client.query("ROLLBACK");
+        }
+      });
+    }
+  } finally {
+    client.release();
+  }
+}
+
 const boxGitOptions = {
   skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
 };
 
 const boxGitCases = [
+  [
+    "Strands Box keeps Git and PR publication when one selected repository lacks issue creation",
+    { kind: "discovery", when: "serving", reduction: "mixed" },
+  ],
+  [
+    "Strands Box admits issue creation on both explicitly approved Contributor repositories",
+    { kind: "discovery", when: "serving", reduction: "both" },
+  ],
+  [
+    "Strands Box deploys the issue POST selected through a live GitHub account",
+    { kind: "discovery", when: "serving", reduction: "issue" },
+  ],
   [
     "Strands Box discovers GitHub after startup and withdraws serving access when PR permission narrows",
     { kind: "discovery", when: "serving", reduction: "pull_request" },
@@ -4527,6 +4611,21 @@ for (const [name, scenario] of boxGitCases) {
 
 function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
   return async (t: TestContext) => {
+    const mode =
+      scenario.kind === "discovery" && scenario.when === "serving" ? scenario.reduction : undefined;
+    const issue = mode === "issue";
+    const pairIssues = mode === "both" || mode === "mixed";
+    const creates = issue || mode === "both";
+    const identity = { repositoryId: fixtureRepositoryId, repository: fixtureRepository };
+    const peer = { repositoryId: "78", repository: fixtureRepository.split("/")[0] + "/zz-peer" };
+    const targets = pairIssues ? [identity, peer] : [identity];
+    const apiLimits = (id: string) => ({
+      ...(!issue && { pull_requests: "write" as const }),
+      ...((creates || (mode === "mixed" && id === fixtureRepositoryId)) && {
+        issues: "write" as const,
+      }),
+    });
+
     const { controller, createApp, inject, principal, state, pool, adminAccount } =
       await createPostgresAgentApp(t, {
         label: "strands-box-github-pr-and-apis",
@@ -4641,9 +4740,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             : packet.repositories,
         };
       },
-      expectedRepositoryIds: [fixtureRepositoryId],
+      expectedRepositoryIds: targets.map((r) => r.repositoryId),
+      additionalRepositories: pairIssues ? [peer] : [],
       additionalPermissions: [
         { metadata: "read", contents: "write", pull_requests: "write" },
+        ...(issue || mode === "both"
+          ? [{ metadata: "read", contents: "write", ...apiLimits(fixtureRepositoryId) }]
+          : []),
         { metadata: "read", contents: "read" },
         { metadata: "read", contents: "write" },
       ],
@@ -4895,30 +4998,27 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const agentPath = `${base}/agents/${agentId}`;
     const policyPath = (client: string) =>
       `/credential-clients/${client}/github-app/installations/${fixtureInstallationId}/repositories`;
-    const identity = { repositoryId: fixtureRepositoryId, repository: fixtureRepository };
     const updatePolicy = async (client: string, edit: object) => {
       const path = policyPath(client);
       const current = await active.request("GET", path);
       assert.equal(current.statusCode, 200, current.body);
       const { version, repositories } = current.json().data;
-      assert.deepEqual(repositories, [identity]);
+      assert.deepEqual(repositories, targets);
       const save = await active.request("PUT", path, { version, ...edit });
       assert.equal(save.statusCode, 200, save.body);
     };
     const changeAccess = (client: string, level: "read" | "write" | "publish") =>
       updatePolicy(client, {
-        changes: [
-          {
-            ...identity,
-            namespaces: [
-              {
-                namespaceId,
-                access: level === "read" ? "read" : "write",
-                ...(level === "publish" && { apiLimits: { pull_requests: "write" } }),
-              },
-            ],
-          },
-        ],
+        changes: targets.map((target) => ({
+          ...target,
+          namespaces: [
+            {
+              namespaceId,
+              access: level === "read" ? "read" : "write",
+              ...(level === "publish" && { apiLimits: apiLimits(target.repositoryId) }),
+            },
+          ],
+        })),
       });
     let liveClient: string | undefined;
     if (scenario.kind === "discovery") {
@@ -5026,23 +5126,25 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.equal(github.issuesOfTokens.length, before);
       const offered = await edit("GET", `${optionsPath}?${new URLSearchParams(pair)}`);
       assert.equal(offered.statusCode, 200, offered.body);
-      const [option] = offered.json().data;
-      assert.equal(option.repositoryRef, fixtureRepositoryId);
-      assert.equal(option.displayName, fixtureRepository);
-      assert.equal(option.githubSelection.repository, fixtureRepository);
-      assert.equal(option.githubSelection.access, "write");
-      assert.deepEqual(option.githubSelection.apiLimits, { pull_requests: "write" });
-      assert.equal(option.githubAccess, undefined);
+      const options = offered.json().data;
+      assert.equal(options.length, targets.length);
       const selected = {
         ...assigned,
-        repositories: [
-          {
+        repositories: targets.map((target, i) => {
+          const option = options[i];
+          assert.equal(option.repositoryRef, target.repositoryId);
+          assert.equal(option.displayName, target.repository);
+          assert.equal(option.githubSelection.repository, target.repository);
+          assert.equal(option.githubSelection.access, "write");
+          assert.deepEqual(option.githubSelection.apiLimits, apiLimits(target.repositoryId));
+          assert.equal(option.githubAccess, undefined);
+          return {
             repositoryRef: option.repositoryRef,
             repository: option.githubSelection.repository,
             review: option.githubSelection.review,
             access: "write",
-          },
-        ],
+          };
+        }),
       };
       const saved = await edit("PATCH", agentPath, body(selected));
       assert.equal(saved.statusCode, 200, saved.body);
@@ -5100,14 +5202,26 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       requestPolicy: { type: "http", method, path },
     });
     const modelRoute = request("api.openai.com", "POST", "/v1/responses");
-    const gitPath = `/${fixtureRepository}.git`;
     const repository = [
-      request("github.com", "GET", `${gitPath}/info/refs`),
-      request("github.com", "POST", `${gitPath}/git-upload-pack`),
-      request("github.com", "POST", `${gitPath}/git-receive-pack`),
-      ...(api ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)] : []),
+      ...targets.flatMap(({ repository: name }) => [
+        request("github.com", "GET", "/" + name + ".git/info/refs"),
+        request("github.com", "POST", "/" + name + ".git/git-upload-pack"),
+        request("github.com", "POST", "/" + name + ".git/git-receive-pack"),
+      ]),
+      ...(api && !issue
+        ? targets.map(({ repository: name }) =>
+            request("api.github.com", "POST", "/repos/" + name + "/pulls"),
+          )
+        : []),
+      ...(api && creates
+        ? targets.map(({ repositoryId }) =>
+            request("api.github.com", "POST", "/repositories/" + repositoryId + "/issues"),
+          )
+        : []),
     ];
-    const metadata = api ? [request("api.github.com", "GET", `/repos/${fixtureRepository}`)] : [];
+    const metadata = api
+      ? targets.map(({ repository: name }) => request("api.github.com", "GET", "/repos/" + name))
+      : [];
     const expected = [modelRoute, ...metadata, ...repository];
     assert.deepEqual(deployment.networkAccessPolicy.allowed, expected);
     const authenticated = (match: ReturnType<typeof request>) => ({
@@ -5139,7 +5253,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.ok(typeof modelVersion === "string" && modelVersion.length > 0);
     assert.ok(typeof repoVersion === "string" && repoVersion.length > 0);
 
-    // Dedicated Codex enables the github-repository-rest skill for subject:"agent" PR publication.
+    if (issue) {
+      await checkIssueSource(t, pool, namespaceId, agentId, revisionId);
+    }
+
+    // Dedicated Codex enables the managed REST skill for admitted publication.
     const projected = Reflect.get(active.runtime.computeDriver, "projectGatewayRevision").call(
       active.runtime.computeDriver,
       revision,
@@ -5356,7 +5474,37 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const initial = await settled(reconcile);
           assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
           assert.ok(release());
-          assertSeed();
+          const { git } = assertSeed();
+          if (issue || pairIssues) {
+            assert.ok(github.authorize("Bearer " + String(git.value)));
+            const issuedIndex = github.authenticationAttempts.at(-1)?.tokenIndex;
+            const issued = github.issuesOfTokens.find((entry) => entry.index === issuedIndex);
+            assert.ok(issued);
+            assert.deepEqual(issued.permissions, {
+              metadata: "read",
+              contents: "write",
+              ...(!issue && { pull_requests: "write" }),
+              ...(creates && { issues: "write" }),
+            });
+            assert.ok(Array.isArray(issued.repositoryIds));
+            assert.deepEqual(
+              issued.repositoryIds.map(String),
+              targets.map((r) => r.repositoryId),
+            );
+            const rotated = await active.request(
+              "POST",
+              `${base}/credential-sources/${sourceId}/rotate`,
+            );
+            assert.equal(rotated.statusCode, 200, rotated.body);
+            const next = github.issuesOfTokens.at(-1)!;
+            assert.notEqual(next.index, issued.index);
+            assert.deepEqual(next.permissions, issued.permissions);
+            assert.deepEqual(next.repositoryIds, issued.repositoryIds);
+            const current = await state.read((view) =>
+              view.revisions.findRevision(namespaceId, agentId, revisionId),
+            );
+            assert.deepEqual(current?.credentialDeployment, deployment);
+          }
           if (scenario.reduction === "installation") {
             // The same repository is granted Read under a Namespace-scoped Client.
             // That local edit must not reduce Write or PR publication on the original Client.
@@ -5452,6 +5600,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             assert.equal(github.issuesOfTokens.at(-1)?.permissions.pull_requests, "write");
             // Git-only admission needs exactly one connect and request permit per allowed host.
             const policy = config["policy.dw"]!;
+            const gitPath = "/" + fixtureRepository + ".git";
             assert.ok(policy.includes(`${gitPath}/git-receive-pack`));
             const endpoint =
               /^permit \(principal, action == Box::Action::"([^"]+)", resource\)\nwhen \{ context\.input\.host == "([^"]+)" && context\.input\.port == (\d+)(?= && | \})/mu;

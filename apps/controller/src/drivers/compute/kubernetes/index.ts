@@ -389,7 +389,10 @@ import {
   repositoryNativeConfiguration,
   repositoryRestSkillConfiguration,
 } from "./repository-native-configuration.ts";
-import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
+import {
+  githubPullRequestCreationRequest,
+  isGitHubIssueCreationRequest,
+} from "../../repo/github/access/registry.ts";
 import { harnessWorkspacePreparationScript } from "./harness/workspace-preparation.ts";
 import {
   PLUGIN_RUNTIME_STATUS_PATH,
@@ -14654,7 +14657,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       });
       nativeConfiguration = repositoryRestSkillConfiguration(
         nativeConfiguration,
-        publicationAllowed,
+        publicationAllowed ||
+          injection?.allowedRequests.some((rule) =>
+            isGitHubIssueCreationRequest(injectionRequestMatch(rule)),
+          ) === true,
       );
     } else if (
       revision.harness.id === "codex" &&

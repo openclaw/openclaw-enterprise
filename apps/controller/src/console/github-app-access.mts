@@ -373,7 +373,8 @@ function repositoryEditor(
       (namespace(grant.namespaceId)?.name ?? grant.namespaceId) +
       " · " +
       (grant.access === "read" ? "Read" : "Write") +
-      (grant.apiLimits?.pull_requests === "write" ? " and pull request creation" : "")
+      (grant.apiLimits?.pull_requests === "write" ? " and pull request creation" : "") +
+      (grant.apiLimits?.issues === "write" ? " and issue creation" : "")
     );
   }
   const search = element("input", {
@@ -451,7 +452,10 @@ function repositoryEditor(
       (permissions.contents === "read" || permissions.contents === "write");
     const assignments = element("div", { className: "github-list" });
     const prior = new Map(previous?.namespaces.map((entry) => [entry.namespaceId, entry]));
-    const rows = new Map<string, { level: HTMLSelectElement; publish: HTMLInputElement }>();
+    const rows = new Map<
+      string,
+      { level: HTMLSelectElement; publish: HTMLInputElement; issues: HTMLInputElement }
+    >();
     const add = element("select", {}, option("", "Choose a Namespace"));
     const addField = field({ label: "Assign a Namespace", control: add });
     const changedName = !!previous?.namespaces.length && previous.repository !== item.repository;
@@ -469,7 +473,7 @@ function repositoryEditor(
     });
     function change(): GitHubRepositoryChange {
       const selected: GitHubNamespaceAccess[] = [];
-      for (const [namespaceId, { level, publish }] of rows) {
+      for (const [namespaceId, { level, publish, issues }] of rows) {
         if (level.value === "none") {
           continue;
         }
@@ -477,7 +481,12 @@ function repositoryEditor(
           namespaceId,
           access: level.value === "write" ? "write" : "read",
           ...(level.value === "write" &&
-            publish.checked && { apiLimits: { pull_requests: "write" as const } }),
+            (publish.checked || issues.checked) && {
+              apiLimits: {
+                ...(publish.checked && { pull_requests: "write" as const }),
+                ...(issues.checked && { issues: "write" as const }),
+              },
+            }),
         });
       }
       return {
@@ -532,7 +541,16 @@ function repositoryEditor(
       const hadPublication = savedAccess?.apiLimits?.pull_requests === "write";
       const publish = element("input", { type: "checkbox", checked: hadPublication });
       const canPublish = hadPublication || (canWrite && permissions.pull_requests === "write");
-      rows.set(id, { level, publish });
+      const hadIssues = savedAccess?.apiLimits?.issues === "write";
+      const issues = element("input", { type: "checkbox", checked: hadIssues });
+      const canCreateIssues = hadIssues || (canWrite && permissions.issues === "write");
+      const issueField = element(
+        "label",
+        { className: "github-check", hidden: level.value !== "write" },
+        issues,
+        "Allow creating issues for " + name,
+      );
+      rows.set(id, { level, publish, issues });
       const publishField = element(
         "label",
         { className: "github-check", hidden: level.value !== "write" },
@@ -545,16 +563,20 @@ function repositoryEditor(
           { className: fixedNamespaceId ? "" : "github-item" },
           field({ label: name, control: level }),
           canPublish ? publishField : null,
+          canCreateIssues ? issueField : null,
         ),
       );
       level.addEventListener("change", () => {
         publishField.hidden = level.value !== "write";
+        issueField.hidden = publishField.hidden;
         if (publishField.hidden) {
+          issues.checked = false;
           publish.checked = false;
         }
         update();
       });
       publish.addEventListener("change", update);
+      issues.addEventListener("change", update);
       add.querySelector(`option[value="${CSS.escape(id)}"]`)?.remove();
       return level;
     }

@@ -173,6 +173,7 @@ export function prepareOpenShellRepositorySource(
     bindings,
     ceiling,
   }: Parameters<NonNullable<ControllerOptions["prepareStagedRepositorySource"]>>[0],
+  issueCreation = false,
 ): ReturnType<NonNullable<ControllerOptions["prepareStagedRepositorySource"]>> {
   try {
     const selected = resolveSelectedRepositoryScope(registry, namespaceId, bindings);
@@ -210,7 +211,20 @@ export function prepareOpenShellRepositorySource(
       // Do not request PR Write for the entire token when only a subset permits it.
       return undefined;
     }
+    // A parent can be in any repository on this token.
+    const issues =
+      issueCreation &&
+      selected.permissions.issues === "write" &&
+      requested.every(
+        ({ access, repository }) =>
+          access === "write" &&
+          repository.repositoryId !== undefined &&
+          selected.scopedRest.some(
+            (rule) => rule.repository === repository.repository && rule.createIssues,
+          ),
+      );
     const permissions = {
+      ...(issues && { issues: "write" }),
       metadata: "read",
       contents: write ? "write" : "read",
       ...(write && selected.permissions.workflows === "write" && { workflows: "write" }),
@@ -268,7 +282,12 @@ export function resolveStagedRepositoryEligibility(
   input: OpenShellRepositorySourceSelection & {
     readonly grants: readonly RepositoryNetworkGrant[];
   },
-): { readonly pullRequestRepositories: readonly string[] } | undefined {
+):
+  | {
+      readonly pullRequestRepositories: readonly string[];
+      readonly issueRepositoryIds?: readonly string[];
+    }
+  | undefined {
   if (!registry || !input.grants.length) {
     return undefined;
   }
@@ -289,9 +308,6 @@ export function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
-  if (source.scope.permissions.pull_requests !== "write") {
-    return { pullRequestRepositories: [] };
-  }
   // Registry policy can use a short name. The request must use GitHub's verified full name.
   const scopedRest = scope.scopedRest.flatMap((authority) => {
     const verified = selected.find((entry) => matchesConfiguredGitHubRepository(authority, entry));
@@ -303,10 +319,24 @@ export function resolveStagedRepositoryEligibility(
     source.scope.repositories,
     grants,
   );
-  const pullRequestRepositories = repositoryGitRestOperations(grants, authority).flatMap(
-    ({ repository, pull_requests }) => (pull_requests === "write" ? [repository] : []),
-  );
-  return { pullRequestRepositories };
+  const operations = repositoryGitRestOperations(grants, authority);
+  const pullRequestRepositories =
+    source.scope.permissions.pull_requests === "write"
+      ? operations.flatMap(({ repository, pull_requests }) =>
+          pull_requests === "write" ? [repository] : [],
+        )
+      : [];
+  const issues =
+    source.scope.permissions.issues === "write" &&
+    source.scope.repositories.every(({ repository }) =>
+      operations.some((op) => op.repository === repository.toLowerCase() && op.issues === "write"),
+    );
+  return {
+    pullRequestRepositories,
+    ...(issues && {
+      issueRepositoryIds: source.scope.repositories.map(({ repositoryId }) => repositoryId),
+    }),
+  };
 }
 
 /** Revalidate the Source and saved Agent grants against the currently selected Namespace registry. */

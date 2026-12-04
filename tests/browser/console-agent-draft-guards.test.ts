@@ -1797,8 +1797,12 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await assign.selectOption(operations.id);
   await access.getByLabel("Operations", { exact: true }).selectOption("write");
   await access.getByLabel("Allow creating pull requests for Operations").check();
+  const issues = access.getByLabel("Allow creating issues for Operations");
+  assert.equal(await issues.isChecked(), false);
+  await issues.check();
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
+  assert.equal(await issues.isChecked(), true);
   await engineering.selectOption("none");
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*Operations/ }).waitFor();
@@ -1830,7 +1834,11 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
     {
       ...site,
       namespaces: [
-        { namespaceId: operations.id, access: "write", apiLimits: { pull_requests: "write" } },
+        {
+          namespaceId: operations.id,
+          access: "write",
+          apiLimits: { pull_requests: "write", issues: "write" },
+        },
       ],
     },
     restricted,

@@ -1925,7 +1925,7 @@ export const createAgentProvisioningScenarios = {
       { selector: 'input[data-repository-ref="7101"]', click: true },
     ],
     description:
-      "The assigned account offers two repositories. Only Write on acme/docs permits opening pull requests. Select Write on both to see why they cannot share one token. Read-only Git works for both.",
+      "The assigned account offers two repositories. Only Write on acme/docs permits opening pull requests and creating issues. Select Write on both to see why they cannot share one token. Read-only Git works for both.",
   },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",

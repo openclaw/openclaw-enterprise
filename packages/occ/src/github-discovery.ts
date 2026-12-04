@@ -96,7 +96,9 @@ export function canGrant(installation: GitHubAppInstallation, grant: GitHubNames
     ["read", "write"].includes(installation.permissions.contents ?? "") &&
     (grant.access === "read" || installation.permissions.contents === "write") &&
     (!grant.apiLimits ||
-      (grant.access === "write" && installation.permissions.pull_requests === "write"))
+      (grant.access === "write" &&
+        (!grant.apiLimits.pull_requests || installation.permissions.pull_requests === "write") &&
+        (!grant.apiLimits.issues || installation.permissions.issues === "write")))
   );
 }
 
@@ -176,7 +178,9 @@ export async function withdrawOutsidePolicy(
           (grant.access === "write" &&
             (assignment.access !== "write" ||
               (source.scope.permissions.pull_requests === "write" &&
-                assignment.apiLimits?.pull_requests !== "write")))
+                assignment.apiLimits?.pull_requests !== "write") ||
+              (source.scope.permissions.issues === "write" &&
+                assignment.apiLimits?.issues !== "write")))
         );
       });
     },
@@ -214,11 +218,20 @@ export async function replaceApprovals(
         if (sameAccount(old, installation)) {
           for (const grant of repo.namespaces) {
             const access = installation.permissions.contents === "write" ? grant.access : "read";
+            const pull_requests =
+              access === "write" &&
+              installation.permissions.pull_requests === "write" &&
+              grant.apiLimits?.pull_requests;
+            const issues =
+              access === "write" &&
+              installation.permissions.issues === "write" &&
+              grant.apiLimits?.issues;
             const narrower = {
               namespaceId: grant.namespaceId,
               access,
-              ...(canGrant(installation, grant) &&
-                grant.apiLimits && { apiLimits: grant.apiLimits }),
+              ...((pull_requests || issues) && {
+                apiLimits: { ...(pull_requests && { pull_requests }), ...(issues && { issues }) },
+              }),
             };
             if (canGrant(installation, narrower)) {
               remaining.push(narrower);

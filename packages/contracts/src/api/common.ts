@@ -752,8 +752,11 @@ export const RepositoryNetworkGrantSchema = Type.Object(
 
 export const GitHubNumericId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
 export const GitHubApiLimits = Type.Object(
-  { pull_requests: Type.Literal("write") },
-  { additionalProperties: false },
+  {
+    pull_requests: Type.Optional(Type.Literal("write")),
+    issues: Type.Optional(Type.Literal("write")),
+  },
+  { additionalProperties: false, minProperties: 1 },
 );
 export const RepositoryReview = Type.String({
   pattern: "^[a-f0-9]{64}$",

@@ -50,7 +50,7 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
    and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
    can restrict the available choices. With **Write**,
-   enable pull request creation only if needed and available. Select
+   approve pull request creation and issue creation independently. Select
    **Save repository access**. This changes grants through this Client and
    GitHub account only.
 3. As an Installation administrator, open **Repositories** on a new or existing
@@ -58,7 +58,7 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
    later, check **Assign this account to the Agent** and save the draft. This
    assignment alone gives the Agent no repository access.
 4. Select repositories by name or ask the authorized editor to select them.
-   Use one account and the same permissions for every repository in the version.
+   Use one account and the same Git access for every repository in the version.
    For example, if one grant allows **Write** and another allows only **Read**,
    keep **Read-only Git** on both. To use **Write** on all selected repositories,
    their Namespace grants must also agree on whether to allow pull request creation.
@@ -69,6 +69,20 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 To remove a grant, choose **No access** for the Namespace and save. If GitHub
 is unavailable, open **Review saved access** first. Existing access can continue
 until the Worker completes withdrawal. Revoke access at GitHub for urgent containment.
+
+### File an issue
+
+For a dedicated Agent on Strands Box with OCC TokenService, enable repository
+access and configure the GitHub API endpoint. The GitHub App needs Issues write.
+In **Manage repositories**, select **Write** and **Allow creating issues** for
+the Namespace. Save the access. In the Agent draft, select **Read/write Git**,
+save and deploy. Include the repository name and the ID shown in **Repositories**
+when you ask the Agent to file the issue.
+
+Every repository on the shared token must allow issue creation. Otherwise the
+Agent keeps its eligible Git and pull request operations and cannot file issues
+with that token. Clear **Allow creating issues** to withdraw that permission.
+See [GitHub access levels](../reference/repository-credentials/access-levels.md#issue-creation).
 
 ## Use the prepared repository sender
 

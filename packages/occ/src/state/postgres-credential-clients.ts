@@ -134,7 +134,10 @@ export function postgresCredentialClients(
           `WITH assigned AS (
           SELECT repository_id,repository,
             jsonb_agg(jsonb_build_object('namespaceId',namespace_id,'access',access)
-              || CASE WHEN publish_pull_request THEN '{"apiLimits":{"pull_requests":"write"}}'::jsonb ELSE '{}'::jsonb END
+              || CASE WHEN publish_pull_request OR create_issue THEN jsonb_build_object('apiLimits',
+                (CASE WHEN publish_pull_request THEN '{"pull_requests":"write"}'::jsonb ELSE '{}'::jsonb END) ||
+                (CASE WHEN create_issue THEN '{"issues":"write"}'::jsonb ELSE '{}'::jsonb END))
+                ELSE '{}'::jsonb END
               ORDER BY namespace_id) AS namespaces
           FROM occ.github_repository_assignments
           WHERE client_id=$1 AND installation_id=$2
@@ -196,7 +199,7 @@ export function postgresCredentialClients(
         ]);
       } else if (access === "read") {
         await client.query(
-          "UPDATE occ.github_repository_assignments SET access='read',publish_pull_request=false WHERE repository_id=$1 AND access='write'",
+          "UPDATE occ.github_repository_assignments SET access='read',publish_pull_request=false,create_issue=false WHERE repository_id=$1 AND access='write'",
           [repositoryId],
         );
       }
@@ -214,8 +217,8 @@ export function postgresCredentialClients(
       if (namespaces.length) {
         await client.query(
           `INSERT INTO occ.github_repository_assignments
-          (client_id,installation_id,repository_id,repository,namespace_id,access,publish_pull_request)
-          SELECT $1,$2,$3,$4,a->>'namespaceId',a->>'access',a ? 'apiLimits' FROM jsonb_array_elements($5::jsonb) a`,
+          (client_id,installation_id,repository_id,repository,namespace_id,access,publish_pull_request,create_issue)
+          SELECT $1,$2,$3,$4,a->>'namespaceId',a->>'access',coalesce(a#>>'{apiLimits,pull_requests}'='write',false),coalesce(a#>>'{apiLimits,issues}'='write',false) FROM jsonb_array_elements($5::jsonb) a`,
           [id, installation, repositoryId, repository, JSON.stringify(namespaces)],
         );
       }

@@ -15542,10 +15542,11 @@
                                     },
                                     "apiLimits": {
                                       "additionalProperties": false,
+                                      "minProperties": 1,
                                       "properties": {
+                                        "issues": { "const": "write", "type": "string" },
                                         "pull_requests": { "const": "write", "type": "string" }
                                       },
-                                      "required": ["pull_requests"],
                                       "type": "object"
                                     },
                                     "namespaceId": {
@@ -15757,10 +15758,11 @@
                                   },
                                   "apiLimits": {
                                     "additionalProperties": false,
+                                    "minProperties": 1,
                                     "properties": {
+                                      "issues": { "const": "write", "type": "string" },
                                       "pull_requests": { "const": "write", "type": "string" }
                                     },
-                                    "required": ["pull_requests"],
                                     "type": "object"
                                   },
                                   "namespaceId": {
@@ -23556,10 +23558,11 @@
                               },
                               "apiLimits": {
                                 "additionalProperties": false,
+                                "minProperties": 1,
                                 "properties": {
+                                  "issues": { "const": "write", "type": "string" },
                                   "pull_requests": { "const": "write", "type": "string" }
                                 },
-                                "required": ["pull_requests"],
                                 "type": "object"
                               },
                               "repository": {
@@ -37378,10 +37381,11 @@
                               },
                               "apiLimits": {
                                 "additionalProperties": false,
+                                "minProperties": 1,
                                 "properties": {
+                                  "issues": { "const": "write", "type": "string" },
                                   "pull_requests": { "const": "write", "type": "string" }
                                 },
-                                "required": ["pull_requests"],
                                 "type": "object"
                               },
                               "repository": {

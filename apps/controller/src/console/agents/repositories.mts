@@ -101,7 +101,16 @@ function repositoryDescription(value: string | undefined) {
 }
 
 function optionDescription(entry: RepositoryOption) {
-  return entry.githubSelection?.apiLimits?.pull_requests === "write"
+  const limits = entry.githubSelection?.apiLimits;
+  if (limits?.issues === "write") {
+    return (
+      (limits.pull_requests === "write" ? "Write also permits opening pull requests. " : "") +
+      "To file an issue, give the Agent this GitHub repository ID " +
+      entry.repositoryRef +
+      ". Each selected repository needs Write and issue approval."
+    );
+  }
+  return limits?.pull_requests === "write"
     ? "Write also permits opening pull requests."
     : entry.description;
 }
@@ -1765,6 +1774,21 @@ export function createRepositoryFields(
     }
     if (!state.options.length) {
       return "No repositories are available for this account in this Namespace.";
+    }
+    const selected = [...state.selected.keys()];
+    if (selected.some((ref) => option(ref)?.githubSelection?.apiLimits?.issues === "write")) {
+      const blocking = selected.find(
+        (ref) =>
+          grants.get(ref)?.access !== "write" ||
+          option(ref)?.githubSelection?.apiLimits?.issues !== "write",
+      );
+      if (blocking) {
+        return (
+          "Issue creation is unavailable for this selection. " +
+          (grants.get(blocking)?.repository ?? blocking) +
+          " needs Write access with issue creation approved."
+        );
+      }
     }
     return "Select repositories for this Agent. Each starts with Read-only Git. Deployment checks access again.";
   }

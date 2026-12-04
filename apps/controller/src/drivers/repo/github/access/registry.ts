@@ -566,6 +566,30 @@ export function githubPullRequestCreationRequest(repository: string) {
   } satisfies DeploymentRequestMatch;
 }
 
+/** Issue creation binds the verified numeric ID, never the mutable owner/name alias. */
+export function githubIssueCreationRequest(repositoryId: string) {
+  if (parseGitHubNumericId(repositoryId) === undefined) {
+    throw new Error("A verified GitHub repository ID is required.");
+  }
+  return {
+    subject: "agent",
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: `/repositories/${repositoryId}/issues` },
+  } satisfies DeploymentRequestMatch;
+}
+
+export function isGitHubIssueCreationRequest(request: DeploymentRequestMatch): boolean {
+  const id = request.requestPolicy?.path.match(
+    /^\/repositories\/([1-9][0-9]{0,15})\/issues$/u,
+  )?.[1];
+  if (id === undefined || parseGitHubNumericId(id) === undefined) {
+    return false;
+  }
+  const { subject, host, ports, requestPolicy } = request;
+  return isDeepStrictEqual({ subject, host, ports, requestPolicy }, githubIssueCreationRequest(id));
+}
+
 function registryGrantId(
   registry: GitHubRepositoryRegistry,
   fields: Readonly<Record<string, unknown>>,
@@ -1072,6 +1096,12 @@ export function resolveGitHubRepositorySourceScope(
   return {
     repositories,
     permissions: narrowGitHubRepositorySourcePermissions(selected, permissions),
+    allowsIssueCreation: selected.every(
+      ({ repository, policy }) =>
+        repository.repositoryId !== undefined &&
+        policy.nativeGit === "v1" &&
+        scopedRestPermissions(policy)?.createIssues === true,
+    ),
   };
 }
 
@@ -1087,11 +1117,21 @@ function repositoryCredentialScope(
     if (!registry.live) {
       throw new Error("selected-repository-permissions-differ");
     }
-    // An existing reader still fits when one Namespace limit changes. A live
-    // token can use only the operations common to all members. Different live
-    // maps cannot all include PR publication, which also requires Git Write.
+    // A live installation token gets only the permissions common to all selected
+    // repositories. A narrower Issues grant must leave shared PR approval intact.
     const write = selected.every(({ policy }) => policy.permissions?.contents === "write");
-    permissions = Object.freeze({ metadata: "read", contents: write ? "write" : "read" });
+    permissions = Object.freeze({
+      metadata: "read",
+      contents: write ? "write" : "read",
+      ...(write &&
+        selected.every(({ policy }) => policy.permissions?.pull_requests === "write") && {
+          pull_requests: "write",
+        }),
+      ...(write &&
+        selected.every(({ policy }) => policy.permissions?.issues === "write") && {
+          issues: "write",
+        }),
+    });
   }
   const repositories = selected.map(({ repository: { repositoryId, repository } }) =>
     Object.freeze({ ...(repositoryId === undefined ? {} : { repositoryId }), repository }),

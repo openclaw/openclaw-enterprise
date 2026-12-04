@@ -55,7 +55,7 @@ export interface GitHubRepositoryDiscovery {
 export interface GitHubNamespaceAccess {
   readonly namespaceId: string;
   readonly access: "read" | "write";
-  readonly apiLimits?: { readonly pull_requests: "write" };
+  readonly apiLimits?: { readonly pull_requests?: "write"; readonly issues?: "write" };
 }
 
 /** A Client edit replaces only this GitHub installation's grants for the repository. */

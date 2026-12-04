@@ -4,7 +4,7 @@ For Credential Design 1.0, choose repository **Read** or **Read/write**.
 TokenService supplies credentials for admitted Git operations. Either access
 level can permit [public repository metadata](#public-repository-metadata).
 Read/write can also authorize [pull request creation](#pull-request-creation)
-subject to the Source's Repository coverage. Branch protection and the separate
+and [issue creation](#issue-creation) within the Source's repository coverage. Branch protection and the separate
 prepared broker are outside Credential Design 1.0.
 
 ## Console-managed access
@@ -13,7 +13,7 @@ Without a [configured registry](../backends.md#github-repository-credentials),
 an Installation administrator approves GitHub installations on each Client.
 Listing accounts or repositories grants no access. The administrator grants
 each Namespace Read or Write through that Client and GitHub account. Write
-can include pull request creation if the administrator explicitly allows it.
+can include pull request creation, issue creation, or both with explicit approval.
 Changing a grant here leaves other Clients alone.
 
 OCC reads the full GitHub list, including when it checks a selected repository
@@ -230,6 +230,23 @@ Earlier OpenShell REST routes, Agent-level API limits, and issue and pull reques
 are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).
 The separate [prepared native Git broker](prepared-native-git.md) is outside 1.0;
 its draft-PR feature is not equivalent to a Source-backed Git grant.
+
+### Issue creation
+
+On Strands Box with OCC TokenService, the managed skill sends an HTTPS
+`POST /repositories/{repository_id}/issues` to `api.github.com`. Both the
+network rule and the credential rule use the verified ID. The grant covers
+the dedicated Agent. Any process in that execution can use the admitted route.
+It does not grant issue listing, editing or GraphQL.
+
+GitHub accepts the full create request, including fields such as labels,
+assignees and parent links. A parent can be in another repository on the
+same token. For that reason, every selected repository needs saved Write
+access, Namespace approval for issue creation and GitHub Issues write.
+Without those, OCC omits issue creation for the token. Git and pull request
+access keep their own checks. Existing Git and pull request approvals alone
+do not grant issue creation. If the outcome is uncertain, check GitHub
+before retrying. A second POST can create another issue.
 
 ## Console access levels
 

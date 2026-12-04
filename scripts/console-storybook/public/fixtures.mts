@@ -742,7 +742,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                   githubSelection: {
                     repository: "acme/docs",
                     access: "write",
-                    apiLimits: { pull_requests: "write" },
+                    apiLimits: { pull_requests: "write", issues: "write" },
                     review: "b".repeat(64),
                   },
                 },

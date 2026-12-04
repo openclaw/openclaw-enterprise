@@ -220,7 +220,7 @@ repository ID if the saved name changes. Clearing a denial restores no grants.
 Records the repository path and access approved for a Namespace through one
 Client and GitHub installation.
 
-- `client_id`, `installation_id`, `repository_id`, `repository`, `namespace_id`, `access`, `publish_pull_request`
+- `client_id`, `installation_id`, `repository_id`, `repository`, `namespace_id`, `access`, `publish_pull_request`, `create_issue`
 
 ### `connection_token_custody`
 

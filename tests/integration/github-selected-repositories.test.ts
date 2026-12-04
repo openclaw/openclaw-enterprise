@@ -117,11 +117,13 @@ import {
   admitOpenShellRepositoryCredentials,
   openShellRepositorySourceCeiling,
   prepareOpenShellRepositorySource,
+  resolveStagedRepositoryEligibility,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import {
   createGitHubRepositoryDeliveryResolver,
   validateGitHubRepositoryRegistry,
+  resolveGitHubRepositoryBinding,
   resolveSelectedRepositoryGrant,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
@@ -342,6 +344,98 @@ test("GitHub App Source ceiling check enforces pinned owners even with short reg
       ),
     { name: "ResourceStateConflictError" },
   );
+});
+
+test("shared issue creation requires every token repository while preserving Git and PR access", () => {
+  const namespaceId = "team";
+  const refs = ["a", "b"];
+  const ceiling = refs.map((name) => ({ repository: "org/" + name, access: "write" as const }));
+  const gitPr = { metadata: "read", contents: "write", pull_requests: "write" };
+  for (const withhold of [false, true]) {
+    const registry = validateGitHubRepositoryRegistry(
+      {
+        version: 1,
+        backendId: "github",
+        providerInstanceId: "github",
+        appId: "10",
+        githubInstallationId: "20",
+        maximumDurationSeconds: 3600,
+        repositories: refs.map((name, i) => ({
+          repositoryRef: name,
+          repositoryId: String(101 + i),
+          repository: "org/" + name,
+          namespaces: [
+            {
+              namespaceId,
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: withhold && i === 0 ? gitPr : { ...gitPr, issues: "write" },
+            },
+          ],
+        })),
+      },
+      "github",
+      { live: true },
+    );
+    const bindings = refs.map((repositoryRef) =>
+      resolveGitHubRepositoryBinding(registry, {
+        namespaceId,
+        repositoryRef,
+        profile: "github-repository",
+      }),
+    );
+    const selection = {
+      namespaceId,
+      bindings,
+      ceiling,
+      access: {
+        githubAppClientId: "ccr_1",
+        githubInstallationId: "20",
+        defaultProfile: "github-repository",
+        repositories: refs.map((repositoryRef) => ({ repositoryRef, access: "write" as const })),
+      },
+    };
+    const prepared = prepareOpenShellRepositorySource(registry, selection, true);
+    assert.ok(prepared);
+    assert.deepEqual(prepared.scope.permissions, withhold ? gitPr : { ...gitPr, issues: "write" });
+    const source = {
+      namespaceId,
+      id: "cs_shared",
+      name: "Shared",
+      type: "github-app-installation" as const,
+      credentialClientId: "ccr_1",
+      ownerCapability: "token_service" as const,
+      tokenServiceInstanceId: "ts_1",
+      state: "ready" as const,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      scope: {
+        ...prepared.scope,
+        repositories: ceiling.map(({ repository }, i) => ({
+          repository,
+          repositoryId: String(101 + i),
+        })),
+      },
+    };
+    assert.deepEqual(prepared.resolveGrants(source), ceiling);
+    const eligible = (grants: readonly RepositoryNetworkGrant[]) =>
+      resolveStagedRepositoryEligibility(registry, { ...selection, source, grants });
+    assert.deepEqual(eligible(ceiling)?.pullRequestRepositories, ["org/a", "org/b"]);
+    assert.deepEqual(eligible(ceiling)?.issueRepositoryIds ?? [], withhold ? [] : ["101", "102"]);
+    assert.deepEqual(
+      eligible([{ repository: "org/a", access: "read" }, ceiling[1]!])?.issueRepositoryIds ?? [],
+      [],
+    );
+    assert.deepEqual(
+      eligible([{ ...ceiling[0]!, apiLimits: { issues: "none" } }, ceiling[1]!])
+        ?.issueRepositoryIds ?? [],
+      [],
+    );
+    assert.deepEqual(eligible([ceiling[1]!])?.issueRepositoryIds ?? [], []);
+    assert.deepEqual(
+      prepareOpenShellRepositorySource(registry, selection)?.scope.permissions,
+      gitPr,
+    );
+  }
 });
 
 test("staged repository Source reuse and admission reject shared Sources whose full scope exceeds a tightened ceiling", () => {

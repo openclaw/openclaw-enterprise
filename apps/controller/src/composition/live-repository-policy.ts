@@ -29,6 +29,7 @@ import {
  * Namespace's policy on the shared Driver, or infer a grant from discovery alone. */
 export function composeLiveRepositoryPolicy(
   input: RepositoryPolicyInput<Readonly<{ sessionDurationSeconds: number }>>,
+  supportsIssueCreation: () => boolean = () => false,
 ) {
   const owner = repositoryPolicyOwner(input);
   const { sessionDurationSeconds } = input.selection.configuration;
@@ -78,11 +79,18 @@ export function composeLiveRepositoryPolicy(
       const repository = limit.repository.toLowerCase();
       const repositoryId = limit.repositoryId;
       const access = contents === "write" ? grant.access : "read";
-      const apiLimits =
+      const pull_requests =
         access === "write" &&
-        grant.apiLimits?.pull_requests === "write" &&
-        installation.permissions.pull_requests === "write"
-          ? { pull_requests: "write" as const }
+        installation.permissions.pull_requests === "write" &&
+        grant.apiLimits?.pull_requests;
+      const issues =
+        access === "write" &&
+        supportsIssueCreation() &&
+        installation.permissions.issues === "write" &&
+        grant.apiLimits?.issues;
+      const apiLimits =
+        pull_requests || issues
+          ? { ...(pull_requests && { pull_requests }), ...(issues && { issues }) }
           : undefined;
       const permissions = { metadata: "read", contents: access, ...apiLimits };
       const review = createHash("sha256")
@@ -141,7 +149,8 @@ export function composeLiveRepositoryPolicy(
       policy: selected,
       version,
       options,
-      prepare: (selection) => prepareOpenShellRepositorySource(registry, selection),
+      prepare: (selection) =>
+        prepareOpenShellRepositorySource(registry, selection, supportsIssueCreation()),
       projectCeiling: (selection) => openShellRepositorySourceCeiling(registry, selection),
       admit: (selection) =>
         selection.sandbox instanceof StrandsBoxSandboxDriver

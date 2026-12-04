@@ -2924,8 +2924,9 @@ Review available repositories and saved access for a GitHub installation
 | `data.limits[].installationLimit` | `"none" or "read" or "write"` | No | — |
 | `data.limits[].namespaces` | `array<object>` | Yes | max items: 128 |
 | `data.limits[].namespaces[].access` | `"read" or "write"` | Yes | — |
-| `data.limits[].namespaces[].apiLimits` | `object` | No | — |
-| `data.limits[].namespaces[].apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data.limits[].namespaces[].apiLimits` | `object` | No | min properties: 1 |
+| `data.limits[].namespaces[].apiLimits.issues` | `"write"` | No | — |
+| `data.limits[].namespaces[].apiLimits.pull_requests` | `"write"` | No | — |
 | `data.limits[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.limits[].repository` | `string` | Yes | min length: 3; max length: 140 |
 | `data.limits[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
@@ -3012,8 +3013,9 @@ Edit Namespace grants for a Client or separately restrict repositories across Cl
 | `changes` | `array<object>` | Yes | min items: 1; max items: 1000; Replace only these repositories’ Namespace grants through this Client and GitHub installation. An empty namespaces list removes those grants. This never edits an Installation maximum. |
 | `changes[].namespaces` | `array<object>` | Yes | max items: 128 |
 | `changes[].namespaces[].access` | `"read" or "write"` | Yes | — |
-| `changes[].namespaces[].apiLimits` | `object` | No | — |
-| `changes[].namespaces[].apiLimits.pull_requests` | `"write"` | Yes | — |
+| `changes[].namespaces[].apiLimits` | `object` | No | min properties: 1 |
+| `changes[].namespaces[].apiLimits.issues` | `"write"` | No | — |
+| `changes[].namespaces[].apiLimits.pull_requests` | `"write"` | No | — |
 | `changes[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `changes[].repository` | `string` | Yes | min length: 3; max length: 140 |
 | `changes[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
@@ -6556,8 +6558,9 @@ List approved repository choices for Agent creation in one Namespace
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
 | `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
 | `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
-| `data[].githubSelection.apiLimits` | `object` | No | — |
-| `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data[].githubSelection.apiLimits` | `object` | No | min properties: 1 |
+| `data[].githubSelection.apiLimits.issues` | `"write"` | No | — |
+| `data[].githubSelection.apiLimits.pull_requests` | `"write"` | No | — |
 | `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
@@ -9611,8 +9614,9 @@ List approved repository choices for updating one Agent
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
 | `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
 | `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
-| `data[].githubSelection.apiLimits` | `object` | No | — |
-| `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data[].githubSelection.apiLimits` | `object` | No | min properties: 1 |
+| `data[].githubSelection.apiLimits.issues` | `"write"` | No | — |
+| `data[].githubSelection.apiLimits.pull_requests` | `"write"` | No | — |
 | `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
