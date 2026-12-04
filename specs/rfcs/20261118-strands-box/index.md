@@ -174,12 +174,20 @@ checks both before admitting a new revision. Editing the URL alone grants nothin
   metadata and HTTPS transport in the Harness. Continue to refuse Codex PATs,
   interactive login inside Box and WebSocket credential delivery.
 
-**Launcher boundary.** Today's default ARM64 `--receive-container` launcher passes
-a key into Codex. It lacks the [proposed verified handoff](strands-box-held-launch.md#receiver-profile-for-the-split-pod).
-Qualify that handoff separately with masked procfs and file-node isolation. Stock
-uses its own RuntimeClass, unmasked procfs and node profiles. Never switch launchers
-implicitly or fall back to direct credentials. Require a working replacement before
-retiring the receiver path. Refuse unsupported deployments before creating a revision.
+**Launcher boundary.** The default ARM64 `--receive-container` path still gives
+Codex the key. The [documented receiver build](https://github.com/Kimiyu-186/box/blob/6e46f190d8f953f519ae03d47a342a95f8701beb/crates/box/src/record/config/egress.rs#L3272-L3324)
+uses `credsd://` for signing. It cannot substitute a rotating bearer token.
+Stock Box supports that substitution but requires its own RuntimeClass, unmasked
+procfs and node profiles. Never switch launchers implicitly.
+
+Before replacing direct delivery to the receiver, qualify a matched build that supports bearer
+substitution and renewal with masked procfs. Keep credentials in the trusted
+interceptor. Verify [descriptor transfer and file-node isolation](strands-box-held-launch.md#trust-boundary)
+separately. The outer process must wait for the Worker to approve the launch
+before it transfers control to the receiver.
+A restart must invalidate the old handshake, even if the Pod keeps the socket
+directory. Refuse unsupported deployments before creating a revision. Never
+fall back from proxy delivery to a direct key.
 
 <a id="alternatives-and-open-decisions"></a>
 
