@@ -304,9 +304,8 @@ func TestDevelopmentK3sNodeImageSelection(t *testing.T) {
 		{"compose without sandbox defaults to channel", Profile{ComputeDriver: "kubernetes", ControlPlane: "compose", SandboxDriver: "none"}, nil, defaultK3sChannel},
 		{"compose without sandbox honors explicit image", Profile{ComputeDriver: "kubernetes", ControlPlane: "compose", SandboxDriver: "none"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, custom},
 		{"compose with openshell pins image", Profile{ComputeDriver: "kubernetes", ControlPlane: "compose", SandboxDriver: "openshell"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, pinnedDevelopmentK3sImage},
-		{"compose with strands-box pins image", Profile{ComputeDriver: "kubernetes", ControlPlane: "compose", SandboxDriver: "strands-box"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, pinnedDevelopmentK3sImage},
 		{"kubernetes-only without sandbox pins image", Profile{ComputeDriver: "kubernetes", ControlPlane: "kubernetes", SandboxDriver: "none"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, pinnedDevelopmentK3sImage},
-		{"kubernetes-only with strands-box pins image", Profile{ComputeDriver: "kubernetes", ControlPlane: "kubernetes", SandboxDriver: "strands-box"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, pinnedDevelopmentK3sImage},
+		{"kubernetes-only with openshell pins image", Profile{ComputeDriver: "kubernetes", ControlPlane: "kubernetes", SandboxDriver: "openshell"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, pinnedDevelopmentK3sImage},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := &runner{env: test.env}

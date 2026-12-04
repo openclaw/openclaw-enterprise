@@ -84,9 +84,8 @@ var k3dLegacyNATFailure = regexp.MustCompile(`(?i)can't initialize iptables|ipta
 // node that cannot load the nat table fails exactly that way.
 var k3dOtherFailure = regexp.MustCompile(`(?i)x509|certificate|tls:|status code '?\d{3}|\b404\b|no such host|server misbehaving|i/o timeout|Client\.Timeout|handshake timeout|pull access denied|manifest unknown|failed to pull|ErrImagePull|ImagePullBackOff|port is already allocated|driver failed programming external connectivity|all predefined address pools have been fully subnetted`)
 
-// pinnedDevelopmentK3sImage is the digest-pinned K3s node image used by the
-// Kubernetes control plane, any Sandbox Driver profile (OpenShell, Strands Box,
-// and future drivers), and pre-cluster probes when Compose selects a +channel.
+// Kubernetes-only and Compose with OpenShell use this image for the node.
+// Compose also uses it for discovery when k3d selects the node by channel.
 const pinnedDevelopmentK3sImage = "docker.io/rancher/k3s:v1.36.4-k3s1@sha256:edad48e12bf81c3a09ac1c05c0c0ffaaa22145980b989d6fae84543a76b83657"
 
 // defaultK3sChannel is the Compose profile's node image without a Sandbox

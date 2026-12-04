@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-04 02:52"
-last_updated_session: "authoring-run/dda9a307-1097-42af-a109-1787437efe6e"
+updated: "2026-12-04 03:09"
+last_updated_session: "authoring-run/ede6d1df-bc40-46e9-993e-a9035b9228e1"
 ---
 
 # Compose development startup
@@ -192,7 +192,9 @@ Both profiles use legacy iptables. IPv4 overrides affect only node DNS.
 `k3d` skips discovery. Without either override,
 `internal/occdev/node_dns_k3d.go:automaticDevelopmentResolver` selects Linux
 Docker's upstream or macOS Docker Desktop's bridge resolver. Both Docker Desktop
-probes bound pipe waits. Failed discovery keeps k3d's default.
+probes bound pipe waits. Failed discovery keeps k3d's default. On probe failure or
+cancellation, the launcher uses a separate two-second deadline to find its labelled
+container and remove it by ID. If uncertain, it prints the lookup command.
 `internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` stops either profile
 on refusal before runtime import.
 
@@ -429,12 +431,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-04 03:09: Bound Docker DNS probe cleanup. (authoring-run/ede6d1df-bc40-46e9-993e-a9035b9228e1 - ab46d53ff7060f3580c45b67a2062912967e7cf9)
+
 - 2026-12-04 02:52: Keep Docker Desktop DNS discovery and rollback in both profiles. (authoring-run/dda9a307-1097-42af-a109-1787437efe6e - c5c0fa2278e73b3e5346512b64cea0503fcc61d6)
-
-- 2026-12-04 01:56: Reconcile plugin catalogs and TokenService custody during main integration. (authoring-run/51513e81-f845-439f-94a1-b24357e173eb - a17a4d781d33d4945069603288e87f20e921f905)
-
-- 2026-12-04 00:50: Document native rootful Podman Compose resolution, provider draining, direct cleanup and image retention.
-
-- 2026-12-03 22:39: Document Docker Desktop DNS and refusal. (authoring-run/6449683b-02e7-4a56-8b87-c2b23bcb9adb - 79d08140e11ca72b7593159d024ee2bef31c3533)
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

@@ -2,6 +2,7 @@ package occdev
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -231,7 +232,7 @@ func (r *runner) dockerDesktopBridgeResolver(ctx context.Context, nodeImage stri
 	defer cancel()
 	address, err := r.probeDockerDesktopBridgeResolver(probeCtx, nodeImage)
 	if err != nil && ctx.Err() == nil {
-		if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("timed out after %s", dockerDesktopProbeTimeout)
 		}
 		fmt.Fprintf(r.opts.Err, "Warning: could not read Docker's default-bridge DNS resolver for the k3d node (%v); keeping k3d's default. If image pulls stall, set OCC_DEVELOPMENT_K3D_DNS_RESOLVER to an IPv4 DNS server the node can reach.\n", err)
@@ -249,8 +250,15 @@ func (r *runner) probeDockerDesktopBridgeResolver(ctx context.Context, nodeImage
 	}
 	image := developmentProbeK3sImage(nodeImage)
 	fmt.Fprintf(r.opts.Out, "Reading Docker Desktop's default-bridge DNS resolver from a throwaway %s container...\n", image)
-	data, err := r.outputWithWaitDelay(ctx, engineCommandPipeWaitDelay, r.engine, "run", "--rm", "--network", "bridge", "--entrypoint", "cat", image, "/etc/resolv.conf")
+	label := "org.openclaw.dev.dns-probe=" + rand.Text()
+	data, err := r.outputWithWaitDelay(ctx, engineCommandPipeWaitDelay, r.engine, "run", "--rm", "--label", label, "--network", "bridge", "--entrypoint", "cat", image, "/etc/resolv.conf")
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
+		if cleanupErr := r.removeDockerDesktopProbe(label); cleanupErr != nil {
+			fmt.Fprintf(r.opts.Err, "Warning: Docker DNS probe cleanup is unconfirmed (%v). Check this engine again with `docker ps -a --no-trunc --filter label=%s`.\n", cleanupErr, label)
+		}
 		return "", err
 	}
 	address := firstUpstreamNameserver(data)
@@ -258,6 +266,34 @@ func (r *runner) probeDockerDesktopBridgeResolver(ctx context.Context, nodeImage
 		return "", errors.New("probe resolv.conf has no usable IPv4 nameserver")
 	}
 	return address, nil
+}
+
+var dockerProbeContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Killing the CLI can leave a created or running container. --rm needs the
+// container to exit. A create already sent to Docker can also finish after
+// the first lookup, so allow it time to appear and report an unresolved miss.
+func (r *runner) removeDockerDesktopProbe(label string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for {
+		id, err := r.outputWithWaitDelay(ctx, engineCommandPipeWaitDelay, r.engine, "ps", "--all", "--quiet", "--no-trunc", "--filter", "label="+label)
+		if err != nil {
+			return err
+		}
+		if len(id) != 0 {
+			if !dockerProbeContainerID.Match(id) {
+				return errors.New("expected one full container ID for the probe label")
+			}
+			_, err = r.outputWithWaitDelay(ctx, engineCommandPipeWaitDelay, r.engine, "rm", "--force", "--volumes", string(id))
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("no probe was visible before the cleanup deadline")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 func firstUpstreamNameserver(resolvConf []byte) string {

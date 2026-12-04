@@ -24,7 +24,7 @@ const dockerDesktopInfoCase = `"info --format {{.OperatingSystem}}") echo 'Docke
 `
 
 func dockerBridgeProbeCase(image, body string) string {
-	return `"run --rm --network bridge --entrypoint cat ` + image + ` /etc/resolv.conf") ` + body + " ;;\n"
+	return `"run --rm --label org.openclaw.dev.dns-probe="*" --network bridge --entrypoint cat ` + image + ` /etc/resolv.conf") ` + body + " ;;\n"
 }
 
 func TestClassifyDevelopmentNodeDNS(t *testing.T) {
@@ -372,7 +372,7 @@ func TestPrepareDevelopmentResolverWithInheritedPipes(t *testing.T) {
 		cancelParent bool
 	}{
 		{"info timeout", `"info --format {{.OperatingSystem}}") ` + holdPipes + " ;;\n", false},
-		{"run cancellation", dockerDesktopInfoCase + dockerBridgeProbeCase(pinnedDevelopmentK3sImage, holdPipes), true},
+		{"run cancellation", dockerDesktopInfoCase + dockerBridgeProbeCase(pinnedDevelopmentK3sImage, holdPipes) + `"ps --all --quiet --no-trunc --filter label=org.openclaw.dev.dns-probe="*) exit 1 ;;` + "\n", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			hostResolverFiles(t, "darwin", nil)
@@ -413,14 +413,132 @@ func TestPrepareDevelopmentResolverWithInheritedPipes(t *testing.T) {
 				t.Fatalf("expected the helper to still hold the pipes: %v", err)
 			}
 			if test.cancelParent {
-				if !errors.Is(res.err, context.Canceled) || len(res.args) != 0 || res.runner.automaticResolver.selected() || res.resolvConf != "" || res.warns != "" {
-					t.Fatalf("expected cancellation without a resolver or warning: %+v", res)
+				if !errors.Is(res.err, context.Canceled) || len(res.args) != 0 || res.runner.automaticResolver.selected() || res.resolvConf != "" || !strings.Contains(res.warns, "cleanup is unconfirmed") || strings.Contains(res.warns, "keeping k3d's default") {
+					t.Fatalf("expected cancellation and only a cleanup warning: %+v", res)
 				}
 				return
 			}
 			res.assertKeptK3dDefault(t)
 			if !strings.Contains(res.warns, "timed out after 1s") || !strings.Contains(res.warns, "keeping k3d's default") {
 				t.Fatalf("expected timeout fallback: %q", res.warns)
+			}
+		})
+	}
+}
+
+func TestPrepareDevelopmentResolverReclaimsDockerProbe(t *testing.T) {
+	// Model Docker's inventory separately from the CLI process: killing the
+	// latter must not erase the container, and another attempt must survive.
+	const (
+		create = `printf '%s' "$4" > "$D/containers/$OWNED"`
+		hang   = `exec /bin/sleep 30`
+	)
+	for _, test := range []struct {
+		name, run, list, remove string
+		cancel, timeout         bool
+		unconfirmed, remains    bool
+	}{
+		{name: "cancel after create", run: create, cancel: true},
+		{name: "deadline with running probe", run: create, timeout: true},
+		{name: "CLI failure after create", run: create},
+		{name: "create appears after first empty lookup", cancel: true, list: `if [ ! -f "$D/listed" ]; then : > "$D/listed"; exit 0; fi; /bin/cp "$D/label" "$D/containers/$OWNED"`},
+		{name: "create outcome still unknown", cancel: true, unconfirmed: true},
+		{name: "ambiguous IDs", run: create, list: `echo "$OTHER"`, unconfirmed: true, remains: true},
+		{name: "truncated ID", run: create, list: `echo 0123456789ab; exit 0`, unconfirmed: true, remains: true},
+		{name: "inventory unavailable", run: create, list: "exit 1", unconfirmed: true, remains: true},
+		{name: "removal refused", run: create, remove: "exit 1", unconfirmed: true, remains: true},
+		{name: "removal stalls", run: create, remove: hang, unconfirmed: true, remains: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hostResolverFiles(t, "darwin", nil)
+			dir := t.TempDir()
+			owned, other := strings.Repeat("a", 64), strings.Repeat("b", 64)
+			if err := os.Mkdir(filepath.Join(dir, "containers"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			otherPath := filepath.Join(dir, "containers", other)
+			const otherLabel = "org.openclaw.dev.dns-probe=another-attempt"
+			if err := os.WriteFile(otherPath, []byte(otherLabel), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			endRun := "exit 125"
+			if test.cancel || test.timeout {
+				endRun = hang
+			}
+			if test.timeout {
+				previous := dockerDesktopProbeTimeout
+				dockerDesktopProbeTimeout = 500 * time.Millisecond
+				t.Cleanup(func() { dockerDesktopProbeTimeout = previous })
+			}
+			fakeEngine(t, "docker", dockerDesktopInfoCase+`
+			"run "*"/etc/resolv.conf")
+				printf '%s' "$4" > "$D/label"
+				`+test.run+`
+				: > "$D/ready"
+				`+endRun+`
+				;;
+			"ps --all --quiet --no-trunc --filter label="*)
+				`+test.list+`
+				for file in "$D"/containers/*; do
+					if [ "label=$(/bin/cat "$file")" = "$6" ]; then echo "${file##*/}"; fi
+				done
+				;;
+			"rm --force --volumes "*)
+				printf '%s\n' "$4" >> "$D/removals"
+				`+test.remove+`
+				/bin/rm "$D/containers/$4"
+				;;
+			`)
+			ctx, cancel := context.WithCancel(context.Background())
+			var res resolverPrepResult
+			done := make(chan struct{})
+			defer func() {
+				cancel()
+				<-done
+			}()
+			go func() {
+				defer close(done)
+				res = runPrepareResolverCtx(ctx, t, "docker", pinnedDevelopmentK3sImage, map[string]string{"D": dir, "OWNED": owned, "OTHER": other})
+			}()
+			waitForMarker(t, filepath.Join(dir, "ready"))
+			if test.cancel {
+				cancel()
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("probe cleanup exceeded its independent deadline")
+			}
+			if test.cancel {
+				if !errors.Is(res.err, context.Canceled) || len(res.args) != 0 || strings.Contains(res.warns, "keeping k3d's default") {
+					t.Fatalf("expected parent cancellation without fallback: %+v", res)
+				}
+			} else {
+				res.assertKeptK3dDefault(t)
+				if !strings.Contains(res.warns, "keeping k3d's default") {
+					t.Fatalf("missing fallback warning: %q", res.warns)
+				}
+			}
+			label, err := os.ReadFile(filepath.Join(dir, "label"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(res.warns, "cleanup is unconfirmed") != test.unconfirmed || (test.unconfirmed && !strings.Contains(res.warns, "--filter label="+string(label))) {
+				t.Fatalf("unexpected cleanup diagnostic: %q", res.warns)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "containers", owned)); (test.remains && err != nil) || (!test.remains && !os.IsNotExist(err)) {
+				t.Fatalf("owned probe remains=%v: %v", test.remains, err)
+			}
+			removals, err := os.ReadFile(filepath.Join(dir, "removals"))
+			if !test.unconfirmed || test.remove != "" {
+				if err != nil || string(removals) != owned+"\n" {
+					t.Fatalf("expected exactly one removal by full ID: %q, %v", removals, err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("unexpected removal on uncertain inventory: %q, %v", removals, err)
+			}
+			if got, err := os.ReadFile(otherPath); err != nil || string(got) != otherLabel {
+				t.Fatalf("unrelated container changed: %q, %v", got, err)
 			}
 		})
 	}

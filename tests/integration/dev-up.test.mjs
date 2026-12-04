@@ -389,9 +389,13 @@ async function dockerDesktopStartup(fixture) {
   const imageAt = clusterArgs.indexOf("--image");
   assert.ok(imageAt >= 0);
   const nodeImage = clusterArgs[imageAt + 1];
+  const probeLabel = commands[probeAt].args[3];
+  assert.match(probeLabel, /^org\.openclaw\.dev\.dns-probe=[A-Z2-7]{26,}$/);
   assert.deepEqual(commands[probeAt].args, [
     "run",
     "--rm",
+    "--label",
+    probeLabel,
     "--network",
     "bridge",
     "--entrypoint",
