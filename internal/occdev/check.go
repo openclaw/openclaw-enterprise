@@ -21,17 +21,14 @@ func Check(ctx context.Context, opts Options) error {
 		return fmt.Errorf("occ dev check requires recorded Kubernetes Local Setup state")
 	}
 	stateSetting := r.env["OCC_DEVELOPMENT_STATE_DIRECTORY"]
-	missingState := func(err error) error {
+	directory, err := stateDirectory(stateSetting, opts.Repository, true)
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			if path, pathErr := stateDirectoryPath(stateSetting); pathErr == nil {
 				return fmt.Errorf("no recorded Kubernetes development state in %s (run occ dev up first): %w", path, err)
 			}
 		}
 		return err
-	}
-	directory, err := stateDirectory(stateSetting, opts.Repository, true)
-	if err != nil {
-		return missingState(err)
 	}
 	lock, err := lockState(directory)
 	if err != nil {
@@ -40,7 +37,10 @@ func Check(ctx context.Context, opts Options) error {
 	defer lock.Close()
 	state, err := readState(directory)
 	if err != nil {
-		return missingState(err)
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("recorded Kubernetes development state in %s is incomplete; run occ dev down or inspect the directory: %w", directory, err)
+		}
+		return err
 	}
 	if !sameCheckout(state.Repository, opts.Repository) {
 		return fmt.Errorf("Local Setup state belongs to another checkout; run occ dev check from its recorded repository")

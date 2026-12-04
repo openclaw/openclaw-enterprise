@@ -129,8 +129,9 @@ func TestCheckRecordedProvisioningDependency(t *testing.T) {
 
 func TestCheckMissingRecordedStateGuidance(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T, dir string)
+		name       string
+		setup      func(t *testing.T, dir string)
+		incomplete bool
 	}{
 		{
 			name:  "absent state directory",
@@ -143,6 +144,7 @@ func TestCheckMissingRecordedStateGuidance(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
+			incomplete: true,
 		},
 		{
 			name: "marker without state.json",
@@ -154,6 +156,7 @@ func TestCheckMissingRecordedStateGuidance(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
+			incomplete: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,8 +168,14 @@ func TestCheckMissingRecordedStateGuidance(t *testing.T) {
 			var out, errBuf bytes.Buffer
 			err := Check(context.Background(), Options{Repository: root, Out: &out, Err: &errBuf})
 			want := "no recorded Kubernetes development state in " + dir + " (run occ dev up first):"
+			if tc.incomplete {
+				want = "recorded Kubernetes development state in " + dir + " is incomplete; run occ dev down or inspect the directory:"
+			}
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("got %v, want substring %q", err, want)
+			}
+			if tc.incomplete && strings.Contains(err.Error(), "run occ dev up first") {
+				t.Fatalf("existing incomplete directory must not advise occ dev up: %v", err)
 			}
 			if !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("expected error to wrap fs.ErrNotExist, got %v", err)

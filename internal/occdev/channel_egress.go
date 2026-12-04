@@ -162,8 +162,7 @@ func (r *runner) prepareDevelopmentChannelEgress(ctx context.Context, state *dev
 
 // verifyDevelopmentChannelEgress mirrors `scripts/setup-channel-egress check`
 // in Go so local Kubernetes startup does not require python3 or yq on PATH.
-func (r *runner) verifyDevelopmentChannelEgress(ctx context.Context, state *developmentState, namespace string, values map[string]any, timeout time.Duration) error {
-	_ = namespace
+func (r *runner) verifyDevelopmentChannelEgress(ctx context.Context, state *developmentState, values map[string]any, timeout time.Duration) error {
 	if timeout < time.Second {
 		timeout = time.Second
 	}
@@ -659,8 +658,6 @@ func (r *runner) probeDevelopmentChannelEgress(ctx context.Context, kubeArgs []s
 		"-n", envoyNamespace, "port-forward", "pod/"+pods.Items[0].Metadata.Name,
 		fmt.Sprintf("%d:18080", port), "--address=127.0.0.1")
 	pfCmd := r.command(pfCtx, "kubectl", pfArgs...)
-	pfCmd.Stdout = io.Discard
-	pfCmd.Stderr = io.Discard
 	pfCmd.WaitDelay = 10 * time.Second
 	if err := pfCmd.Start(); err != nil {
 		pfCancel()
@@ -699,6 +696,9 @@ func (r *runner) probeDevelopmentChannelEgress(ctx context.Context, kubeArgs []s
 		case <-ctx.Done():
 			return fmt.Errorf("actual Envoy patch delivery probe canceled: %w", ctx.Err())
 		case <-pfDone:
+			if ctx.Err() != nil {
+				return fmt.Errorf("actual Envoy patch delivery probe canceled: %w", ctx.Err())
+			}
 			return fmt.Errorf("probe port-forward stopped")
 		default:
 		}
@@ -721,9 +721,15 @@ func (r *runner) probeDevelopmentChannelEgress(ctx context.Context, kubeArgs []s
 			return fmt.Errorf("actual Envoy patch delivery probe canceled: %w", ctx.Err())
 		case <-pfDone:
 			timer.Stop()
+			if ctx.Err() != nil {
+				return fmt.Errorf("actual Envoy patch delivery probe canceled: %w", ctx.Err())
+			}
 			return fmt.Errorf("probe port-forward stopped")
 		case <-pollCtx.Done():
 			timer.Stop()
+			if ctx.Err() != nil {
+				return fmt.Errorf("actual Envoy patch delivery probe canceled: %w", ctx.Err())
+			}
 			return fmt.Errorf("actual Envoy patch delivery probe timed out")
 		case <-timer.C:
 		}
@@ -800,9 +806,7 @@ func (r *runner) channelEgressKubectlCall(ctx context.Context, cmdTimeout time.D
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	started := time.Now()
 	out, err := cmd.Output()
-	r.commandTiming("kubectl", args, started, err)
 	if err == nil {
 		return out, false, nil
 	}

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -306,10 +307,10 @@ parsed:
 		}
 		defer ln.Close()
 		_ = os.WriteFile(filepath.Join(stateDir, "pf.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
-		attempts := 0
+		var attempts atomic.Int32
 		server := &http.Server{
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				attempts++
+				attempt := int(attempts.Add(1))
 				if cfg.CancelMarkerFile != "" {
 					_ = os.WriteFile(cfg.CancelMarkerFile, []byte("hit"), 0o600)
 				}
@@ -322,7 +323,7 @@ parsed:
 					_, _ = w.Write([]byte(marker))
 					return
 				}
-				if attempts <= cfg.ProbeTransientMisses {
+				if attempt <= cfg.ProbeTransientMisses {
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
@@ -434,7 +435,7 @@ func TestVerifyDevelopmentChannelEgressDisabledSkipsKubectl(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	r := newRunner(Options{Repository: t.TempDir(), Out: &out, Err: &errBuf})
 	values := map[string]any{"channelEgress": map[string]any{"enabled": false}}
-	if err := r.verifyDevelopmentChannelEgress(context.Background(), channelEgressTestState(t), "oce-system", values, 5*time.Second); err != nil {
+	if err := r.verifyDevelopmentChannelEgress(context.Background(), channelEgressTestState(t), values, 5*time.Second); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if calls := readCalls(); len(calls) != 0 {
@@ -469,7 +470,7 @@ func TestVerifyDevelopmentChannelEgressValidationErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			readCalls, _ := installFakeChannelEgressKubectl(t, defaultFakeChannelEgressConfig())
 			r := newRunner(Options{Repository: t.TempDir()})
-			err := r.verifyDevelopmentChannelEgress(context.Background(), channelEgressTestState(t), "oce-system", tc.values, 5*time.Second)
+			err := r.verifyDevelopmentChannelEgress(context.Background(), channelEgressTestState(t), tc.values, 5*time.Second)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want substring %q", err, tc.want)
 			}
@@ -620,7 +621,7 @@ func TestVerifyDevelopmentChannelEgressPrerequisiteChecks(t *testing.T) {
 			}
 			var out, errBuf bytes.Buffer
 			r := newRunner(Options{Repository: t.TempDir(), Out: &out, Err: &errBuf})
-			err := r.verifyDevelopmentChannelEgress(context.Background(), state, "oce-system", values, 5*time.Second)
+			err := r.verifyDevelopmentChannelEgress(context.Background(), state, values, 5*time.Second)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("got %v, want substring %q", err, tc.wantErr)
@@ -650,7 +651,7 @@ func TestVerifyDevelopmentChannelEgressMissingKubectl(t *testing.T) {
 		directory: filepath.Join(t.TempDir(), "secret-dir"),
 	}
 	r := newRunner(Options{Repository: t.TempDir()})
-	err := r.verifyDevelopmentChannelEgress(context.Background(), state, "oce-system", validChannelEgressValues(), 5*time.Second)
+	err := r.verifyDevelopmentChannelEgress(context.Background(), state, validChannelEgressValues(), 5*time.Second)
 	if err == nil || err.Error() != "kubectl is required on PATH" {
 		t.Fatalf("got %v, want kubectl is required on PATH", err)
 	}
@@ -672,7 +673,7 @@ func TestVerifyDevelopmentChannelEgressProbeHappyPathAndCleanup(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	r := newRunner(Options{Repository: t.TempDir(), Out: &out, Err: &errBuf})
 	// Sub-second timeout clamps to 1s.
-	if err := r.verifyDevelopmentChannelEgress(context.Background(), state, "oce-system", values, 500*time.Millisecond); err != nil {
+	if err := r.verifyDevelopmentChannelEgress(context.Background(), state, values, 500*time.Millisecond); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !strings.Contains(out.String(), "actual patch delivery verified") {
@@ -896,7 +897,7 @@ func TestVerifyDevelopmentChannelEgressProbeFailureCleansUpWithUIDs(t *testing.T
 				}()
 			}
 			r := newRunner(Options{Repository: t.TempDir()})
-			err := r.verifyDevelopmentChannelEgress(ctx, channelEgressTestState(t), "oce-system", validChannelEgressValues(), time.Second)
+			err := r.verifyDevelopmentChannelEgress(ctx, channelEgressTestState(t), validChannelEgressValues(), time.Second)
 			if err == nil {
 				t.Fatal("expected probe error")
 			}

@@ -906,7 +906,7 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		return err
 	}
 	if routing {
-		if err := r.verifyDevelopmentChannelEgress(ctx, state, namespace, values, timeout); err != nil {
+		if err := r.verifyDevelopmentChannelEgress(ctx, state, values, timeout); err != nil {
 			return err
 		}
 	}
