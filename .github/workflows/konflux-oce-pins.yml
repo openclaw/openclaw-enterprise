@@ -47,8 +47,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Unit tests
-        run: python3 -m unittest -v deploy/konflux/test_oce_pins.py
+        run: python3 -m unittest -v deploy/konflux/test_oce_pins.py deploy/konflux/test_port_drafter.py
       - name: Pins and recipe drift
         run: python3 deploy/konflux/oce_pins.py --check
+      - name: Mirror region
+        run: python3 deploy/konflux/port-drafter.py --check
       - name: Shell scripts
         run: shellcheck -S warning -x deploy/konflux/*.sh deploy/konflux/*/*.sh
