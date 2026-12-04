@@ -2430,6 +2430,9 @@ run_migration_stage() {
       migration_receipt_failed "preflight create acknowledged, but local identity evidence could not be confirmed for the original $stage Job job.batch/$job. Kubernetes accepted the create."
     record=$(migration_stage_state migration-status "$upgrade_evidence_dir" |
       jq -ce --arg stage "$stage" '.[$stage]')
+    if [[ "$stage" == verify ]]; then
+      verification_started=1
+    fi
     state=creating
   fi
   job=$(jq -er '.name' <<<"$record")
@@ -2478,8 +2481,11 @@ run_migration_stage() {
     die "the migration verification Job did not report completed history. Keep writers stopped. After investigating, repeat migration apply to retry verification only."
 }
 
+recorded_migration_guidance="An earlier verification Job reported completed history. Confirm the selected database and its current history before resuming the original upgrade with --migration-history-checked."
+
 apply_database_migration() {
-  local secret_names
+  # Recovery can finish observing or cleaning up a Job that an earlier command started.
+  local secret_names verification_started=0
   [[ ! -e "$evidence_dir/helm-started" && ! -L "$evidence_dir/helm-started" ]] ||
     die "Helm submission was already recorded; use upgrade recovery with the original evidence."
   local rendered_json="$evidence_dir/migration-rendered.jsonl"
@@ -2502,7 +2508,11 @@ apply_database_migration() {
   recheck_migration_release post-verification "$evidence_dir/before-helm-status.json"
   recheck_migration_secrets "$secret_names"
   require_migration_writers_stopped
-  printf 'Database migration verified and its Jobs and Pods are gone. Keep writers stopped. Resume the original upgrade with --migration-history-checked.\n'
+  if ((verification_started)); then
+    printf 'Database migration verified and its Jobs and Pods are gone. Keep writers stopped. Resume the original upgrade with --migration-history-checked.\n'
+  else
+    printf 'No new verification Job was submitted. Keep writers stopped. %s\n' "$recorded_migration_guidance"
+  fi
 }
 
 # The profiled apply approves the input bytes. Check the native copies that
@@ -3190,7 +3200,7 @@ worker_stop_attempt=$(python3 -c \
   <"$upgrade_evidence_dir/parameters.json")
 
 if ((migration_apply_only)); then
-  progress "Applying and verifying the separate database migration."
+  progress "Applying or reconciling the separate migration. Pending SQL can commit changes."
   apply_database_migration
   exit 0
 fi
@@ -3536,11 +3546,16 @@ PYTHON
       ' >"$staged_handoff" || die "Cannot record the stopped Deployment generations."
       mv "$staged_handoff" "$handoff"
     fi
-    migration_instruction="Use occ installation upgrade migration apply RUN --profile PROFILE with the original evidence directory and candidate options."
-    if ((channel_egress_one_off)); then
-      migration_instruction="Repeat the original scripts/upgrade-channel-egress run command with --migration-apply-only and without --resume, preserving all original inputs."
+    if jq -e '.verify.history == "completed"' <<<"$migration_progress" >/dev/null; then
+      migration_instruction=$recorded_migration_guidance
+    else
+      migration_instruction="Use occ installation upgrade migration apply RUN --profile PROFILE with the original evidence directory and candidate options."
+      if ((channel_egress_one_off)); then
+        migration_instruction="Repeat the original scripts/upgrade-channel-egress run command with --migration-apply-only and without --resume, preserving all original inputs."
+      fi
+      migration_instruction+=" After verification, resume the original run with --migration-history-checked."
     fi
-    die "API and worker stopped for the separate database deployment. Keep other writers and autoscalers stopped. $migration_instruction After verification, resume the original run with --migration-history-checked. The Helm hook independently requires the complete candidate schema." 3
+    die "API and worker stopped for the separate database deployment. Keep other writers and autoscalers stopped. $migration_instruction The Helm hook independently requires the complete candidate schema." 3
   fi
 
   if [[ "$repository_enabled" == true ]]; then

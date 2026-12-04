@@ -197,6 +197,8 @@ async function readMigrationStages(f: RecoveryFixture) {
   return evidenceObject(readJsonObject(raw, "migration journal").stages, "journal stages");
 }
 
+const freshVerification = /Database migration verified and its Jobs and Pods are gone/;
+
 async function separateMigrationFixture(
   t: TestContext,
   fixture: RecoveryFixtureFactory,
@@ -883,7 +885,7 @@ exec "$0.fixture" "$@"
     }
     await writeFile(statePath, JSON.stringify(migrationReady));
     const { stdout } = await attempt();
-    assert.match(stdout, /Database migration verified and its Jobs and Pods are gone/);
+    assert.match(stdout, freshVerification);
     await assertHeld(2);
   });
 
@@ -1149,7 +1151,9 @@ exec "$0.fixture" "$@"
         // the fixture restored log access for that same Pod.
         await clearSettledMigrationLock(f);
       }
-      await attempt();
+      // Reading the original verification Job does not start another database check.
+      const recovered = await attempt();
+      assert.match(recovered.stdout, /No new verification Job was submitted/);
       const cleaned = await assertHeld(2);
       assert.deepEqual(cleaned.jobs, {});
       assert.deepEqual(cleaned.pods, {});
@@ -1235,7 +1239,8 @@ exec "$0.fixture" "$@"
             },
           }),
         );
-        await attempt();
+        const verifiedAgain = await attempt();
+        assert.match(verifiedAgain.stdout, freshVerification);
         assert.deepEqual((await assertHeld(3)).jobs, {});
         const retried = await readEvidenceObject(
           f,
@@ -1262,11 +1267,35 @@ exec "$0.fixture" "$@"
         assert.deepEqual(held.secret, stopped.secret);
         assert.deepEqual(await readFile(journal), verified);
 
+        // Reconciliation can confirm the earlier result while the current database
+        // still lacks migrations. It must not present that result as a new check.
+        const reconciled = await attempt();
+        assert.match(reconciled.stdout, /No new verification Job was submitted/);
+        assert.match(reconciled.stdout, /Confirm the selected database and its current history/);
+        assert.doesNotMatch(reconciled.stdout, freshVerification);
+        const afterReconciliation = await f.state();
+        assert.equal(afterReconciliation.api, 0);
+        assert.equal(afterReconciliation.worker, 0);
+        assert.equal(afterReconciliation.helmSubmissions ?? 0, 0);
+        const priorJobs = requireRecoveryPreflight(held);
+        const afterJobs = requireRecoveryPreflight(afterReconciliation);
+        assert.deepEqual(afterJobs.created, priorJobs.created);
+        assert.deepEqual(afterJobs.deleted, priorJobs.deleted);
+        assert.deepEqual(await readFile(journal), verified);
+        await assert.rejects(f.run("--resume"), {
+          code: 3,
+          stderr: /An earlier verification Job reported completed history/,
+        });
+        const paused = await f.state();
+        assert.deepEqual([paused.api, paused.worker, paused.helmSubmissions ?? 0], [0, 0, 0]);
+        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+        assert.deepEqual(await readFile(journal), verified);
+
         // Resume the same attempt once the database reports the completed history.
         await writeFile(
           statePath,
           JSON.stringify({
-            ...held,
+            ...paused,
             preflightResults: {
               "--check-for-installation": {
                 phase: "Succeeded",
@@ -1599,7 +1628,8 @@ exec "$0.fixture" "$@"
           }),
         );
         await clearSettledMigrationLock(f);
-        await attempt();
+        const verifiedAfterCleanup = await attempt();
+        assert.match(verifiedAfterCleanup.stdout, freshVerification);
         const cleaned = await assertHeld(2);
         assert.deepEqual(cleaned.jobs, {});
         assert.deepEqual(cleaned.pods, {});

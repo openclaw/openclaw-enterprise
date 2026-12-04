@@ -47,8 +47,19 @@ the recorded Installation before running SQL. A separate verification Job
 checks the same Installation and requires completed history. Use a candidate
 image that supports both guarded commands.
 
-Wait for **Database migration verified and its Jobs and Pods are gone**. Then
-resume the original upgrade with the same options and `--migration-history-checked`.
+Keep writers stopped. Wait for the command to succeed and confirm cleanup.
+If it reports **No new verification Job was submitted**, the result comes
+from an earlier Job.
+
+If resume reports pending migrations, check which database the migrator and
+writers use. Repeating a completed apply reuses the recorded result. Follow the
+[selected-image procedure](#run-a-selected-image-migration) and choose only
+`--require-current-for-installation` to check the original Installation.
+
+### Resume the original upgrade
+
+After verification and cleanup, use the original options and
+`--migration-history-checked`.
 
 ```sh
 occ installation upgrade resume /secure/occ/upgrade-1 \
@@ -151,6 +162,20 @@ MIGRATION_ARGS="$(jq -nc \
   '["-e",$program,"--","--require-current"]')" || { unset MIGRATION_ARGS; false; }
 ```
 
+To check completed history for the original Installation without applying SQL,
+keep both writers stopped. Use the same reviewed controller image, database,
+migrator Secret and CA. Replace `/secure/occ/upgrade-1` with the original evidence
+directory. Stop if you cannot read its Installation ID.
+
+```sh
+installation_id="$(cat /secure/occ/upgrade-1/installation-id)" &&
+  MIGRATION_ARGS="$(jq -nc \
+    --arg program "${MIGRATION_PROGRAM:?Extract the migration program first}" \
+    --arg id "${installation_id:?Missing recorded Installation ID}" \
+    '["-e",$program,"--","--require-current-for-installation",$id]')" ||
+  { unset MIGRATION_ARGS; false; }
+```
+
 In the Job's original unquoted `<<EOF` heredoc, replace its `args:` line with
 this literal YAML line:
 
@@ -163,6 +188,12 @@ and `MIGRATION_ARGS` expand. Do not paste the generated JSON directly into the
 heredoc: Bash would change the program's escapes. Keep `--` so the arguments
 match the chart invocation, including for apply. For a check mode, a missing or
 extra separator fails before migration.
+
+For the Installation check, save the Job log with the original evidence.
+Require exit zero and `{"event":"migration.checked","history":"completed"}`.
+Delete the check Job and confirm that it and its Pods are gone before you
+[resume the original upgrade](#resume-the-original-upgrade).
+If you cannot confirm the target, result or cleanup, leave both writers stopped.
 
 ## Deploy the database
 
