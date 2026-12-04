@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: 2026-12-03
-last_updated_session: authoring-run/9ed86b1a-84be-4f74-9801-4e74bc8e7791
+updated: 2026-12-04
+last_updated_session: authoring-run/343dda1b-a4f8-446b-946c-7d4adcf19a38
 ---
 
 # Platform Startup Flow
@@ -122,10 +122,16 @@ container defaults before persistence. Signed zero remains valid; each request
 must also fit its limit. The shared loader parses Backend integration
 metadata but never reads an admin credential or initializes a Backend client.
 `packages/occ/src/backends.ts:validateOpenShellBackend` classifies an admitted
-HTTPS endpoint case-insensitively, matching both gateway transports. HTTPS still
-needs bearer-token authentication to count as protected; operator TLS cannot
-replace that ordinary-RPC identity. HTTP still requires the explicit NetworkPolicy
-boundary and cannot carry operator TLS.
+HTTPS endpoint case-insensitively. Protected HTTPS uses ordinary mTLS or a bearer
+token. Operator TLS serves credential retrieval with a separate identity. HTTP
+requires the explicit NetworkPolicy boundary and cannot carry operator TLS.
+
+Helm passes its OpenShell mount layout to the installation check, API, and
+worker. `apps/controller/src/composition/installation-config.ts:requireChartOpenShellFiles`
+checks each configured path inside an active chart mount against the files and
+TLS role that mount supplies. The hook reports `CHART_LISTENER_MISMATCH` before
+migration. The validator leaves external paths unchanged and opens no TLS files.
+
 Production requires the startup file. Development may omit it: the API then
 uses PostgreSQL plus the filesystem Configuration Driver rooted at
 `OCC_DEVELOPMENT_CONFIGURATION_ROOT`, and the worker uses the Docker Compute
@@ -289,6 +295,8 @@ execution begins in the adjacent
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 15:01: Validate chart-owned OpenShell TLS paths before migration and startup. (authoring-run/343dda1b-a4f8-446b-946c-7d4adcf19a38 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 
 - 2026-12-03 03:37: Document the effective API pool minimum for OpenShell audit export. (authoring-run/9ed86b1a-84be-4f74-9801-4e74bc8e7791 - 7433bfdd5e50a406c9f3d61e24c78a1e28da6005)
 

@@ -173,6 +173,10 @@ preflight Job inherits that mount. Set
 `operatorTls.certificatePath` and `operatorTls.privateKeyPath` in the Backend
 configuration to the corresponding absolute paths.
 
+The installation check refuses paths inside these mounts that use a different
+filename or TLS role. Custom packaging can supply any of the files at absolute
+paths outside these mounts. The Gateway client checks the files when it connects.
+
 ```yaml
 backend:
   - id: openshell

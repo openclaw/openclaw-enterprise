@@ -10,9 +10,13 @@ import type {
   KubernetesComputeDriverOptions,
   KubernetesGatewayRoutingOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import type { OpenShellBackendDefinition } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
-import { createInstallationDriverConfiguration as installation } from "../helpers/installation-driver-configuration.ts";
+import {
+  createCredentialProxyInstallationConfiguration,
+  createInstallationDriverConfiguration as installation,
+} from "../helpers/installation-driver-configuration.ts";
 import {
   parseProductionChart,
   renderProductionChart,
@@ -53,6 +57,45 @@ const apiDeployment = Type.Object({
   metadata: Type.Object({ name: Type.Literal("openclaw-enterprise-api") }),
   spec: Type.Object({
     template: Type.Object({ spec: Type.Record(Type.String(), Type.Unknown()) }),
+  }),
+});
+const openShellDeployment = Type.Object({
+  kind: Type.Literal("Deployment"),
+  metadata: Type.Object({ name: Type.String() }),
+  spec: Type.Object({
+    template: Type.Object({
+      spec: Type.Object({
+        containers: Type.Array(
+          Type.Intersect([
+            namedContainer,
+            Type.Object({
+              volumeMounts: Type.Optional(
+                Type.Array(
+                  Type.Object({
+                    name: Type.String(),
+                    mountPath: Type.String(),
+                    readOnly: Type.Optional(Type.Boolean()),
+                  }),
+                ),
+              ),
+            }),
+          ]),
+        ),
+        volumes: Type.Array(
+          Type.Object({
+            name: Type.String(),
+            secret: Type.Optional(
+              Type.Object({
+                secretName: Type.String(),
+                items: Type.Optional(
+                  Type.Array(Type.Object({ key: Type.String(), path: Type.String() })),
+                ),
+              }),
+            ),
+          }),
+        ),
+      }),
+    }),
   }),
 });
 const checkContainer = Type.Object({
@@ -112,6 +155,185 @@ export async function renderPreflightChart(values: ChartValues, isUpgrade: boole
   });
   assert.ok(Check(apiDeployment, api), "Expected the chart's API Deployment and Pod spec");
   return { job, hook: job.spec.template.spec, api: api.spec.template.spec };
+}
+
+export async function openShellClientPathsCase(t: TestContext, runCheck: RunCheck) {
+  const client = "/etc/openclaw/openshell";
+  const operator = "/etc/openclaw/openshell-operator";
+  const clientSecretName = "synthetic-client";
+  const operatorSecretName = "synthetic-operator";
+  const values = {
+    "backend.openshell.clientSecretName": clientSecretName,
+    "backend.openshell.operatorSecretName": operatorSecretName,
+  };
+  const rendered = await renderProductionChart(values, { isUpgrade: true });
+  const objects = await parseProductionChart(rendered.stdout);
+  const check = findCheck(findInitializationJob(objects));
+  const expectedEnvironment = {
+    OCC_CHART_OPENSHELL_CLIENT_DIRECTORY: client,
+    OCC_CHART_OPENSHELL_OPERATOR_DIRECTORY: operator,
+  };
+  const mountEnvironment = (env: ReadonlyArray<{ name: string; value?: string }> = []) =>
+    Object.fromEntries(
+      env.flatMap<[string, string]>(({ name, value }) =>
+        Object.hasOwn(expectedEnvironment, name) && value !== undefined ? [[name, value]] : [],
+      ),
+    );
+  const environment = mountEnvironment(check.env);
+  assert.deepEqual(environment, expectedEnvironment);
+
+  for (const role of ["api", "worker"]) {
+    const deployment = objects.find(
+      (object) =>
+        asRecord(asRecord(object)?.metadata)?.name === `openclaw-enterprise-${role}` &&
+        asRecord(object)?.kind === "Deployment",
+    );
+    assert.ok(Check(openShellDeployment, deployment));
+    const { volumes, containers } = deployment.spec.template.spec;
+    const container = containers.find(({ name }) => name === role);
+    assert.ok(container);
+    assert.deepEqual(mountEnvironment(container.env), environment);
+    const mounts = container.volumeMounts ?? [];
+    const assertMount = (name: string, mountPath: string, secretName: string, files: string[]) => {
+      assert.deepEqual(
+        mounts.find((mount) => mount.name === name),
+        {
+          name,
+          mountPath,
+          readOnly: true,
+        },
+      );
+      const secret = volumes.find((volume) => volume.name === name)?.secret;
+      assert.ok(secret);
+      assert.equal(secret.secretName, secretName);
+      assert.deepEqual(
+        secret.items,
+        files.map((file) => ({ key: file, path: file })),
+      );
+    };
+    assertMount("openshell-client", client, clientSecretName, ["ca.crt", "tls.crt", "tls.key"]);
+    if (role === "api") {
+      assertMount("openshell-operator", operator, operatorSecretName, ["tls.crt", "tls.key"]);
+    } else {
+      assert.equal(
+        mounts.find(({ name }) => name === "openshell-operator"),
+        undefined,
+      );
+      assert.equal(
+        volumes.find(({ name }) => name === "openshell-operator"),
+        undefined,
+      );
+    }
+  }
+
+  const base = createCredentialProxyInstallationConfiguration();
+  const [backend] = base.backend;
+  const auth = {
+    mode: "mtls" as const,
+    certificatePath: `${client}/tls.crt`,
+    privateKeyPath: `${client}/tls.key`,
+  };
+  const operatorTls = {
+    certificatePath: `${operator}/tls.crt`,
+    privateKeyPath: `${operator}/tls.key`,
+  };
+  const managed = {
+    endpoint: backend.configuration.endpoint,
+    auth,
+    operatorTls,
+    rootCertificatePath: `${client}/ca.crt`,
+  };
+  const hookEnv = () => environment;
+  const run = (
+    configuration: OpenShellBackendDefinition["configuration"],
+    chartEnvironment: CheckEnvironment = hookEnv,
+  ) => runCheck(t, { ...base, backend: [{ ...backend, configuration }] }, {}, chartEnvironment);
+
+  // The hook reads the Installation, while the serving roles read TLS files only when used.
+  const external = "/etc/openclaw/openshell-external";
+  const externalAuth = {
+    mode: "mtls" as const,
+    certificatePath: `${external}/client.crt`,
+    privateKeyPath: `${external}/client.key`,
+  };
+  for (const configuration of [
+    managed,
+    { ...managed, auth: { ...auth, certificatePath: externalAuth.certificatePath } },
+    {
+      ...managed,
+      auth: externalAuth,
+      operatorTls: {
+        certificatePath: `${external}/operator.crt`,
+        privateKeyPath: `${external}/operator.key`,
+      },
+      rootCertificatePath: `${external}/ca.crt`,
+    },
+    { ...managed, auth: { mode: "bearerTokenFile" as const, path: `${external}/token` } },
+  ]) {
+    const accepted = await run(configuration);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(accepted.stdout, "installation-startup-ready\n");
+    assert.equal(accepted.stderr, "");
+  }
+
+  const wrongCertificate = `${client}/missing-client.crt`;
+  const invalid = [
+    [
+      { ...managed, auth: { ...auth, certificatePath: wrongCertificate } },
+      "auth.certificatePath",
+      `${client}/tls.crt`,
+    ],
+    [
+      { ...managed, auth: { ...auth, privateKeyPath: `${client}/tls.crt` } },
+      "auth.privateKeyPath",
+      `${client}/tls.key`,
+    ],
+    [
+      { ...managed, rootCertificatePath: `${client}/tls.crt` },
+      "rootCertificatePath",
+      `${client}/ca.crt`,
+    ],
+    [
+      { ...managed, auth: { ...auth, certificatePath: operatorTls.certificatePath } },
+      "auth.certificatePath",
+      `outside ${operator}`,
+    ],
+    [
+      { ...managed, operatorTls: { ...operatorTls, privateKeyPath: auth.privateKeyPath } },
+      "operatorTls.privateKeyPath",
+      `outside ${client}`,
+    ],
+    [
+      { ...managed, operatorTls: { ...operatorTls, privateKeyPath: `${operator}/tls.crt` } },
+      "operatorTls.privateKeyPath",
+      `${operator}/tls.key`,
+    ],
+    [
+      { ...managed, auth: { mode: "bearerTokenFile" as const, path: `${client}/token` } },
+      "auth.path",
+      `outside ${client}`,
+    ],
+  ] as const;
+  for (const [configuration, field, expected] of invalid) {
+    const refused = await run(configuration);
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.equal(refused.stdout, "");
+    assert.match(refused.stderr, /CHART_LISTENER_MISMATCH/);
+    assert.ok(refused.stderr.includes(`backend[0].configuration.${field}`), refused.stderr);
+    assert.ok(refused.stderr.includes(expected), refused.stderr);
+    assert.ok(!refused.stderr.includes(wrongCertificate), refused.stderr);
+  }
+
+  // Without chart ownership the configured filenames may come from custom packaging.
+  const unmounted = await renderProductionChart({}, { isUpgrade: true });
+  const customCheck = findCheck(
+    findInitializationJob(await parseProductionChart(unmounted.stdout)),
+  );
+  const customEnvironment = mountEnvironment(customCheck.env);
+  assert.deepEqual(customEnvironment, {});
+  const custom = await run(invalid[0][0], () => customEnvironment);
+  assert.equal(custom.status, 0, custom.stderr);
+  assert.equal(custom.stdout, "installation-startup-ready\n");
 }
 
 export async function separateDatabaseUpgradeCase() {

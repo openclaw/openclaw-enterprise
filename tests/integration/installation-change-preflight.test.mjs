@@ -18,6 +18,7 @@ import {
   gatewayRoutingCase,
   leftoverBrokerPeerCase,
   malformedComputeCase,
+  openShellClientPathsCase,
   refusalDetailsCase,
   refusedThemeCase,
   renderPreflightChart as render,
@@ -357,6 +358,10 @@ test(
     await gatewayRoutingCase(t, runCheck, gatewayValues);
   },
 );
+
+test("the upgrade hook validates chart-owned OpenShell TLS paths", tooling, async (t) => {
+  await openShellClientPathsCase(t, runCheck);
+});
 
 test("the upgrade hook check names the key and file of a refused Installation", async (t) => {
   await refusalDetailsCase(t, runHook);

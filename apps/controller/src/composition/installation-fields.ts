@@ -68,7 +68,7 @@ export class InstallationFieldError extends Error {
 }
 
 /**
- * The Installation's private Gateway routing differs from the chart's resource or listener.
+ * An Installation field differs from the Helm chart layout.
  * Startup and the chart's upgrade check report it as `CHART_LISTENER_MISMATCH`.
  * The message names the Installation and Helm settings and values, which hold no secret;
  * `path` is the refused Installation setting as a JSON Pointer (finding 2213).
