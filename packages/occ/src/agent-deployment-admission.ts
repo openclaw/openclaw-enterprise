@@ -267,8 +267,7 @@ export interface DeploymentAdmissionDependencies {
     ReturnType<typeof createConfigurationOperations>,
     "authorizeBindings"
   >;
-  readonly gatewayStartupSourceDelivery:
-    ((compute: ComputeDriver, owner: TokenServiceDriver) => boolean) | undefined;
+  readonly requireGatewaySourceDelivery: (instanceId: string, compute: ComputeDriver) => void;
   readonly modelPolicyAgent: (
     mode: HarnessExecutionMode,
     resolveHarness: HarnessResolver,
@@ -1092,7 +1091,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       secretBindings,
     );
     if (bound.gatewayTokenServiceInstanceId !== undefined) {
-      requireGatewaySourceDelivery(compute, bound.gatewayTokenServiceInstanceId);
+      dependencies.requireGatewaySourceDelivery(bound.gatewayTokenServiceInstanceId, compute);
     }
     const sources = bound.secrets;
     const secretDriver = sources.length === 0 ? undefined : dependencies.secretDriver();
@@ -1127,18 +1126,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       secretDriver,
       gatewayTokenServiceInstanceId: bound.gatewayTokenServiceInstanceId,
     };
-  }
-
-  function requireGatewaySourceDelivery(compute: ComputeDriver, instanceId: string): void {
-    const owner = dependencies.ownedTokenServiceDriver(instanceId);
-    if (
-      dependencies.selectedCompute() !== compute ||
-      dependencies.gatewayStartupSourceDelivery?.(compute, owner) !== true
-    ) {
-      throw new ResourceStateConflictError(
-        "The selected Compute and TokenService do not support Gateway Source delivery.",
-      );
-    }
   }
 
   async function ensureRuntimeCredentials(
@@ -2148,7 +2135,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const candidate = policyAdmittedRevision ?? prepareComputeRevision(compute, revisionDraft);
       await admittedSources.assertTemplatesCurrent();
       if (gatewayTokenServiceInstanceId !== undefined) {
-        requireGatewaySourceDelivery(compute, gatewayTokenServiceInstanceId);
+        dependencies.requireGatewaySourceDelivery(gatewayTokenServiceInstanceId, compute);
       }
       // Database locks do not freeze process-local selections across awaited Driver calls.
       if (prepared !== undefined) {

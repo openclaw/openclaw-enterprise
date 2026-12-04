@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { symlink } from "node:fs/promises";
+import { join } from "node:path";
 import test, { type TestContext, type TestOptions } from "node:test";
 
 import { OpenClawController } from "../../packages/occ/src/index.ts";
@@ -17,6 +19,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { openShellSourceBackend } from "../helpers/openshell-token-service.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
@@ -68,14 +71,30 @@ export async function removeSourceGrant(
 export async function gatewaySourceWorkerFixture(
   fixture: RevisionFixture,
   context: TestContext,
-  options: { channelRuntime?: boolean; paired?: "occ" | "openshell" } = {},
+  options: {
+    channelRuntime?: boolean;
+    paired?: "occ" | "openshell";
+    workerOperator?: boolean;
+  } = {},
 ) {
   const paired = options.paired && buildSandboxInstallation();
   const installation = paired ?? createInstallationDriverConfiguration();
   installation.drivers.compute.id = fixture.compute.id;
+  let workerOperatorDir: string | undefined;
   if (paired) {
     if (options.paired === "openshell") {
-      Object.assign(paired, { backend: [openShellSourceBackend(paired.drivers.sandbox.id, true)] });
+      const backend = openShellSourceBackend(paired.drivers.sandbox.id, true);
+      if (options.workerOperator) {
+        // Match the projected filenames without copying the test private key.
+        workerOperatorDir = await temporaryDirectory(context, "worker-operator-");
+        const tls = backend.configuration.operatorTls!;
+        const certificatePath = join(workerOperatorDir, "tls.crt");
+        const privateKeyPath = join(workerOperatorDir, "tls.key");
+        await symlink(tls.certificatePath, certificatePath);
+        await symlink(tls.privateKeyPath, privateKeyPath);
+        backend.configuration.operatorTls = { certificatePath, privateKeyPath };
+      }
+      Object.assign(paired, { backend: [backend] });
     }
     const { configuration } = installation.drivers.compute;
     Reflect.deleteProperty(configuration.network, "gatewayClients");
@@ -94,7 +113,7 @@ export async function gatewaySourceWorkerFixture(
     token_service: { id: owner, configuration: {} },
   });
   const loaded = await loadInstallationFile(context, installation, {
-    mode: owner === "openshell" ? "development" : "production",
+    environment: { OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR: workerOperatorDir },
   });
   assert.ok(loaded);
   const compute = paired

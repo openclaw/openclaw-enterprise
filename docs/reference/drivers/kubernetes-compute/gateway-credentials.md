@@ -1,6 +1,6 @@
 # Gateway startup credentials
 
-Kubernetes Compute delivers ready static Credential Sources to dedicated Gateways, including Slack credentials. Bind each Source explicitly in the same Namespace through [Configuration secret bindings](../../configuration/secrets.md#secret-bindings). Use OCC TokenService or the [OpenShell development preview](#openshell-development-preview).
+Kubernetes Compute delivers ready static Credential Sources to dedicated Gateways, including Slack credentials. Bind each Source explicitly in the same Namespace through [Configuration secret bindings](../../configuration/secrets.md#secret-bindings). Use OCC TokenService or [OpenShell TokenService](#openshell-operator-access).
 
 ## Revision copy
 
@@ -12,15 +12,17 @@ A replacement Pod for a running revision reuses that revision's staged Secret. A
 
 On stop, retirement, or abandonment, Compute waits for the revision's Gateway Pods to stop, then deletes its staged Secret. Failed deletion can leave a copy until cleanup succeeds. Cleanup does not delete owner material or another revision's Secret. Withdrawal cannot erase an existing process environment; see [Source withdrawal](../../credential-sources/withdrawal.md).
 
-## OpenShell development preview
+## OpenShell operator access
 
-Use a **development Installation** with Kubernetes Compute, the bundled OpenShell Sandbox and Credential Proxy, and [OpenShell custody](../../credential-sources/openshell.md#configure-the-installation). The stock Helm chart runs the API and Worker in production mode, which rejects OpenShell as TokenService. Its `backend.openshell.clientSecretName` mount supplies only the management client files.
+Use the [OpenShell TokenService](../../credential-sources/openshell.md#configure-the-installation)
+with Kubernetes Compute and the paired OpenShell Sandbox and Credential Proxy.
+The Provider keeps the original value. Attaching it to a Sandbox needs only
+management access.
 
-The Provider keeps the original value. Management access is sufficient for native Sandbox attachment. The API needs operator access for Slack validation and directory lookup. The Worker needs it to read explicitly bound Sources for Compute.
-
-**The operator certificate grants administrative access across OpenShell Workspaces.** Keep the key in the API and Worker. OpenShell looks up Providers by name, so keep exclusive control of Workspace names and never reuse them.
-
-### Configure both development processes
+**An operator can administer multiple OpenShell Workspaces.** Give each
+process its own operator certificate only if it needs to read credentials.
+Keep both private keys in the control plane. OpenShell looks up Providers by
+name, so keep exclusive control of Workspace names and never reuse them.
 
 First, enable both management and operator mTLS on the OpenShell gateway. In the [OpenShell 0.1.11 Helm values](https://github.com/NVIDIA/OpenShell/blob/v0.1.11/deploy/helm/openshell/README.md#L592-L600), keep the dotted key as one literal name.
 
@@ -33,28 +35,39 @@ gatewayConfig:
 
 Keep `enabled: true` so management calls still work. Without `operator_enabled: true`, OpenShell can deny `GetProviderCredentials` even when the API and Worker have the operator certificate.
 
-Then configure both OCC processes. Use a trusted client certificate with client authentication usage and the exact `OU=operator`. Make the CA, management credentials and separate operator pair readable at absolute paths in both processes. For containers, mount the files read-only.
+Issue trusted client certificates with client authentication usage and
+`OU=operator`. Reading a Provider credential does not require enabling
+Workspace Secret reveal.
 
-In the Installation startup YAML, edit the existing Backend and select its TokenService. The fragment below assumes management mTLS. Keep your other Driver settings, Backend ID and Sandbox Driver ID. Use one fixed HTTPS endpoint reachable from both processes.
+### Configure Helm
+
+Set the following values to distinct existing Secrets in the release namespace.
+This example enables both Slack setup and Gateway delivery.
 
 ```yaml
-drivers:
-  token_service: { id: openshell, configuration: {} }
 backend:
-  - id: openshell
-    type: openshell
-    drivers: { sandbox: openshell-sandbox, token_service: openshell }
-    configuration:
-      endpoint: https://openshell.example.org:8080
-      rootCertificatePath: /etc/openclaw/openshell/ca.crt
-      auth:
-        mode: mtls
-        certificatePath: /etc/openclaw/openshell/tls.crt
-        privateKeyPath: /etc/openclaw/openshell/tls.key
-      operatorTls:
-        certificatePath: /etc/openclaw/operator/tls.crt
-        privateKeyPath: /etc/openclaw/operator/tls.key
+  openshell:
+    clientSecretName: gateway-management
+    operatorSecretName: gateway-api-operator
+    workerOperatorSecretName: gateway-worker-operator
 ```
+
+- The API uses its operator key for Slack validation and directory lookup.
+  A successful lookup verifies only the API's access.
+- The Worker uses its operator key to read each explicitly bound Source.
+  The Worker mount is off by default. With only the API mount, OCC refuses
+  Gateway delivery before it admits a revision.
+
+Set the [Backend paths](../../credential-sources/openshell.md#supply-the-gateway-credentials)
+in the shared Installation file. Helm mounts each process's own key at the
+same path. Startup checks the configured paths. OpenShell checks the certificate
+when OCC reads the Provider. See the [remaining Sandbox qualification work](../openshell-sandbox.md#remaining-qualification-work).
+
+### Configure both development processes
+
+For local development, supply the same Backend settings and make the CA,
+management credentials and applicable operator files readable in each process.
+Mount keys read-only in containers.
 
 Set `OCC_DATABASE_URL` in both processes to the same initialized Installation database using the application role. Keep your [development settings](../../settings/development.md), including API authentication. For a host API, bind `OCC_HOST` to loopback. From the checkout root, start each process in its own shell with the same `OCC_CONFIG_PATH`.
 
@@ -66,6 +79,15 @@ NODE_ENV=development OCC_CONFIG_PATH=/etc/openclaw/installation.yaml pnpm start:
 NODE_ENV=development OCC_CONFIG_PATH=/etc/openclaw/installation.yaml pnpm start:worker
 ```
 
-Restart both after changing the [Backend](../../backends.md#openshell-gateway) or rotating the certificates. Keep management access to `GetGatewayInfo`, `GetWorkspace`, `GetProviderProfile` and `GetProvider`. TokenService checks the store, Workspace, Provider and version before and after each read. For this read, TokenService uses the operator connection only for `GetProviderCredentials`.
+### Verify delivery
 
-OCC requires `operate` on the exact Source. Missing operator access, a failed read or an identity change blocks export. To verify delivery, bind a ready static Source enrolled with this owner, deploy a dedicated Agent and exercise the Gateway feature that uses it. A successful Slack directory lookup checks only the API path. This setting leaves Envoy delivery and model authentication unchanged.
+Restart each affected process after rotating its certificate. Management access
+must allow `GetGatewayInfo`, `GetWorkspace`, `GetProviderProfile` and `GetProvider`.
+TokenService checks the store, Workspace, Provider and version before and after
+each read. It uses the operator connection for `GetProviderCredentials`.
+
+Bind a ready static Source, deploy a dedicated Agent and exercise the Gateway
+feature that uses it. OCC checks `operate` on the exact Source. If export fails,
+check the Worker mount and operator authentication. OCC refuses a failed read
+or an identity change. Envoy and model authentication keep their own delivery
+rules.

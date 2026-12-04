@@ -22,9 +22,8 @@ use OCC TokenService. OCC checks that an MCP-discovered token endpoint
 resolves only to public addresses on each token request. The Gateway resolves the
 host independently during renewal and cannot apply that check.
 
-Use OCC TokenService if the Agent's Gateway needs a
-[Secret binding](../configuration/secrets.md#secret-bindings) to load a
-Credential Source at startup, such as a Slack Channel bot token.
+For [Gateway startup bindings](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access),
+use a ready static Source and give the Worker its own operator certificate.
 See [current support](../credential-sources.md#implementation-status) for Agent
 and Plugin limits.
 
@@ -136,10 +135,11 @@ For Sandbox delivery, each approved request must use the Provider's
 Source only once because the Provider supplies one placeholder. The Sandbox
 maps it to the binding's environment at launch.
 
-For [dedicated Gateway delivery](../drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview),
+For [dedicated Gateway delivery](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access),
 bind a ready static Source in the same Namespace. The API uses operator mTLS for
 Slack validation and directory lookup. The Worker uses it to read the credential
-for Compute. Redeploy the Agent after replacing the Source value.
+for Compute. With Helm, set `backend.openshell.workerOperatorSecretName` for
+that read. Redeploy the Agent after replacing the Source value.
 
 If a Source still uses an earlier preview profile, withdraw it, delete it and
 enroll a replacement. OCC can remove those profiles but cannot use or update them.

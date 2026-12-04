@@ -355,6 +355,7 @@ export interface InstallationRuntimeDrivers {
   /** Same selected Sandbox owner, with the native delivery capability when available. */
   readonly credentialDeliveryRegistration?: InstalledDriver;
   readonly openShellTokenServiceBackend?: Backend<OpenShellGateway>;
+  readonly openShellWorkerOperator?: boolean;
   readonly namespaceLifecycleBindings?: readonly NamespaceLifecycleBinding[];
   readonly proxyDriver?: LegacyEgressProxyDriver;
   /** Present only when this registration owns protected repository delivery. */
@@ -2078,7 +2079,12 @@ async function composeInstallationConfiguration(
     secretDriver,
     ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
     ...(credentialDeliveryRegistration === undefined ? {} : { credentialDeliveryRegistration }),
-    ...(selectsOpenShellTokenService && { openShellTokenServiceBackend: openShell! }),
+    ...(selectsOpenShellTokenService && {
+      openShellTokenServiceBackend: openShell!,
+      // Development runs both processes with explicitly supplied files. In Helm
+      // the shared Backend paths alone say nothing about the Worker's mount.
+      openShellWorkerOperator: options.mode === "development" || Boolean(workerOperatorDir),
+    }),
     ...(protectedDriver === undefined
       ? {}
       : { protectedDriver, proxyDriver: protectedDriver.require("credential_proxy") }),

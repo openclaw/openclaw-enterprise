@@ -61,8 +61,7 @@ interface SetupDiscoveryDependencies {
   readonly selectCompute: () => ComputeDriver;
   readonly channelDriver: (provider: string) => ChannelDriver | undefined;
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
-  readonly gatewayStartupSourceDelivery:
-    ((compute: ComputeDriver, owner: TokenServiceDriver) => boolean) | undefined;
+  readonly canReadDirectorySource: (compute: ComputeDriver, owner: TokenServiceDriver) => boolean;
 }
 
 function validateChannelDirectoryInput(
@@ -387,9 +386,9 @@ export class SetupDiscovery {
       }
       const owner = this.dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
       const compute = this.dependencies.selectCompute();
-      if (this.dependencies.gatewayStartupSourceDelivery?.(compute, owner) !== true) {
+      if (!this.dependencies.canReadDirectorySource(compute, owner)) {
         throw new ResourceStateConflictError(
-          "The selected Compute and TokenService do not support Gateway Source delivery.",
+          "The selected Compute and TokenService do not support directory lookup. For OpenShell, check the API operator certificate.",
         );
       }
       return {

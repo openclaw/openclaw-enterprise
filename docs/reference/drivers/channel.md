@@ -86,8 +86,7 @@ to create or deploy the Agent. Both operations require `operate` on the exact
 Credential Source in the same Namespace.
 
 Lookup and validation require a ready static Source and Kubernetes Compute.
-Use OCC TokenService or configure [OpenShell operator access in the development
-preview](kubernetes-compute/gateway-credentials.md#openshell-development-preview).
+Use OCC TokenService or configure [OpenShell operator access](kubernetes-compute/gateway-credentials.md#openshell-operator-access).
 Deploy these bindings to a Dedicated Agent. For an
 [authenticated upstream proxy](../agents/network-proxy.md), select an OCC-owned Source.
 

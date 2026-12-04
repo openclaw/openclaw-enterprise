@@ -4,7 +4,7 @@ Configure Gateway credential references and native channels for [Namespace Confi
 
 ## Secret bindings
 
-Use `Configuration.secretBindings` to map a stored credential to a Gateway environment variable. Only dedicated Kubernetes Gateways accept Credential Source bindings. Select a ready static Source in the same Namespace as the Configuration and Agent. Use OCC TokenService or configure [OpenShell operator access in the development preview](../drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview). The native
+Use `Configuration.secretBindings` to map a stored credential to a Gateway environment variable. Only dedicated Kubernetes Gateways accept Credential Source bindings. Select a ready static Source in the same Namespace as the Configuration and Agent. Use OCC TokenService or configure [OpenShell operator access](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access). The native
 OpenClaw document in `values` then consumes that environment variable with its
 normal `env` SecretRef:
 

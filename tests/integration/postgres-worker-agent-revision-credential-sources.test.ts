@@ -399,7 +399,7 @@ cases.revisionTest(
     controller.selectDriver("compute", otherCompute.id);
     try {
       await assert.rejects(controller.provisionAgent(callerId, request()), {
-        message: "The selected Compute and TokenService do not support Gateway Source delivery.",
+        message: /do not support Gateway Source delivery/,
       });
       assert.deepEqual(effects, { providerCalls: 0, botCustodyReads: 0, appCustodyReads: 0 });
     } finally {

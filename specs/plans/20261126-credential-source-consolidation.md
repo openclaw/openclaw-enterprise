@@ -12,12 +12,14 @@ proposes a separate change to the Secret Driver contract.
 ## Qualify OpenShell-owned Gateway credentials
 
 Follow the [operator authority decision](../rfcs/20261126-credential-source-consolidation.md#openshell-owned-gateway-credentials)
-within the development preview with Kubernetes Compute and the paired
+with Kubernetes Compute and the paired
 OpenShell Sandbox and Credential Proxy.
 
 1. In controller composition, qualify the selected OpenShell owner for Gateway
    bindings and Slack only when its Backend configures `operatorTls`. Worker
-   uses that same installed owner. Keep owner maintenance separate. The shared
+   uses that same installed owner. In Helm, require its separate operator mount
+   before accepting deployment or provisioning. API directory lookup can use
+   its own certificate independently. Keep owner maintenance separate. The shared
    qualification check must not extend export to Envoy or change model support.
 2. Keep the existing IAM checks. Saving requires Configuration create or update
    and `operate` on each exact same-Namespace Source. Directory lookup requires

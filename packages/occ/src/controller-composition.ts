@@ -186,7 +186,7 @@ export interface ControllerOptions {
   readonly gatewayStartupSourceDelivery?: (
     compute: ComputeDriver,
     owner: TokenServiceDriver,
-    destination?: "gateway" | "network_proxy",
+    destination?: "gateway" | "network_proxy" | "directory",
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   readonly agentModelGrant?: AgentModelGrant;
@@ -1025,7 +1025,8 @@ export function createControllerComposition(
     selectCompute: selectedCompute,
     channelDriver: (provider) => drivers.channelDriver(provider),
     ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
-    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
+    canReadDirectorySource: (compute, owner) =>
+      options.gatewayStartupSourceDelivery?.(compute, owner, "directory") === true,
   });
   const runtimeCredentials: AgentRuntimeCredentials = new AgentRuntimeCredentials({
     transactions,
@@ -1100,15 +1101,26 @@ export function createControllerComposition(
     nextAgentId: () => resourceValues.nextIdentifier("agent"),
     timestamp: resourceValues.timestamp,
   });
+  function requireGatewaySourceDelivery(instanceId: string, expectedCompute?: ComputeDriver) {
+    const owner = managedCredentialSources.ownedTokenServiceDriver(instanceId);
+    const compute = selectedCompute();
+    if (
+      (expectedCompute !== undefined && compute !== expectedCompute) ||
+      options.gatewayStartupSourceDelivery?.(compute, owner) !== true
+    ) {
+      throw new ResourceStateConflictError(
+        "The selected Compute and TokenService do not support Gateway Source delivery. For OpenShell, check the Worker operator certificate.",
+      );
+    }
+    return { owner, compute };
+  }
   const deploymentChannels = createDeploymentChannelChecks({
     transactions,
     authority,
     drivers,
     configurationDriver: configurationOperations.selectedDriver,
     requireBundledChannelBindings,
-    selectedCompute,
-    ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
-    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
+    requireGatewaySourceDelivery,
   });
   const provisioningRequests = createProvisioningRequests({
     installationId: admittedInstallation.id,
@@ -1119,6 +1131,7 @@ export function createControllerComposition(
     authority,
     runtimeCredentials,
     settings: configurationOperations,
+    requireGatewaySourceDelivery,
     sandboxPolicy: sandboxPolicyOperations,
     secrets: secretOperations,
     authorizeNetworkProxySource,
@@ -1169,7 +1182,7 @@ export function createControllerComposition(
     backendId: (requested) => resolveAgentBackendId(backendMap, requested),
     configurationDriver: configurationOperations.selectedDriver,
     configuration: configurationOperations,
-    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
+    requireGatewaySourceDelivery,
     modelPolicyAgent,
     agentModelGrant: options.agentModelGrant,
     modelCredentialPreset: options.modelCredentialPreset,

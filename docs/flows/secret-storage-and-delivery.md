@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-02
-last_updated_session: authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a
+updated: 2026-12-04
+last_updated_session: authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -234,7 +234,9 @@ authority before preparation and activation. It passes backend metadata in
 - **Gateway Sources, including Slack.** `withGatewayStartupCredentials` gives
   Compute a resolver. Worker checks the claim, grants, and owner before and
   after each TokenService read. The [OpenShell owner](../../apps/controller/src/drivers/token-service/openshell/driver.ts)
-  uses the [operator connection](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview).
+  uses the [Worker operator certificate](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
+  In Helm, OCC checks for a separate Worker mount before it accepts guided
+  setup or admits a revision with this binding.
   Worker passes the value and version in memory. Compute stages a Secret for
   that revision and projects it only into the dedicated Gateway.
 - **Namespace Secrets.** [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
@@ -332,6 +334,8 @@ stop the workloads or revoke the credential at its issuer.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 01:26: Identify the Worker operator mount. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - d6e0b1fb9d87c85d1a502d8464b0d36c9c046f5a)
 
 - 2026-12-02 19:57: Trace OpenShell Source resolution and the revision copy. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)
 - 2026-11-30 11:04: Clarify first-Agent authentication failure. (authoring-run/eecdf67e-f323-49aa-970b-30933b04d342 - 66bd721e1c291dc60b1a38e21c2cec70773a28d9)

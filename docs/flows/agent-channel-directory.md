@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: 2026-12-02
-last_updated_session: authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a
+updated: 2026-12-04
+last_updated_session: authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -21,8 +21,8 @@ stores only the selected IDs.
   Namespace channel directory route with `sourceId`.
 - Assumptions: the caller can create an Agent or update the exact Agent or
   Configuration, and can operate the selected same-Namespace Source. The
-  Installation uses Kubernetes Compute with OCC TokenService or the
-  [OpenShell development preview](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview).
+  Installation uses Kubernetes Compute with OCC TokenService or
+  [OpenShell TokenService with API operator access](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
 - Source: `apps/controller/src/console/agents/slack-directory.mts:createSlackDirectoryField`,
   `packages/occ/src/setup-discovery.ts:SetupDiscovery.lookupChannelDirectory`,
   and `apps/controller/src/drivers/channel/slack.ts:SlackChannelDriver.lookupDirectory`.
@@ -34,7 +34,7 @@ graph TD
   %%{init: {"themeVariables":{"fontSize":"14px"},"flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28}}}%%
   UI["<b>Console</b><br/>Select bot Source"] --> A["<b>Directory API</b><br/>sourceId, provider and edit target"]
   A --> B["<b>OCC authorization</b><br/>Exact target and Source operate"]
-  B --> C["<b>Qualification</b><br/>Ready static Source<br/>Gateway delivery available"]
+  B --> C["<b>Qualification</b><br/>Ready static Source<br/>API can read the Source"]
   C --> P["<b>Provider Driver</b><br/>Installed Driver<br/>and its context schema"]
   P -->|no Driver: 501<br/>bad context: 400| R["<b>Refused</b><br/>before resolution"]
   P --> D["<b>TokenService</b><br/>Resolve current token"]
@@ -56,8 +56,7 @@ The request names `sourceId`, the channel `provider`, optional provider-owned
 treats a request without `provider` as a Slack lookup, so clients written before
 provider selection keep working. OCC checks Agent create or exact target update
 and `operate` on that same-Namespace Credential Source. It requires a ready
-static Source that the selected TokenService can deliver to a dedicated
-Kubernetes Gateway. OCC rejects a missing, foreign, or unsupported Source
+static Source with Kubernetes Compute and a TokenService that supports API lookup. OCC rejects a missing, foreign, or unsupported Source
 before credential resolution or provider I/O.
 
 ### 2. Read and use the current value
@@ -87,8 +86,8 @@ OCC repeats exact authorization before the Source owner resolves the token.
 After resolution, OCC rechecks target and Source authorization, Source readiness,
 owner identity, and Compute qualification before it gives the token and the
 validated `context` in process to the ChannelDriver. With OpenShell custody,
-TokenService uses the operator connection for the read. If access fails, the
-ChannelDriver receives no token.
+TokenService reads with the API's operator certificate. If access fails, the
+ChannelDriver receives no token. Lookup does not require Worker access.
 
 The bundled Slack implementation rejects a value without the `xoxb-` bot-token
 prefix before any provider request. It requires a bot identity from `auth.test` and pages through `users.list` or
@@ -179,6 +178,8 @@ view.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 01:26: Distinguish API lookup from Worker delivery. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - d6e0b1fb9d87c85d1a502d8464b0d36c9c046f5a)
 
 - 2026-12-02 19:57: Trace OpenShell operator reads for authorized directory lookup. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)
 - 2026-11-30 12:00: Select the provider's Driver and check its context before Source resolution. (RFC-20261120-channel-provider-drivers - a933f9bb9)

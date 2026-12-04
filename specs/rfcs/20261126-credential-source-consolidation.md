@@ -60,8 +60,8 @@ For every selection, OCC checks the caller's exact `credential_source:operate` a
 
 ### OpenShell-owned Gateway credentials
 
-In the OpenShell development preview, allow the same explicit Gateway
-bindings for ready static Sources as with OCC custody.
+Allow the same explicit Gateway bindings for ready static Sources with
+OpenShell as with OCC custody.
 The API can read a bound value for Slack validation or a selected bot token for
 directory lookup. Worker can read it for Compute. The OpenShell Provider stays
 authoritative. Native Sandbox attachment still works without exporting a value.
@@ -69,8 +69,11 @@ authoritative. Native Sandbox attachment still works without exporting a value.
 Use the selected Backend's configured `operatorTls` identity after the OCC
 checks above. Without it, refuse export and keep native attachment available.
 
-The operator certificate grants administrative access across OpenShell Workspaces. Keep
-its key in the API and Worker. Only the bound value reaches the Gateway, where
+Operator certificates grant administrative access across OpenShell Workspaces.
+Keep each key with its process. Helm must require a separate, explicit Worker
+mount for delivery. API access alone permits directory lookup but cannot
+authorize a deployment that needs the Worker to read a Source.
+Only the bound value reaches the Gateway, where
 namespace workload managers can access the revision copy. If the operator
 read fails or the Provider identity changes, refuse the read without fallback.
 See the [qualification plan](../plans/20261126-credential-source-consolidation.md#qualify-openshell-owned-gateway-credentials).

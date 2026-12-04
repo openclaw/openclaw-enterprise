@@ -25,6 +25,7 @@
     {
       "path": "tests/integration/postgres-openshell-token-service-gateway.test.ts",
       "expectedTests": [
+        "API operator access alone cannot admit an OpenShell Gateway binding",
         "the Worker stages the bound OpenShell Source for the admitted Gateway revision"
       ]
     },

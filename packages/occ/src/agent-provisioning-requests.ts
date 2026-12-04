@@ -8,6 +8,7 @@ import {
   validPluginDriverIdentity,
   type Agent,
   type AgentNetworkProxy,
+  type ComputeDriver,
   type Secret,
   type SecretDriver,
   type AuditEvent,
@@ -119,6 +120,7 @@ interface ProvisioningRequestDependencies {
   >;
   readonly sandboxPolicy: Pick<ReturnType<typeof createSandboxPolicyOperations>, "sandboxDriver">;
   readonly secrets: Pick<SecretOperations, "ownedSecretDriver">;
+  readonly requireGatewaySourceDelivery: (instanceId: string, compute: ComputeDriver) => void;
   readonly authorizeNetworkProxySource: ReturnType<typeof createNetworkProxySourceAuthorization>;
   readonly selectedIAM: () => IAMDriver;
   readonly channels: Pick<
@@ -437,6 +439,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         configurationInput.secretBindings,
         harnessAuth,
         networkProxy,
+        compute,
       );
       await validateContent(configurationInput);
       const repositoryAccess = repository.repositorySettings(namespace.id, input.repositoryAccess);
@@ -813,6 +816,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       plan.configuration.secretBindings,
       plan.harnessAuth,
       plan.networkProxy,
+      statusRead ? undefined : compute,
     );
     const binding = plan.harnessAuth;
     if (binding === null || binding.method === "runtime") {
@@ -1072,6 +1076,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     bindings: SecretBindings | undefined,
     harnessAuth: HarnessAuthBinding | null,
     networkProxy: AgentNetworkProxy | undefined,
+    deliveryCompute: ComputeDriver | undefined,
   ): Promise<void> {
     const gatewaySourceBindings = Object.fromEntries(
       Object.entries(bindings ?? {}).filter(
@@ -1079,7 +1084,18 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       ),
     );
     if (Object.keys(gatewaySourceBindings).length > 0) {
-      await settings.authorizeBindings(state, principalId, namespaceId, gatewaySourceBindings);
+      const bound = await settings.authorizeBindings(
+        state,
+        principalId,
+        namespaceId,
+        gatewaySourceBindings,
+      );
+      if (deliveryCompute && bound.gatewayTokenServiceInstanceId !== undefined) {
+        dependencies.requireGatewaySourceDelivery(
+          bound.gatewayTokenServiceInstanceId,
+          deliveryCompute,
+        );
+      }
     }
     for (const binding of Object.values(bindings ?? {})) {
       if (binding.source.kind === "secret") {

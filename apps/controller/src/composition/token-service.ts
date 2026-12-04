@@ -53,12 +53,12 @@ import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** OpenShell operator access qualifies Gateway bindings and Slack, not Envoy delivery. */
+/** Directory lookup reads in the API. Gateway startup also needs Worker access. */
 export function gatewayStartupSourceDelivery(drivers: InstallationRuntimeDrivers | undefined) {
   return (
     compute: ComputeDriver,
     owner: TokenServiceDriver,
-    destination: "gateway" | "network_proxy" = "gateway",
+    destination: "gateway" | "network_proxy" | "directory" = "gateway",
   ): boolean => {
     const selection = drivers?.installation.drivers.token_service;
     if (
@@ -71,9 +71,10 @@ export function gatewayStartupSourceDelivery(drivers: InstallationRuntimeDrivers
     }
     return (
       owner instanceof OCCTokenServiceDriver ||
-      (destination === "gateway" &&
-        owner instanceof OpenShellTokenServiceDriver &&
-        drivers.openShellTokenServiceBackend?.client.hasOperatorTls === true)
+      (owner instanceof OpenShellTokenServiceDriver &&
+        drivers.openShellTokenServiceBackend?.client.hasOperatorTls === true &&
+        (destination === "directory" ||
+          (destination === "gateway" && drivers.openShellWorkerOperator === true)))
     );
   };
 }
