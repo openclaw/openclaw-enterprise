@@ -38,7 +38,8 @@ import {
 } from "../helpers/admitted-configuration.ts";
 
 const repository = await realpath(resolve(import.meta.dirname, "../.."));
-const firstAgent = join(repository, "scripts", "first-agent.ts");
+const firstAgentScript = "scripts/first-agent.ts";
+const firstAgent = join(repository, firstAgentScript);
 
 type Fields = Record<string, unknown>;
 
@@ -49,6 +50,12 @@ function record(value: unknown): Fields {
 
 async function developmentState(directory: string): Promise<Fields> {
   return record(JSON.parse(await readFile(join(directory, "state.json"), "utf8")));
+}
+
+function firstAgentEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...overrides };
+  delete env.NODE_TEST_CONTEXT;
+  return env;
 }
 
 async function fixture(t: TestContext, sandboxDriver: string) {
@@ -96,26 +103,31 @@ async function fixture(t: TestContext, sandboxDriver: string) {
       { mode: 0o600 },
     ),
   ]);
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
+  const env = firstAgentEnvironment({
     FIRST_AGENT_TEST_ENGINE_LOG: engineLog,
     OCC_DEVELOPMENT_STATE_DIRECTORY: directory,
     PATH: commandPath(tools),
-  };
-  delete env.NODE_TEST_CONTEXT;
+  });
   delete env.OCC_SERVICE_KEY_FILE;
   delete env.OCC_URL;
   return { directory, engineLog, env };
 }
 
-function runFirstAgent(env: NodeJS.ProcessEnv, ...args: string[]): string {
-  const result = spawnSync(process.execPath, [firstAgent, "state-contract-test", ...args], {
-    cwd: repository,
+function spawnFirstAgent(
+  args: readonly string[],
+  options: { cwd?: string; env: NodeJS.ProcessEnv; maxBuffer?: number },
+) {
+  const cwd = options.cwd ?? repository;
+  return spawnSync(process.execPath, [join(cwd, firstAgentScript), ...args], {
+    ...options,
+    cwd,
     encoding: "utf8",
-    env,
     timeout: 10_000,
-    maxBuffer: 16_384,
   });
+}
+
+function runFirstAgent(env: NodeJS.ProcessEnv, ...args: string[]): string {
+  const result = spawnFirstAgent(["state-contract-test", ...args], { env, maxBuffer: 16_384 });
   assert.equal(result.status, 1, result.error);
   const output = `${result.stdout}${result.stderr}`;
   assert.notEqual(
@@ -138,7 +150,7 @@ test("first-Agent starts without installed workspace dependencies", async (t) =>
     "packages/contracts/src/api/plain-text.ts",
     "packages/contracts/src/runtime-failure.ts",
     "packages/occ/src/gateway-security-defaults.ts",
-    "scripts/first-agent.ts",
+    firstAgentScript,
     "scripts/first-agent-api.ts",
     "scripts/first-agent-database.ts",
     "scripts/first-agent-diagnostics.ts",
@@ -150,18 +162,7 @@ test("first-Agent starts without installed workspace dependencies", async (t) =>
     await mkdir(dirname(target), { recursive: true });
     await cp(join(repository, path), target);
   }
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(
-    process.execPath,
-    [join(directory, "scripts/first-agent.ts"), "--help"],
-    {
-      cwd: directory,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    },
-  );
+  const result = spawnFirstAgent(["--help"], { cwd: directory, env: firstAgentEnvironment() });
 
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   assert.match(result.stdout, /Usage: node scripts\/first-agent\.ts/);
@@ -169,26 +170,47 @@ test("first-Agent starts without installed workspace dependencies", async (t) =>
   assert.equal(result.stderr, "");
 });
 
-test("first-Agent applies the Name rule before local setup", () => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  // A missing directory keeps a name that passes the rule from touching a real cluster.
-  env.OCC_DEVELOPMENT_STATE_DIRECTORY = "/tmp/oce-first-agent-name-rule-absent";
-  const run = (name: string) =>
-    spawnSync(process.execPath, [firstAgent, name], {
-      cwd: repository,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    });
-  const accepted = run("🙂".repeat(200));
-  assert.equal(accepted.status, 1);
-  assert.match(accepted.stderr, /Local Kubernetes state or its recorded key was not found/);
+async function argumentChecks(t: TestContext) {
+  // Valid arguments reach Local Setup. An absent child of a fresh directory keeps
+  // that check from finding real state and contacting a cluster.
+  const directory = await realpath(await temporaryDirectory(t, "oce-first-agent-args-"));
+  const env = firstAgentEnvironment({
+    OCC_DEVELOPMENT_STATE_DIRECTORY: join(directory, "missing"),
+  });
+
+  function check(
+    args: readonly string[],
+    expected: RegExp,
+    excluded: RegExp,
+    label = args.join(" "),
+  ) {
+    const result = spawnFirstAgent(args, { env });
+    assert.ifError(result.error);
+    assert.equal(
+      result.status,
+      1,
+      `${label} exited with ${result.signal ?? result.status}. ${result.stderr}`,
+    );
+    assert.match(result.stderr, expected, label);
+    assert.doesNotMatch(result.stderr, excluded, label);
+  }
+
+  return {
+    reachesSetup(args: readonly string[], refusal: RegExp, label?: string) {
+      check(args, /Local Kubernetes state or its recorded key was not found/, refusal, label);
+    },
+    refuses(args: readonly string[], refusal: RegExp, label?: string) {
+      check(args, refusal, /Local Kubernetes state/, label);
+    },
+  };
+}
+
+test("first-Agent applies the Name rule before local setup", async (t) => {
+  const { reachesSetup, refuses } = await argumentChecks(t);
+  const nameRule = /line or paragraph separators/;
+  reachesSetup(["🙂".repeat(200)], nameRule, "200 emoji");
   for (const name of ["🙂".repeat(201), "hello\u2028world", " padded"]) {
-    const refused = run(name);
-    assert.equal(refused.status, 1, name);
-    assert.match(refused.stderr, /line or paragraph separators/, name);
-    assert.doesNotMatch(refused.stderr, /Local Kubernetes state/, name);
+    refuses([name], nameRule);
   }
 });
 
@@ -625,70 +647,26 @@ test("first-Agent refuses missing or mismatched confirmed Installation state", a
 
 registerFirstAgentLockAndRecordCases(lifecycleDependencies);
 
-test("first-Agent counts a prompt's characters as code points", () => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  env.OCC_DEVELOPMENT_STATE_DIRECTORY = "/tmp/oce-first-agent-prompt-characters";
-  const run = (prompt: string) =>
-    spawnSync(process.execPath, [firstAgent, "MyAgent", "--prompt", prompt], {
-      cwd: repository,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    });
-  // 4,000 emoji are 4,000 characters and 8,000 UTF-16 units. The length check
-  // must accept them and stop later, at the missing Local Setup state.
-  const fourThousandEmoji = run("😀".repeat(4_000));
-  assert.equal(fourThousandEmoji.status, 1);
-  assert.match(
-    fourThousandEmoji.stderr,
-    /Local Kubernetes state or its recorded key was not found/,
-  );
-  assert.doesNotMatch(fourThousandEmoji.stderr, /1–4,000 characters/);
-  const tooManyEmoji = run("😀".repeat(4_001));
-  assert.equal(tooManyEmoji.status, 1);
-  assert.match(tooManyEmoji.stderr, /1–4,000 characters/);
-  assert.doesNotMatch(tooManyEmoji.stderr, /Local Kubernetes state/);
-  const fourThousandAscii = run("a".repeat(4_000));
-  assert.equal(fourThousandAscii.status, 1);
-  assert.match(
-    fourThousandAscii.stderr,
-    /Local Kubernetes state or its recorded key was not found/,
-  );
-  const tooManyAscii = run("a".repeat(4_001));
-  assert.equal(tooManyAscii.status, 1);
-  assert.match(tooManyAscii.stderr, /1–4,000 characters/);
-  const blank = run("   ");
-  assert.equal(blank.status, 1);
-  assert.match(blank.stderr, /1–4,000 characters/);
+test("first-Agent counts a prompt's characters as code points", async (t) => {
+  const { reachesSetup, refuses } = await argumentChecks(t);
+  const prompt = (text: string) => ["MyAgent", "--prompt", text];
+  const lengthError = /1–4,000 characters/;
+  // 4,000 emoji are 4,000 characters and 8,000 UTF-16 units.
+  for (const character of ["😀", "a"]) {
+    reachesSetup(prompt(character.repeat(4_000)), lengthError, `4,000 × ${character}`);
+    refuses(prompt(character.repeat(4_001)), lengthError, `4,001 × ${character}`);
+  }
+  refuses(prompt("   "), lengthError, "blank prompt");
 });
 
-test("first-Agent does not take the next flag as the prompt or harness", () => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  env.OCC_DEVELOPMENT_STATE_DIRECTORY = "/tmp/oce-first-agent-prompt-flag-absent";
-  const run = (args: string[]) =>
-    spawnSync(process.execPath, [firstAgent, ...args], {
-      cwd: repository,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    });
-  const promptFlag = run(["MyAgent", "--prompt", "--replace-key"]);
-  assert.equal(promptFlag.status, 1);
-  assert.match(promptFlag.stderr, /--prompt requires text/);
-  assert.doesNotMatch(promptFlag.stderr, /Local Kubernetes state/);
-  const controlFlag = run(["MyAgent", "--prompt", "--control-ui"]);
-  assert.equal(controlFlag.status, 1);
-  assert.match(controlFlag.stderr, /--prompt requires text/);
-  const harnessFlag = run(["MyAgent", "--harness", "--prompt", "hello"]);
-  assert.equal(harnessFlag.status, 1);
-  assert.match(harnessFlag.stderr, /--harness requires openclaw or codex/);
-  assert.doesNotMatch(harnessFlag.stderr, /Local Kubernetes state/);
-  const kept = run(["MyAgent", "--prompt", "hello", "--replace-key"]);
-  assert.equal(kept.status, 1);
-  assert.match(kept.stderr, /Local Kubernetes state or its recorded key was not found/);
-  assert.doesNotMatch(kept.stderr, /--prompt requires text/);
+test("first-Agent does not take the next flag as the prompt or harness", async (t) => {
+  const { reachesSetup, refuses } = await argumentChecks(t);
+  const missingPrompt = /--prompt requires text/;
+  for (const flag of ["--replace-key", "--control-ui"]) {
+    refuses(["MyAgent", "--prompt", flag], missingPrompt);
+  }
+  refuses(["MyAgent", "--harness", "--prompt", "hello"], /--harness requires openclaw or codex/);
+  reachesSetup(["MyAgent", "--prompt", "hello", "--replace-key"], missingPrompt);
 });
 
 test("model verification retains safe failure metadata without forwarding probe output", async (t) => {
