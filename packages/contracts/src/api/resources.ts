@@ -972,7 +972,7 @@ export const AgentCallerPermissionsResponse = Type.Object(
         configurationSecretsOperateDeniedBindings: Type.Array(Type.String({ minLength: 1 }), {
           maxItems: 64,
           description:
-            "Sorted binding names whose Credential Sources the caller cannot operate. Only Configuration readers with update permission see these names. A save can replace or remove a denied binding.",
+            "Sorted binding names whose Credential Sources the caller cannot operate. To see the names, the caller needs Configuration read and either Configuration update or Agent deploy. Editors can replace or remove a denied binding.",
         }),
         agentSourcesOperate: Type.Boolean({
           description:
