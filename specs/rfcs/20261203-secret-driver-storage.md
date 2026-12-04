@@ -85,15 +85,16 @@ records, references and constraints. Preserve audit history and internal values.
 
 ## What must happen before removal
 
-This RFC changes no runtime behavior. Implementation follows [#7413](https://github.com/openclaw/openclaw-enterprise/pull/7413).
-Each existing read has a different caller.
+This RFC changes no runtime behavior. Each read can change when its last
+caller moves.
 
-- **Remove `readCredentialInput`.** The legacy egress sender needs the value
-  and its backend version together. Once #7413 removes that sender, delete
-  the method, adapter code, registration checks and obsolete conformance cases.
-- **Narrow `withValue`.** OCC uses this callback to validate the upstream
-  proxy credential in a public Namespace Secret. Once [#7486](https://github.com/openclaw/openclaw-enterprise/pull/7486)
-  moves validation to Sources, accept only internal TokenService addresses.
+- **Remove `readCredentialInput`.** [#7413](https://github.com/openclaw/openclaw-enterprise/pull/7413)
+  removed the legacy egress sender, the last caller that needed a value and
+  its backend version together. We can now delete the method, adapter code,
+  registration checks and obsolete conformance cases.
+- **Narrow `withValue`.** OCC still reads a public Namespace Secret for
+  upstream Channel proxy authentication. Once [#8150](https://github.com/openclaw/openclaw-enterprise/pull/8150)
+  moves that caller to Sources, accept only internal TokenService addresses.
 - **Remove `resolve`.** OCC uses it to verify the exact Kubernetes Secret a
   Pod will reference by name. It returns the reference without the value.
   Wait until Configuration and Harness callers use Sources and the deferred
