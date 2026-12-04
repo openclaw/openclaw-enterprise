@@ -145,15 +145,15 @@ Installation has no `channels` domain.
 OCE admits a callback by hostname, method and path only. The provider's SDK in
 the Gateway authenticates it. For Teams, the SDK verifies Microsoft's signed
 token for the configured app, and refuses the request before Agent work
-starts. The full-path rewrite means that every
-admitted request reaches the Gateway on the declared path, whatever the caller
-sent.
+starts. The full-path rewrite means that every admitted request reaches the
+Gateway on the declared path, whatever the caller sent.
 
 That holds only while the declared handler owns the path. In the pinned
 Gateway, the native hooks handler runs before plugin routes. It claims its
 configured base path and every path under it, and authenticates with the hook
 token. Compute therefore refuses a Configuration with enabled native hooks
 whose base path is a declared callback path or a parent of it.
+
 Compute sets the declared values at each deployment. With Gateway managed mode
 off, a native administrator can edit the Gateway's writable configuration
 after deployment, as for Slack access settings. This RFC does not prevent that
