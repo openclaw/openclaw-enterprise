@@ -203,7 +203,6 @@ grant to remove the rule.
 
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>
-<a id="issue-creation"></a>
 <a id="cut-over-existing-registrations"></a>
 <a id="known-limits"></a>
 

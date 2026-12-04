@@ -70,7 +70,7 @@ To remove a grant, choose **No access** for the Namespace and save. If GitHub
 is unavailable, open **Review saved access** first. Existing access can continue
 until the Worker completes withdrawal. Revoke access at GitHub for urgent containment.
 
-### File an issue
+## File an issue on Strands Box
 
 For a dedicated Agent on Strands Box with OCC TokenService, enable repository
 access and configure the GitHub API endpoint. The GitHub App needs Issues write.
