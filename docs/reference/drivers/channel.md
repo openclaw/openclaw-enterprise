@@ -87,8 +87,9 @@ Credential Source in the same Namespace.
 
 Lookup and validation require a ready static Source and Kubernetes Compute.
 Use OCC TokenService or configure [OpenShell operator access](kubernetes-compute/gateway-credentials.md#openshell-operator-access).
-Deploy these bindings to a Dedicated Agent. An
-[authenticated upstream proxy](../agents/network-proxy.md) still uses a Namespace Secret.
+Deploy these bindings to a Dedicated Agent. For an
+[authenticated upstream proxy](../agents/network-proxy.md), select its Source
+separately on the Agent.
 
 OCC checks permissions before reading the Source. Before contacting the
 provider, OCC rechecks permissions, Source ownership, readiness, and delivery

@@ -655,6 +655,14 @@ exec "$0.fixture" "$@"
       '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
       [
+        "old authenticated channel proxy",
+        {
+          phase: "Failed",
+          log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_PROXY_REFERENCES"}\n',
+        },
+        /MIGRATION_LEGACY_PROXY_REFERENCES.*Clear.*drafts.*settle.*provisioning.*only if a retained revision/,
+      ],
+      [
         "credential cutover blocked",
         { phase: "Failed", log: "diagnostic\n" + cutover },
         /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
@@ -736,6 +744,7 @@ exec "$0.fixture" "$@"
       await t.test(scenario, async (t) => {
         const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
         const blocksBothModes =
+          scenario === "old authenticated channel proxy" ||
           scenario === "credential cutover blocked" ||
           scenario === "pending device login" ||
           scenario === "confidential OAuth Client" ||

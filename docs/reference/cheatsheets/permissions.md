@@ -157,8 +157,8 @@ operation was not authorized.`
   `credential_source:operate` on the Source and `credential_source:create` in the
   Namespace if deployment needs to create one.
 - Selecting or changing an [Agent Gateway channel proxy credential](../agents/network-proxy.md)
-  requires `secret:operate` on that exact same-Namespace Secret. Deployment also
-  checks the Agent principal's exact Secret grant.
+  requires `credential_source:operate` on the exact Source in the Agent's
+  Namespace. Deployment also checks the Agent service principal's access.
 - Creating an Agent with [Gateway managed mode](../agent-native-admin.md#gateway-managed-mode)
   off or changing the setting also requires `installation:administer`.
 - [Registering](../api.md#post-namespacesnamespaceidcredentialsources) or

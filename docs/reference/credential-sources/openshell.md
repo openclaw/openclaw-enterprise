@@ -141,6 +141,10 @@ bind a ready static Source in the same Namespace. The API uses operator mTLS for
 Slack validation and directory lookup. The Worker uses it to read the credential
 for Compute. Both read the Provider without Secret reveal. Redeploy after rotation.
 
+For an [upstream channel proxy](../agents/network-proxy.md), the Worker uses
+the same operator connection. Compute supplies the Basic header to Envoy.
+Deploy a new revision after you replace it.
+
 If a Source still uses an earlier preview profile, withdraw it, delete it and
 enroll a replacement. OCC can remove those profiles but cannot use or update them.
 

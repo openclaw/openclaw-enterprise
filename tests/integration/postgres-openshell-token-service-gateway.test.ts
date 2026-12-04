@@ -3,9 +3,12 @@ import { randomUUID } from "node:crypto";
 import test, { after, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
+import { channelEgressOptions, installChannelFleet } from "../helpers/channel-egress.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 import { createSourceWorkspace } from "../helpers/openshell-token-service.ts";
 import { gatewaySourceWorkerFixture } from "./postgres-worker-credential-scenarios.ts";
 
@@ -19,13 +22,23 @@ const options = {
       : "requires the loopback OpenShell and PostgreSQL lane",
 };
 
+const proxyChannelEgress = {
+  ...channelEgressOptions,
+  listenerPortEnd: channelEgressOptions.listenerPortStart,
+  upstreamProxies: [{ url: "https://192.168.10.20:8443", addresses: ["192.168.10.20/32"] }],
+};
+
+const proxyUrl = proxyChannelEgress.upstreamProxies[0]!.url;
+const basic = () => `Basic ${Buffer.from(`fixture:${randomUUID()}`).toString("base64")}`;
+
 async function prepare(t: TestContext, operatorTls: boolean) {
   const fixture = await cases.setup(t, { maxAttempts: 1 });
   const scenario = await gatewaySourceWorkerFixture(fixture, t, {
     paired: "openshell",
     operatorTls,
+    channelEgress: proxyChannelEgress,
   });
-  const { controller, enroll, namespace, namespaceId, runtime } = scenario;
+  const { controller, namespace, namespaceId, runtime } = scenario;
   assert.ok(runtime.openShellTokenServiceBackend);
   const { retainedSources } = await createSourceWorkspace(
     t,
@@ -33,11 +46,14 @@ async function prepare(t: TestContext, operatorTls: boolean) {
     namespace,
     namespaceId,
   );
+  const enroll = async (value: string, preset: "codex-pat" | null = null) => {
+    const source = await scenario.enroll(value, preset);
+    retainedSources.push(source.id);
+    return source;
+  };
   const value = randomUUID();
-  const hook = await enroll(value, null);
-  retainedSources.push(hook.id);
+  const hook = await enroll(value);
   const model = await enroll(randomUUID(), "codex-pat");
-  retainedSources.push(model.id);
   const actor = fixture.actor.id;
   const input = {
     kind: "agent" as const,
@@ -72,18 +88,29 @@ async function prepare(t: TestContext, operatorTls: boolean) {
       executionMode: "dedicated",
       harnessAuth,
     });
-  return { ...scenario, fixture, deploy, provision, agent, value };
+  return { ...scenario, fixture, deploy, provision, agent, value, enroll };
 }
 
 test(
   "OpenShell Gateway bindings require operator access before deployment or provisioning",
   options,
   async (t) => {
-    const { fixture, controller, runtime, deploy, provision, namespaceId, agent } = await prepare(
-      t,
-      false,
-    );
+    const { fixture, controller, runtime, deploy, provision, namespaceId, agent, enroll } =
+      await prepare(t, false);
     const denied = { name: "ResourceStateConflictError", message: /operator certificate/ };
+    const proxy = await enroll(basic());
+    await assert.rejects(
+      controller.updateAgent(
+        fixture.actor.id,
+        {
+          namespaceId,
+          agentId: agent.id,
+          networkProxy: { url: proxyUrl, credentialSourceId: proxy.id },
+        },
+        resolveApprovedHarness,
+      ),
+      denied,
+    );
     await assert.rejects(deploy(), denied);
     // Guided provisioning requires exact writes. Use the Installation's Kubernetes Driver.
     const { configurationDriver } = runtime;
@@ -147,5 +174,94 @@ test(
     const secretKeyRef = { name: stagedWrites[0], key: "GW_HOOK_TOKEN" };
     const binding = { name: "GW_HOOK_TOKEN", valueFrom: { secretKeyRef } };
     assert.partialDeepStrictEqual(gateway.template, { spec: { containers: [{ env: [binding] }] } });
+  },
+);
+
+test(
+  "a refused route clears the OpenShell proxy credential from the reserved Envoy listener",
+  options,
+  async (t) => {
+    const {
+      fixture,
+      controller,
+      compute,
+      runtime,
+      transport,
+      namespaceId,
+      agent,
+      enroll,
+      deploy,
+      placeholder,
+    } = await prepare(t, true);
+    const actor = fixture.actor.id;
+    const value = basic();
+    const proxy = await enroll(value);
+    const bot = await enroll(`xoxb-${randomUUID()}`);
+    const app = await enroll(`xapp-${randomUUID()}`);
+    controller.installChannelDrivers([
+      {
+        provider: "slack",
+        driver: new SlackChannelDriver(async () =>
+          Response.json({ ok: true, bot_id: "B0123456789", team_id: "T0123456789" }),
+        ),
+      },
+    ]);
+    const configuration = await controller.createConfiguration(actor, {
+      namespaceId,
+      kind: "agent",
+      values: {
+        ...createHarnessConfiguration("codex", "gpt-5"),
+        channels: { slack: { enabled: true, appToken: "${APP}", botToken: "${BOT}" } },
+      },
+      secretBindings: { APP: { source: app.ref }, BOT: { source: bot.ref } },
+    });
+
+    // Leave the listener's HTTPRoute absent. Compute writes the credential before it
+    // checks the route, then clears the slot without launching a Gateway.
+    // Later retirement cannot inspect a live Envoy in this transport.
+    t.mock.method(globalThis, "fetch", async () => Response.error());
+    const writes: { state: string; data: unknown }[] = [];
+    const patch = transport.clients.objects.patch!;
+    transport.clients.objects.patch = async (object) => {
+      const stored = await patch(object);
+      if (
+        object.kind === "Secret" &&
+        object.metadata.name === name &&
+        object.metadata.namespace === proxyChannelEgress.gatewayNamespace
+      ) {
+        const listener = [...transport.objects.values()].find(
+          (resource) => resource.kind === "EnvoyPatchPolicy",
+        );
+        const annotations = listener!.metadata.annotations as Record<string, string>;
+        const { state } = JSON.parse(annotations["openclaw.dev/channel-egress-binding"]!) as {
+          state: string;
+        };
+        writes.push({ state, data: stored.data });
+      }
+      return stored;
+    };
+    const name = installChannelFleet(proxyChannelEgress, transport);
+    await controller.updateAgent(
+      actor,
+      {
+        namespaceId,
+        agentId: agent.id,
+        configurationId: configuration.id,
+        networkProxy: { url: proxyUrl, credentialSourceId: proxy.id },
+      },
+      resolveApprovedHarness,
+    );
+    const revision = await deploy();
+    placeholder.id = revision.id;
+    await fixture.start(compute, { transformDrivers: () => runtime });
+    await waitFor("reserved listener credential to be cleared", () => writes.length >= 2);
+    assert.ok(
+      isDeepStrictEqual(writes.slice(0, 2), [
+        { state: "reserved", data: { credential: Buffer.from(value).toString("base64") } },
+        { state: "reserved", data: {} },
+      ]),
+      "The reserved listener must receive only the bound proxy value and clear it on route refusal",
+    );
+    assert.ok(!transport.templates.some(({ name }) => name.startsWith("gateway-")));
   },
 );

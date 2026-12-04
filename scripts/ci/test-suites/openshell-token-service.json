@@ -26,7 +26,8 @@
       "path": "tests/integration/postgres-openshell-token-service-gateway.test.ts",
       "expectedTests": [
         "OpenShell Gateway bindings require operator access before deployment or provisioning",
-        "the Worker stages the bound OpenShell Source for the admitted Gateway revision"
+        "the Worker stages the bound OpenShell Source for the admitted Gateway revision",
+        "a refused route clears the OpenShell proxy credential from the reserved Envoy listener"
       ]
     },
     {

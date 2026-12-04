@@ -104,21 +104,25 @@ do not widen global egress to make deployment pass.
 
 ## Select an Agent proxy
 
-1. Open the Agent's **Configuration** draft. You need exact Agent update
-   permission and `operate` on any proxy credential Secret.
-2. Under **Gateway channel proxy**, enter **Network proxy URL** without URL
-   credentials. If the proxy requires Basic authentication, select an existing
-   same-Namespace Secret containing `Basic <base64(username:password)>`.
+1. Open the Agent's **Configuration** draft. You need permission to update
+   the Agent. Check the [Source permissions and proxy access](../../reference/agents/network-proxy.md#agent-operations)
+   before you use Basic authentication.
+2. Under **Gateway channel proxy**, enter **Network proxy URL** without
+   credentials. For Basic authentication, select a ready static Source in the
+   same Namespace under **Proxy credential**. Leave this field empty for a
+   proxy without authentication.
+   If you have `credential_source:create` in the Namespace, you can select
+   **Add new credential…** and store the complete
+   `Basic <base64(username:password)>` header.
 3. Select **Save Network proxy for next deployment**, then **Deploy new version**.
-   Inspect the new revision summary. The serving revision keeps its prior
-   selection until the deployment replaces it.
+   Inspect the new revision summary and verify a permitted channel connection.
+   Deploy again after rotating the credential.
 4. To remove the route, select **Clear proxy for next deployment** and deploy
-   again. After rotating the credential Secret, deploy a new revision. A retry
-   cannot change an existing binding's credential version.
+   again.
 
 Proxy outage, certificate failure, or authentication refusal has no direct
-fallback. OCC Slack credential validation and directory lookup use their
-existing separate route; a failure there does not prove the Agent proxy failed.
+fallback. OCC uses a separate route for Slack validation and directory lookup.
+Check the Agent's channel connection to diagnose its proxy.
 An Agent without enabled channels creates no proxy binding or egress grant.
 
 ## Local development

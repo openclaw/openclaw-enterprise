@@ -130,6 +130,8 @@
         "the Worker rechecks the exact Source grant after OCC TokenService reads custody and before Gateway launch",
         "the Worker removes an abandoned Gateway Source copy after Deployment retries and Pod termination",
         "the Worker reports a withdrawn Gateway Source before resolving or staging credentials",
+        "the Worker refuses Gateway launch when the Envoy Source is withdrawn after preparation",
+        "Deploy rechecks the saved proxy Source grant and withdrawal needs no Stop without channels",
         "the Worker reports an OAuth reconnect requirement during activation",
         "the Worker reports an OAuth reconnect requirement during preparation",
         "the Worker retains failed-preparation cleanup while an abandoned Gateway Source revision cannot be read"

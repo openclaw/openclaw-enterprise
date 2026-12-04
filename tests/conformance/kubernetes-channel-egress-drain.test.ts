@@ -4,11 +4,8 @@ import {
   KubernetesChannelEgress,
   type PreparedChannelRouting,
 } from "../../apps/controller/src/drivers/compute/kubernetes/channel-egress.ts";
-import {
-  CHANNEL_EGRESS_FORWARD_CLUSTER,
-  CHANNEL_EGRESS_IMAGE,
-} from "../../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts";
-import { channelEgressOptions } from "../helpers/channel-egress.ts";
+import { CHANNEL_EGRESS_FORWARD_CLUSTER } from "../../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts";
+import { channelEgressOptions, installChannelFleet } from "../helpers/channel-egress.ts";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
 
 type EgressRequest = ConstructorParameters<typeof KubernetesChannelEgress>[1];
@@ -25,68 +22,7 @@ test(
       listenerPortEnd: channelEgressOptions.listenerPortStart,
     };
     const { revision, namespace, objects, clients, records } = workspaceSetupFixture(false);
-    const fleetLabels = { "openclaw.dev/channel-egress-fleet": options.gatewayName };
-    const peerLabels = {
-      "gateway.envoyproxy.io/owning-gateway-name": options.gatewayName,
-      "gateway.envoyproxy.io/owning-gateway-namespace": options.gatewayNamespace,
-      "app.kubernetes.io/name": "envoy",
-    };
-    const resources = [
-      {
-        apiVersion: "gateway.networking.k8s.io/v1",
-        kind: "Gateway",
-        metadata: {
-          name: options.gatewayName,
-          namespace: options.gatewayNamespace,
-          uid: "fleet-uid",
-          labels: fleetLabels,
-        },
-      },
-      {
-        apiVersion: "v1",
-        kind: "Service",
-        metadata: {
-          name: options.serviceName,
-          namespace: options.envoyNamespace,
-          uid: "service-uid",
-          labels: fleetLabels,
-        },
-        spec: {
-          selector: peerLabels,
-          clusterIP: "10.0.0.20",
-          ports: [{ port: options.listenerPortStart, targetPort: options.listenerPortStart }],
-        },
-      },
-      {
-        apiVersion: "v1",
-        kind: "Pod",
-        metadata: {
-          name: "envoy",
-          namespace: options.envoyNamespace,
-          uid: "pod-uid",
-          labels: peerLabels,
-        },
-        spec: { containers: [{ name: "envoy", image: CHANNEL_EGRESS_IMAGE }] },
-        status: { podIP: "10.0.0.21", conditions: [{ type: "Ready", status: "True" }] },
-      },
-    ];
-    for (const resource of resources) {
-      objects.set(
-        `${resource.kind}:${resource.metadata.namespace}:${resource.metadata.name}`,
-        resource,
-      );
-    }
-    Object.assign(clients.objects, {
-      create: clients.objects.patch,
-      replace: clients.objects.patch,
-      async list(_version: string, kind: string, target: string) {
-        return {
-          items: [...objects.values()].filter(
-            (object) => object.kind === kind && object.metadata.namespace === target,
-          ),
-        };
-      },
-    });
+    installChannelFleet(options, { objects, clients });
     const request: EgressRequest = (operation) =>
       operation(clients.objects as unknown as ObjectApi);
     const egress = new KubernetesChannelEgress(options, request);

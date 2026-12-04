@@ -3,27 +3,37 @@
 An Agent can select one upstream HTTP or HTTPS proxy for its permitted Gateway
 channel connections. The Gateway still uses its assigned managed Envoy listener.
 The selection does not change OCC, Harness, model, tool, or OpenShell routes.
+Two Agents can use different accounts at the same approved proxy.
 
 ## Agent operations
 
 Agent create, guided provisioning, update, read, and revision reads use
-`networkProxy: { url, credentialSecretId? }`. Omit the field on update to keep
+`networkProxy: { url, credentialSourceId? }`. Omit the field on update to keep
 the draft selection. Set it to `null` to clear the selection for a future
 deployment. A revision retains the selection admitted for that deployment;
 editing or clearing the draft does not change a serving revision.
 
 The URL must identify an Installation-configured HTTP or HTTPS endpoint. Do not
 include URL user information, a path other than `/`, a query, or a fragment.
-For Basic authentication, select an existing Secret in the Agent's Namespace.
-Its value is the complete `Basic <base64(username:password)>` authorization
-header. The API returns only the endpoint and Secret ID. Proxy credentials are
-separate from channel credentials.
+For Basic authentication, select a ready static Credential Source in the
+Agent's Namespace. Store the complete `Basic <base64(username:password)>`
+header. The API returns the endpoint and Source ID. Use HTTPS to protect the
+header on the connection to the proxy.
 
-The caller needs the exact Agent operation and `operate` on the selected
-Secret. Deployment uses the normal exact-source grant for the Agent principal;
-admission and worker dispatch check authority again. A changed credential
-version cannot alter an existing binding on retry. Deploy a new revision after
-rotating the Secret.
+The caller needs the Agent permission for the operation and
+`credential_source:operate` on the exact Source. Deployment also requires
+[access for the Agent service principal](../credential-sources.md#bind-a-source-to-an-agent).
+The revision records the Source, its TokenService instance and the approved
+route.
+
+Use OCC TokenService or [OpenShell TokenService](../credential-sources/openshell.md#supply-the-gateway-credentials).
+For OpenShell, configure operator access so the Worker can read the Provider.
+Secret reveal can stay off.
+
+Deploy a new revision after rotating the credential. The Worker checks access
+before delivery, reuse and managed Gateway startup. An existing route can keep
+using the previous value. [Withdraw access](../credential-sources/withdrawal.md)
+and stop or retire the revision to remove that copy.
 
 An unsupported endpoint or topology is an invalid request. Select an endpoint
 installed for the current Compute topology. If enforcement is unavailable, retry.
@@ -33,10 +43,15 @@ or credential value.
 
 ## Compute and trust boundary
 
-The route requires single-cluster Kubernetes Compute with managed channel
-egress and an Installation-configured endpoint. Unsupported Compute or topology
-selections fail admission. An Agent without enabled channels receives no
+The route requires dedicated execution, single-cluster Kubernetes Compute
+with managed channel egress and an Installation-configured endpoint.
+An Agent without enabled channels receives no
 listener binding or additional proxy egress grant.
+
+Compute checks the Basic header and writes it to the Kubernetes Secret for
+the assigned Envoy listener. Workload managers in the OCC release namespace
+can mount this Secret. The Gateway receives the listener URL. Only Envoy
+uses this binding to authenticate to the upstream proxy.
 
 Envoy authorizes the final CONNECT host and port before connecting to the
 selected proxy. The proxy owns final destination resolution and address
@@ -47,3 +62,14 @@ direct fallback.
 See [Kubernetes channel egress](../drivers/kubernetes-compute/channel-egress.md)
 for enforcement and Installation inputs, and [configure channel egress](../../guides/deploy/channel-egress.md)
 for the operator and Console procedure.
+
+## Existing Namespace Secret selections
+
+The upgrade check stops if a draft, retained revision or pending provisioning
+request still uses `credentialSecretId`. Clear those draft selections and
+settle pending requests on the installed release. Stop preserves revisions.
+Removing a retained revision requires [deleting the Agent](../agents.md#deletion),
+which also deletes its workspace and history. Back up the data you need first.
+
+Recreate the credential as a Source and select it on the Agent. OCC does
+not transfer the old Secret or its grants.
