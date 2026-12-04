@@ -19,11 +19,11 @@ const options = {
       : "requires the loopback OpenShell and PostgreSQL lane",
 };
 
-async function prepare(t: TestContext, workerOperator: boolean) {
+async function prepare(t: TestContext, operatorTls: boolean) {
   const fixture = await cases.setup(t, { maxAttempts: 1 });
   const scenario = await gatewaySourceWorkerFixture(fixture, t, {
     paired: "openshell",
-    workerOperator,
+    operatorTls,
   });
   const { controller, enroll, namespace, namespaceId, runtime } = scenario;
   assert.ok(runtime.openShellTokenServiceBackend);
@@ -75,28 +75,32 @@ async function prepare(t: TestContext, workerOperator: boolean) {
   return { ...scenario, fixture, deploy, provision, agent, value };
 }
 
-test("API operator access alone cannot admit an OpenShell Gateway binding", options, async (t) => {
-  const { fixture, controller, runtime, deploy, provision, namespaceId, agent } = await prepare(
-    t,
-    false,
-  );
-  const denied = { name: "ResourceStateConflictError", message: /Worker operator certificate/ };
-  await assert.rejects(deploy(), denied);
-  // Guided provisioning requires exact writes. Use the Installation's Kubernetes Driver.
-  const { configurationDriver } = runtime;
-  controller.registerDriver(configurationDriver);
-  controller.selectDriver("configuration", configurationDriver.id);
-  await assert.rejects(provision(), denied);
-  const queued = await fixture.observerPool.query(
-    "SELECT work_id FROM occ.agent_provisioning_work WHERE namespace_id = $1",
-    [namespaceId],
-  );
-  assert.deepEqual(queued.rows, []);
-  const revisions = await fixture.state.read((view) =>
-    view.revisions.listRevisionMetadata(namespaceId, agent.id),
-  );
-  assert.deepEqual(revisions, []);
-});
+test(
+  "OpenShell Gateway bindings require operator access before deployment or provisioning",
+  options,
+  async (t) => {
+    const { fixture, controller, runtime, deploy, provision, namespaceId, agent } = await prepare(
+      t,
+      false,
+    );
+    const denied = { name: "ResourceStateConflictError", message: /operator certificate/ };
+    await assert.rejects(deploy(), denied);
+    // Guided provisioning requires exact writes. Use the Installation's Kubernetes Driver.
+    const { configurationDriver } = runtime;
+    controller.registerDriver(configurationDriver);
+    controller.selectDriver("configuration", configurationDriver.id);
+    await assert.rejects(provision(), denied);
+    const queued = await fixture.observerPool.query(
+      "SELECT work_id FROM occ.agent_provisioning_work WHERE namespace_id = $1",
+      [namespaceId],
+    );
+    assert.deepEqual(queued.rows, []);
+    const revisions = await fixture.state.read((view) =>
+      view.revisions.listRevisionMetadata(namespaceId, agent.id),
+    );
+    assert.deepEqual(revisions, []);
+  },
+);
 
 test(
   "the Worker stages the bound OpenShell Source for the admitted Gateway revision",

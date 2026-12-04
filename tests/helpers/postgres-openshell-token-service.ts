@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
@@ -26,12 +25,11 @@ import {
   openShellSourceBackend,
   operatorTls,
 } from "./openshell-token-service.ts";
-import { temporaryDirectory } from "./temporary-directory.ts";
 
 interface Options {
   publicOrigin?: string;
   now?: ControllerOptions["now"];
-  operatorTls?: true | "worker-only";
+  operatorTls?: true;
   repeatableRead?: true;
   liveGitHub?: boolean;
 }
@@ -49,17 +47,6 @@ async function prepareController(t: TestContext, options: Options) {
   const installation = createCredentialProxyInstallationConfiguration();
   const { configuration, iam, compute, secret, sandbox } = installation.drivers;
   const openShell = openShellSourceBackend(sandbox.id, options.operatorTls === true);
-  const environment: NodeJS.ProcessEnv = {};
-  if (options.operatorTls === "worker-only") {
-    // Helm shares these paths with the API but mounts the certificate only in the Worker.
-    const directory = await temporaryDirectory(t, "unmounted-operator-");
-    openShell.configuration.operatorTls = {
-      certificatePath: join(directory, "tls.crt"),
-      privateKeyPath: join(directory, "tls.key"),
-    };
-    environment.OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR = directory;
-    environment.OCC_CHART_OPENSHELL_OPERATOR_MOUNTED = "false";
-  }
   const startup = {
     occ: installation.occ,
     ...(options.liveGitHub && {
@@ -81,7 +68,7 @@ async function prepareController(t: TestContext, options: Options) {
       openShell,
     ],
   };
-  const drivers = await loadInstallationFile(t, startup, { environment });
+  const drivers = await loadInstallationFile(t, startup);
   assert.ok(drivers?.openShellTokenServiceBackend);
   const backend = drivers.openShellTokenServiceBackend;
   const proxy = drivers.credentialDeliveryRegistration?.require("credential_proxy");
@@ -195,8 +182,12 @@ export async function createPostgresOpenShellTokenService(
   async function createDiscoveryWorker({ mountOperatorTls }: { mountOperatorTls: boolean }) {
     assert.ok(github);
     // Load fresh Gateway clients so the Worker cannot reuse the API's operator connection.
-    const workerDrivers = await loadInstallationFile(t, startup, {
-      environment: { OCC_CHART_OPENSHELL_OPERATOR_MOUNTED: String(mountOperatorTls) },
+    const workerBackend = openShellSourceBackend(startup.drivers.sandbox.id, mountOperatorTls);
+    const workerDrivers = await loadInstallationFile(t, {
+      ...startup,
+      backend: startup.backend.map((backend) =>
+        backend.type === "openshell" ? workerBackend : backend,
+      ),
     });
     const gateway = workerDrivers?.openShellTokenServiceBackend;
     assert.ok(workerDrivers && gateway);

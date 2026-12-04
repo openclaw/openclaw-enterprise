@@ -94,7 +94,6 @@ import type {
 } from "./agent-deployment-admission.ts";
 import type { DeployAgentInput } from "./deployment-authorization.ts";
 import { createAgentDraftOperations } from "./agent-drafts.ts";
-import { createNetworkProxySourceAuthorization } from "./agent-network-proxy.ts";
 import { createAgentPluginValidation } from "./agent-plugin-validation.ts";
 import { DriverRegistry } from "./driver-registry.ts";
 import { readDeploymentInventory } from "./deployment-inventory.ts";
@@ -175,7 +174,6 @@ export interface ControllerOptions {
   readonly gatewayStartupSourceDelivery?: (
     compute: ComputeDriver,
     owner: TokenServiceDriver,
-    destination?: "gateway" | "network_proxy" | "api",
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   readonly agentModelGrant?: AgentModelGrant;
@@ -895,6 +893,19 @@ export function createControllerComposition(
     hasSandbox: () => drivers.hasSelection("sandbox"),
     clock: resourceValues.now,
   });
+  function requireGatewaySourceDelivery(instanceId: string, expectedCompute?: ComputeDriver) {
+    const owner = managedCredentialSources.ownedTokenServiceDriver(instanceId);
+    const compute = selectedCompute();
+    if (
+      (expectedCompute !== undefined && compute !== expectedCompute) ||
+      options.gatewayStartupSourceDelivery?.(compute, owner) !== true
+    ) {
+      throw new ResourceStateConflictError(
+        "The selected Compute and TokenService do not support Gateway Source delivery. If your TokenService requires an operator certificate, configure it for the API and Worker.",
+      );
+    }
+    return { owner, compute };
+  }
   const setupDiscovery: SetupDiscovery = new SetupDiscovery({
     installationId: admittedInstallation.id,
     transactions,
@@ -905,9 +916,7 @@ export function createControllerComposition(
       publicController.getAgentSandboxPolicy(principalId, namespaceId, agentId, facet),
     selectCompute: selectedCompute,
     channelDriver: (provider) => drivers.channelDriver(provider),
-    ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
-    canReadDirectorySource: (compute, owner) =>
-      options.gatewayStartupSourceDelivery?.(compute, owner, "api") === true,
+    requireGatewaySourceDelivery,
   });
   const runtimeCredentials: AgentRuntimeCredentials = new AgentRuntimeCredentials({
     transactions,
@@ -945,13 +954,6 @@ export function createControllerComposition(
     agentRuntimeConfiguration: (values, harness, compute, sandbox) =>
       renderAgentRuntimeConfiguration(values, harness, compute, sandbox),
   });
-  const authorizeNetworkProxySource = createNetworkProxySourceAuthorization({
-    authority,
-    selectedCompute,
-    ownedTokenServiceDriver: managedCredentialSources.ownedTokenServiceDriver,
-    qualifiesDelivery: (compute, owner) =>
-      options.gatewayStartupSourceDelivery?.(compute, owner, "network_proxy") === true,
-  });
   const agentDrafts = createAgentDraftOperations({
     authority,
     transactions,
@@ -975,41 +977,20 @@ export function createControllerComposition(
       publicController.updateConfiguration(actorId, input),
     installationId: admittedInstallation.id,
     selectedCompute: () => drivers.selection("compute")?.driver as ComputeDriver | undefined,
-    authorizeNetworkProxySource,
+    ownedSecretDriver: secretOperations.ownedSecretDriver,
     refuseRepositoryNetworkOverlap: (actorId, policy) =>
       sandboxPolicyOperations.refuseRepositoryNetworkOverlap(actorId, policy),
     bindCreator: iamPolicy.bindCreator,
     nextAgentId: () => resourceValues.nextIdentifier("agent"),
     timestamp: resourceValues.timestamp,
   });
-  function requireGatewaySourceDelivery(instanceId: string, expectedCompute?: ComputeDriver) {
-    const owner = managedCredentialSources.ownedTokenServiceDriver(instanceId);
-    const compute = selectedCompute();
-    if (
-      (expectedCompute !== undefined && compute !== expectedCompute) ||
-      options.gatewayStartupSourceDelivery?.(compute, owner) !== true
-    ) {
-      throw new ResourceStateConflictError(
-        "The selected Compute and TokenService do not support Gateway Source delivery. For OpenShell, check the Worker operator certificate.",
-      );
-    }
-    return { owner, compute };
-  }
   const deploymentChannels = createDeploymentChannelChecks({
     transactions,
     authority,
     drivers,
     configurationDriver: configurationOperations.selectedDriver,
     requireBundledChannelBindings,
-    requireChannelSourceDelivery(instanceId) {
-      const delivery = requireGatewaySourceDelivery(instanceId);
-      if (!options.gatewayStartupSourceDelivery?.(delivery.compute, delivery.owner, "api")) {
-        throw new ResourceStateConflictError(
-          "Channel validation needs API access to the Source. For OpenShell, check the API operator certificate.",
-        );
-      }
-      return delivery;
-    },
+    requireGatewaySourceDelivery,
   });
   const provisioningRequests = createProvisioningRequests({
     installationId: admittedInstallation.id,
@@ -1023,7 +1004,6 @@ export function createControllerComposition(
     requireGatewaySourceDelivery,
     sandboxPolicy: sandboxPolicyOperations,
     secrets: secretOperations,
-    authorizeNetworkProxySource,
     selectedIAM: () => publicController.selectedDriver("iam"),
     channels: deploymentChannels,
     modelPolicyAgent,
@@ -1080,7 +1060,7 @@ export function createControllerComposition(
     selectedCredentialDeliveryOwner: () => drivers.selectedCredentialDeliveryOwner(),
     credentialAccess: agentCredentialAccess,
     secretDriver: secretOperations.secretDriver,
-    authorizeNetworkProxySource,
+    ownedSecretDriver: secretOperations.ownedSecretDriver,
     validateComputeConfiguration,
     timestamp: resourceValues.timestamp,
     nextIdentifier: resourceValues.nextIdentifier,

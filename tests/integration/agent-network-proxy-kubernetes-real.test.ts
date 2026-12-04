@@ -131,25 +131,16 @@ test(
     await restoreFleet();
     const password = randomBytes(18).toString("hex");
     const authorization = proxy.authorization;
-    const created = await topology.adminRequest(
-      "POST",
-      `/namespaces/${namespaceId}/credential-sources`,
-      {
-        name: "Gateway channel proxy credential",
-        type: "static",
-        secret: authorization,
-      },
-    );
-    assert.equal(created.status, 201);
-    const sourceId = created.data.id;
-    const oldResourceId = await topology.adminRequest("PATCH", agentPath, {
-      networkProxy: { url, credentialSourceId: `sec_${sourceId.slice(3)}` },
+    const created = await topology.adminRequest("POST", `/namespaces/${namespaceId}/secrets`, {
+      name: "Gateway channel proxy credential",
+      value: authorization,
     });
-    assert.equal(oldResourceId.status, 400);
+    assert.equal(created.status, 201);
+    const secretId = created.data.id;
 
-    // Agent update is not authority to select an otherwise inaccessible Credential Source.
+    // Agent update is not authority to select an otherwise inaccessible Secret.
     const denied = await topology.request("PATCH", agentPath, {
-      networkProxy: { url, credentialSourceId: sourceId },
+      networkProxy: { url, credentialSecretId: secretId },
     });
     assert.equal(denied.status, 403);
     assert.equal(JSON.stringify(denied).includes(authorization), false);
@@ -169,9 +160,10 @@ test(
       false,
       "URL validation must not echo credentials.",
     );
+
     const role = await topology.adminRequest("POST", `/namespaces/${namespaceId}/iam/roles`, {
       name: "Proxy credential operator",
-      permissions: [{ action: "operate", resourceKind: "credential_source" }],
+      permissions: [{ action: "operate", resourceKind: "secret" }],
     });
     assert.equal(role.status, 201);
     const grant = await topology.adminRequest(
@@ -181,16 +173,16 @@ test(
         subjectKind: "identity",
         subjectId: topology.secretApi.assignmentPrincipalId,
         roleId: role.data.id,
-        resourceKind: "credential_source",
-        resourceId: sourceId,
+        resourceKind: "secret",
+        resourceId: secretId,
       },
     );
     assert.equal(grant.status, 201);
     const saved = await topology.request("PATCH", agentPath, {
-      networkProxy: { url, credentialSourceId: sourceId },
+      networkProxy: { url, credentialSecretId: secretId },
     });
     assert.equal(saved.status, 200);
-    assert.deepEqual(saved.data.networkProxy, { url, credentialSourceId: sourceId });
+    assert.deepEqual(saved.data.networkProxy, { url, credentialSecretId: secretId });
     assert.equal(JSON.stringify(saved).includes(authorization), false);
 
     // Unsupported proxy protocols and PAC documents must not replace an admitted selection.
@@ -211,7 +203,7 @@ test(
       );
       const unchanged = await topology.request("GET", agentPath);
       assert.equal(unchanged.status, 200);
-      assert.deepEqual(unchanged.data.networkProxy, { url, credentialSourceId: sourceId });
+      assert.deepEqual(unchanged.data.networkProxy, { url, credentialSecretId: secretId });
     }
 
     const previous = await topology.request("GET", `${agentPath}/revisions/${previousRevisionId}`);
@@ -229,7 +221,7 @@ test(
       return current.data?.activeRevisionId === deploy.data.id;
     });
     const revision = await topology.request("GET", `${agentPath}/revisions/${deploy.data.id}`);
-    assert.deepEqual(revision.data.networkProxy, { url, credentialSourceId: sourceId });
+    assert.deepEqual(revision.data.networkProxy, { url, credentialSecretId: secretId });
     assert.equal(JSON.stringify(revision).includes(authorization), false);
     // Model-turn diagnostics must inspect the active revision, not the retired predecessor.
     topology.gatewayPod = await waitFor("active revision Gateway readiness", async () => {
@@ -288,6 +280,6 @@ test(
     assert.equal(cleared.status, 200);
     assert.equal(cleared.data.networkProxy, undefined);
     const retained = await topology.request("GET", `${agentPath}/revisions/${deploy.data.id}`);
-    assert.deepEqual(retained.data.networkProxy, { url, credentialSourceId: sourceId });
+    assert.deepEqual(retained.data.networkProxy, { url, credentialSecretId: secretId });
   },
 );

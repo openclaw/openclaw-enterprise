@@ -326,7 +326,6 @@ export interface InstallationRuntimeDrivers {
   /** Same selected Sandbox owner, with the native delivery capability when available. */
   readonly credentialDeliveryRegistration?: InstalledDriver;
   readonly openShellTokenServiceBackend?: Backend<OpenShellGateway>;
-  readonly openShellWorkerOperator?: boolean;
   readonly namespaceLifecycleBindings?: readonly NamespaceLifecycleBinding[];
   readonly pluginDrivers?: readonly PluginDriver[];
   readonly repositoryPolicy?: RepositoryPolicyDriver;
@@ -1028,13 +1027,14 @@ async function composeInstallationConfiguration(
   const openShellBackend = backends.find(
     (backend): backend is OpenShellBackendDefinition => backend.type === "openshell",
   );
-  const workerOperatorDir = environment.OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR;
-  if (workerOperatorDir) {
+  const operatorDir = environment.OCC_CHART_OPENSHELL_OPERATOR_DIR;
+  if (operatorDir !== undefined && (operatorDir || openShellBackend?.configuration.operatorTls)) {
     const tls = openShellBackend?.configuration.operatorTls;
     const management = openShellBackend?.configuration.auth;
     if (
-      tls?.certificatePath !== `${workerOperatorDir}/tls.crt` ||
-      tls.privateKeyPath !== `${workerOperatorDir}/tls.key` ||
+      !operatorDir ||
+      tls?.certificatePath !== `${operatorDir}/tls.crt` ||
+      tls.privateKeyPath !== `${operatorDir}/tls.key` ||
       (management?.mode === "mtls" && normalize(management.privateKeyPath) === tls.privateKeyPath)
     ) {
       throw new InstallationFieldError([
@@ -1042,7 +1042,7 @@ async function composeInstallationConfiguration(
           path: "/backend",
           code: "INVALID_VALUE",
           message:
-            "backend.openshell.workerOperatorSecretName requires OpenShell operatorTls paths to tls.crt and tls.key under /etc/openclaw/openshell-operator. Use a separate key for management.",
+            "Configure backend.openshell.operatorSecretName and OpenShell operatorTls together. Use tls.crt and tls.key under /etc/openclaw/openshell-operator and a separate key for management.",
         },
       ]);
     }
@@ -1449,16 +1449,12 @@ async function composeInstallationConfiguration(
           { id: configured.id, implementation: configured.implementation, preprovisionedNamespace },
         )
       : createExternalDriver(configurationPackage.module, configured, "configuration");
-  // The Installation shares paths across processes. Only offer operator reads
-  // to Drivers in a process where Helm mounted the corresponding key.
-  let localBackend = openShellBackend;
-  if (openShellBackend && environment.OCC_CHART_OPENSHELL_OPERATOR_MOUNTED === "false") {
-    const { operatorTls: _operatorTls, ...configuration } = openShellBackend.configuration;
-    localBackend = { ...openShellBackend, configuration };
-  }
-  const openShell = localBackend
-    ? (options.createOpenShellBackend ?? createOpenShellBackend)(localBackend)
-    : undefined;
+  // One gateway object serves both member Drivers, so they share clients and naming.
+  const openShell =
+    openShellBackend === undefined
+      ? undefined
+      : (options.createOpenShellBackend?.(openShellBackend) ??
+        createOpenShellBackend(openShellBackend));
   const repositoryBackend = backends.find((backend) => backend.type === "github");
   let repositoryRuntime;
   if (repoSelection !== undefined && repositoryBackend !== undefined) {
@@ -1751,13 +1747,7 @@ async function composeInstallationConfiguration(
     secretDriver,
     ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
     ...(credentialDeliveryRegistration === undefined ? {} : { credentialDeliveryRegistration }),
-    ...(selectsOpenShellTokenService && {
-      openShellTokenServiceBackend: openShell!,
-      // Admission needs the Worker's mount even when this API has no key.
-      openShellWorkerOperator:
-        Boolean(workerOperatorDir) ||
-        (options.mode === "development" && openShell!.client.hasOperatorTls),
-    }),
+    ...(selectsOpenShellTokenService && { openShellTokenServiceBackend: openShell! }),
     createIAMDriver,
     pluginDrivers: plugins.map(({ driver }) => driver),
     ...repositoryServices,

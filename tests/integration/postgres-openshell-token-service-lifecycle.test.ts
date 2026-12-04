@@ -37,7 +37,7 @@ test(
   "OpenShell TokenService keeps managed Source material in the native Gateway through update and deletion",
   options,
   async (t) => {
-    const management = await createPostgresOpenShellTokenService(t, { operatorTls: "worker-only" });
+    const management = await createPostgresOpenShellTokenService(t);
     const {
       app,
       inject,
@@ -140,19 +140,6 @@ test(
       (await readNativeValue()) === original,
       "The native Provider must contain the enrolled key.",
     );
-
-    // A public OAuth Client needs no key write. Refusal proves that the API does
-    // not advertise Client support on the strength of the Worker's mount.
-    const refused = await inject("POST", "/credential-clients", {
-      kind: "oauth2",
-      namespaceId,
-      displayName: "Public OAuth Client",
-      issuer: "https://identity.example.test",
-      clientId: randomUUID(),
-      allowedTokenUrls: ["https://identity.example.test/token"],
-      tokenEndpointAuthMethod: "none",
-    });
-    assert.equal(refused.statusCode, 503);
 
     const operator = await connectPostgresOpenShellTokenService(t, { operatorTls: true });
     t.after(() => operator.backend.client.close());

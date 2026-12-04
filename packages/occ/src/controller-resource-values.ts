@@ -1,7 +1,4 @@
-import {
-  DEVICE_AUTHORIZATION_SESSION_ID_PREFIX,
-  type ResourceKind,
-} from "@openclaw-enterprise/contracts";
+import type { ResourceKind } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import { ScopeViolationError } from "./errors.ts";
@@ -32,7 +29,8 @@ export function createControllerResourceValues(
   }
 
   function nextDeviceAuthorizationSessionId(): string {
-    return `${DEVICE_AUTHORIZATION_SESSION_ID_PREFIX}${crypto.randomUUID()}`;
+    // The existing ID override receives the secret kind for device-login handles.
+    return createId ? nextIdentifier("secret") : `sec_${crypto.randomUUID()}`;
   }
 
   function timestamp(): string {

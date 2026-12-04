@@ -27,7 +27,7 @@ import {
 import {
   admitNetworkProxy,
   requestNetworkProxy,
-  type createNetworkProxySourceAuthorization,
+  validateNetworkProxyCredential,
 } from "./agent-network-proxy.ts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
@@ -124,7 +124,6 @@ interface ProvisioningRequestDependencies {
   readonly sandboxPolicy: Pick<ReturnType<typeof createSandboxPolicyOperations>, "sandboxDriver">;
   readonly secrets: Pick<SecretOperations, "ownedSecretDriver">;
   readonly requireGatewaySourceDelivery: (instanceId: string, compute: ComputeDriver) => void;
-  readonly authorizeNetworkProxySource: ReturnType<typeof createNetworkProxySourceAuthorization>;
   readonly selectedIAM: () => IAMDriver;
   readonly channels: Pick<
     ReturnType<typeof createDeploymentChannelChecks>,
@@ -1047,8 +1046,8 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     if (isSecretHarnessAuth(auth)) {
       ids.push(auth.source.id);
     }
-    if (plan.networkProxy?.credentialSourceId !== undefined) {
-      sourceIds.push(plan.networkProxy.credentialSourceId);
+    if (plan.networkProxy?.credentialSecretId !== undefined) {
+      ids.push(plan.networkProxy.credentialSecretId);
     }
     for (const id of ids) {
       if ((await state.secrets.findSecret(namespaceId, id)) === undefined) {
@@ -1110,9 +1109,14 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         await authorizeProvisioningSecretSource(state, principalId, namespaceId, binding.source);
       }
     }
-    await dependencies.authorizeNetworkProxySource(principalId, namespaceId, networkProxy, (id) =>
-      state.credentialSources.lockCredentialSource(namespaceId, id),
-    );
+    if (networkProxy?.credentialSecretId !== undefined) {
+      const selected = await authorizeProvisioningSecretSource(state, principalId, namespaceId, {
+        kind: "secret",
+        namespaceId,
+        id: networkProxy.credentialSecretId,
+      });
+      await validateNetworkProxyCredential(selected.driver, selected.secret);
+    }
     if (isSecretHarnessAuth(harnessAuth)) {
       await authorizeProvisioningSecretSource(state, principalId, namespaceId, harnessAuth.source);
     } else if (harnessAuth?.method === "credential_source") {

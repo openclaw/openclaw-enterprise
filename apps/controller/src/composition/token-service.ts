@@ -62,29 +62,21 @@ import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Slack validation and directory lookup read in the API. Gateway delivery reads in the Worker. */
-export function gatewayStartupSourceDelivery(drivers: InstallationRuntimeDrivers | undefined) {
-  return (
-    compute: ComputeDriver,
-    owner: TokenServiceDriver,
-    destination: "gateway" | "network_proxy" | "api" = "gateway",
-  ): boolean => {
+/** The selected TokenService must be able to read the bound value for Compute. */
+export function gatewayStartupSourceDelivery(
+  drivers: InstallationRuntimeDrivers | undefined,
+): (compute: ComputeDriver, owner: TokenServiceDriver) => boolean {
+  return (compute, owner) => {
     const selection = drivers?.installation.drivers.token_service;
-    if (
-      compute !== drivers?.computeDriver ||
-      !(compute instanceof KubernetesComputeDriver) ||
-      owner.id !== selection?.id ||
-      owner.implementation !== selection.implementation
-    ) {
-      return false;
-    }
-    if (!(owner instanceof OpenShellTokenServiceDriver)) {
-      return owner instanceof OCCTokenServiceDriver;
-    }
-    if (destination === "api") {
-      return drivers.openShellTokenServiceBackend?.client.hasOperatorTls === true;
-    }
-    return destination === "gateway" && drivers.openShellWorkerOperator === true;
+    return (
+      compute === drivers?.computeDriver &&
+      compute instanceof KubernetesComputeDriver &&
+      owner.id === selection?.id &&
+      owner.implementation === selection.implementation &&
+      (owner instanceof OCCTokenServiceDriver ||
+        (owner instanceof OpenShellTokenServiceDriver &&
+          drivers.openShellTokenServiceBackend?.client.hasOperatorTls === true))
+    );
   };
 }
 

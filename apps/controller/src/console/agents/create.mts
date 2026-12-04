@@ -2628,8 +2628,10 @@ function renderAgentForm(
   let credentialBindingFieldsGeneration = 0;
   const networkProxyFields = createNetworkProxyFields({
     context,
+    namespaceId,
     id: "create-network-proxy",
     ...(draft.networkProxy === undefined ? {} : { initial: draft.networkProxy }),
+    agentName: () => name.value.trim(),
     onChange() {
       edited = true;
       updateControls();

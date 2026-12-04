@@ -436,7 +436,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.backend.openshell.clientSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell" -}}
 {{- end -}}
-{{- if or .Values.backend.openshell.operatorSecretName .Values.backend.openshell.workerOperatorSecretName -}}
+{{- if .Values.backend.openshell.operatorSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts (include "openclaw.openShellOperatorDir" .) -}}
 {{- end -}}
 {{- if .Values.gatewayRouting.enabled -}}
@@ -688,7 +688,6 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $roles := list -}}
 {{- $roles = append $roles (list "backend.openshell.clientSecretName" .Values.backend.openshell.clientSecretName) -}}
 {{- $roles = append $roles (list "backend.openshell.operatorSecretName" .Values.backend.openshell.operatorSecretName) -}}
-{{- $roles = append $roles (list "backend.openshell.workerOperatorSecretName" .Values.backend.openshell.workerOperatorSecretName) -}}
 {{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}
 {{- $roles = append $roles (list "the generated runtime audit root" "openclaw-enterprise-runtime-audit-root") -}}
 {{- $roles = append $roles (list "the generated runtime audit TLS Secret" "openclaw-enterprise-runtime-audit-tls") -}}
@@ -895,10 +894,8 @@ capabilities:
 {{/* The chart-owned private Gateway expectation checks selected Kubernetes
      routing against the rendered resource identity and hostname. */}}
 {{- define "openclaw.listenerEnv" -}}
-{{- if .Values.backend.openshell.workerOperatorSecretName }}
-- name: OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR
-  value: {{ include "openclaw.openShellOperatorDir" . | quote }}
-{{- end }}
+- name: OCC_CHART_OPENSHELL_OPERATOR_DIR
+  value: {{ if .Values.backend.openshell.operatorSecretName }}{{ include "openclaw.openShellOperatorDir" . | quote }}{{ else }}""{{ end }}
 - name: OCC_CHART_STRANDS_BOX_WORKER_READINESS
   value: {{ if and .Values.strandsBox.workerReadiness .Values.gatewayRouting.enabled }}"enabled"{{ else }}"disabled"{{ end }}
 {{- if .Values.gatewayRouting.enabled }}

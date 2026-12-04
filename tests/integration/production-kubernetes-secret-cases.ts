@@ -215,7 +215,7 @@ export function registerDatabaseCaCases({
         optionalFeatures,
         {
           "backend.openshell.clientSecretName": "dedicated-openshell-admin",
-          "backend.openshell.workerOperatorSecretName": "dedicated-worker-operator",
+          "backend.openshell.operatorSecretName": "dedicated-openshell-operator",
         },
       ]) {
         const objects = await resources((await render(features)).stdout);

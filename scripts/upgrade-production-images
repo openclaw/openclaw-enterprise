@@ -1714,21 +1714,18 @@ run_preflight_jobs() {
               elif . == [["migration.failed", "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"]] then "cutover"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"]] then "oauth"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CONNECTIONS_PENDING"]] then "connections"
-              elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_REFERENCES"]] then "channel-proxy"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"]] then "legacy-proxy"
               else empty end
             ' "$evidence_dir/preflight-migration.log" 2>/dev/null) || migration_failure=''
           fi
           # A failed child can be observed before the Job reaches a terminal condition.
-          if [[ "$migration_failure" == login || "$migration_failure" == cutover || "$migration_failure" == oauth || "$migration_failure" == connections || "$migration_failure" == channel-proxy || "$migration_failure" == legacy-proxy ]] && ! jq -e '
+          if [[ "$migration_failure" == login || "$migration_failure" == cutover || "$migration_failure" == oauth || "$migration_failure" == connections || "$migration_failure" == legacy-proxy ]] && ! jq -e '
             [.status.conditions[]? | select(.status == "True") | .type] |
             any(. == "Failed") and all(. != "Complete" and . != "SuccessCriteriaMet")
           ' "$evidence_dir/preflight-migration-job-status.json" >/dev/null 2>&1; then
             migration_failure=''
           fi
-          if [[ "$migration_failure" == channel-proxy ]]; then
-            message="Old channel proxy credentials block the upgrade (MIGRATION_LEGACY_PROXY_REFERENCES). No ${writer_qualifier}OCC writer was stopped. Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. Back up any data you need. Deletion permanently removes the workspace and version history. Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade. Keep any stopped writers stopped."
-          elif [[ "$migration_failure" == legacy-proxy ]]; then
+          if [[ "$migration_failure" == legacy-proxy ]]; then
             message="The selected controller image cannot retire unsettled legacy Proxy delivery (MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING). Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying. No ${writer_qualifier}Agent or OCC writer was stopped. See preflight-migration.log in $evidence_dir."
           elif [[ "$migration_failure" == connections ]]; then
             message="retained OAuth consent or template-backed Sources block migration 0097 (MIGRATION_OAUTH_CONNECTIONS_PENDING). No ${writer_qualifier}OCC writer was stopped. Ask the credential owner to retire affected Sources on the installed release and confirm consent cleanup before retrying. Keep any stopped writers stopped."

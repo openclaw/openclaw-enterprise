@@ -31,7 +31,6 @@ import {
 } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../apps/controller/src/backends/token-service/codex-oauth-preset.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
-import type { KubernetesChannelEgress } from "../../apps/controller/src/drivers/compute/kubernetes/channel-egress.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { prepareOccTokenServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
@@ -47,7 +46,6 @@ import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-s
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
-import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
@@ -1057,164 +1055,6 @@ cases.revisionTest(
   },
 );
 
-// Compute writes the real Gateway spec. Only Pod readiness and activation I/O are controlled.
-async function activateFixtureGateway(
-  fixture: RevisionFixture,
-  context: TestContext,
-  scenario: Awaited<ReturnType<typeof gatewaySourceWorkerFixture>>,
-  revision: Readonly<AgentRevision>,
-  configurationDriver = scenario.runtime.configurationDriver,
-) {
-  const { compute, runtime, transport, placeholder } = scenario;
-  placeholder.id = revision.id;
-  const prepare = compute.prepareRevision.bind(compute);
-  context.mock.method(
-    compute,
-    "prepareRevision",
-    (async (candidate, revisionContext) => {
-      const observed = await prepare(candidate, revisionContext);
-      assert.ok(transport.templates.some(({ name }) => name.startsWith("gateway-")));
-      return { ...observed, ready: true };
-    }) satisfies ComputeDriver["prepareRevision"],
-    { times: 1 },
-  );
-  context.mock.method(compute, "activateRevision", async () => {}, { times: 1 });
-  await fixture.start(compute, { transformDrivers: () => ({ ...runtime, configurationDriver }) });
-  await fixture.work(
-    { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
-    "succeeded",
-  );
-}
-
-test(
-  "the Worker refuses Gateway launch when the Envoy Source is withdrawn after preparation",
-  requiresPostgres,
-  async (context) => {
-    const fixture = await cases.setup(context, { maxAttempts: 1 });
-    const scenario = await slackChannelSourceFixture(fixture, context);
-    const {
-      compute,
-      controller,
-      core,
-      transport,
-      configurationDriver,
-      configuration,
-      harnessAuth,
-      enroll,
-      namespace,
-      namespaceId,
-      placeholder,
-    } = scenario;
-    const basic = `Basic ${Buffer.from(`fixture:${randomUUID()}`).toString("base64")}`;
-    const source = await enroll(basic, null);
-    for (const secret of core.secrets.values()) {
-      if (secret.metadata.namespace === namespace) {
-        const { name } = secret.metadata;
-        assert.ok(name);
-        transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
-      }
-    }
-    const egress = Reflect.get(compute, "channelEgress") as KubernetesChannelEgress;
-    assert.ok(egress);
-    // Control Envoy and workload readiness. OCC and Kubernetes Compute still own
-    // admission, Source resolution, withdrawal, and the Gateway Deployment request.
-    context.mock.method(egress, "available", async () => true);
-    context.mock.method(egress, "admitProxy", async () => "approved-proxy-fixture");
-    context.mock.method(egress, "retire", async () => {});
-    const saved = await controller.createConfiguration(fixture.actor.id, {
-      namespaceId,
-      ...configuration,
-    });
-    const agent = await controller.createAgent(
-      fixture.actor.id,
-      {
-        namespaceId,
-        name: `Withdrawn upstream credential ${randomUUID()}`,
-        configurationId: saved.id,
-        executionMode: "dedicated",
-        harnessAuth,
-        networkProxy: { url: "https://proxy.example:8443", credentialSourceId: source.id },
-      },
-      resolveApprovedHarness,
-    );
-    const prior = await controller.deployAgent(
-      fixture.actor.id,
-      { namespaceId, agentId: agent.id },
-      resolveApprovedHarness,
-    );
-    let preparationCompleted = false;
-    context.mock.method(egress, "prepare", (async (
-      preparedRevision,
-      gatewayNamespace,
-      routing,
-      revisionContext,
-      signal,
-    ) => {
-      const credential = revisionContext?.networkProxyCredential;
-      assert.ok(credential);
-      assert.equal((await credential.resolve(signal)).value, basic);
-      await credential.authorize(signal);
-      const { serviceName, envoyNamespace, listenerPortStart } = channelEgressOptions;
-      routing.proxyUrl = `http://${serviceName}.${envoyNamespace}.svc:${listenerPortStart}`;
-      routing.binding = {
-        id: "fixture-channel-egress",
-        namespaceId,
-        namespace: gatewayNamespace,
-        agentId: agent.id,
-        revisionId: preparedRevision.id,
-        policyHash: "prepared-fixture",
-        port: listenerPortStart,
-        state: "active",
-      };
-      if (preparedRevision.id !== prior.id) {
-        // Withdraw from the serving revision while the successor is between Envoy
-        // preparation and Gateway creation. OCC also withdraws the admitted successor.
-        const withdrawal = await controller.withdrawAgentCredentialSource(fixture.actor.id, {
-          namespaceId,
-          agentId: agent.id,
-          credentialSourceId: source.id,
-        });
-        assert.equal(withdrawal.revisionId, prior.id);
-        assert.equal(withdrawal.state, "pending");
-        const successor = await fixture.state.read((view) =>
-          view.credentialSources.findCredentialWithdrawal(
-            namespaceId,
-            preparedRevision.id,
-            source.id,
-          ),
-        );
-        assert.equal(successor?.state, "pending");
-        preparationCompleted = true;
-      }
-    }) satisfies KubernetesChannelEgress["prepare"]);
-    await activateFixtureGateway(fixture, context, scenario, prior, configurationDriver);
-    // A lost Gateway is recreated during successor preparation. Keep the active
-    // OCC revision and remove only the fixture Deployment before admitting again.
-    const gatewayName = transport.templates.find(({ name }) => name.startsWith("gateway-"))?.name;
-    assert.ok(gatewayName);
-    await transport.clients.apps.deleteNamespacedDeployment!({ name: gatewayName, namespace });
-    const priorLaunches = transport.templates.filter(({ name }) => name === gatewayName).length;
-    const revision = await controller.deployAgent(
-      fixture.actor.id,
-      { namespaceId, agentId: agent.id },
-      resolveApprovedHarness,
-    );
-    placeholder.id = revision.id;
-    const work = { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
-    await fixture.work(work, "failed_permanent");
-    assert.ok(
-      preparationCompleted,
-      "withdrawal followed successful authorization in Envoy preparation",
-    );
-    assert.equal(
-      transport.templates.filter(({ name }) => name === gatewayName).length,
-      priorLaunches,
-      "a withdrawn Envoy Source must block the Gateway write",
-    );
-    assert.equal((await fixture.workResult(work)).rows[0]?.reason_code, "DEPENDENCY_UNAVAILABLE");
-  },
-);
-
 test(
   "the Worker removes an abandoned Gateway Source copy after Deployment retries and Pod termination",
   requiresPostgres,
@@ -1962,8 +1802,8 @@ async function grantOperator(
   actorId: string,
   namespaceId: string,
   principalId: string,
-  action: "operate" | "update" | "read" | "deploy",
-  resourceKind: "agent" | "credential_source" | "configuration" | "secret",
+  action: "operate" | "update",
+  resourceKind: "agent" | "credential_source",
   resourceId: string,
 ) {
   const role = await controller.createIAMRole(actorId, {
@@ -3069,119 +2909,6 @@ cases.revisionTest(
         },
       },
     ]);
-  },
-);
-
-cases.revisionTest(
-  "Deploy rechecks the saved proxy Source grant and withdrawal needs no Stop without channels",
-  async (fixture, context) => {
-    const scenario = await gatewaySourceWorkerFixture(fixture, context, { channelRuntime: true });
-    const { compute, controller, core, transport, namespace, namespaceId, enroll } = scenario;
-    const egress = Reflect.get(compute, "channelEgress") as KubernetesChannelEgress;
-    context.mock.method(egress, "available", async () => true);
-    // The Installation accepts this endpoint. With no enabled channels, Compute never stages it.
-    context.mock.method(egress, "admitProxy", async () => "approved-proxy-fixture");
-    const prepare = context.mock.method(egress, "prepare");
-    const actorId = fixture.actor.id;
-    const source = await enroll(randomUUID(), null);
-    const model = await controller.createSecret(actorId, {
-      namespaceId,
-      name: `Harness PAT ${randomUUID()}`,
-      value: randomUUID(),
-    });
-    for (const secret of core.secrets.values()) {
-      if (secret.metadata.namespace === namespace) {
-        const { name } = secret.metadata;
-        assert.ok(name);
-        transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
-      }
-    }
-    const configuration = await controller.createConfiguration(actorId, {
-      namespaceId,
-      kind: "agent",
-      values: createHarnessConfiguration("codex", "gpt-5"),
-    });
-    const agent = await controller.createAgent(
-      actorId,
-      {
-        namespaceId,
-        name: `Dormant channel proxy ${randomUUID()}`,
-        configurationId: configuration.id,
-        executionMode: "dedicated",
-        harnessAuth: { method: "codex_pat", source: model.ref },
-      },
-      resolveApprovedHarness,
-    );
-    const { app, headers, principalId } = await authenticatedSourceOperator(fixture, controller);
-    context.after(() => app.close());
-    const grant = grantOperator.bind(null, controller, actorId, namespaceId, principalId);
-    await grant("update", "agent", agent.id);
-    await grant("read", "agent", agent.id);
-    await grant("operate", "agent", agent.id);
-    await grant("deploy", "agent", agent.id);
-    await grant("read", "configuration", configuration.id);
-    await grant("operate", "secret", model.id);
-    const sourceGrant = await grant("operate", "credential_source", source.id);
-    const path = `/namespaces/${namespaceId}/agents/${agent.id}`;
-    const saved = await app.inject({
-      method: "PATCH",
-      url: path,
-      headers,
-      payload: {
-        networkProxy: { url: "https://proxy.example:8443", credentialSourceId: source.id },
-      },
-    });
-    assert.equal(saved.statusCode, 200, saved.body);
-
-    // Keep the Agent authorized so its own denial cannot mask a missing caller check.
-    await grantOperator(
-      controller,
-      actorId,
-      namespaceId,
-      agent.servicePrincipalId,
-      "operate",
-      "credential_source",
-      source.id,
-    );
-    const deploy = () =>
-      app.inject({
-        method: "POST",
-        url: `${path}/deploy`,
-        headers,
-        payload: {},
-      });
-    await controller.deleteIAMAccessBinding(actorId, namespaceId, sourceGrant.id);
-    const denied = await deploy();
-    assert.equal(denied.statusCode, 403, denied.body);
-    assert.equal(denied.json<{ error: { code: string } }>().error.code, "FORBIDDEN");
-    assert.deepEqual(
-      await fixture.state.read((view) => view.revisions.listRevisions(namespaceId, agent.id)),
-      [],
-    );
-    const work = await fixture.observerPool.query(
-      "SELECT idempotency_key FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2",
-      [namespaceId, agent.id],
-    );
-    assert.deepEqual(work.rows, []);
-    await grant("operate", "credential_source", source.id);
-    const accepted = await deploy();
-    assert.equal(accepted.statusCode, 202, accepted.body);
-    const revision = accepted.json<{ data: AgentRevision }>().data;
-    assert.equal(revision.networkProxy?.credentialSourceId, source.id);
-    await activateFixtureGateway(fixture, context, scenario, revision);
-    assert.equal(prepare.mock.callCount(), 0, "the active revision must have no Envoy route");
-
-    const target = { namespaceId, agentId: agent.id, credentialSourceId: source.id };
-    await controller.withdrawAgentCredentialSource(actorId, target);
-    const status = await waitFor("proxy Source withdrawal to settle", async () => {
-      const result = await controller.readAgentCredentialWithdrawal(actorId, target);
-      return result.withdrawalInProgress ? undefined : result;
-    });
-    assert.equal(status.state, "revoked", status.lastReason ?? "withdrawal did not finish");
-    assert.equal(
-      (await controller.getAgent(actorId, namespaceId, agent.id)).activeRevisionId,
-      revision.id,
-    );
   },
 );
 

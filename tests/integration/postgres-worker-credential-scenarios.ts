@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { symlink } from "node:fs/promises";
-import { join } from "node:path";
 import test, { type TestContext, type TestOptions } from "node:test";
 
 import { OpenClawController } from "../../packages/occ/src/index.ts";
@@ -19,7 +17,6 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
-import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { openShellSourceBackend } from "../helpers/openshell-token-service.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
@@ -74,26 +71,18 @@ export async function gatewaySourceWorkerFixture(
   options: {
     channelRuntime?: boolean;
     paired?: "occ" | "openshell";
-    workerOperator?: boolean;
+    operatorTls?: boolean;
   } = {},
 ) {
   const paired = options.paired && buildSandboxInstallation();
   const installation = paired ?? createInstallationDriverConfiguration();
   installation.drivers.compute.id = fixture.compute.id;
-  let workerOperatorDir: string | undefined;
   if (paired) {
     if (options.paired === "openshell") {
-      const backend = openShellSourceBackend(paired.drivers.sandbox.id, true);
-      if (options.workerOperator) {
-        // Match the projected filenames without copying the test private key.
-        workerOperatorDir = await temporaryDirectory(context, "worker-operator-");
-        const tls = backend.configuration.operatorTls!;
-        const certificatePath = join(workerOperatorDir, "tls.crt");
-        const privateKeyPath = join(workerOperatorDir, "tls.key");
-        await symlink(tls.certificatePath, certificatePath);
-        await symlink(tls.privateKeyPath, privateKeyPath);
-        backend.configuration.operatorTls = { certificatePath, privateKeyPath };
-      }
+      const backend = openShellSourceBackend(
+        paired.drivers.sandbox.id,
+        options.operatorTls === true,
+      );
       Object.assign(paired, { backend: [backend] });
     }
     const { configuration } = installation.drivers.compute;
@@ -112,9 +101,7 @@ export async function gatewaySourceWorkerFixture(
   Object.assign(installation.drivers, {
     token_service: { id: owner, configuration: {} },
   });
-  const loaded = await loadInstallationFile(context, installation, {
-    environment: { OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR: workerOperatorDir },
-  });
+  const loaded = await loadInstallationFile(context, installation);
   assert.ok(loaded);
   const compute = paired
     ? loaded.computeDriver
@@ -147,27 +134,17 @@ export async function gatewaySourceWorkerFixture(
       },
     },
   };
-  // Exercise admission without the Worker key. Helm mounts it in the Worker alone.
-  let api = runtime;
-  if (workerOperatorDir) {
-    const apiDrivers = await loadInstallationFile(context, installation, {
-      environment: {
-        OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR: workerOperatorDir,
-        OCC_CHART_OPENSHELL_OPERATOR_MOUNTED: "false",
-      },
-    });
-    assert.ok(apiDrivers?.openShellTokenServiceBackend);
-    context.after(() => apiDrivers.openShellTokenServiceBackend!.client.close());
-    api = { ...apiDrivers, installation: runtime.installation, secretDriver };
+  if (loaded.openShellTokenServiceBackend) {
+    context.after(() => loaded.openShellTokenServiceBackend!.client.close());
   }
   const controller = new OpenClawController(fixture.installation, {
     state: fixture.state,
     ...installationControllerOptions(runtime.installation),
-    gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(api),
+    gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
     ...(paired && {
       nativeWorkerSupport: "custom-image",
       backends: runtime.installation.backend,
-      namespaceLifecycleBindings: api.namespaceLifecycleBindings,
+      namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
     }),
     recordOperations: true,
   });
@@ -176,12 +153,12 @@ export async function gatewaySourceWorkerFixture(
     controller.registerDriver(driver);
     controller.selectDriver(capability, driver.id);
   }
-  for (const driver of [api.computeDriver, secretDriver]) {
+  for (const driver of [compute, secretDriver]) {
     controller.registerDriver(driver);
     controller.selectDriver(driver.capability, driver.id);
   }
-  installSelectedSandboxDrivers(controller, api);
-  await installTokenServiceDriver(controller, api, fixture.state);
+  installSelectedSandboxDrivers(controller, runtime);
+  await installTokenServiceDriver(controller, runtime, fixture.state);
 
   const namespaceId = fixture.namespace.id;
   const namespace = core.addNamespace(namespaceId);
@@ -241,10 +218,6 @@ export async function gatewaySourceWorkerFixture(
     }),
   );
 
-  if (api.computeDriver !== compute) {
-    // Both independently composed processes address the same Kubernetes namespace.
-    Reflect.set(api.computeDriver, "apiClients", Reflect.get(compute, "apiClients"));
-  }
   const beforeEnrollment = new Set(core.secrets.keys());
   const enroll = (
     secret: string = randomUUID(),

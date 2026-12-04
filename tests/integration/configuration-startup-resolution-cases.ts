@@ -752,11 +752,16 @@ export function registerStartupDriverResolutionCases(
     await chmod(registryPath, 0o600);
     const base = credentialProxyInstallation();
     const { sandbox } = base.drivers;
+    const directory = "/etc/openclaw/openshell-operator";
+    const operatorTls = {
+      certificatePath: `${directory}/tls.crt`,
+      privateKeyPath: `${directory}/tls.key`,
+    };
     const gateway = {
       ...base.backend[0],
       configuration: {
         ...base.backend[0].configuration,
-        operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
+        operatorTls,
       },
       drivers: { sandbox: sandbox.id, token_service: "openshell" },
     };
@@ -806,26 +811,18 @@ export function registerStartupDriverResolutionCases(
       assert.ok(proxy instanceof OpenShellCredentialProxyDriver && proxy.nativeSourceOwner);
     }
 
-    const directory = "/etc/openclaw/openshell-operator";
-    const withWorker = () =>
+    const withMount = (mount: string) =>
       loadInstallationConfiguration({
         mode: "production",
-        environment: { OCC_CONFIG_PATH: path, OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR: directory },
+        environment: { OCC_CONFIG_PATH: path, OCC_CHART_OPENSHELL_OPERATOR_DIR: mount },
       });
-    await assert.rejects(
-      withWorker(),
-      /workerOperatorSecretName requires OpenShell operatorTls paths/,
-    );
-    // Ordinary RPCs must not use the Worker operator key through an alias.
-    const operatorTls = {
-      certificatePath: `${directory}/tls.crt`,
-      privateKeyPath: `${directory}/tls.key`,
-    };
+    assert.ok((await withMount(directory))?.openShellTokenServiceBackend?.client.hasOperatorTls);
+    await assert.rejects(withMount(""), /operatorSecretName and OpenShell operatorTls together/);
+    // Ordinary RPCs must not use the operator key through an alias.
     const shared = {
       ...gateway,
       configuration: {
         ...gateway.configuration,
-        operatorTls,
         auth: {
           mode: "mtls",
           ...operatorTls,
@@ -834,7 +831,7 @@ export function registerStartupDriverResolutionCases(
       },
     };
     await writeFile(path, JSON.stringify({ ...installation, backend: [shared, github] }));
-    await assert.rejects(withWorker(), /separate key for management/);
+    await assert.rejects(withMount(directory), /separate key for management/);
 
     const loadWithGateway = async (candidate: OpenShellBackendDefinition) => {
       await writeFile(path, JSON.stringify({ ...installation, backend: [candidate, github] }));

@@ -119,14 +119,18 @@ export async function verifyQaSlack(f, agent) {
     values,
     secretBindings: bindings,
   });
-  const proxySource = await f.api("POST", `${base}/credential-sources`, {
+  const proxySecret = await f.api("POST", `${base}/secrets`, {
     name: `${agent.name} Gateway proxy credential`,
-    type: "static",
-    secret: proxy.authorization,
+    value: proxy.authorization,
   });
-  await grantQaCredential(f, agent, proxySource.ref, `${agent.name}-gateway-proxy`);
+  await grantQaCredential(
+    f,
+    agent,
+    { kind: "secret", id: proxySecret.id },
+    `${agent.name}-gateway-proxy`,
+  );
   await f.api("PATCH", `${base}/agents/${agent.id}`, {
-    networkProxy: { url: proxy.url, credentialSourceId: proxySource.id },
+    networkProxy: { url: proxy.url, credentialSecretId: proxySecret.id },
   });
   await f.deployAndWait(agent);
   const gateway = await f.pod(agent, "gateway");
@@ -145,7 +149,7 @@ export async function verifyQaSlack(f, agent) {
   await f.record("Codex-channel-upstream-proxy", {
     agentId: agent.id,
     revisionId: agent.revision.id,
-    credentialSourceId: proxySource.id,
+    credentialSecretId: proxySecret.id,
     authorities: [...new Set(proxy.observations.map((item) => item.authority))],
     authenticatedConnections: proxy.observations.filter((item) => item.connected).length,
   });
