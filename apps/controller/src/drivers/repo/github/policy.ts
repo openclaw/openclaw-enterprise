@@ -91,6 +91,7 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
       readonly sessionDurationSeconds: number;
       readonly allowNameOnlyNativeRepositories?: boolean;
       readonly live?: boolean;
+      readonly readPermissions?: GitHubRepositoryRegistry["readPermissions"];
     },
   ) {
     const { driverId: id, backendId } = owner;

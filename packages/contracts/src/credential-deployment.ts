@@ -128,6 +128,8 @@ export interface CredentialProjection {
   readonly environment: string;
   readonly placeholder:
     { readonly kind: "runtime" } | { readonly kind: "proxy"; readonly value: string };
+  /** Nonsecret names and immutable IDs from the authorized repository Source, for client lookup only. */
+  readonly githubRepositoryIds?: Readonly<Record<string, string>>;
   /** Trusted, nonsecret account context added by Worker from the authorized model Source. */
   readonly account?: BuiltinCodexOAuthAccount;
 }

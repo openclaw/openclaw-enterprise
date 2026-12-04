@@ -5755,9 +5755,12 @@ for (const [label, directExecutable] of [
     checkDirectCoexistence(t, directExecutable));
 }
 
-async function checkDirectCoexistence(t: TestContext, directExecutable: string) {
+test("OpenShell preserves Read-only issue and PR families beside a disjoint direct Source through withdrawal", (t) =>
+  checkDirectCoexistence(t, ANY_EXECUTABLE, true));
+
+async function checkDirectCoexistence(t: TestContext, directExecutable: string, readOnly = false) {
   const f = await fixture(t);
-  const grants = [{ repository: "fixture/write", access: "write" as const }];
+  const grants = [{ repository: "fixture/write", access: readOnly ? "read" : "write" }] as const;
   const publish: DeploymentRequestMatch = {
     binary: "/usr/local/bin/gh",
     host: "api.github.com",
@@ -5770,7 +5773,16 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path: "/repos/fixture/write" },
   };
-  const repoRequests = [...openShellRepositoryCredentialRequests(grants), publish];
+  const reads = ["issues", "pulls"].map((resource): DeploymentRequestMatch => ({
+    binary: ANY_EXECUTABLE,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: `/repositories/74/${resource}/**` },
+  }));
+  const repoRequests = [
+    ...openShellRepositoryCredentialRequests(grants),
+    ...(readOnly ? reads : [publish]),
+  ];
   const repository = {
     bindingRef: "repository",
     sourceRef: {
@@ -5794,7 +5806,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
     consumer: { kind: "credential_source" as const, sourceId: directSourceId },
     projection: { environment: "GITHUB_DIRECT_TOKEN" },
   };
-  // Disjoint path on api.github.com:443 coexists with repository PR publication and metadata!
+  // The direct Source uses a disjoint path on the same host and port as the repository.
   const directRequest: DeploymentRequestMatch = {
     binary: directExecutable,
     host: "api.github.com",
@@ -5811,10 +5823,23 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
   };
   const baseline = { version: 1, network_policies: { baseline: baselineRule } };
   const repoPolicy = admitRepositoryNetworkPolicy(grants, grants)!;
+  const repositoryCredentials = {
+    authorization: "credential_source" as const,
+    driver: { id: "repo", implementation: "github" },
+    bindings: [
+      {
+        repositoryRef: "74",
+        backendId: "github-backend",
+        profile: "github-repository" as const,
+        grant: { providerInstanceId: "github-provider", repositoryId: "74", grantId: "fixture" },
+      },
+    ],
+  };
   const context: CredentialDeploymentContext = {
     ...f.context,
     revision: {
       ...f.context.revision,
+      ...(readOnly && { repositoryCredentials }),
       sandboxPolicy: {
         driverId: "sandbox",
         implementation: "openshell",
@@ -5851,10 +5876,10 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
   const policy = context.revision.credentialDeployment!;
   const approved = (candidate: typeof policy, rules = gitRules) =>
     stagedRepositoryRequestsApproved(candidate, repository.bindingRef, rules);
-  const withDirectPath = (path: string) => {
+  const withDirectPath = (path: string, host = "github.com") => {
     const route: DeploymentRequestMatch = {
       ...directRequest,
-      host: "github.com",
+      host,
       requestPolicy: { type: "http", method: "GET", path },
     };
     return {
@@ -5869,6 +5894,16 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
   };
   const disjoint = withDirectPath("/user");
   assert.equal(approved(disjoint), true);
+  if (!readOnly) {
+    // The older publication-only revision stays valid when a new deployment would add reads.
+    const alsoReadable = reads.map((r) => ({ ...r, presentation: authorization }));
+    assert.equal(approved(disjoint, [...gitRules, ...alsoReadable]), true);
+    const frozen = compileOpenShellCredentialPolicy(
+      disjoint,
+      context.revision.sandboxPolicy!.defaults,
+    );
+    assert.ok(!frozen.credentialRoutes.some((r) => r.path.startsWith("/repositories/")));
+  }
   assert.equal(approved(withDirectPath("/fixture/write.git/**")), false, "overlaps Git");
   assert.equal(
     approved({ ...disjoint, injectionPolicies: policy.injectionPolicies }),
@@ -5881,7 +5916,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
       gitRules.filter(({ host }) => host === "github.com"),
     ),
     false,
-    "lost PR access",
+    "lost repository API access",
   );
 
   // openShellRepositoryDeploymentPolicy allows api.github.com:443 addition replaced by directBinding,
@@ -5892,6 +5927,49 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
     context.revision.sandboxPolicy!.defaults,
   ).credentialRoutes;
   const fullCombined = openShellRepositoryDeploymentPolicy(context.revision, baseline, allRoutes);
+  if (readOnly) {
+    const endpoints = Object.values(record(fullCombined.combined.network_policies)).flatMap(
+      (rule) => (record(rule).endpoints as Wire[] | undefined) ?? [],
+    );
+    for (const resource of ["issues", "pulls"]) {
+      const base = `/repositories/74/${resource}`;
+      const paths = [base, `${base}/**`];
+      const endpoint = endpoints.find((item) => item.path === paths[1])!;
+      assert.deepEqual(
+        endpoint.rules,
+        paths.map((path) => ({ allow: { method: "GET", path } })),
+      );
+      assert.deepEqual(
+        endpoint.deny_rules,
+        paths.map((path) => ({ method: "HEAD", path })),
+      );
+      assert.throws(
+        () => compileOpenShellCredentialPolicy(withDirectPath(`${base}/13`, "api.github.com")),
+        /staged native credential policy is unsupported/,
+      );
+    }
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(policy, undefined, true),
+      /staged native credential policy is unsupported/,
+    );
+    // The frozen requests must agree with the immutable repository binding, even when
+    // the network and injection policies agree with each other.
+    const saved = repositoryCredentials.bindings[0]!;
+    assert.throws(
+      () =>
+        narrowOpenShellRepositoryRoutes(
+          {
+            ...context.revision,
+            repositoryCredentials: {
+              ...repositoryCredentials,
+              bindings: [{ ...saved, grant: { ...saved.grant, repositoryId: "75" } }],
+            },
+          },
+          allRoutes,
+        ),
+      /admitted repository credential policy is unsupported/,
+    );
+  }
   // Only the direct API port is replaced. Its neighboring ports stay in the idle policy.
   const snapshot = context.revision.sandboxPolicy!;
   const ranged = openShellRepositoryDeploymentPolicy(
@@ -6139,6 +6217,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
     ...f2.context,
     revision: {
       ...f2.context.revision,
+      ...(readOnly && { repositoryCredentials }),
       sandboxPolicy: context.revision.sandboxPolicy!,
       credentialDeployment: context.revision.credentialDeployment!,
     },

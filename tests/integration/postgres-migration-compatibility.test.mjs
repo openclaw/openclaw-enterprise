@@ -1861,6 +1861,7 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
+      [116, "preGitHubRepositoryReads"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3312,6 +3313,7 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
+      [116, "preGitHubRepositoryReads"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5887,6 +5889,7 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
+      [116, "preGitHubRepositoryReads"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6048,6 +6051,7 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
+      [116, "preGitHubRepositoryReads"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6711,6 +6715,7 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
+      [116, "preGitHubRepositoryReads"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6743,6 +6748,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [116, "CREATE FUNCTION"],
                 [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
@@ -6795,6 +6801,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubRepositoryReads") {
+          // Abort the second replacement after the numeric read validator is installed.
+          failAt =
+            "IF position('/pulls/**' IN pg_get_functiondef('occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure)) = 0 THEN RETURN; END IF;";
         } else if (history === "preGitHubIssueCreation") {
           // Abort the second replacement, after the new request validator is visible.
           failAt =

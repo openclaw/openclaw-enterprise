@@ -202,7 +202,10 @@ function checkedGitHubScope(
     config,
     namespaceId,
     scope.repositories,
-    deployment && scope.permissions.contents === "write" && scope.permissions.issues === "write",
+    // Only a deployment can add read families or issue creation to the approved ceiling.
+    deployment &&
+      ((config.registry.readPermissions !== undefined && scope.permissions.issues !== "write") ||
+        (scope.permissions.contents === "write" && scope.permissions.issues === "write")),
   );
   if (
     approved.appId !== scope.appId ||

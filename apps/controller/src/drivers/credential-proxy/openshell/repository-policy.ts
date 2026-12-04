@@ -16,9 +16,14 @@ import { limitRepositoryApi } from "../../repo/access/delivery.ts";
 import {
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
+  githubRepositoryReadRequest,
+  isGitHubIssueCreationRequest,
+  isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,
+  openShellCredentialMethodLimits,
+  requestPaths,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellCredentialRoute,
 } from "../../sandbox/openshell/credential-policy.ts";
@@ -109,7 +114,7 @@ export function narrowOpenShellRepositoryRoutes(
   });
   const git = openShellRepositoryCredentialRequests(grants);
   const issues =
-    requests.length > git.length + publication.length &&
+    requests.some(isGitHubIssueCreationRequest) &&
     grants.every(
       ({ access, apiLimits }) =>
         limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
@@ -118,7 +123,36 @@ export function narrowOpenShellRepositoryRoutes(
           githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
         )
       : [];
-  if (!isDeepStrictEqual(requests, [...git, ...publication, ...issues])) {
+  const reads: ReturnType<typeof githubRepositoryReadRequest>[] = [];
+  if (requests.some(isGitHubRepositoryReadRequest)) {
+    const ids = (revision.repositoryCredentials?.bindings ?? [])
+      .map(({ grant }) => grant.repositoryId)
+      .sort((a, b) => Number(a) - Number(b));
+    if (ids.length !== grants.length || new Set(ids).size !== ids.length) {
+      throw new Error("The admitted repository credential policy is unsupported.");
+    }
+    // One installation token has the same read families on every selected repository.
+    const families = (["issues", "pulls"] as const).filter((resource) => {
+      const permission = resource === "issues" ? "issues" : "pull_requests";
+      const first = githubRepositoryReadRequest(ids[0]!, resource);
+      return (
+        grants.every(
+          ({ apiLimits }) => limitRepositoryApi(apiLimits, permission, true, false) !== "none",
+        ) && requests.some((r) => isDeepStrictEqual(r, first))
+      );
+    });
+    // The GitHub Issues collection also returns pull requests.
+    if (!families.includes("pulls")) {
+      throw new Error("The admitted repository credential policy is unsupported.");
+    }
+    for (const id of ids) {
+      for (const resource of families) {
+        reads.push(githubRepositoryReadRequest(id, resource));
+      }
+    }
+  }
+  const api = [...publication, ...issues, ...reads];
+  if (!isDeepStrictEqual(requests, [...git, ...api])) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   const rulesByPath = new Map<string, ReturnType<typeof openShellGitServiceRules>>();
@@ -139,16 +173,17 @@ export function narrowOpenShellRepositoryRoutes(
     }
     const allowed = route.rules[0]?.allow;
     if (
-      [...publication, ...issues].some(
-        ({ binary, host, requestPolicy }) =>
+      api.some(
+        ({ binary, host, requestPolicy: { method, path } }) =>
           route.binary === binary &&
           route.host === host &&
           route.port === 443 &&
-          route.path === requestPolicy.path &&
-          route.endpointPath === requestPolicy.path &&
-          route.rules.length === 1 &&
-          allowed?.method === requestPolicy.method &&
-          allowed.path === requestPolicy.path,
+          route.path === path &&
+          route.endpointPath === path &&
+          isDeepStrictEqual(
+            route.rules,
+            requestPaths(path).map((p) => ({ allow: { method, path: p } })),
+          ),
       )
     ) {
       // TODO: Require HTTPS and the socket-opening executable when OpenShell supports them.
@@ -243,6 +278,7 @@ export function openShellRepositoryDeploymentPolicy(
           protocol: "rest",
           enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
           rules: route.rules,
+          ...openShellCredentialMethodLimits(route),
           credential_binding: { provider: route.provider },
         },
       ],

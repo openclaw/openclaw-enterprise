@@ -44,6 +44,22 @@ A Source grants no additional
 Agent access. See [assignment](../../guides/repository-credentials.md#assign-repositories)
 and [withdrawal](../credential-sources/withdrawal.md).
 
+### Reading private issues and pull requests
+
+On OpenShell with OCC TokenService and a Console-managed App account, both
+Read and Write can read the selected repositories' pull requests if the App
+allows that read. The Issues API also returns pull requests, so it needs both
+Issues and Pull requests read. Each GET family covers the collection and its
+descendants on the verified numeric repository ID. It includes read-only
+subresources such as reviews. It adds no write operations. Existing issue
+and pull request creation keep their own checks.
+
+Review the selection and deploy a new revision. A running Agent cannot gain
+these reads by renewing its token. Use the managed GitHub skill with the
+repository name from a link. The skill looks up the deployed ID locally.
+A missing mapping does not authorize a name-based request. Box and configured
+registries retain their current routes.
+
 ### Optional Installation limit across Clients
 
 By default there is no additional limit. An Installation administrator can

@@ -55,6 +55,7 @@ export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
 /** OpenShell also matches HEAD on GET. Keep it out of read grants unless explicitly admitted. */
 export function openShellCredentialMethodLimits(route: OpenShellCredentialRoute) {
   const denyHeadWhenGetOnly =
+    (route.binding.consumer.kind === "repository" && route.path.endsWith("/**")) ||
     (route.binding.consumer.kind === "model" &&
       route.host === CODEX_HOSTED_PLUGIN_API.host &&
       route.port === CODEX_HOSTED_PLUGIN_API.port &&
@@ -178,7 +179,7 @@ function inheritSubtreeRules(
   }
 }
 
-function requestPaths(path: string): readonly string[] {
+export function requestPaths(path: string): readonly string[] {
   return path.endsWith("/**") ? [path.slice(0, -3) || "/", path] : [path];
 }
 
@@ -370,6 +371,15 @@ export function compileOpenShellCredentialPolicy(
       }
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
+      // Only the OCC issuer admits repository API reads on the current live App path.
+      if (
+        nativeSourceOwner &&
+        binding.consumer.kind === "repository" &&
+        request.host === "api.github.com" &&
+        method === "GET"
+      ) {
+        credentialPolicyFailure();
+      }
       if (binding.consumer.kind === "credential_source") {
         if (
           protocol !== "rest" ||
