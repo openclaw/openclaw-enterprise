@@ -8,6 +8,7 @@ import {
   readManifest,
   receiptsMatchEntries,
   refuse,
+  requireLegacyProxyRetirementReady,
   requireReceiptsMatchEntries,
 } from "./migration-history-preflight.ts";
 
@@ -220,6 +221,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubDiscovery";
   }
   if (count === 114 && completedCount > 114) {
+    return "preLegacyProxySourceRetirement";
+  }
+  if (count === 115 && completedCount > 115) {
     return "preUpstreamProxyCredentialSources";
   }
   if (count === completedCount) {
@@ -602,7 +606,7 @@ async function checkMigration0097(client, installedCount, targetCount) {
  */
 async function checkMigration0118(client, installedCount, targetCount) {
   // These counts cover the schemas that store upstream proxy Namespace Secret selections.
-  if (installedCount < 91 || installedCount >= 115 || targetCount < 115) {
+  if (installedCount < 91 || installedCount >= 116 || targetCount < 116) {
     return;
   }
   const { rows } = await client.query(
@@ -702,6 +706,18 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
+      const retirement = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_legacy_proxy_sources"),
+      );
+      // 0060 introduced the Proxy. The first supported history with it is 0062,
+      // which already has both the enrollment and prepared Git tables.
+      if (installedCount >= 62 && installedCount <= retirement) {
+        const guard = migrations[retirement]?.sql[0];
+        if (!guard) {
+          refuse("the pending legacy Proxy retirement has no readiness guard");
+        }
+        await requireLegacyProxyRetirementReady(client, guard);
+      }
       await checkMigration0118(client, installedCount, migrations.length);
     }
     if (!checkOnly) {

@@ -801,6 +801,13 @@
       "breakpoints": true
     },
     {
+      "idx": 117,
+      "version": "7",
+      "when": 1787000000117,
+      "tag": "0117_retire_legacy_proxy_sources",
+      "breakpoints": true
+    },
+    {
       "idx": 118,
       "version": "7",
       "when": 1787000000118,

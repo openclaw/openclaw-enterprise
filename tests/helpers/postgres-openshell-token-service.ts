@@ -84,7 +84,7 @@ async function prepareController(t: TestContext, options: Options) {
   const drivers = await loadInstallationFile(t, startup, { environment });
   assert.ok(drivers?.openShellTokenServiceBackend);
   const backend = drivers.openShellTokenServiceBackend;
-  const proxy = drivers.credentialDeliveryRegistration?.require("credential_proxy_delivery");
+  const proxy = drivers.credentialDeliveryRegistration?.require("credential_proxy");
   assert.ok(proxy);
 
   const authSecret = "openshell-token-service-test-session-secret";
@@ -122,7 +122,7 @@ async function prepareController(t: TestContext, options: Options) {
   Object.assign(drivers.computeDriver, { apiClients: Promise.resolve({ core: occSecretStorage }) });
   controller.registerDriver(drivers.computeDriver);
   controller.registerDriver(proxy);
-  controller.selectDriver("credential_proxy_delivery", proxy.id);
+  controller.selectDriver("credential_proxy", proxy.id);
   return {
     startup,
     drivers: { ...drivers, secretDriver },

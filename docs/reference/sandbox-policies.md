@@ -200,7 +200,8 @@ Select the GitHub App Client and per-repository access in the Agent's
 and derives the Git-only policy when it admits the Agent revision. Deployment
 returns `409 RESOURCE_CONFLICT` if the Agent also has a separately saved
 `repositoryNetworkPolicy`, including an empty list. Omitting the field in a
-policy update retains the saved list. Use an Agent draft without that list.
+policy update retains the saved list. To remove it, follow the
+[withdrawal and reset steps](#separately-saved-repository-grants).
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
 Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
@@ -211,20 +212,23 @@ revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-
 
 ### Separately saved repository grants
 
-The Sandbox policy API retains a separate grant list for legacy or qualified
-Driver paths that support it. A policy GET requires Agent and SandboxPolicy
-`read`. Its `repositoryNetworkPolicySaveSupported` field indicates whether the
-caller can submit a list for validation or withdraw an existing list. PUT
-requires editing enabled, Agent `manage_policy`, SandboxPolicy `update`, and
-the current `expectedVersion`.
+The Sandbox policy API retains grant lists saved by earlier versions. A policy
+GET requires Agent and SandboxPolicy `read`. If
+`repositoryNetworkPolicySaveSupported` is true, an authorized editor can
+request withdrawal or reset. PUT requires editing enabled, Agent
+`manage_policy`, SandboxPolicy `update`, and the current `expectedVersion`.
+Withdrawal and reset also require SandboxPolicy `read`.
 
-A first list or nonempty replacement requires empty ordinary additions,
-a readable Configuration and model credential, current Namespace authority,
-and a qualified Compute and Sandbox pair. An empty list denies all repositories
-and requires SandboxPolicy `read`. If Driver support is lost, send
-`additions: []` and `repositoryNetworkPolicy: []` to withdraw the desired grants.
-The list remains saved. Live apply refuses an explicit list. Stop and confirm
-the running workload has retired to end its current access.
+Send `additions: []` and `repositoryNetworkPolicy: []` to withdraw an existing
+list. Withdrawal keeps an empty list saved. If the Agent is running, stop it
+and wait for Stop to succeed to end live access.
+
+To remove the empty list, clear the Agent's saved Git access. Confirm that the
+Agent is stopped with no selected revision or unfinished deployment, and that
+any requested Stop has succeeded.
+Send a versioned PUT with `resetLegacyRepositoryPolicy: true`,
+`repositoryNetworkPolicy: []`, and the unchanged ordinary additions. The
+response omits the list after reset. Live apply refuses an explicit list.
 
 When a Channel needs a bound Secret, OCC checks the saved repository policy
 and the caller's Secret access before handing the value to the Channel Driver.

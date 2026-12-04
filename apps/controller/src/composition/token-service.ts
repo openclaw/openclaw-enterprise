@@ -160,7 +160,7 @@ export async function installTokenServiceDriver(
   if (!selection || !drivers) {
     return;
   }
-  const delivery = drivers.credentialDeliveryRegistration?.require("credential_proxy_delivery");
+  const delivery = drivers.credentialDeliveryRegistration?.require("credential_proxy");
   const live = drivers.repositoryAdmission?.live;
   const githubApp = drivers.repositoryRegistry && {
     registry: drivers.repositoryRegistry,
@@ -369,7 +369,7 @@ export async function installTokenServiceDriver(
       const checkSelection = () =>
         source.tokenServiceInstanceId === instanceId &&
         controller.selectedDriver("sandbox") === sandbox &&
-        controller.selectedDriver("credential_proxy_delivery") === delivery &&
+        controller.selectedDriver("credential_proxy") === delivery &&
         controller.selectedDriver("token_service") === owner
           ? undefined
           : { unavailable: "The selected delivery pair or TokenService changed." };
@@ -388,7 +388,7 @@ export async function installTokenServiceDriver(
         signal.throwIfAborted();
         if (
           controller.selectedDriver("sandbox") !== sandbox ||
-          controller.selectedDriver("credential_proxy_delivery") !== delivery ||
+          controller.selectedDriver("credential_proxy") !== delivery ||
           controller.selectedDriver("token_service") !== owner ||
           grant.agentId !== agentId ||
           grant.namespace !== kubernetesNamespaceName(sourceRef.namespaceId)
@@ -513,7 +513,7 @@ export async function installTokenServiceDriver(
     );
     delivery.bindSourceNamespaceResolver(async (sourceRef, signal) => {
       signal.throwIfAborted();
-      if (controller.selectedDriver("credential_proxy_delivery") !== delivery) {
+      if (controller.selectedDriver("credential_proxy") !== delivery) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
       const { namespace, source } = await state.read(async (view) => ({
@@ -562,7 +562,7 @@ export async function installTokenServiceDriver(
         }
         signal.throwIfAborted();
         if (
-          controller.selectedDriver("credential_proxy_delivery") !== delivery ||
+          controller.selectedDriver("credential_proxy") !== delivery ||
           controller.selectedDriver("token_service") !== owner
         ) {
           refuseDelivery("delivery_owner_changed");
@@ -712,7 +712,7 @@ export async function installTokenServiceDriver(
                   withdrawalKeys.some(
                     (key) => lockedRepositoryWithdrawals.get(key) !== undefined,
                   ) ||
-                  controller.selectedDriver("credential_proxy_delivery") !== delivery ||
+                  controller.selectedDriver("credential_proxy") !== delivery ||
                   controller.selectedDriver("token_service") !== owner ||
                   repositoryAccessAuthorizesStagedRevision(
                     locked.agent.repositoryAccess,

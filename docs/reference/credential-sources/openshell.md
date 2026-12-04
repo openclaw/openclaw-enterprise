@@ -29,8 +29,8 @@ and Plugin limits.
 
 ## Configure the Installation
 
-Start with Kubernetes Compute and the bundled OpenShell Sandbox. The Sandbox
-supplies the paired Credential Proxy automatically. Omit the legacy
+Start with Kubernetes Compute and the bundled OpenShell Sandbox. OCC registers
+the paired Credential Proxy automatically. Startup rejects the retired
 `drivers.credential_proxy` setting. Give the API and Worker the same Installation
 configuration.
 
