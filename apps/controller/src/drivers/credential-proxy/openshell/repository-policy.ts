@@ -17,7 +17,10 @@ import {
   canonicalizeRepositoryRequests,
   isAllowedOpenShellGitBinary,
 } from "./repository-requests.ts";
-import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
+import {
+  githubIssueCreationRequest,
+  githubPullRequestCreationRequest,
+} from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
@@ -101,19 +104,30 @@ export function narrowOpenShellRepositoryRoutes(
   const requests = canonicalizeRepositoryRequests(
     injection.allowedRequests.map(injectionRequestMatch),
   );
+  if (!requests) {
+    throw new Error("The admitted repository credential policy is unsupported.");
+  }
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
   const publication = grants.flatMap(({ repository, access, apiLimits }) => {
     if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
       return [];
     }
     const request = githubPullRequestCreationRequest(repository);
-    return requests?.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
+    return requests.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
   });
-  const expected = canonicalizeRepositoryRequests([
-    ...openShellRepositoryCredentialRequests(grants),
-    ...publication,
-  ]);
-  if (!requests || !expected || !isDeepStrictEqual(requests, expected)) {
+  const git = openShellRepositoryCredentialRequests(grants);
+  const issues =
+    requests.length > git.length + publication.length &&
+    grants.every(
+      ({ access, apiLimits }) =>
+        limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
+    )
+      ? grants.map(({ repository }) =>
+          githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
+        )
+      : [];
+  const expected = canonicalizeRepositoryRequests([...git, ...publication, ...issues]);
+  if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   const rulesByPath = new Map<string, ReturnType<typeof openShellGitServiceRules>>();
@@ -134,7 +148,7 @@ export function narrowOpenShellRepositoryRoutes(
     }
     const allowed = route.rules[0]?.allow;
     if (
-      publication.some(
+      [...publication, ...issues].some(
         ({ binary, host, requestPolicy }) =>
           route.binary === binary &&
           route.host === host &&

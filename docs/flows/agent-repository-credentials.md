@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30"
+last_updated_session: "authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f"
 ---
 
 # Agent repository credential flow
@@ -130,7 +130,7 @@ The picker and OCC require matching token permissions. After discovery,
 `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority through save.
 Deployment rechecks IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
-With OpenShell custody it needs [its own operator access](../reference/credential-sources/openshell.md#github-app-custody).
+With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
 On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`
 records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
 and active revisions. OpenShell renewal runs independently.
@@ -171,7 +171,12 @@ identity and grants. Legacy sessions include the configured deadline.
 reuses a ready GitHub App Source only for an exact repository set; issuance drops
 unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
 [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
-when the Agent reads every Source repo. OCC freezes Source and rules; Worker and Proxy
+when the Agent reads every Source repo. On a live GitHub App account with OCC
+TokenService, a reviewed Agent with Write on every repository on the token
+can also create issues if the App permits Issues write. OpenShell and Box
+admit `POST /repos/{owner}/{repo}/issues`. Box needs the GitHub API endpoint. GitHub handles
+all issue fields, including parent links. Verify uncertain writes before retrying.
+OCC freezes Source and rules. Worker and Proxy
 enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
 and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
 (`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
@@ -376,6 +381,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-12-04 03:43: Trace GitHub discovery, approval and withdrawal. (authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30 - f74206a1738b52baa8e0db1eddb8ffd8d1927141)
 
 - 2026-12-03 17:00: Any Sandbox process may send Git requests.

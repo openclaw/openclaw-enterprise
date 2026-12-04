@@ -41,6 +41,7 @@ import {
   startController,
 } from "../helpers/postgres-platform-state.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
+import { withPool } from "../helpers/postgres-database.mjs";
 import {
   catalogDigest,
   initialSchemaState,
@@ -1859,6 +1860,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubIssueCreation"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2661,11 +2663,7 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
   await upgrade(policyVersion);
 
   // Verify all existing pre-0103 rows still load through OCC.
-  const application = new URL(db.migrationUrl);
-  application.username = "occ_app";
-  application.password = "occ-app-local";
-  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-  try {
+  async function verifyRevisions(pool) {
     const state = new PostgresPlatformState(pool);
     const loadedAgent = await state.read((view) =>
       view.agents.findAgent(namespaceId, original.agent_id),
@@ -2744,9 +2742,8 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
       currentSpec({ subjectKind: "agent", access: "read", version: readPolicyVersion }),
       6,
     );
-  } finally {
-    await pool.end();
   }
+  await withPool(db.applicationUrl, verifyRevisions, { max: 1 });
 }
 
 async function assertDirectTemplateCredentialSourcesUpgrade(
@@ -3314,6 +3311,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubIssueCreation"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5888,6 +5886,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubIssueCreation"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6048,6 +6047,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubIssueCreation"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6710,6 +6710,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubIssueCreation"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6742,6 +6743,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
                 [111, "GRANT"],
@@ -6793,6 +6795,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubIssueCreation") {
+          // Abort the second replacement, after the new request validator is visible.
+          failAt =
+            "IF position('/issues' IN pg_get_functiondef('occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure)) = 0 THEN RETURN; END IF;";
         } else if (history === "preGitHubDiscovery") {
           // Fail the final revision guard after the approval tables and grants exist.
           failAt =
