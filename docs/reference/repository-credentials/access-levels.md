@@ -4,8 +4,8 @@ For Credential Design 1.0, choose repository **Read** or **Read/write**.
 CredentialService supplies credentials for admitted Git operations. Either access
 level can permit [public repository metadata](#public-repository-metadata).
 Read/write can also authorize [pull request creation](#pull-request-creation)
-when the additional conditions are met. The prepared broker and deprecated
-protected profiles documented below are outside 1.0.
+subject to the Source's Repository coverage. Branch protection and the separate
+prepared broker are outside Credential Design 1.0.
 
 ## Console-managed access
 
@@ -76,11 +76,13 @@ whose profile is not allowed by the Namespace policy.
 
 For `github-repository`, `profiles` must contain only that value and the Namespace
 policy must include the GitHub App token `permissions`, such as `contents: write`
-and `metadata: read`. The map is the installation token's ceiling. Native Git
-(`nativeGit: "v1"`) tokens and CredentialService Git Sources request only `metadata`,
-`contents`, `workflows: write` with Git write, and the issue and pull request
-levels an admitted route can use. OCE admits Agent requests within that scope.
-GitHub enforces repository and branch rules.
+and `metadata: read`. The map sets the maximum token permissions.
+
+For a GitHub App Source, CredentialService requests `metadata: read` and the configured
+`contents` permission. With `contents: write`, it can also request `workflows: write`
+when configured and `pull_requests: write` when at least one selected repository
+permits pull request creation. It omits issue permissions. The Sandbox limits each
+Agent to its admitted routes. GitHub enforces repository and branch rules.
 
 For a legacy session with one `github-repository` binding, the Installation and Namespace can opt into
 [standing approval](../../guides/repository-credentials.md#keep-git-access-on-the-same-running-agent).
@@ -102,9 +104,8 @@ The other profiles do not accept a custom registry `permissions` map. Their
 effective permissions and supported operations depend on the selected delivery,
 as described below. `git-full` does not mean unrestricted GitHub administration.
 
-Installation-wide access uses a separate
-[`installationAccess` entry](protected-openshell-git.md#grant-access-to-a-github-app-installation);
-`github-installation` is not a value in a repository's `profiles` list.
+The retired protected adapter supported an
+[installation-wide access mode](protected-openshell-git.md#grant-access-to-a-github-app-installation).
 
 ### CredentialService registry example
 

@@ -41,7 +41,7 @@ and per-tool sandboxes are deferred.
 Select `drivers.sandbox` with Kubernetes Compute. The [`openshell` Backend](../backends.md#openshell-gateway)
 must list the Sandbox ID. Configure the Gateway service connection and WSS CA
 (`rootCertificatePath`) on that Backend. The Sandbox registration supplies
-`credential_proxy_delivery` for managed Sources.
+`credential_proxy` for managed Sources.
 
 ```yaml
 drivers:
@@ -102,27 +102,23 @@ An uninspected rule for that host conflicts.
 
 Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
 
-### Protected Codex artifact rules
+### Codex Plugin artifact rules
 
 List [approved artifact rules](../../snippets/openshell-quickstart/plugin-network-policy.yaml)
 in `policy.codexArtifactRuleNames`, for example
 `codexArtifactRuleNames: [codex-plugin-artifacts]`. Each name must identify
 exactly one `policy.networkPolicies` rule.
 
-Require bundled Codex executable paths, exact DNS hosts, port 443,
-`protocol: rest`, `enforcement: enforce` and `access: read_only`.
+Use bundled Codex executable paths, exact DNS hosts, port 443,
+`protocol: rest`, `enforcement: enforce`, and `access: read_only`.
 Omit `tls` for verified REST TLS inspection. Admission rejects explicit TLS
 modes, wildcards, IP addresses, GitHub repository hosts, reserved names,
-credential fields and Provider fields.
+credential fields, and Provider fields.
 
-Protected dedicated Codex repository execution freezes only the declared rules
-with empty Agent additions. Without a declaration it grants no artifact access.
-Preparation and replay use the saved rules. Live apply is unavailable. Changing
-them requires a new revision.
-
-For standalone dedicated Codex Agents, OpenShell removes the declared rules when
-no plugin is enabled. With a hosted plugin and a staged PAT, package downloads
-use the admitted executable and carry no PAT. Other defaults keep their scope.
+For a Dedicated Codex Agent without an enabled Plugin, OpenShell removes the
+declared artifact rules. When a hosted Plugin uses a staged PAT, package
+downloads use the admitted executable without a PAT. Other network defaults
+retain their scope.
 
 ### Gateway readiness and workspace
 

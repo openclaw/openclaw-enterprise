@@ -62,11 +62,9 @@ graph TD
 The API, worker, and Helm Installation check validate and construct the bundled
 OpenShell Drivers only when selected. Kubernetes Compute also imports managed
 OpenShell classes to select the Harness runtime. These imports do not load gRPC.
-`apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts:startListener`
-and `apps/controller/src/backends/openshell/supervisor-middleware/binding.ts:bindOpenShellMiddleware`
-load the authority transport when starting their selected listeners. An
-Installation without OpenShell can therefore pass startup and the Helm upgrade
-check when the OpenShell transport is unavailable.
+The selected [OpenShell Backend](../reference/backends.md#openshell-gateway)
+supplies the Gateway transport. The signed request guard starts separately for
+[managed Plugins](agent-plugins.md).
 
 Each process reads the same trusted startup YAML. Configuration, IAM, Compute,
 and optional Sandbox selections may name an operator-installed package;
@@ -158,16 +156,15 @@ environment and file reads past construction.
 `apps/controller/src/composition/driver-packages.ts:createExternalSandboxDriver`
 calls the package factory once. The factory can return a Sandbox Driver. With
 OCC CredentialService, it can also return one registration for `sandbox` and
-`credential_proxy_delivery`. An explicit legacy `credential_proxy` selection
-requires that capability on the same registration. Delivery alone does not
-start the legacy issuer exchange.
+`credential_proxy`. The Sandbox selection configures the package. CredentialService
+selects credential delivery through that registration.
 
 `packages/occ/src/installed-driver.ts:InstalledDriver` checks capability
 contracts and identity. If validation fails, the loader calls the package's
 close hook when present and preserves the startup error. The Worker uses the
 registration's lifecycle hooks and closes the registration on shutdown.
-Registration alone does not qualify a new staged deployment. The bundled
-OpenShell pair still has to validate the policy.
+Deployment also requires an admitted Sandbox and Credential Proxy pair. The pair
+validates the staged policy before Compute starts the Harness.
 
 Kubernetes-specific image and projected-credential requirements apply only to
 bundled Kubernetes Compute. SSH preflight verifies local SSH files and probes

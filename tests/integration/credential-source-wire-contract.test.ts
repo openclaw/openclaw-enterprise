@@ -96,7 +96,7 @@ test("published CredentialService source request schemas validate managed static
   }
 });
 
-test("namespace Source registration distinguishes CredentialService material from protected Proxy references", async (t) => {
+test("namespace Source registration accepts CredentialService material and refuses protected Proxy references", async (t) => {
   const { route, validatorCompiler } = await publishedCredentialComponents(t);
   const create = occApiRoutes.find(
     (candidate) => candidate.operationId === "createCredentialSource",
@@ -123,7 +123,7 @@ test("namespace Source registration distinguishes CredentialService material fro
   };
 
   assert.equal(register(managed), true);
-  assert.equal(register(prepared), true);
+  assert.equal(register(prepared), false);
   assert.equal(
     register({ name: managed.name, type: "static", connectionTemplateId: `ctp_${uuid}` }),
     false,

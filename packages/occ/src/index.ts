@@ -1,10 +1,7 @@
 export { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
 export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
-export {
-  oauthConsentUpgradeRequired,
-  type LegacyCredentialSourceMetadata,
-} from "./credential-source-metadata.ts";
+export { oauthConsentUpgradeRequired } from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";
 export type { CreateNamespaceInput } from "./namespace-operations.ts";
 export { namespaceCleanupPlan, participantCleanupSkippedDetail } from "./namespace-lifecycle.ts";
@@ -38,7 +35,6 @@ export {
   readOAuthTokenResponse,
   refreshPinnedOAuthGrant,
 } from "./oauth-token-endpoint.ts";
-export { reduceCredentialPolicy, isReducedCredentialPlan } from "./credential-policy-reduction.ts";
 export { CredentialDeliveries } from "./state/credential-deliveries.ts";
 export type { CredentialDeliveryKey } from "./state/credential-deliveries.ts";
 export { CredentialDeliveryReductions } from "./state/credential-delivery-reductions.ts";
@@ -66,14 +62,6 @@ export type {
   RuntimeFailureEvidence,
   FirstDeploymentReceipt,
 } from "@openclaw-enterprise/contracts";
-export {
-  CredentialProxy,
-  resolveCredentialProxyCapacity,
-  STREAM_LEASE_CEILING_MS,
-  STREAM_LEASE_IDLE_MS,
-  STREAM_LEASE_RECHECK_MS,
-} from "./credential-proxy.ts";
-export type { CredentialProxyCapacity } from "./credential-proxy.ts";
 export type {
   BundledPresetVersion,
   CreatePresetInput,
@@ -169,13 +157,9 @@ export {
   NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
   configurationSettingMessage,
-  CredentialProxyAdmissionError,
-  CredentialProxyRepositoryOnlyError,
   CredentialSourceConfigError,
   CredentialSourceDriverError,
   CredentialSourceRevisionError,
-  CredentialSourceTypeNotOfferedError,
-  CredentialSourceUnprotectedError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   CredentialWithdrawalNotFoundError,
@@ -470,10 +454,7 @@ export type {
   ModelCredentialPresetInput,
 } from "./agent-deployment-admission.ts";
 export type { LookupChannelDirectoryInput } from "./setup-discovery.ts";
-export type {
-  CreateCredentialSourceInput,
-  RotateCredentialSourceInput,
-} from "./credential-source-operations.ts";
+export type { RotateCredentialSourceInput } from "./credential-source-operations.ts";
 export { PostgresMetricsSnapshot } from "./state/postgres-metrics.ts";
 export type { PlatformMetricsSnapshot } from "./state/postgres-metrics.ts";
 

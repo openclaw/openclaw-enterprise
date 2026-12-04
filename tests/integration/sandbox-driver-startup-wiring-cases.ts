@@ -19,15 +19,10 @@ import type {
   ConfigurationValidationError,
   OpenShellBackendConfiguration,
 } from "../../packages/contracts/src/index.ts";
-import {
-  ConfigurationHarnessError,
-  DriverSelectionError,
-  OpenClawController,
-} from "../../packages/occ/src/index.ts";
+import { ConfigurationHarnessError, OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { reservedPortArgs } from "../helpers/available-port.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
 import { createSandboxCodexHarnessChecks } from "./sandbox-driver-codex-harness-cases.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
@@ -146,74 +141,60 @@ export function registerSandboxDriverStartupWiringCases() {
     );
   });
 
-  test("startup selects native credential delivery without a legacy Credential Gateway", async (t) => {
+  test("startup selects native credential delivery with CredentialService", async (t) => {
     const configuration = sandboxInstallation();
-    // A Gateway service remains configured, without any legacy CredentialGatewayDriver selection.
     Object.assign(configuration.drivers, { credential_service: { id: "occ", configuration: {} } });
     const runtime = await loadInstallationFile(t, configuration);
-    const owner = runtime!.credentialDeliveryRegistration!;
-    const proxy = owner.require("credential_proxy_delivery");
+    assert.ok(runtime);
+    assert.equal(runtime.installation.drivers.credential_service?.id, "occ");
+    const owner = runtime.credentialDeliveryRegistration!;
+    const proxy = owner.require("credential_proxy");
 
     assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
-    assert.equal(owner.require("sandbox"), runtime!.sandboxDriver);
+    assert.equal(owner.require("sandbox"), runtime.sandboxDriver);
     const controller = new OpenClawController(
       { id: "ins_native", name: "Native", createdAt: "2026-11-20T00:00:00Z" },
       {
-        ...installationControllerOptions(runtime!.installation),
-        namespaceLifecycleBindings: runtime!.namespaceLifecycleBindings,
-        backends: runtime!.installation.backend,
+        ...installationControllerOptions(runtime.installation),
+        namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+        backends: runtime.installation.backend,
       },
     );
-    installSelectedSandboxDrivers(controller, runtime!);
+    installSelectedSandboxDrivers(controller, runtime);
     await controller.validateBackendConfiguration();
-    assert.equal(controller.selectedDriver("credential_proxy_delivery"), proxy);
-    assert.throws(() => controller.selectedDriver("credential_gateway"), DriverSelectionError);
+    assert.equal(controller.selectedDriver("credential_proxy"), proxy);
   });
 
-  test("startup keeps the protected OpenShell owner when native delivery is selected", async (t) => {
-    const configuration = createCredentialProxyInstallationConfiguration();
-    const protectedOnly = (await loadInstallationFile(t, configuration))!;
-    const mixed = (await loadInstallationFile(t, {
-      ...configuration,
-      drivers: { ...configuration.drivers, credential_service: { id: "occ", configuration: {} } },
-    }))!;
-    const owner = mixed.credentialDeliveryRegistration!;
-    assert.equal(owner, mixed.protectedDriver);
-    // Selecting native delivery leaves the protected registration identity stable.
-    assert.deepEqual(owner.ref, protectedOnly.protectedDriver!.ref);
-    const controller = new OpenClawController(
-      { id: "ins_mixed", name: "Mixed", createdAt: "2026-11-20T00:00:00Z" },
-      {
-        ...installationControllerOptions(mixed.installation),
-        namespaceLifecycleBindings: mixed.namespaceLifecycleBindings,
-      },
-    );
-    installSelectedSandboxDrivers(controller, mixed);
-    assert.equal(controller.selectedDriver("sandbox"), owner.require("sandbox"));
-    assert.equal(controller.selectedDriver("credential_proxy"), owner.require("credential_proxy"));
-    assert.equal(
-      controller.selectedDriver("credential_proxy_delivery"),
-      owner.require("credential_proxy_delivery"),
-    );
-  });
-
-  test("startup refuses retired Gateway and Refresh selections", async (t) => {
-    for (const key of ["credential_gateway", "credential_refresh"]) {
+  test("startup refuses retired credential driver selections", async (t) => {
+    for (const [key, message] of [
+      [
+        "credential_gateway",
+        /drivers\.credential_gateway is retired\. Select CredentialService and a Sandbox/,
+      ],
+      [
+        "credential_refresh",
+        /drivers\.credential_refresh is retired\. Select CredentialService and a Sandbox/,
+      ],
+      [
+        "credential_proxy",
+        /legacy drivers\.credential_proxy startup setting is retired\. Select CredentialService and a Sandbox/,
+      ],
+    ] as const) {
       await rejectsAtStartup(
         t,
         (configuration) => {
           Object.assign(configuration.drivers, { [key]: { id: "retired", configuration: {} } });
         },
-        new RegExp(`drivers\\.${key} is retired\\. Select CredentialService and Credential Proxy`),
+        message,
+      );
+      await rejectsAtStartup(
+        t,
+        (configuration) => {
+          Object.assign(firstBackend(configuration).drivers, { [key]: "retired" });
+        },
+        new RegExp(`drivers\\.${key}`),
       );
     }
-    await rejectsAtStartup(
-      t,
-      (configuration) => {
-        Object.assign(firstBackend(configuration).drivers, { credential_gateway: "retired" });
-      },
-      /selects retired credential Drivers/,
-    );
   });
 
   test("startup rejects an OpenShell Backend whose Sandbox is not selected", async (t) => {

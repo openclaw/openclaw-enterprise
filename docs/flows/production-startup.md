@@ -147,9 +147,7 @@ and API rollout. `files/migrate-selected-image.cjs` validates the image's
 `db:migrate:production` entry and forwards arguments in-process. Flagged modes
 require `NODE_ENV=production`. Bare legacy entries permit only unflagged apply.
 `formatStartupConfigurationFailure` and `configurationLogDetails` report
-up to 32 fields without values. When `OCC_EGRESS_AUTHORITY_PORT` or
-`OCC_OPENSHELL_GIT_PORT` is set, `requireChartListener` reports refused
-ports, hosts or paths as `CHART_LISTENER_MISMATCH`.
+up to 32 fields without values.
 
 For [OpenShell custody](../reference/credential-sources/openshell.md),
 [`loadInstallationConfiguration`](../../apps/controller/src/composition/installation-config.ts)

@@ -12,7 +12,6 @@ import {
   admitRepositoryNetworkPolicy,
   type AgentRevision,
   type ComputeDriver,
-  type SandboxDriver,
   type RepositoryNetworkGrant,
   type SandboxNetworkGrant,
   type SandboxPolicy,
@@ -25,6 +24,7 @@ import {
   ScopeViolationError,
   type PlatformStateStore,
 } from "../../packages/occ/src/index.ts";
+import { assertScopedRepositoryHistory } from "../../packages/occ/src/repository-network-policy.ts";
 import { seedPlatformState } from "../conformance/platform-state-contract-fixture.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 
@@ -762,10 +762,134 @@ export async function editStoredRepositoryGrants(
   assert.equal(regrant.statusCode, 409, regrant.body);
   assert.deepEqual(await stored(), cleared);
 
+  const reset = (policy: SandboxPolicy) =>
+    inject("PUT", path, {
+      expectedVersion: policy.version,
+      additions: policy.additions,
+      repositoryNetworkPolicy: [],
+      resetLegacyRepositoryPolicy: true,
+    });
+  const expectResetRefused = async (policy: SandboxPolicy) => {
+    const response = await reset(policy);
+    assert.equal(response.statusCode, 409, response.body);
+    assert.equal(response.json().error.code, "RESOURCE_CONFLICT");
+    assert.deepEqual(await stored(), policy);
+  };
+  await expectResetRefused(cleared);
+
+  const stop = () => inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/stop`);
+  const stopState = async () => {
+    const { rows } = await pool.query<{ state: string }>(
+      `SELECT state FROM occ.controller_work
+       WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped'
+       ORDER BY created_at DESC, idempotency_key DESC LIMIT 1`,
+      [namespace.id, agent.id],
+    );
+    return rows[0]?.state;
+  };
+  const waitForStop = (expected: "succeeded" | "failed_permanent") =>
+    waitFor(`Agent Stop ${expected}`, async () => (await stopState()) === expected || undefined);
+  const release = Promise.withResolvers<void>();
+  const stopRevision = fixture.computeDriver.stopRevision.bind(fixture.computeDriver);
+  let failStop = false;
+  let confirmingStop = false;
+  fixture.computeDriver.stopRevision = async (...args) => {
+    if (failStop) {
+      confirmingStop = true;
+      await release.promise;
+      throw new Error("Fixture Compute cannot confirm Stop");
+    }
+    return stopRevision(...args);
+  };
+  const worker = createControllerWorker({
+    pool: new pg.Pool({ connectionString: databaseUrl }),
+    drivers: createBackendWorkerDrivers(fixture.computeDriver, [], {
+      secretDriver: fixture.controller.selectedDriver("secret"),
+    }),
+    maxAttempts: 1,
+    pollIntervalMs: 20,
+    emit() {},
+  });
+  let resetPolicy: SandboxPolicy;
+  try {
+    const stopping = await stop();
+    assert.equal(stopping.statusCode, 202, stopping.body);
+    await worker.start();
+    await waitForStop("succeeded");
+
+    // Ordinary policy editing and repeated withdrawal cannot remove the deny-all fence.
+    const ordinary = await inject("PUT", path, {
+      expectedVersion: cleared.version,
+      additions: [addition],
+    });
+    assert.equal(ordinary.statusCode, 200, ordinary.body);
+    const network = { ...cleared, version: cleared.version + 1, additions: [addition] };
+    const repeated = await inject("PUT", path, {
+      ...withdrawal,
+      expectedVersion: network.version,
+      additions: [addition],
+    });
+    assert.equal(repeated.statusCode, 200, repeated.body);
+    const stillDenied = { ...network, version: network.version + 1 };
+    assert.deepEqual(await stored(), stillDenied);
+
+    // A retained revision can still need a Stop even after the active pointer is gone.
+    failStop = true;
+    const retry = await stop();
+    assert.equal(retry.statusCode, 202, retry.body);
+    await waitFor(
+      "Compute is confirming the retained revision Stop",
+      async () => (confirmingStop && (await stopState()) === "claimed") || undefined,
+    );
+    await expectResetRefused(stillDenied);
+    release.resolve();
+    await waitForStop("failed_permanent");
+    await expectResetRefused(stillDenied);
+
+    failStop = false;
+    const recover = await stop();
+    assert.equal(recover.statusCode, 202, recover.body);
+    await waitForStop("succeeded");
+    const removed = await reset(stillDenied);
+    assert.equal(removed.statusCode, 200, removed.body);
+    const { repositoryNetworkPolicy: _legacy, ...withoutLegacy } = stillDenied;
+    resetPolicy = { ...withoutLegacy, version: stillDenied.version + 1 };
+    assert.deepEqual(removed.json().data, resetPolicy);
+    assert.deepEqual(await stored(), resetPolicy);
+
+    const replacement = await inject(
+      "POST",
+      `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+    );
+    assert.equal(replacement.statusCode, 202, replacement.body);
+    const replacementId = replacement.json().data.id as string;
+    await waitFor("replacement revision reconciles without the legacy policy", async () => {
+      const work = await state.read((view) =>
+        view.operations.findWork(`agent_revision:${replacementId}:reconcile`),
+      );
+      if (work?.state === "failed_permanent") {
+        throw new Error(`Replacement revision failed: ${work.reasonCode}`);
+      }
+      return work?.state === "succeeded" || undefined;
+    });
+    const next = await state.read((view) =>
+      view.revisions.findRevision(namespace.id, agent.id, replacementId),
+    );
+    assert.equal(next?.sandboxPolicy?.repositoryNetworkPolicy, undefined);
+    assert.deepEqual(next?.sandboxPolicy?.additions, [addition]);
+    assert.deepEqual(
+      (await revisionRead())?.sandboxPolicy?.repositoryNetworkPolicy,
+      snapshotPolicy(grants),
+    );
+  } finally {
+    release.resolve();
+    await worker.stop();
+  }
+
   await deny("update");
-  const forbidden = await inject("PUT", path, { ...withdrawal, expectedVersion: cleared.version });
+  const forbidden = await reset(resetPolicy);
   assert.equal(forbidden.statusCode, 403, forbidden.body);
-  assert.deepEqual(await stored(), cleared);
+  assert.deepEqual(await stored(), resetPolicy);
 }
 
 export async function rejectStaleRepositoryPolicySave(
@@ -880,29 +1004,28 @@ export async function rejectStaleRepositoryPolicySave(
   }
 }
 
-export async function verifyScopedDeploymentTransition(
-  fixture: PolicyApp & { sandboxDriver: SandboxDriver },
-) {
+export async function verifyScopedDeploymentTransition(fixture: PolicyApp) {
   const { namespace, agent, revision, original } = await policyEditor(fixture);
   const { inject, state } = fixture;
   const next = { ...original, version: original.version + 1, repositoryNetworkPolicy: [] };
   await state.transact((unit) => unit.sandboxPolicies.save(next, original.version));
-  Object.assign(fixture.sandboxDriver, { admitRepositoryNetworkPolicy: () => ({}) });
-  Object.assign(fixture.computeDriver, {
-    validateProtectedRepositoryNetworkPolicy: async () => {},
-  });
   const deploy = () => inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
   const denied = async () => {
     const result = await deploy();
     assert.equal(result.statusCode, 409, result.body);
-    assert.match(result.json().error.message, /Create a new Agent/);
-    const rows = await state.read((view) =>
-      view.revisions.listRevisionMetadata(namespace.id, agent.id),
+    // The historical empty policy cannot deploy without a native Repository Source.
+    assert.match(
+      result.json().error.message,
+      /cannot enforce this Agent's repository network policy/,
+    );
+    const history = await state.read((view) =>
+      view.revisions.listRevisions(namespace.id, agent.id),
     );
     assert.deepEqual(
-      rows.map(({ id }) => id),
+      history.map(({ id }) => id),
       [revision.id],
     );
+    assert.throws(() => assertScopedRepositoryHistory(history, true), /Create a new Agent/);
   };
   // A legacy Worker may still claim a queued unscoped revision without an active pointer.
   await denied();
@@ -976,7 +1099,9 @@ export async function verifyScopedDeploymentTransition(
   }
 }
 
-async function createScopedDeployment(fixture: PolicyApp) {
+const testChannelToken = "xoxb-synthetic-channel";
+
+async function createChannelDeployment(fixture: PolicyApp) {
   const { controller, inject, state } = fixture;
   const starter = await fixture.deployAgent("setup");
   const { namespace, secretRef } = starter;
@@ -1002,7 +1127,7 @@ async function createScopedDeployment(fixture: PolicyApp) {
   const credential = await inject("POST", root + "/credential-sources", {
     name: "synthetic-channel",
     type: "static",
-    secret: "xoxb-synthetic-channel",
+    secret: testChannelToken,
   });
   assert.equal(credential.statusCode, 201, credential.body);
   const source = credential.json().data.ref;
@@ -1013,34 +1138,25 @@ async function createScopedDeployment(fixture: PolicyApp) {
   });
   assert.equal(bound.statusCode, 201);
   const created = await inject("POST", root + "/agents", {
-    name: "scoped channel",
+    name: "channel deployment",
     executionMode: "dedicated",
     configurationId: bound.json().data.id,
     harnessAuth: { method: "api_key", source: secretRef },
   });
   assert.equal(created.statusCode, 201);
   const agent = created.json().data;
-  await state.transact(async (unit) => {
-    const p = await unit.sandboxPolicies.find(namespace.id, agent.id);
-    assert.ok(p);
-    await unit.sandboxPolicies.save(
-      { ...p, repositoryNetworkPolicy: [], version: p.version + 1 },
-      p.version,
-    );
-  });
   return {
     namespace,
     agent,
     source,
+    owner,
     deploy: () => inject("POST", root + "/agents/" + agent.id + "/deploy"),
   };
 }
 
-export async function verifyChannelPolicyHandoff(
-  fixture: PolicyApp & { sandboxDriver: SandboxDriver },
-) {
-  const { state, computeDriver, sandboxDriver, controller } = fixture;
-  const { namespace, agent, source, deploy } = await createScopedDeployment(fixture);
+export async function verifyChannelPolicyHandoff(t: TestContext, fixture: PolicyApp) {
+  const { state, controller } = fixture;
+  const { namespace, agent, source, owner, deploy } = await createChannelDeployment(fixture);
   const { pool } = fixture;
   const writer = await pool.connect();
   const pid = (await writer.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
@@ -1065,38 +1181,63 @@ export async function verifyChannelPolicyHandoff(
   };
   const channel = new SlackChannelDriver(async () => assert.fail("Unexpected provider request"));
   channel.validateCredentials = async (_values, use) => {
-    await use("CHANNEL_TOKEN", "channel", async () => {
+    await use("CHANNEL_TOKEN", "channel", async (value) => {
+      assert.equal(value, testChannelToken);
       calls.push(revoked ? "after revocation" : "before revocation");
       // A provider waiting on this writer must not keep the Namespace locked.
       await revocation;
     });
   };
   controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
-  Object.assign(sandboxDriver, { admitRepositoryNetworkPolicy: () => ({}) });
-  Object.assign(computeDriver, {
-    validateProtectedRepositoryNetworkPolicy: async () => {
-      if (revocation) {
-        return;
-      }
-      revocation = revoke();
-      await waitFor("the permission change is waiting on the admission lock", async () => {
-        const result = await pool.query<{ waiting: boolean }>(
-          "SELECT cardinality(pg_blocking_pids($1))>0 AS waiting",
-          [pid],
-        );
-        return result.rows[0]?.waiting || undefined;
-      });
-    },
+  let sourceResolved = false;
+  const resolve = owner.resolveCredential.bind(owner);
+  t.mock.method(owner, "resolveCredential", async (...args: Parameters<typeof resolve>) => {
+    const result = await resolve(...args);
+    sourceResolved = true;
+    return result;
   });
-  // Hold the controller's continuation after rollback until the waiting writer
-  // commits. This exposes any credential handoff performed in the unlocked gap.
+  // Let CredentialService resolve the Source first. Start the writer once the later
+  // provider handoff has locked this Namespace, using the real lock to order it.
+  type Query = (this: pg.Client, ...args: unknown[]) => unknown;
+  const query: Query = pg.Client.prototype.query as Query;
+  const lock = t.mock.method(pg.Client.prototype, "query", function (
+    this: pg.Client,
+    ...args: unknown[]
+  ) {
+    const [statement, values] = args;
+    const result = query.apply(this, args);
+    if (
+      sourceResolved &&
+      !revocation &&
+      typeof statement === "string" &&
+      /FROM occ\.namespaces\s+WHERE id = \$1 AND deleted_at IS NULL\s+FOR UPDATE/.test(statement) &&
+      Array.isArray(values) &&
+      values[0] === namespace.id &&
+      result instanceof Promise
+    ) {
+      return result.then(async (rows: unknown) => {
+        revocation = revoke();
+        await waitFor("the permission change is waiting on the Namespace lock", async () => {
+          const result = await pool.query<{ waiting: boolean }>(
+            "SELECT cardinality(pg_blocking_pids($1))>0 AS waiting",
+            [pid],
+          );
+          return result.rows[0]?.waiting || undefined;
+        });
+        return rows;
+      });
+    }
+    return result;
+  } as typeof pg.Client.prototype.query);
+
   const tx = state.transact.bind(state);
-  state.transact = async (work) => {
+  state.transact = async (work, options) => {
     try {
-      return await tx(work);
-    } catch (error) {
+      return await tx(work, options);
+    } finally {
+      // If the controller delays the handoff until after releasing the lock, the writer
+      // commits before it can send the credential. The callback must start under the lock.
       await revocation;
-      throw error;
     }
   };
   try {
@@ -1112,6 +1253,7 @@ export async function verifyChannelPolicyHandoff(
     );
     assert.deepEqual(revisions, []);
   } finally {
+    lock.mock.restore();
     state.transact = tx;
     try {
       await revocation;
@@ -1126,7 +1268,15 @@ export async function verifyDeploymentAuthorityAfterWait(
   boundary: "channel" | "admission",
 ): Promise<void> {
   const { state, pool, controller, computeDriver } = fixture;
-  const { namespace, agent, source, deploy } = await createScopedDeployment(fixture);
+  const { namespace, agent, source, deploy } = await createChannelDeployment(fixture);
+  await state.transact(async (unit) => {
+    const p = await unit.sandboxPolicies.find(namespace.id, agent.id);
+    assert.ok(p);
+    await unit.sandboxPolicies.save(
+      { ...p, repositoryNetworkPolicy: [], version: p.version + 1 },
+      p.version,
+    );
+  });
   const writer = await pool.connect();
   let response: ReturnType<typeof deploy> | undefined;
   let channelCalls = 0;
@@ -1156,7 +1306,7 @@ export async function verifyDeploymentAuthorityAfterWait(
       controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
     }
     Object.assign(computeDriver, {
-      validateProtectedRepositoryNetworkPolicy: async () => {
+      validateGatewaySettings() {
         computeChecks += 1;
       },
     });

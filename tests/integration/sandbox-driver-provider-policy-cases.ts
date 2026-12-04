@@ -20,10 +20,10 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
+import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { verifyManagedMcpProjection } from "./sandbox-driver-managed-mcp-rules-cases.ts";
 import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
-import { buildSandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
 import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
@@ -400,9 +400,7 @@ export function registerManagedPluginPolicyCases(): void {
     assert.equal(detachedNetworks["oce-google-requests"], undefined);
   });
 
-  // The launch policy takes network_middlewares from the egress policy or the plugin guard,
-  // never both: only this refusal keeps the two maps apart.
-  test("a managed Google plugin is refused with repository credentials, proxy wiring or an egress plan", () => {
+  test("a managed Google plugin is refused with repository credentials or an egress plan", () => {
     const { revision: fixture, requirements } = runtimeSandboxFixture(
       openShellDriver(workspaceGatewayClient()),
       { harnessId: "openclaw" },
@@ -462,7 +460,6 @@ export function registerManagedPluginPolicyCases(): void {
     };
     const cases: Array<[string, AgentRevision, HarnessWorkloadRequirements]> = [
       ["repository credentials", { ...revision, repositoryCredentials }, admitted],
-      ["proxy wiring", revision, { ...admitted, proxyWiring: { plan, configuration: {} } }],
       ["an egress plan", { ...revision, egressPlan: plan }, admitted],
     ];
     for (const [condition, refused, launch] of cases) {

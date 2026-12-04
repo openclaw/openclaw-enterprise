@@ -127,7 +127,7 @@ export async function createPostgresOpenShellCredentialService(
     },
   });
   t.after(() => verificationBackend.client.close());
-  const proxy = loaded.credentialDeliveryRegistration?.require("credential_proxy_delivery");
+  const proxy = loaded.credentialDeliveryRegistration?.require("credential_proxy");
   assert.ok(proxy);
   // Resolve fixture-selected placement without allocating a Kubernetes Namespace or workload.
   const drivers = {
@@ -210,7 +210,7 @@ export async function createPostgresOpenShellCredentialService(
     }
   });
   controller.registerDriver(proxy);
-  controller.selectDriver("credential_proxy_delivery", proxy.id);
+  controller.selectDriver("credential_proxy", proxy.id);
   await installCredentialServiceDriver(
     controller,
     {

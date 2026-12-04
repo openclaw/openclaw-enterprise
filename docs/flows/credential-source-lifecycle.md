@@ -61,9 +61,14 @@ graph TD
 
 OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. CredentialService [stores the credential](credential-service-static-custody.md).
 
-[Production startup](production-startup.md) accepts OpenShell CredentialService, which checks the [size limit](../reference/credential-sources/openshell.md#static-sources) before importing profiles or changing Providers.
+Installation startup rejects retired `credential_gateway` and `credential_refresh`
+Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
-Ordinary metadata reads need a Sandbox network rule; the [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is deprecated.
+[Production startup](production-startup.md) accepts OpenShell CredentialService. The
+Driver checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
+before importing profiles or changing Providers.
+
+Public metadata uses a separate Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
 
 For confidential OAuth or GitHub App Clients in OpenShell custody, [`OpenShellClientSecrets.prepare`](../../apps/controller/src/drivers/credential-service/openshell/workspace-secret.ts) identifies the Workspace. OCC locks the Client through publication and records the Secret ID. The Driver checks both IDs before use. Worker removes matching orphans without reading values; possible late writes retain reservations until cleanup or confirmed Workspace removal.
 

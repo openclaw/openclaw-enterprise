@@ -228,7 +228,7 @@ test("the selected CredentialService refreshes the fixed Codex grant using the p
     drivers: { ...base.drivers, credential_service: { id: "occ", configuration: {} } },
   });
   assert.ok(drivers);
-  const proxy = drivers.credentialDeliveryRegistration?.require("credential_proxy_delivery");
+  const proxy = drivers.credentialDeliveryRegistration?.require("credential_proxy");
   assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
   // Control only delivery; startup still selects the actual CredentialService and registered Proxy.
   t.mock.method(proxy, "notifyCredentialUpdated", notify);

@@ -8,7 +8,7 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-From the repository root, use official OpenShell `v0.1.11`. See [qualification limits](openshell-oauth.md#prepare-images-and-trust).
+From the repository root, use official OpenShell `v0.1.11`. See [test setup](#test-setup-and-cleanup).
 
 ## Start a reusable development environment
 
@@ -293,7 +293,7 @@ a CredentialService API-key Source for the native Agent.
 <a id="managed-compute-prototype"></a>
 <a id="provider-replacement"></a>
 
-[Managed OpenShell and Provider replacement tests](openshell-managed.md).
+[Managed OpenShell tests](openshell-managed.md).
 
 ## Troubleshooting
 

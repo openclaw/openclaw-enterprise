@@ -1667,7 +1667,7 @@ async function stagedCredentialScenario(
     credential: ResolvedCredential;
   }[] = [];
   let configureCalls = 0;
-  const proxy = registration.require("credential_proxy_delivery");
+  const proxy = registration.require("credential_proxy");
   proxy.configureDeployment = async (deploymentContext, input) => {
     configureCalls += 1;
     const supplied = input.bindings[0];
@@ -1858,7 +1858,7 @@ async function attachActiveSource(
   signal: AbortSignal,
 ) {
   const { controller, source, namespaceId, placedName, gatewayTransport } = scenario;
-  const nativeProxy = controller.selectedDriver("credential_proxy_delivery");
+  const nativeProxy = controller.selectedDriver("credential_proxy");
   assert.ok(nativeProxy instanceof OpenShellCredentialProxyDriver);
   const credentialService = controller.selectedDriver("credential_service");
   const sourceInstance = {
@@ -3179,7 +3179,7 @@ cases.revisionTest(
         cleanedRevisions.push(revision.id);
       }
     };
-    const proxyB = registrationB.require("credential_proxy_delivery");
+    const proxyB = registrationB.require("credential_proxy");
     proxyB.removeDeployment = async (_context, removal) => {
       if ("targetRef" in removal) {
         removedTargets.push(`${removal.targetRef.revisionId}:${removal.targetRef.sandboxId}`);

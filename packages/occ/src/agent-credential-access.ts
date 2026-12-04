@@ -1,4 +1,3 @@
-import type { CredentialSourceDrivers } from "./credential-source-drivers.ts";
 import { validatePluginCredentialSources } from "./agent-plugin-validation.ts";
 import {
   describePluginBindings,
@@ -37,11 +36,8 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { ControllerAuthority } from "./controller-authority.ts";
-import type { DriverRegistry } from "./driver-registry.ts";
 import {
   AgentCredentialSourceBindingError,
-  CredentialProxyAdmissionError,
-  CredentialSourceTypeNotOfferedError,
   DependencyUnavailableError,
   ResourceConflictError,
   ResourceStateConflictError,
@@ -72,9 +68,7 @@ interface DirectDestination {
 export interface DirectTemplateCredentialBinding {
   readonly environment: string;
   readonly destinations: readonly DirectDestination[];
-  readonly source: Readonly<
-    Extract<StoredCredentialSource, { ownerCapability: "credential_service" }>
-  >;
+  readonly source: Readonly<CredentialSource>;
   readonly template: ConnectionTemplateVersion;
 }
 
@@ -141,12 +135,9 @@ interface AgentCredentialAccessDependencies {
     "authorize" | "authorizeAgentPrincipal" | "authorizationDecision"
   >;
   readonly iamPolicy: Pick<IAMPolicyOperations, "iamPolicyDriver" | "occBindingDriver">;
-  readonly drivers: Pick<DriverRegistry, "hasSelection">;
   readonly installationId: string;
   readonly timestamp: () => string;
-  readonly sourceDrivers: Pick<CredentialSourceDrivers, "credentialSourceOwner">;
   readonly requireCredentialServiceOwner: (instanceId: string) => void;
-  readonly offersProtectedType: (type: string) => boolean;
 }
 
 export function parseAgentCredentialSources(
@@ -265,12 +256,9 @@ export async function qualifyStaticModelTemplate(
 export function createAgentCredentialAccess({
   authority,
   iamPolicy,
-  drivers,
   installationId,
   timestamp,
-  sourceDrivers,
   requireCredentialServiceOwner,
-  offersProtectedType,
 }: AgentCredentialAccessDependencies) {
   function authorizeSourceOperate(principalId: string, namespaceId: string, sourceId: string) {
     return authority.authorize(principalId, "operate", {
@@ -283,7 +271,7 @@ export function createAgentCredentialAccess({
   /**
    * `operate` on each source an Agent already binds, so an update cannot swap out or drop a
    * source the caller may not use. It reads no record, so it answers the same whether or not the
-   * source still exists, is ready, or belongs to the selected gateway.
+   * source still exists or is ready.
    */
   async function authorizeBoundCredentialSources(
     principalId: string,
@@ -324,78 +312,62 @@ export function createAgentCredentialAccess({
           "The credential source is unavailable in the exact Namespace.",
         );
       }
-      if (
-        source.ownerCapability === "credential_proxy" &&
-        !drivers.hasSelection("credential_proxy")
-      ) {
-        // The exact-source grant has passed. Report the missing Proxy without naming the source.
-        throw new CredentialProxyAdmissionError("sourcesWithoutProxy");
+      if (!isManagedCredentialServiceSource(source)) {
+        throw new ResourceStateConflictError("Re-enroll this credential with CredentialService.");
       }
-      if (isManagedCredentialServiceSource(source)) {
-        requireCredentialServiceOwner(source.credentialServiceInstanceId);
-        if (source.type === "github-app-installation") {
-          if (environment !== undefined) {
-            throw new AgentCredentialSourceBindingError(
-              "A GitHub App credential source cannot specify a custom environment variable.",
-            );
-          }
-          sources.push(source);
-          continue;
-        }
-        const isModelSource =
-          harnessAuth?.method === "credential_source" && harnessAuth.sourceId === source.id;
-        if (isModelSource) {
-          if (environment !== undefined) {
-            throw new AgentCredentialSourceBindingError(
-              "The Harness authentication credential source cannot specify a custom environment variable.",
-            );
-          }
-          if (
-            source.type !== "static" &&
-            (source.type !== "oauth2-refresh-token" ||
-              source.consent.kind !== "builtin_codex" ||
-              source.connectionTemplateId !== undefined)
-          ) {
-            throw new ResourceStateConflictError(
-              "The Harness requires a static or built-in Codex credential source.",
-            );
-          }
-          if (source.type === "static" && source.connectionTemplateId !== undefined) {
-            await qualifyStaticModelTemplate(state, namespaceId, source.connectionTemplateId);
-          }
-        } else if (source.connectionTemplateId !== undefined) {
-          if (environment === undefined) {
-            throw new AgentCredentialSourceBindingError(
-              "A direct template-associated credential source requires an environment variable.",
-            );
-          }
-          const { current } = await qualifyAssociatedTemplate(state, namespaceId, source, "direct");
-          directBindings.push({
-            environment,
-            source,
-            template: current,
-            destinations: directTemplateDestinations(current),
-          });
-        } else {
-          if (environment !== undefined) {
-            throw new AgentCredentialSourceBindingError(
-              "Only direct template-associated credential sources may specify an environment variable.",
-            );
-          }
-          throw new ResourceStateConflictError(
-            "This CredentialService source must authenticate the selected Agent Harness.",
+      requireCredentialServiceOwner(source.credentialServiceInstanceId);
+      if (source.type === "github-app-installation") {
+        if (environment !== undefined) {
+          throw new AgentCredentialSourceBindingError(
+            "A GitHub App credential source cannot specify a custom environment variable.",
           );
         }
+        sources.push(source);
+        continue;
+      }
+      const isModelSource =
+        harnessAuth?.method === "credential_source" && harnessAuth.sourceId === source.id;
+      if (isModelSource) {
+        if (environment !== undefined) {
+          throw new AgentCredentialSourceBindingError(
+            "The Harness authentication credential source cannot specify a custom environment variable.",
+          );
+        }
+        if (
+          source.type !== "static" &&
+          (source.type !== "oauth2-refresh-token" ||
+            source.consent.kind !== "builtin_codex" ||
+            source.connectionTemplateId !== undefined)
+        ) {
+          throw new ResourceStateConflictError(
+            "The Harness requires a static or built-in Codex credential source.",
+          );
+        }
+        if (source.type === "static" && source.connectionTemplateId !== undefined) {
+          await qualifyStaticModelTemplate(state, namespaceId, source.connectionTemplateId);
+        }
+      } else if (source.connectionTemplateId !== undefined) {
+        if (environment === undefined) {
+          throw new AgentCredentialSourceBindingError(
+            "A direct template-associated credential source requires an environment variable.",
+          );
+        }
+        const { current } = await qualifyAssociatedTemplate(state, namespaceId, source, "direct");
+        directBindings.push({
+          environment,
+          source,
+          template: current,
+          destinations: directTemplateDestinations(current),
+        });
       } else {
         if (environment !== undefined) {
           throw new AgentCredentialSourceBindingError(
             "Only direct template-associated credential sources may specify an environment variable.",
           );
         }
-        if (source.ownerCapability !== "credential_proxy" || source.egress === undefined) {
-          throw new ResourceStateConflictError("Re-enroll this credential with CredentialService.");
-        }
-        sourceDrivers.credentialSourceOwner(source);
+        throw new ResourceStateConflictError(
+          "This CredentialService source must authenticate the selected Agent Harness.",
+        );
       }
       sources.push(source);
     }
@@ -532,11 +504,8 @@ export function createAgentCredentialAccess({
    */
   async function directTemplateCapable(
     state: DirectTemplateReads,
-    source: Readonly<StoredCredentialSource>,
+    source: Readonly<CredentialSource>,
   ): Promise<boolean> {
-    if (!isManagedCredentialServiceSource(source) || source.connectionTemplateId === undefined) {
-      return false;
-    }
     try {
       const { current } = await qualifyAssociatedTemplate(
         state,
@@ -599,11 +568,6 @@ export function createAgentCredentialAccess({
       if (source === undefined) {
         await authorizeSourceOperate(principalId, namespaceId, sourceId);
         source = await resolveSource(sourceId);
-        // Gateway-backed selections continue to require their existing explicit attachment.
-        // Leave missing or unattached legacy Sources to the Plugin's slot validator.
-        if (!isManagedCredentialServiceSource(source)) {
-          continue;
-        }
       }
       if (!isManagedCredentialServiceSource(source)) {
         continue;
@@ -683,26 +647,21 @@ export function createAgentCredentialAccess({
         id: sourceId,
       });
       compute.validateHarnessCredentialSources?.(harness, [source]);
-      if (isManagedCredentialServiceSource(source)) {
-        const current =
-          plugin.templates.get(sourceId) ??
-          directTemplates.get(sourceId) ??
-          (modelTemplate?.sourceId === sourceId ? modelTemplate.version : undefined);
-        snapshots.push({
-          sourceId,
-          credentialServiceInstanceId: source.credentialServiceInstanceId,
-          sourceType: source.type,
-          ...(current && {
-            connectionTemplate: { id: current.templateId, version: current.version },
-          }),
-        });
-      } else {
-        const proxy = sourceDrivers.credentialSourceOwner(source);
-        if (!offersProtectedType(source.type)) {
-          throw new CredentialSourceTypeNotOfferedError();
-        }
-        snapshots.push({ sourceId, credentialProxyId: proxy.id, sourceType: source.type });
+      if (!isManagedCredentialServiceSource(source)) {
+        throw new ResourceStateConflictError("Re-enroll this credential with CredentialService.");
       }
+      const current =
+        plugin.templates.get(sourceId) ??
+        directTemplates.get(sourceId) ??
+        (modelTemplate?.sourceId === sourceId ? modelTemplate.version : undefined);
+      snapshots.push({
+        sourceId,
+        credentialServiceInstanceId: source.credentialServiceInstanceId,
+        sourceType: source.type,
+        ...(current && {
+          connectionTemplate: { id: current.templateId, version: current.version },
+        }),
+      });
     }
     // Recheck only after collecting every model, direct and Plugin version. Versions only advance,
     // and each locked Source keeps its Template alive through the foreign key. A match means

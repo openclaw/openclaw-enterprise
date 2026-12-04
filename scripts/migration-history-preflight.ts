@@ -305,3 +305,27 @@ export async function preflight(
   }
   return { history: shape, installedCount: receipts.length };
 }
+
+export async function requireLegacyProxyRetirementReady(
+  client: MigrationSession,
+  guard: string,
+): Promise<void> {
+  // Run the same verified guard as the migration, with writes disabled.
+  await client.query("BEGIN READ ONLY");
+  try {
+    await client.query(guard);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "55000") {
+      throw Object.assign(
+        new Error(
+          "Legacy Proxy retirement requires settlement. " +
+            "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade.",
+        ),
+        { code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" },
+      );
+    }
+    throw error;
+  } finally {
+    await client.query("ROLLBACK");
+  }
+}

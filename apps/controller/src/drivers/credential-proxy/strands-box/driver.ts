@@ -516,7 +516,7 @@ function stagedSourcesFromManifest(raw: string): readonly ManifestStagedSource[]
 
 /** Delivery only. Stock Box handles authorized provider requests inside the Pod. */
 export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
-  readonly capability = "credential_proxy_delivery" as const;
+  readonly capability = "credential_proxy" as const;
   readonly id: string;
   readonly implementation: string;
   private readonly sandbox: StrandsBoxSandboxDriver;

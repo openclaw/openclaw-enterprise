@@ -87,7 +87,6 @@ export function openShellPluginPolicy(
     revision.harness.id !== "openclaw" ||
     revision.harness.mode !== "dedicated" ||
     revision.repositoryCredentials ||
-    requirements.proxyWiring ||
     revision.egressPlan ||
     installationProviders.length ||
     !endpoint ||

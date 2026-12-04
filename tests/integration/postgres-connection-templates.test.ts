@@ -1547,9 +1547,7 @@ test(
   requiresPostgres,
   async (t) => {
     const runtime = await loadedProxyInstallation(t, {
-      profile: "repository",
       id: "github-review",
-      credentialService: true,
       liveBackendId: "github-review-backend",
       createOpenShellBackend: (definition) =>
         createOpenShellBackend(definition, { gatewayClient: completeOpenShellGatewayClient({}) }),
