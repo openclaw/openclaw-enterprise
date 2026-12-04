@@ -27,12 +27,16 @@ import {
   AgentAuditMessageResponse,
   AgentAuditQuery,
   AgentAuditResponse,
+  DeletedAgentQuery,
+  DeletedAgentResponse,
+  DeletedAgentListResponse,
 } from "./agent-audit.ts";
 import {
   InstallationAuditPolicyResponse,
   NamespaceAuditPolicyResponse,
   InstallationAuditDeliveryHealthResponse,
   InstallationAuditRetentionPolicyResponse,
+  InstallationAuditStorageStatusResponse,
 } from "./audit-policy.ts";
 import {
   InstallationAuditCapturePolicySchema,
@@ -537,6 +541,25 @@ export const occApiRoutes = [
       querystring: EmptyQuery,
       response: {
         200: InstallationAuditDeliveryHealthResponse,
+        ...readErrors,
+        501: ErrorResponseRef,
+      },
+    },
+  },
+  {
+    operationId: "getInstallationAuditStorageStatus",
+    method: "GET",
+    path: "/installation/audit-storage-status",
+    action: "audit.storage_status.read",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Get current audit storage usage and effective writer thresholds",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      response: {
+        200: InstallationAuditStorageStatusResponse,
         ...readErrors,
         501: ErrorResponseRef,
       },
@@ -2411,6 +2434,38 @@ export const occApiRoutes = [
       params: AgentAutomationParams,
       querystring: AgentAutomationPageQuery,
       response: { 200: AgentAutomationResponse, ...readErrors },
+    },
+  },
+  {
+    operationId: "listDeletedAgents",
+    method: "GET",
+    path: "/namespaces/:namespaceId/deleted-agents",
+    action: "audit.deleted_agents.list",
+    iamAction: "read_audit",
+    resourceKind: "agent",
+    authorizationTarget: "namespace_and_agent_candidates",
+    summary: "Discover authorized deleted Agents from durable tombstones",
+    tags: ["Agents"],
+    schema: {
+      params: NamespaceParams,
+      querystring: DeletedAgentQuery,
+      response: { 200: DeletedAgentListResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getDeletedAgent",
+    method: "GET",
+    path: "/namespaces/:namespaceId/deleted-agents/:agentId",
+    action: "audit.deleted_agent.read",
+    iamAction: "read_audit",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read one authorized deleted Agent tombstone",
+    tags: ["Agents"],
+    schema: {
+      params: AgentParams,
+      querystring: EmptyQuery,
+      response: { 200: DeletedAgentResponse, ...readErrors, 501: ErrorResponseRef },
     },
   },
   {

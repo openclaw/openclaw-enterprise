@@ -414,12 +414,18 @@ export async function checkRuntimeProtectedContent(
       const captured = makeObservation();
       fixture.state.observeProtectedAudit(captured.observed, [captured.item.payload!]);
       await settle(fixture.state);
+      const beforeReplay = pressureWriter.auditDelivery.health();
       pressureWriter.observeProtectedAudit(captured.observed, [captured.item.payload!]);
       await settle(pressureWriter);
       assert.equal(
         pressureWriter.auditDelivery.health().lostContentItems,
         0,
         "pressure on an exact replay cannot downgrade a committed capture",
+      );
+      assert.equal(pressureWriter.auditDelivery.health().lostEvents, beforeReplay.lostEvents);
+      assert.equal(
+        pressureWriter.auditDelivery.health().unconfirmedEvents,
+        beforeReplay.unconfirmedEvents,
       );
       const preserved = await fixture.pool.query(
         "SELECT original_status,ref FROM occ.audit_content_descriptors WHERE event_id=$1",

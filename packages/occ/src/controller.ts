@@ -487,6 +487,36 @@ export class OpenClawController {
     );
   }
 
+  getDeletedAgent(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    holdSession: AuthorityFence,
+  ) {
+    return this.composition.agentAuditReader.getDeletedAgent(
+      principalId,
+      namespaceId,
+      agentId,
+      holdSession,
+    );
+  }
+
+  listDeletedAgents(
+    principalId: string,
+    namespaceId: string,
+    limit: number,
+    after: import("./ports/agent-audit.ts").DeletedAgentPosition | undefined,
+    holdSession: AuthorityFence,
+  ) {
+    return this.composition.agentAuditReader.listDeletedAgents(
+      principalId,
+      namespaceId,
+      limit,
+      after,
+      holdSession,
+    );
+  }
+
   agentAuditDeletion(
     principalId: string,
     namespaceId: string,
@@ -521,6 +551,12 @@ export class OpenClawController {
       principalId,
       holdSession,
       observation,
+    );
+  }
+  installationAuditStorageStatus(principalId: string, holdSession: AuthorityFence) {
+    return this.composition.agentAuditReader.installationAuditStorageStatus(
+      principalId,
+      holdSession,
     );
   }
 

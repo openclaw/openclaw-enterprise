@@ -4,6 +4,7 @@ function isAuditPolicyOperation(operationId: string): boolean {
   return (
     operationId === "getInstallationAuditDeliveryHealth" ||
     operationId === "getInstallationAuditRetentionPolicy" ||
+    operationId === "getInstallationAuditStorageStatus" ||
     operationId === "getInstallationAuditCapturePolicy" ||
     operationId === "updateInstallationAuditCapturePolicy" ||
     operationId === "getNamespaceAuditCapturePolicy" ||
@@ -17,6 +18,8 @@ function isAgentAuditOperation(operationId: string): boolean {
     "getAgentAuditEventContent",
     "requestAgentAuditDeletion",
     "getAgentAuditDeletion",
+    "listDeletedAgents",
+    "getDeletedAgent",
   ].includes(operationId);
 }
 import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
@@ -25,6 +28,7 @@ import {
   getAgentAuditEventContent,
   getAgentAuditEventMessage,
 } from "./http/agent-audit.ts";
+import { createDeletedAgentReader } from "./http/deleted-agent-audit.ts";
 import {
   registerOpenShellRuntimeAudit,
   type OpenShellRuntimeAuditOptions,
@@ -1158,6 +1162,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     options.agentAuditCursorSecret === undefined
       ? undefined
       : createAgentAuditReader(options.agentAuditCursorSecret);
+  const readDeletedAgents =
+    options.agentAuditCursorSecret === undefined
+      ? undefined
+      : createDeletedAgentReader(options.agentAuditCursorSecret);
   const createAuthAccountOperation = installationAuthOperation({
     operationId: "createAuthAccount",
     method: "POST",
@@ -1787,6 +1795,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       operation.operationId !== "stopAgent" &&
       operation.operationId !== "listAgentRevisions" &&
       operation.operationId !== "listAgentAuditEvents" &&
+      operation.operationId !== "listDeletedAgents" &&
       operation.operationId !== "listEligibleOAuthClients" &&
       operation.operationId !== "listAgentAutomations" &&
       operation.operationId !== "listAgentAutomationRuns" &&
@@ -2338,6 +2347,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           async (): Promise<unknown> => {
             const fence = (unit: PlatformUnitOfWork) =>
               options.auth!.holdSession(unit, admitted.session, request);
+            if (operation.operationId === "getInstallationAuditStorageStatus") {
+              return controller!.installationAuditStorageStatus(context.actorId, fence);
+            }
             if (operation.operationId === "getInstallationAuditDeliveryHealth") {
               return controller!.installationAuditDeliveryHealth(
                 context.actorId,
@@ -2491,6 +2503,26 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         meta: { requestId: request.id },
       });
       return;
+    }
+
+    if (operation.operationId === "listDeletedAgents") {
+      const admitted = admissions.get(request);
+      if (admitted?.method !== "session") {
+        throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
+      }
+      if (!readDeletedAgents) {
+        throw failure(501, "NOT_IMPLEMENTED", "Agent audit is disabled.");
+      }
+      setAuditReadTarget(request, { kind: "namespace", id: namespaceId, namespaceId });
+      return readDeletedAgents({
+        controller,
+        auth: options.auth,
+        session: admitted.session,
+        actorId: context.actorId,
+        namespaceId,
+        request,
+        reply,
+      });
     }
 
     if (operation.operationId === "getNamespaceAgentCapabilities") {
@@ -2788,6 +2820,16 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       }
       if (readAgentAudit === undefined) {
         throw failure(501, "NOT_IMPLEMENTED", "Agent audit is disabled.");
+      }
+      if (operation.operationId === "getDeletedAgent") {
+        const data = await options.auth.withSessionAuthority(admitted.session, () =>
+          controller!.getDeletedAgent(context.actorId, namespaceId, agentId, (unit) =>
+            options.auth.holdSession(unit, admitted.session, request),
+          ),
+        );
+        setAuditReadTarget(request, { kind: "namespace", id: namespaceId, namespaceId });
+        reply.header("cache-control", "no-store");
+        return reply.send({ data, meta: { requestId: request.id } });
       }
       if (
         operation.operationId === "requestAgentAuditDeletion" ||

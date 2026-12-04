@@ -40,6 +40,21 @@ export interface AgentAuditDeletionJob {
   readonly previouslyReportedCompletedAt: string | null;
 }
 
+export interface DeletedAgentAuditRecord {
+  readonly agentId: string;
+  readonly namespaceId: string;
+  readonly name: string;
+  readonly deletedByActorId: string;
+  readonly deletedAt: string;
+  readonly auditDisposition: "keep" | "delete_requested" | "deleted";
+  readonly auditHistoryCoverage: "complete" | "legacy_incomplete";
+}
+
+export interface DeletedAgentPosition {
+  readonly deletedAt: string;
+  readonly agentId: string;
+}
+
 /** Holds current resource and authorization state through the disclosure commit. */
 export interface AgentAuditState<Unit> {
   deliveryHealth(): AuditDeliveryHealth;
@@ -51,6 +66,17 @@ export interface AgentAuditState<Unit> {
     version: string | null;
     updatedBy?: string;
     updatedAt?: string;
+  }>;
+  storageUsage(
+    unit: Unit,
+    installationId: string,
+  ): Promise<{
+    auditEventsRelationBytes: number | null;
+    descriptorsRelationBytes: number | null;
+    totalRelationBytes: number | null;
+    maxBytes: number | null;
+    maxBytesSource: "default" | "configured" | "unknown";
+    encryptedUsedBytes: number | null;
   }>;
   reportPolicyObservationFailure(outcome: "lost" | "unconfirmed"): void;
   observeContent(event: AuditEvent, items: readonly CaptureItem[], secret: string): void;
@@ -102,6 +128,17 @@ export interface AgentAuditState<Unit> {
     namespaceId: string,
     agentId: string,
   ): Promise<"complete" | "legacy_incomplete" | undefined>;
+  deletedAgent(
+    unit: Unit,
+    namespaceId: string,
+    agentId: string,
+  ): Promise<DeletedAgentAuditRecord | undefined>;
+  deletedAgents(
+    unit: Unit,
+    namespaceId: string,
+    after: DeletedAgentPosition | undefined,
+    limit: number,
+  ): Promise<readonly { record: DeletedAgentAuditRecord; position: DeletedAgentPosition }[]>;
   list(
     unit: Unit,
     namespaceId: string,

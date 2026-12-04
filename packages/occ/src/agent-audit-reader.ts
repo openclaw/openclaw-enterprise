@@ -22,7 +22,11 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
-import type { AgentAuditSelection, AgentAuditState } from "./ports/agent-audit.ts";
+import type {
+  AgentAuditSelection,
+  AgentAuditState,
+  DeletedAgentPosition,
+} from "./ports/agent-audit.ts";
 import type { CaptureItem } from "./audit-capture-observer.ts";
 import type { PlatformStateStore } from "./ports/platform-state-store.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
@@ -31,7 +35,10 @@ interface AgentAuditReaderDependencies {
   readonly installationId: string;
   readonly platformState: PlatformStateStore;
   readonly auditState: AgentAuditState<PlatformUnitOfWork> | undefined;
-  readonly authority: Pick<ControllerAuthority, "authorizationAuthority" | "authorize">;
+  readonly authority: Pick<
+    ControllerAuthority,
+    "authorizationAuthority" | "authorizationDecision" | "authorize"
+  >;
   readonly hasAuthorizationOverride: boolean;
 }
 
@@ -157,6 +164,35 @@ export function createAgentAuditReader({
     );
   }
 
+  function installationAuditStorageStatus(principalId: string, holdSession: AuthorityFence) {
+    return withPolicyAuthority(principalId, undefined, holdSession, async (state, unit) => {
+      const usage = await state.storageUsage(unit, installationId);
+      const capture = await state.installationPolicy(unit, installationId);
+      return {
+        scope: "installation_database" as const,
+        metadata: {
+          auditEventsRelationBytes: usage.auditEventsRelationBytes,
+          descriptorsRelationBytes: usage.descriptorsRelationBytes,
+          totalRelationBytes: usage.totalRelationBytes,
+          maxBytes: usage.maxBytes,
+          maxBytesSource: usage.maxBytesSource,
+          writerThresholdPercent: {
+            openShell: 75,
+            gatewayRuntime: 90,
+            descriptors: 90,
+            allEvents: 100,
+          },
+        },
+        protectedContent: {
+          usedBytes: usage.encryptedUsedBytes,
+          policyCapacityBytes: capture.policy.enabled ? capture.policy.capacityBytes : null,
+          capacityState: capture.policy.enabled ? ("configured" as const) : ("disabled" as const),
+          capturePolicyVersion: capture.version,
+        },
+      };
+    });
+  }
+
   function installationCapturePolicy(
     principalId: string,
     holdSession: AuthorityFence,
@@ -236,7 +272,7 @@ export function createAgentAuditReader({
     namespaceId: string,
     agentId: string,
     holdSession: AuthorityFence,
-    access: "metadata" | "message" | "purge_request" | "purge_status",
+    access: "metadata" | "message" | "discovery" | "purge_request" | "purge_status",
     read: (
       state: AgentAuditState<PlatformUnitOfWork>,
       unit: PlatformUnitOfWork,
@@ -283,7 +319,11 @@ export function createAgentAuditReader({
           installationId,
           namespaceId,
           agentId,
-          access === "metadata" || access === "message" ? "evidence" : access,
+          access === "metadata" || access === "message"
+            ? "evidence"
+            : access === "discovery"
+              ? "purge_status"
+              : access,
         ))
       ) {
         throw new ScopeViolationError(
@@ -304,6 +344,84 @@ export function createAgentAuditReader({
       }
       await holdSession(unit);
       return result;
+    });
+  }
+
+  function getDeletedAgent(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    holdSession: AuthorityFence,
+  ) {
+    return withAgentAuditAuthority(
+      principalId,
+      namespaceId,
+      agentId,
+      holdSession,
+      "discovery",
+      async (state, unit) => {
+        const record = await state.deletedAgent(unit, namespaceId, agentId);
+        if (!record) {
+          throw new ScopeViolationError("The deleted Agent is unavailable in this Namespace.");
+        }
+        return { result: record };
+      },
+    );
+  }
+
+  async function listDeletedAgents(
+    principalId: string,
+    namespaceId: string,
+    limit: number,
+    after: DeletedAgentPosition | undefined,
+    holdSession: AuthorityFence,
+  ) {
+    const state = auditState;
+    const driver = authority.authorizationAuthority(principalId);
+    if (
+      !state ||
+      hasAuthorizationOverride ||
+      !state.supportsAuthorization(platformState, driver, driver.authorize)
+    ) {
+      throw new NotImplementedError(
+        "The selected State and IAM Driver do not support deleted Agent discovery.",
+      );
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new RangeError("The deleted Agent page limit is invalid.");
+    }
+    return state.transact(installationId, async (unit) => {
+      await holdSession(unit);
+      const namespace = { kind: "namespace", id: namespaceId, namespaceId } as const;
+      await authority.authorize(principalId, "read", namespace, driver, driver.authorize);
+      if (!(await state.holdNamespace(unit, namespaceId))) {
+        throw new ScopeViolationError("The Namespace is unavailable.");
+      }
+      // Scan a bounded indexed page. The continuation is encrypted by the HTTP layer,
+      // so it cannot disclose the identity of a denied or ungranted Agent.
+      const rows = await state.deletedAgents(unit, namespaceId, after, 101);
+      const agents = [];
+      let scanned = 0;
+      let position: DeletedAgentPosition | undefined;
+      for (const row of rows.slice(0, 100)) {
+        scanned += 1;
+        position = row.position;
+        const decision = await authority.authorizationDecision(
+          principalId,
+          "read_audit",
+          { kind: "agent", id: row.record.agentId, namespaceId },
+          driver,
+          driver.authorize,
+        );
+        if (decision.decision.allowed) {
+          agents.push(row.record);
+          if (agents.length === limit) {
+            break;
+          }
+        }
+      }
+      await holdSession(unit);
+      return { agents, next: scanned < rows.length ? position : undefined };
     });
   }
 
@@ -488,12 +606,15 @@ export function createAgentAuditReader({
     }
   }
   return {
+    getDeletedAgent,
+    listDeletedAgents,
     agentAuditDeletion,
     listAgentAuditEvents,
     selectAgentAuditMessage,
     readAgentAuditContent,
     installationAuditDeliveryHealth,
     installationAuditRetentionPolicy,
+    installationAuditStorageStatus,
     installationCapturePolicy,
     namespaceCapturePolicy,
     observeContent,

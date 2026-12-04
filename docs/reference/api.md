@@ -91,9 +91,9 @@ the paths.
 | [Authentication](#authentication) | 23 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
-| [Installation](#installation) | 14 operations |
+| [Installation](#installation) | 15 operations |
 | [Namespaces](#namespaces) | 11 operations |
-| [Agents](#agents) | 65 operations |
+| [Agents](#agents) | 67 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
 | [Agent revisions](#agent-revisions) | 2 operations |
 | [Configurations](#configurations) | 4 operations |
@@ -3573,6 +3573,7 @@ Browser consent completion page
 | [`PUT /installation/audit-capture-policy`](#put-installationauditcapturepolicy) | Set explicit Installation audit capture bounds |
 | [`GET /installation/audit-delivery-health`](#get-installationauditdeliveryhealth) | Get this controller process's audit writer health |
 | [`GET /installation/audit-retention-policy`](#get-installationauditretentionpolicy) | Get configured audit retention without changing evidence |
+| [`GET /installation/audit-storage-status`](#get-installationauditstoragestatus) | Get current audit storage usage and effective writer thresholds |
 | [`POST /installation/bootstrap`](#post-installationbootstrap) | Bootstrap the singleton Installation |
 | [`GET /installation/deployment-inventory`](#get-installationdeploymentinventory) | Get the complete authorized Agent deployment inventory |
 | [`GET /installation/driver-configurations`](#get-installationdriverconfigurations) | Inspect selected Driver accepted startup values and configuration schemas |
@@ -3951,6 +3952,89 @@ Example response
       "capturePolicyVersion": "off",
       "newContentRetentionDays": null
     }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /installation/audit-storage-status`
+
+<span id="get-installationauditstoragestatus"></span>
+
+Get current audit storage usage and effective writer thresholds
+
+**Operation ID:** `getInstallationAuditStorageStatus`
+
+**Permissions:** Requires a human session with administer permission on the Installation. Reports physical PostgreSQL audit-event and descriptor relation sizes including indexes, the controller connection's effective metadata cap and source-specific writer thresholds, and logical encrypted-payload usage against the current capture policy ceiling. Null byte counts mean unknown or unconfigured; disabling capture does not remove retained payloads. This separate database measurement does not run on the process health endpoint.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.metadata` | `object` | Yes | — |
+| `data.metadata.auditEventsRelationBytes` | `integer or null` | Yes | — |
+| `data.metadata.descriptorsRelationBytes` | `integer or null` | Yes | — |
+| `data.metadata.maxBytes` | `integer or null` | Yes | — |
+| `data.metadata.maxBytesSource` | `"default" or "configured" or "unknown"` | Yes | — |
+| `data.metadata.totalRelationBytes` | `integer or null` | Yes | — |
+| `data.metadata.writerThresholdPercent` | `object` | Yes | — |
+| `data.metadata.writerThresholdPercent.allEvents` | `100` | Yes | — |
+| `data.metadata.writerThresholdPercent.descriptors` | `90` | Yes | — |
+| `data.metadata.writerThresholdPercent.gatewayRuntime` | `90` | Yes | — |
+| `data.metadata.writerThresholdPercent.openShell` | `75` | Yes | — |
+| `data.protectedContent` | `object` | Yes | — |
+| `data.protectedContent.capacityState` | `"configured" or "disabled"` | Yes | — |
+| `data.protectedContent.capturePolicyVersion` | `string` | Yes | min length: 1; max length: 100 |
+| `data.protectedContent.policyCapacityBytes` | `integer or null` | Yes | — |
+| `data.protectedContent.usedBytes` | `integer or null` | Yes | — |
+| `data.scope` | `"installation_database"` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "metadata": {
+      "auditEventsRelationBytes": 1048576,
+      "descriptorsRelationBytes": 65536,
+      "maxBytes": 1073741824,
+      "maxBytesSource": "default",
+      "totalRelationBytes": 1114112,
+      "writerThresholdPercent": {
+        "allEvents": 100,
+        "descriptors": 90,
+        "gatewayRuntime": 90,
+        "openShell": 75
+      }
+    },
+    "protectedContent": {
+      "capacityState": "disabled",
+      "capturePolicyVersion": "off",
+      "policyCapacityBytes": null,
+      "usedBytes": 0
+    },
+    "scope": "installation_database"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -5679,6 +5763,8 @@ Example response
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/workspace/files/{name}`](#get-namespacesnamespaceidagentsagentidworkspacefilesname) | Read an allowed workspace file from one active Agent |
 | [`PUT /namespaces/{namespaceId}/agents/{agentId}/workspace/files/{name}`](#put-namespacesnamespaceidagentsagentidworkspacefilesname) | Create or replace an allowed workspace file for one active Agent |
 | [`POST /namespaces/{namespaceId}/channel-directory/lookup`](#post-namespacesnamespaceidchanneldirectorylookup) | Search a channel directory using an authorized Credential Source |
+| [`GET /namespaces/{namespaceId}/deleted-agents`](#get-namespacesnamespaceiddeletedagents) | Discover authorized deleted Agents from durable tombstones |
+| [`GET /namespaces/{namespaceId}/deleted-agents/{agentId}`](#get-namespacesnamespaceiddeletedagentsagentid) | Read one authorized deleted Agent tombstone |
 | [`GET /native-admin/return/{agentKey}`](#get-nativeadminreturnagentkey) | Resolve an authorized Agent from a copied native chat link |
 
 #### `POST /agents/{agentId}/chat`
@@ -11542,6 +11628,149 @@ Example response
     "complete": true,
     "workspaceId": "T0123456789",
     "workspaceName": "Engineering"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /namespaces/{namespaceId}/deleted-agents`
+
+<span id="get-namespacesnamespaceiddeletedagents"></span>
+
+Discover authorized deleted Agents from durable tombstones
+
+**Operation ID:** `listDeletedAgents`
+
+**Permissions:** Requires a human session with read permission on the Namespace and a direct read_audit grant on each returned Agent. Current restrictions filter the list. Each page scans at most 100 tombstones; an opaque continuation may follow an empty page. No protected content permission is required.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read` | `namespace` | `requested` |
+| `read_audit` | `agent` | `each_returned` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `limit` | query | `string` | No | pattern: `^(?:[1-9][0-9]?\|100)$` | "20" |
+| `cursor` | query | `string` | No | min length: 1; max length: 1024; pattern: `^[A-Za-z0-9_-]+$` | "ZGVsZXRlZC1hZ2VudC1uZXh0LXBhZ2U" |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.agents` | `array<object>` | Yes | max items: 100 |
+| `data.agents[].agentId` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.agents[].auditDisposition` | `"keep" or "delete_requested" or "deleted"` | Yes | — |
+| `data.agents[].auditHistoryCoverage` | `"complete" or "legacy_incomplete"` | Yes | — |
+| `data.agents[].deletedAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.agents[].deletedByActorId` | `string` | Yes | pattern: `^(prn\|spn)_[a-f0-9-]{36}$` |
+| `data.agents[].name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `data.agents[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.nextCursor` | `string or null` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "agents": [
+      {
+        "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+        "auditDisposition": "keep",
+        "auditHistoryCoverage": "complete",
+        "deletedAt": "2026-10-01T12:00:00.000Z",
+        "deletedByActorId": "prn_123e4567-e89b-42d3-a456-426614174000",
+        "name": "Release analyst",
+        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+      }
+    ],
+    "nextCursor": null
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /namespaces/{namespaceId}/deleted-agents/{agentId}`
+
+<span id="get-namespacesnamespaceiddeletedagentsagentid"></span>
+
+Read one authorized deleted Agent tombstone
+
+**Operation ID:** `getDeletedAgent`
+
+**Permissions:** Requires a human session with a direct read_audit grant on the exact deleted Agent, subject to current restrictions. Returns durable deletion facts even when audit delivery failed or evidence is pending deletion. No protected content permission is required.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read_audit` | `agent` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.agentId` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.auditDisposition` | `"keep" or "delete_requested" or "deleted"` | Yes | — |
+| `data.auditHistoryCoverage` | `"complete" or "legacy_incomplete"` | Yes | — |
+| `data.deletedAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.deletedByActorId` | `string` | Yes | pattern: `^(prn\|spn)_[a-f0-9-]{36}$` |
+| `data.name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+    "auditDisposition": "keep",
+    "auditHistoryCoverage": "complete",
+    "deletedAt": "2026-10-01T12:00:00.000Z",
+    "deletedByActorId": "prn_123e4567-e89b-42d3-a456-426614174000",
+    "name": "Release analyst",
+    "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"

@@ -63,6 +63,7 @@ export function postgresAgentAuditState(
     deliveryHealth: () => state.auditDelivery.health(),
     metadataRetention: (unit, installationId) =>
       state.auditPolicy(unit).metadataRetention(installationId),
+    storageUsage: (unit, installationId) => state.auditPolicy(unit).storageUsage(installationId),
     reportPolicyObservationFailure: (outcome) =>
       outcome === "lost"
         ? state.auditDelivery.recordLoss("AUDIT_POLICY_OBSERVATION_INVALID")
@@ -103,6 +104,10 @@ export function postgresAgentAuditState(
       state.holdAgentAuditResource(unit, installationId, namespaceId, agentId, mode),
     historyCoverage: (unit, namespaceId, agentId) =>
       state.agentAuditHistoryCoverage(unit, namespaceId, agentId),
+    deletedAgent: (unit, namespaceId, agentId) =>
+      state.findDeletedAgentAudit(unit, namespaceId, agentId),
+    deletedAgents: (unit, namespaceId, after, limit) =>
+      state.listDeletedAgentAudit(unit, namespaceId, after, limit),
     list: (unit, namespaceId, agentId, selection) =>
       state.listAgentAuditInTransaction(unit, namespaceId, agentId, selection),
     findContent: (unit, namespaceId, agentId, auditEventId, ref) =>

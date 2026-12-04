@@ -127,6 +127,14 @@ export async function checkDeletedAgentAudit(
     assert.equal((await inject("GET", `${base}/audit-events`)).statusCode, 403);
     // This revision is still live at insert time. Keep its audit transaction
     // uncommitted through operational deletion and the separate purge request.
+    await migrator.query("CREATE TABLE occ.test_deletion_audit_fault(rejecting boolean NOT NULL)");
+    await migrator.query("INSERT INTO occ.test_deletion_audit_fault VALUES(true)");
+    await migrator.query("GRANT SELECT ON occ.test_deletion_audit_fault TO occ_app");
+    await migrator.query(`CREATE FUNCTION occ.test_reject_deletion_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.action='agent.deletion.completed' AND (SELECT rejecting FROM occ.test_deletion_audit_fault) THEN RAISE EXCEPTION 'test audit writer outage'; END IF; RETURN NEW; END $$`);
+    await migrator.query(
+      "CREATE TRIGGER test_reject_deletion_audit BEFORE INSERT ON occ.audit_events FOR EACH ROW EXECUTE FUNCTION occ.test_reject_deletion_audit()",
+    );
     const pendingId = `aud_${randomUUID()}`;
     await pending.query("BEGIN");
     const inserted = await pending.query(
@@ -137,13 +145,16 @@ export async function checkDeletedAgentAudit(
     assert.equal(inserted.rowCount, 1);
     const request = await inject("DELETE", base);
     assert.equal(request.statusCode, 202, request.body);
+    const workerHealth: Readonly<Record<string, unknown>>[] = [];
     const worker = createControllerWorker({
       pool: new pg.Pool({ connectionString: databaseUrl }),
       pollIntervalMs: 20,
       mode: "development",
       controlPlaneAuditEnabled: true,
       computeDriver,
-      emit() {},
+      emit(event) {
+        workerHealth.push(event);
+      },
     });
     await worker.start();
     try {
@@ -157,8 +168,76 @@ export async function checkDeletedAgentAudit(
             )
           ).rowCount === 1,
       );
+      await waitUntil("the rejected deletion observation", async () =>
+        workerHealth.some(
+          (entry) =>
+            entry.event === "audit.delivery_health" &&
+            typeof entry.failedDeliveries === "number" &&
+            entry.failedDeliveries > 0,
+        ),
+      );
+      const collection = `/namespaces/${namespace.id}/deleted-agents`;
+      const lookup = `${collection}/${agent.id}`;
+      assert.equal((await fixture.app.inject({ method: "GET", url: collection })).statusCode, 401);
+      assert.equal((await fixture.app.inject({ method: "GET", url: lookup })).statusCode, 401);
+      assert.equal(
+        (await inject("GET", lookup)).statusCode,
+        403,
+        "old operational/deletion grants do not disclose tombstones",
+      );
+      assert.deepEqual((await inject("GET", collection)).json().data.agents, []);
+      const newGrant = await bind(auditRole);
+      assert.equal(newGrant.statusCode, 201, newGrant.body);
+      assert.equal(
+        (await inject("GET", lookup)).statusCode,
+        403,
+        "retained direct deny still applies",
+      );
+      assert.deepEqual((await inject("GET", collection)).json().data.agents, []);
+      await migrator.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [restrictionId]);
+      const found = await inject("GET", lookup);
+      assert.equal(found.statusCode, 200, found.body);
+      const actual = (
+        await pool.query(
+          "SELECT name,deleted_by_actor_id,deleted_at,audit_disposition FROM occ.deleted_agents WHERE agent_id=$1",
+          [agent.id],
+        )
+      ).rows[0];
+      assert.equal(found.json().data.deletedByActorId, actual.deleted_by_actor_id);
+      assert.equal(found.json().data.deletedAt, actual.deleted_at.toISOString());
+      assert.equal(found.json().data.auditDisposition, actual.audit_disposition);
+      assert.equal(found.json().data.name, actual.name);
+      const listed = await inject("GET", collection);
+      assert.equal(listed.statusCode, 200, listed.body);
+      assert.deepEqual(listed.json().data.agents, [found.json().data]);
+      assert.equal(
+        (
+          await pool.query(
+            "SELECT 1 FROM occ.audit_events WHERE resource_id=$1 AND action='agent.deletion.completed'",
+            [agent.id],
+          )
+        ).rowCount,
+        0,
+        "the tombstone works independently of failed audit delivery",
+      );
+      const namespaceDeny = `restriction_${randomUUID()}`;
+      await migrator.query(
+        "INSERT INTO occ.iam_restrictions(id,namespace_id,action,resource_kind,resource_id) VALUES($1,$2,'read','namespace',$2)",
+        [namespaceDeny, namespace.id],
+      );
+      assert.equal(
+        (await inject("GET", collection)).statusCode,
+        403,
+        "Namespace read is required for discovery",
+      );
+      await migrator.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [namespaceDeny]);
+      await migrator.query(
+        "INSERT INTO occ.iam_restrictions(id,namespace_id,action,resource_kind,resource_id) VALUES($1,$2,'read_audit','agent',$3)",
+        [restrictionId, namespace.id, agent.id],
+      );
+      await migrator.query("UPDATE occ.test_deletion_audit_fault SET rejecting=false");
       await waitUntil(
-        "the deletion completion record",
+        "the recovered deletion completion record",
         async () =>
           (
             await pool.query(
@@ -190,8 +269,6 @@ export async function checkDeletedAgentAudit(
       ).rowCount,
       1,
     );
-    const fresh = await bind(auditRole);
-    assert.equal(fresh.statusCode, 201, fresh.body);
     assert.equal(
       (await inject("GET", `${base}/audit-events`)).statusCode,
       403,
@@ -204,6 +281,41 @@ export async function checkDeletedAgentAudit(
       "deleted Agent accepts audit-only roles",
     );
     await migrator.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [restrictionId]);
+    const hiddenId = `agt_${randomUUID()}`;
+    const secondId = `agt_${randomUUID()}`;
+    await migrator.query(
+      `INSERT INTO occ.deleted_agents(agent_id,namespace_id,name,deleted_by_actor_id,deleted_at,audit_disposition)
+       VALUES($1,$3,'Hidden deleted Agent',$4,clock_timestamp()-interval '1 day','keep'),
+             ($2,$3,'Second deleted Agent',$4,clock_timestamp()-interval '2 days','keep')`,
+      [hiddenId, secondId, namespace.id, principal.id],
+    );
+    const secondGrant = await inject("POST", `${iam}/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: principal.id,
+      roleId: auditRole,
+      resourceKind: "agent",
+      resourceId: secondId,
+    });
+    assert.equal(secondGrant.statusCode, 201, secondGrant.body);
+    const collection = `/namespaces/${namespace.id}/deleted-agents`;
+    const firstPage = await inject("GET", `${collection}?limit=1`);
+    assert.equal(firstPage.statusCode, 200, firstPage.body);
+    assert.deepEqual(
+      firstPage.json().data.agents.map((a: { agentId: string }) => a.agentId),
+      [agent.id],
+    );
+    const cursor = firstPage.json().data.nextCursor;
+    assert.equal(typeof cursor, "string");
+    assert.equal(cursor.includes(hiddenId), false, "a cursor cannot expose filtered Agent IDs");
+    const nextPage = await inject("GET", `${collection}?cursor=${cursor}`);
+    assert.equal(nextPage.statusCode, 200, nextPage.body);
+    assert.deepEqual(
+      nextPage.json().data.agents.map((a: { agentId: string }) => a.agentId),
+      [secondId],
+    );
+    assert.equal(nextPage.json().data.nextCursor, null);
+    assert.equal((await inject("GET", `${collection}/${hiddenId}`)).statusCode, 403);
+    assert.equal((await inject("GET", `${collection}?cursor=invalid`)).statusCode, 400);
     const page = await inject("GET", `${base}/audit-events?projectionVersion=6`);
     assert.equal(page.statusCode, 200, page.body);
     const completed = page
@@ -369,6 +481,9 @@ export async function checkDeletedAgentAudit(
       0,
     );
     await pending.query("COMMIT");
+    await migrator.query("DROP TRIGGER test_reject_deletion_audit ON occ.audit_events");
+    await migrator.query("DROP FUNCTION occ.test_reject_deletion_audit()");
+    await migrator.query("DROP TABLE occ.test_deletion_audit_fault");
     await waitUntil(
       "the bounded purge to complete",
       async () =>

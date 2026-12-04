@@ -18,6 +18,7 @@ export async function checkAuditCapturePolicy(
   const installation = "/installation/audit-capture-policy";
   const healthPath = "/installation/audit-delivery-health";
   const retentionPath = "/installation/audit-retention-policy";
+  const storagePath = "/installation/audit-storage-status";
   const initialRetention = await inject("GET", retentionPath);
   assert.equal(initialRetention.statusCode, 200, initialRetention.body);
   assert.deepEqual(initialRetention.json().data, {
@@ -29,6 +30,12 @@ export async function checkAuditCapturePolicy(
   assert.equal(initialHealth.statusCode, 200, initialHealth.body);
   assert.equal(initialHealth.json().data.scope, "controller_process");
   assert.equal(typeof initialHealth.json().data.writer.unconfirmedContentItems, "number");
+  assert.equal((await app.inject({ method: "GET", url: storagePath })).statusCode, 401);
+  const initialStorage = await inject("GET", storagePath);
+  assert.equal(initialStorage.statusCode, 200, initialStorage.body);
+  assert.equal(initialStorage.json().data.scope, "installation_database");
+  assert.equal(initialStorage.json().data.protectedContent.capacityState, "disabled");
+  assert.equal(initialStorage.json().data.protectedContent.policyCapacityBytes, null);
   const namespace = `/namespaces/${namespaceId}/audit-capture-policy`;
   assert.equal((await app.inject({ method: "GET", url: installation })).statusCode, 401);
   const initial = await inject("GET", installation);
@@ -59,6 +66,13 @@ export async function checkAuditCapturePolicy(
   assert.equal(saved.json().data.updatedBy, principal.id);
   assert.deepEqual(saved.json().data.policy, enabled);
   const version = saved.json().data.version;
+  const activeStorage = await inject("GET", storagePath);
+  assert.equal(activeStorage.statusCode, 200, activeStorage.body);
+  assert.equal(
+    activeStorage.json().data.protectedContent.policyCapacityBytes,
+    enabled.capacityBytes,
+  );
+  assert.equal(activeStorage.json().data.protectedContent.capturePolicyVersion, version);
   const activeRetention = await inject("GET", retentionPath);
   assert.equal(activeRetention.statusCode, 200, activeRetention.body);
   assert.deepEqual(activeRetention.json().data.protectedContent, {
@@ -89,6 +103,22 @@ export async function checkAuditCapturePolicy(
 
   const holder = new pg.Client({ connectionString: migrationUrl });
   await holder.connect();
+  const retentionVersion = randomUUID();
+  await holder.query(
+    "INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by) VALUES($1,$2,30,$3)",
+    [controller.installation.id, retentionVersion, principal.id],
+  );
+  try {
+    const configuredRetention = await inject("GET", retentionPath);
+    assert.equal(configuredRetention.statusCode, 200, configuredRetention.body);
+    assert.equal(configuredRetention.json().data.metadata.retentionDays, 30);
+    assert.equal(configuredRetention.json().data.metadata.version, retentionVersion);
+    assert.equal(configuredRetention.json().data.metadata.updatedBy, principal.id);
+  } finally {
+    await holder.query("DELETE FROM occ.audit_metadata_retention_policy WHERE installation_id=$1", [
+      controller.installation.id,
+    ]);
+  }
   const restriction = `rst_${randomUUID()}`;
   let requestId: string;
   try {
@@ -109,6 +139,28 @@ export async function checkAuditCapturePolicy(
     const blockedHealth = await inject("GET", healthPath);
     assert.equal(blockedHealth.statusCode, 200, blockedHealth.body);
     assert.ok(blockedHealth.json().data.writer.queuedEvents >= 1);
+    const blockedStorage = await inject("GET", storagePath);
+    assert.equal(blockedStorage.statusCode, 200, blockedStorage.body);
+    const measured = (
+      await pool.query(
+        "SELECT pg_total_relation_size('occ.audit_events'::regclass)::text AS events,pg_total_relation_size('occ.audit_content_descriptors'::regclass)::text AS descriptors,occ.control_plane_audit_max_bytes()::text AS cap,coalesce((SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1),0)::text AS encrypted",
+        [controller.installation.id],
+      )
+    ).rows[0];
+    assert.equal(
+      blockedStorage.json().data.metadata.auditEventsRelationBytes,
+      Number(measured.events),
+    );
+    assert.equal(
+      blockedStorage.json().data.metadata.descriptorsRelationBytes,
+      Number(measured.descriptors),
+    );
+    assert.equal(
+      blockedStorage.json().data.metadata.totalRelationBytes,
+      Number(measured.events) + Number(measured.descriptors),
+    );
+    assert.equal(blockedStorage.json().data.metadata.maxBytes, Number(measured.cap));
+    assert.equal(blockedStorage.json().data.protectedContent.usedBytes, Number(measured.encrypted));
     const adminDeny = `rst_${randomUUID()}`;
     const cleanupAuthority = new pg.Client({ connectionString: migrationUrl });
     await cleanupAuthority.connect();
@@ -120,6 +172,7 @@ export async function checkAuditCapturePolicy(
       );
       assert.equal((await inject("GET", healthPath)).statusCode, 403);
       assert.equal((await inject("GET", retentionPath)).statusCode, 403);
+      assert.equal((await inject("GET", storagePath)).statusCode, 403);
     } finally {
       try {
         await cleanupAuthority.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [adminDeny]);

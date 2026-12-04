@@ -123,6 +123,47 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
       ? { retentionDays: Number(row.retention_days), ...stamp(row) }
       : { retentionDays: null, version: null };
   }
+  async function storageUsage(installationId: string) {
+    const result = await query(
+      `SELECT pg_total_relation_size('occ.audit_events'::regclass)::text AS events_bytes,
+              pg_total_relation_size('occ.audit_content_descriptors'::regclass)::text AS descriptor_bytes,
+              coalesce((SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1),0)::text AS encrypted_bytes,
+              nullif(current_setting('occ.control_plane_audit_max_bytes',true),'') AS configured_cap`,
+      [installationId],
+    );
+    const row = result.rows[0] as Row;
+    const byteCount = (value: unknown): number | null => {
+      if (typeof value !== "string" || !/^[0-9]+$/.test(value)) {
+        return null;
+      }
+      const number = Number(value);
+      return Number.isSafeInteger(number) && number >= 0 ? number : null;
+    };
+    const events = byteCount(row.events_bytes);
+    const descriptors = byteCount(row.descriptor_bytes);
+    const configured = row.configured_cap;
+    const cap = configured == null ? 1073741824 : byteCount(configured);
+    const validCap =
+      cap !== null &&
+      cap > 0 &&
+      (configured == null || /^[1-9][0-9]{0,15}$/.test(String(configured)));
+    return {
+      auditEventsRelationBytes: events,
+      descriptorsRelationBytes: descriptors,
+      totalRelationBytes:
+        events !== null && descriptors !== null && Number.isSafeInteger(events + descriptors)
+          ? events + descriptors
+          : null,
+      maxBytes: validCap ? cap : null,
+      maxBytesSource:
+        configured == null
+          ? ("default" as const)
+          : validCap
+            ? ("configured" as const)
+            : ("unknown" as const),
+      encryptedUsedBytes: byteCount(row.encrypted_bytes),
+    };
+  }
   return {
     installation,
     saveInstallation,
@@ -130,5 +171,6 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
     saveNamespace,
     holdNamespace,
     metadataRetention,
+    storageUsage,
   };
 }

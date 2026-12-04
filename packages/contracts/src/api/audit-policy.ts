@@ -106,3 +106,48 @@ export const InstallationAuditRetentionPolicyResponse = Type.Object(
   },
   closed,
 );
+
+const byteCount = Type.Union([
+  Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  Type.Null(),
+]);
+export const InstallationAuditStorageStatusResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        scope: Type.Literal("installation_database"),
+        metadata: Type.Object(
+          {
+            auditEventsRelationBytes: byteCount,
+            descriptorsRelationBytes: byteCount,
+            totalRelationBytes: byteCount,
+            maxBytes: byteCount,
+            maxBytesSource: Type.Enum(["default", "configured", "unknown"]),
+            writerThresholdPercent: Type.Object(
+              {
+                openShell: Type.Literal(75),
+                gatewayRuntime: Type.Literal(90),
+                descriptors: Type.Literal(90),
+                allEvents: Type.Literal(100),
+              },
+              closed,
+            ),
+          },
+          closed,
+        ),
+        protectedContent: Type.Object(
+          {
+            usedBytes: byteCount,
+            policyCapacityBytes: byteCount,
+            capacityState: Type.Enum(["configured", "disabled"]),
+            capturePolicyVersion: version,
+          },
+          closed,
+        ),
+      },
+      closed,
+    ),
+    meta: Meta,
+  },
+  closed,
+);

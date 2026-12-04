@@ -57,7 +57,11 @@ import {
   repositoryCleanupRevisionId,
 } from "../repository-withdrawal.ts";
 import type { PresetRepository } from "../ports/presets.ts";
-import type { AgentAuditSelection } from "../ports/agent-audit.ts";
+import type {
+  AgentAuditSelection,
+  DeletedAgentAuditRecord,
+  DeletedAgentPosition,
+} from "../ports/agent-audit.ts";
 import { RepositoryTransactionLifetime } from "../ports/transaction.ts";
 import { bindRepository } from "../ports/repository-factory.ts";
 import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
@@ -3753,6 +3757,57 @@ export class PostgresPlatformState implements PlatformStateStore {
     const coverage = (result.rows[0] as { audit_history_coverage?: unknown } | undefined)
       ?.audit_history_coverage;
     return coverage === "complete" || coverage === "legacy_incomplete" ? coverage : undefined;
+  }
+
+  private deletedAgentRecord(row: PostgresRow): DeletedAgentAuditRecord {
+    const disposition = text(row, "audit_disposition");
+    const coverage = text(row, "audit_history_coverage");
+    if (
+      !["keep", "delete_requested", "deleted"].includes(disposition) ||
+      !["complete", "legacy_incomplete"].includes(coverage)
+    ) {
+      throw new PersistedStateInvalidError("The deleted Agent has invalid audit lifecycle state.");
+    }
+    return {
+      agentId: text(row, "agent_id"),
+      namespaceId: text(row, "namespace_id"),
+      name: text(row, "name"),
+      deletedByActorId: text(row, "deleted_by_actor_id"),
+      deletedAt: timestamp(row, "deleted_at"),
+      auditDisposition: disposition as DeletedAgentAuditRecord["auditDisposition"],
+      auditHistoryCoverage: coverage as DeletedAgentAuditRecord["auditHistoryCoverage"],
+    };
+  }
+
+  async findDeletedAgentAudit(unit: PlatformUnitOfWork, namespaceId: string, agentId: string) {
+    const result = await this.queryInTransaction(
+      unit,
+      "SELECT agent_id,namespace_id,name,deleted_by_actor_id,deleted_at,audit_disposition,audit_history_coverage FROM occ.deleted_agents WHERE namespace_id=$1 AND agent_id=$2",
+      [namespaceId, agentId],
+    );
+    return result.rows[0] ? this.deletedAgentRecord(result.rows[0] as PostgresRow) : undefined;
+  }
+
+  async listDeletedAgentAudit(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    after: DeletedAgentPosition | undefined,
+    limit: number,
+  ) {
+    const result = await this.queryInTransaction(
+      unit,
+      `SELECT agent_id,namespace_id,name,deleted_by_actor_id,deleted_at,audit_disposition,audit_history_coverage,
+              to_char(deleted_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
+         FROM occ.deleted_agents WHERE namespace_id=$1
+          AND ($2::timestamptz IS NULL OR deleted_at < $2::timestamptz OR (deleted_at=$2::timestamptz AND agent_id>$3))
+        ORDER BY deleted_at DESC,agent_id ASC LIMIT $4`,
+      [namespaceId, after?.deletedAt ?? null, after?.agentId ?? null, limit],
+    );
+    return result.rows.map((value) => {
+      const row = value as PostgresRow;
+      const record = this.deletedAgentRecord(row);
+      return { record, position: { deletedAt: text(row, "cursor_time"), agentId: record.agentId } };
+    });
   }
 
   private deletionJob(row: PostgresRow) {

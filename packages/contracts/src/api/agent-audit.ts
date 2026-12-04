@@ -13,6 +13,8 @@ import {
   AgentId,
   AuditId,
   Meta,
+  Name,
+  NamespaceId,
   PermissionActionSchema,
   RequestId,
   ResourceKindSchema,
@@ -69,6 +71,50 @@ export const AgentAuditQuery = Type.Object(
       description:
         "UTC end of the 24-hour period. The default is the current time. Use this only on the first page.",
     }),
+  },
+  { additionalProperties: false },
+);
+
+const DeletedAgentCursor = Type.String({
+  minLength: 1,
+  maxLength: 1024,
+  pattern: "^[A-Za-z0-9_-]+$",
+  description: "Opaque continuation for this Namespace and session.",
+});
+export const DeletedAgentQuery = Type.Object(
+  {
+    limit: Type.Optional(Type.String({ pattern: "^(?:[1-9][0-9]?|100)$" })),
+    cursor: Type.Optional(DeletedAgentCursor),
+  },
+  { additionalProperties: false },
+);
+
+const DeletedAgentView = Type.Object(
+  {
+    agentId: AgentId,
+    namespaceId: NamespaceId,
+    name: Name,
+    deletedByActorId: Type.String({ pattern: "^(prn|spn)_[a-f0-9-]{36}$" }),
+    deletedAt: Timestamp,
+    auditDisposition: Type.Enum(["keep", "delete_requested", "deleted"]),
+    auditHistoryCoverage: Type.Enum(["complete", "legacy_incomplete"]),
+  },
+  { additionalProperties: false },
+);
+export const DeletedAgentResponse = Type.Object(
+  { data: DeletedAgentView, meta: Meta },
+  { additionalProperties: false },
+);
+export const DeletedAgentListResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        agents: Type.Array(DeletedAgentView, { maxItems: 100 }),
+        nextCursor: Type.Union([DeletedAgentCursor, Type.Null()]),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
   },
   { additionalProperties: false },
 );

@@ -673,6 +673,28 @@ export const responseExamples = {
       unconfirmedContentItems: 0,
     },
   },
+  getInstallationAuditStorageStatus: {
+    scope: "installation_database",
+    metadata: {
+      auditEventsRelationBytes: 1048576,
+      descriptorsRelationBytes: 65536,
+      totalRelationBytes: 1114112,
+      maxBytes: 1073741824,
+      maxBytesSource: "default",
+      writerThresholdPercent: {
+        openShell: 75,
+        gatewayRuntime: 90,
+        descriptors: 90,
+        allEvents: 100,
+      },
+    },
+    protectedContent: {
+      usedBytes: 0,
+      policyCapacityBytes: null,
+      capacityState: "disabled",
+      capturePolicyVersion: "off",
+    },
+  },
   getInstallationAuditRetentionPolicy: {
     metadata: { retentionDays: null, version: null },
     protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
@@ -755,6 +777,29 @@ export const responseExamples = {
   },
   deployAgent: revision,
   getAgentRevision: revision,
+  listDeletedAgents: {
+    agents: [
+      {
+        agentId,
+        namespaceId,
+        name: "Release analyst",
+        deletedByActorId: id("prn"),
+        deletedAt: time,
+        auditDisposition: "keep",
+        auditHistoryCoverage: "complete",
+      },
+    ],
+    nextCursor: null,
+  },
+  getDeletedAgent: {
+    agentId,
+    namespaceId,
+    name: "Release analyst",
+    deletedByActorId: id("prn"),
+    deletedAt: time,
+    auditDisposition: "keep",
+    auditHistoryCoverage: "complete",
+  },
   requestAgentAuditDeletion: {
     agentId,
     namespaceId,
