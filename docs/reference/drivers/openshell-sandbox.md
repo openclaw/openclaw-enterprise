@@ -142,6 +142,11 @@ Kubernetes-only installations enable Gateway TLS, mTLS and authentication; stati
 
 `gateway.operatorWorkspaceResources` accepts workspace ServiceAccount, Role, RoleBinding and NetworkPolicy manifests; `gateway.networkPolicyResources` accepts namespaced provider networking manifests. Operator `ensureNamespace` applies both server-side to the Compute-owned namespace with OCC ownership metadata; `preprovisionedNamespace` only compares. Startup rejects Secrets, NetworkPolicy ingress `_from` (use `from`), and fields the Kubernetes client drops or changes (misspelled selector keys, LimitRange `default`). Neither list permits OpenShell credentials or cluster-scoped objects.
 
+Kubernetes removes tenant RoleBindings with the backing namespace. After Workspace
+cleanup, the Driver can finish a retry whose namespaced resource delete returns
+`403` only if a read using the same Kubernetes client returns a core API
+`NotFound` for that exact namespace.
+
 `kubernetes.sandboxDataMount` must match exactly one approved dedicated Harness
 workspace mount. It may not mount the PVC root or use `..`, and must mount
 under `/sandbox/`. For native OpenClaw, the permission preparer creates that subpath
