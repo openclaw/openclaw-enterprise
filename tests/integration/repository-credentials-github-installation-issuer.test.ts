@@ -6,7 +6,7 @@ import { preparationIssuerAuthority } from "../../apps/controller/src/drivers/re
 import type { GitHubPreparationAdmission } from "../../apps/controller/src/drivers/repo/github/access/prepared-contracts.ts";
 import { createGitHubPreparationOwner } from "../../apps/controller/src/drivers/repo/github/access/prepared-owner.ts";
 import type { GitHubPreparationDiagnostic } from "../../apps/controller/src/drivers/repo/github/access/provider-diagnostics.ts";
-import { createGitHubAppSourceIssuer } from "../../apps/controller/src/drivers/token-service/github-app-issuer.ts";
+import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { createOccLogger, emitOccLogEvent } from "../../apps/controller/src/logging.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { createPreparedStore } from "../fixtures/repository-credentials/github/prepared-store.ts";
@@ -414,6 +414,7 @@ test("GitHub App Source rejects and revokes Actions tokens for a transferred rep
   const key = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const mint = () => issuer.mintInstallationToken(scope, key, t.signal);
   const approved = await mint();
+  assert.equal(approved.disposition, "mint");
   assert.deepEqual(approved.repositories, [repository]);
 
   // A transfer preserves the numeric ID, so the returned full name must also match the saved grant.

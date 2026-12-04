@@ -90,7 +90,10 @@ see [Recover delayed runtime events](audit-log.md#recover-delayed-runtime-events
 ## Network decisions and external sends
 
 The optional [OpenShell exporter](openshell-audit.md) reports network decisions
-after enforcement for enrolled Sandboxes; outages can leave gaps. OCC commits
-`repository_send` (`receiptId`) and `egress_send` (`senderId`,
-`senderGeneration`, `instanceId`, `useId`, `attemptId`) authorization with the
-receipt; check the receipt owner for outcomes.
+after enforcement for enrolled Sandboxes. Outages can leave gaps.
+
+For Repository broker requests, use the `receiptId` from `repository_send` to
+check the outcome with the broker. The event records authorization. Earlier
+`egress_send` events identify sends through the retired Proxy by `senderId`,
+`senderGeneration`, `instanceId`, `useId` and `attemptId`. Native Credential
+Proxy requests do not produce these events.

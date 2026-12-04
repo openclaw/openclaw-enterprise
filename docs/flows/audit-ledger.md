@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-03"
-last_updated_session: "authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f"
+updated: 2026-12-04
+last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
 ---
 
 # Audit ledger flow
@@ -332,10 +332,13 @@ loss reports. See [OpenShell audit setup](../guides/topics/openshell-audit.md).
 `packages/occ/src/state/postgres-state.ts:appendReceiptAuthorization` and
 `apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts`
 
-OCC appends `repository_send` or `egress_send` authorization inside the
-receipt transaction; append failure blocks issuance. The event links the receipt
-and verified revision. The receipt owner retains dispatch authority, and
-upstream responses establish only what it observed.
+When audit is enabled, the Repository broker records `repository_send` in the
+receipt transaction. If the audit write fails, the broker cannot authorize the
+send. The event links the receipt and verified revision. The broker controls
+dispatch and records the response it observes.
+
+The retired Proxy used `egress_send` receipts. Native Credential Proxy requests
+do not issue those receipts.
 
 ## Debugging and Verification
 
@@ -360,6 +363,8 @@ upstream responses establish only what it observed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
 - 2026-12-03: Trace tool admission, approvals, linked tool content, single-spool deduplication, OpenShell network enrollment, and send-receipt authorization. (authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f)
 - 2026-12-02 21:00: Trace runtime audit enrollment, embedded/dedicated OpenClaw and Codex reporting, headroom limits, signed replay, HTTP chat turn links, and message disclosure. (authoring-run/9b482bb7-9cf2-48e0-99d5-a644354a3cfe)

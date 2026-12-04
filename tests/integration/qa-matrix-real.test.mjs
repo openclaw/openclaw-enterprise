@@ -377,25 +377,12 @@ test(
         "oidc-agent-chat-upgrade",
       );
     }
-    for (const gitReplacement of [false, true].filter((git) =>
-      git ? selection.gitReplacement : selection.providerReplacement,
-    )) {
-      const { verifyOpenShellProviderReplacement } =
-        await import("../helpers/openshell-provider-replacement.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        gitReplacement ? "managed Git replacement" : "managed Provider replacement",
-        () => verifyOpenShellProviderReplacement(context, { gitReplacement }),
-        gitReplacement ? "openshell-git-replacement" : "openshell-provider-replacement",
-      );
-    }
     if (selection.templateResources) {
       const inputs = JSON.parse(
         await readFile(process.env.OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE, "utf8"),
       );
       const { verifyOpenShellTemplateResources } =
-        await import("../helpers/openshell-provider-replacement.mjs");
+        await import("../helpers/openshell-template-resources.mjs");
       for (const workspaceMode of ["operator", "managed"]) {
         assert.ok(inputs[workspaceMode], `Select the prepared ${workspaceMode} installation`);
         await stage(
@@ -441,7 +428,7 @@ test(
       selection.cells.some((cell) => cell.installation === value && cell.scenarios.length > 0),
     )) {
       await context.test(
-        `${installation} OCC + Kubernetes compute / Sandbox none`,
+        `${installation} OCC + Kubernetes compute / Sandbox ${process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none"}`,
         { timeout: 7_000_000 },
         async (installationContext) => {
           const f = await stage(

@@ -69,22 +69,18 @@ can use different Google Clients with the same Calendar Template. Each team can 
 with a Drive Template.
 
 A **[Credential Source](../../../docs/reference/credential-sources.md)** gives a credential a stable
-ID. Some Sources identify secrets that TokenService uses to obtain tokens. Others identify
-credentials that Agents can use to call a service.
+ID. The [GitHub discovery amendment](../20261203-github-app-discovery.md#driver-contracts)
+uses the Client as the parent for OAuth and GitHub in 1.0. It replaces the [earlier proposal](https://github.com/openclaw/openclaw-enterprise/blob/266624654763937fb1eb479f470a1977ca88aa3f/specs/rfcs/20261124-credential-design-1-0/index.md#L71-L87)
+to give the application secret a separate Source.
 
 - For the reporting tool, the Source identifies the API key the operator supplied.
-- For OAuth, if the application uses a client secret, one Source identifies that secret. Each
-  connected account has a separate Source for its access token and any refresh token.
-- For GitHub, one Source identifies the App’s private key. TokenService uses that key to obtain an
-  installation token. A separate Source identifies the installation token.
+- For OAuth with a registered Client, each connected account has a Source for its access token
+  and any refresh token. It refers to the Client even if the application has no client secret.
+- For GitHub, the installation-token Source refers to the Client that holds the App key.
 
 An operator can grant an Agent access to the account or installation Source in its Namespace. The
 grant stays in place when TokenService renews the token. It gives the Agent no access to the
 application’s secret.
-
-_Giving the application’s secret its own Source is proposed. Today, the
-[OCC TokenService](https://github.com/openclaw/openclaw-enterprise/blob/52037c96e6e4a4bd08637ea2fd7cc67480c62526/apps/controller/src/drivers/token-service/occ.ts#L267-L310)
-tracks client secrets and signing keys through the Client registration._
 
 ## Who owns the credential?
 
@@ -231,14 +227,19 @@ exceed those requested. TokenService renews using the original consent settings.
 **The same GitHub installation token.** Two Agents that only read `acme/site` can share a Source.
 An Agent that also pushes to that repository needs a separate token.
 
-The repository registry names one GitHub App and installation. The selected TokenService Driver
+**File-based setup.** The registry names one GitHub App and installation. The selected TokenService Driver
 exposes the App ID and exact installation token URL for Client registration. The administrator
 reviews both in the Console and supplies the signing key. OCC saves the configured URL on the
 Client. Rotation preserves that approval. Register a new Client if the installation changes.
 
+**[Proposed Console setup](../20261203-github-app-discovery.md).** OCC lists the App’s GitHub
+installations during registration and refreshes repositories on demand. An administrator can
+approve several installations for one Client. Each Agent revision uses one Client and one
+installation. All selected repositories must use the same permissions. The same sharing rules apply.
+
 At deployment, OCC selects the minimum token permissions for the approved operations. GitHub
-applies those permissions to every repository on the token. For example, an Agent can read one
-repository and write to another. Its Sandbox must still block pushes to the first repository.
+applies those permissions to every repository on the token. With file-based Git, an Agent can
+read one repository and write to another. Its Sandbox must still block pushes to the first repository.
 
 OCC can reuse a ready Source in the same Namespace and TokenService instance. The person or service
 deploying the Agent needs `operate` permission on that Source. The Client, App, installation,
@@ -327,9 +328,17 @@ withdrawal of a Git binding.
 **Enforcement.** The revision has one `NetworkAccessPolicy` and a `CredentialInjectionPolicy` per
 Proxy binding.
 
+**OpenShell selection.** An operator can select [OpenShell TokenService](../../../docs/reference/credential-sources/openshell.md)
+in either Installation mode. Both require Kubernetes Compute, the paired OpenShell Sandbox and
+Credential Proxy, and one fixed, authenticated TLS Gateway. OCC needs
+[exclusive control of its Workspaces](client-custody-receipts.md#who-can-write-to-an-openshell-workspace).
+The Gateway still accepts some writes by name. Another administrator could replace a resource
+after OCC checks its identity. Only select this configuration where you can enforce exclusive
+ownership. Production configuration validation cannot verify that guarantee.
+
 **Delivery.** With OCC TokenService, the Proxy retires its copies after the last binding detaches.
-In the OpenShell storage preview, the Proxy attaches the
-[existing Provider](../../../docs/reference/credential-sources/managed-static.md#preview-openshell-custody),
+With OpenShell TokenService, the Proxy attaches the
+[existing Provider](../../../docs/reference/credential-sources/openshell.md),
 which stays until Source deletion. Shared Git delivery can pause until a withdrawal finishes. A
 [dedicated Kubernetes Gateway](../../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md)
 can receive ready static Sources from OCC TokenService. Independent Proxy selection and fetching
@@ -340,7 +349,7 @@ credentials on each request remain future work.
 [RFC-0027](../0027-agent-oauth-connections/index.md). The former Credential Gateway and Credential
 Refresh Drivers are retired. The
 [legacy credential egress proxy](../../../docs/reference/drivers/credential-proxy.md#legacy-protected-egress)
-awaits removal. Its protected exchanges and the separate
+is also retired. Its protected exchanges and the separate
 [prepared Git broker](../../../docs/reference/repository-credentials/prepared-native-git.md) are
 outside 1.0. The records below preserve earlier decisions and proposals. The GitHub sharing,
 renewal and retirement rules above supersede the earlier cutover rules. Earlier proposals applied

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import {
+  includeDirectCredentialSkill,
   includeRepositoryRestSkill,
   repositoryRestSkillConfiguration,
 } from "../../apps/controller/src/drivers/compute/kubernetes/repository-native-configuration.ts";
@@ -157,6 +158,13 @@ export async function verifyDedicatedGatewayAssets(
       (skill) => skill.name === "github-repository-rest" && skill.modelVisible,
     );
     assert.equal(visiblePublication.length, 1);
+    // An Agent with a direct binding sees the reader skill next to its own selection.
+    const directSkills = await listRepositorySkills(t, includeDirectCredentialSkill(configuration));
+    assert.equal(
+      directSkills.filter((skill) => skill.name === "direct-credentials" && skill.modelVisible)
+        .length,
+      1,
+    );
   }
   const { stdout } = await runDocker([
     "exec",

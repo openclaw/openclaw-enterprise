@@ -81,7 +81,7 @@ func publishesLoopbackPort(published string, port int) bool {
 			continue
 		}
 		host := strings.Trim(match[1], "[]")
-		if host != "" && host != "0.0.0.0" && host != "::" && !strings.HasPrefix(host, "127.") {
+		if host != "" && host != "0.0.0.0" && host != "::" && host != "127.0.0.1" {
 			continue
 		}
 		first, err := strconv.Atoi(match[2])
@@ -120,34 +120,48 @@ func containerLabel(labels, key string) (string, bool) {
 	return "", false
 }
 
+func composeProjectLabel(labels string) (string, bool) {
+	if project, ok := containerLabel(labels, "com.docker.compose.project"); ok && project != "" {
+		return project, true
+	}
+	if project, ok := containerLabel(labels, "io.podman.compose.project"); ok && project != "" {
+		return project, true
+	}
+	return "", false
+}
+
 func developmentHostPortHeld(starting developmentStack, wanted developmentHostPort, container, labels string) error {
 	prefix := fmt.Sprintf("host port 127.0.0.1:%d (%s) is already published by container %s", wanted.port, wanted.setting, container)
 	move := fmt.Sprintf("or set %s to a free port", wanted.setting)
 	// The stack being started is already running: another port would only start
 	// a second copy of the same Compose project or cluster, so stopping it is the fix.
-	if cluster, ok := containerLabel(labels, "k3d.cluster"); ok && cluster == starting.cluster {
+	if cluster, ok := containerLabel(labels, "k3d.cluster"); ok && cluster != "" && cluster == starting.cluster {
 		return fmt.Errorf("%s: the Kubernetes development stack being started (k3d cluster %s) is already running; stop it with occ dev down using the state directory it printed, then start it again", prefix, cluster)
 	}
-	if project, ok := containerLabel(labels, "com.docker.compose.project"); ok && project == starting.composeProject {
+	if project, ok := composeProjectLabel(labels); ok && project == starting.composeProject {
 		return fmt.Errorf("%s: the Compose control plane being started (Compose project %s) is already running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes occ dev down, then start it again", prefix, project)
 	}
-	if cluster, ok := containerLabel(labels, "k3d.cluster"); ok {
+	if cluster, ok := containerLabel(labels, "k3d.cluster"); ok && cluster != "" {
 		return fmt.Errorf("%s: another Kubernetes development stack (k3d cluster %s) may be running; stop it with occ dev down using the state directory it printed, %s", prefix, cluster, move)
 	}
-	if project, ok := containerLabel(labels, "com.docker.compose.project"); ok {
-		if project == kubernetesDevelopmentComposeProject {
+	if project, ok := composeProjectLabel(labels); ok {
+		switch project {
+		case kubernetesDevelopmentComposeProject:
 			return fmt.Errorf("%s: a Compose control plane with Kubernetes Compute (Compose project %s) may be running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes occ dev down, %s", prefix, project, move)
+		case dockerDevelopmentComposeProject:
+			return fmt.Errorf("%s: a Docker-compatible development stack (Compose project %s) may be running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=docker occ dev down, %s", prefix, project, move)
+		default:
+			return fmt.Errorf("%s (Compose project %s); stop that container, %s", prefix, project, move)
 		}
-		return fmt.Errorf("%s: a Docker-compatible development stack (Compose project %s) may be running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=docker occ dev down, %s", prefix, project, move)
 	}
 	return fmt.Errorf("%s; stop that container, %s", prefix, move)
 }
 
 // k3dRolledBackCleanly reports whether a failed k3d cluster create left
 // nothing behind: k3d said it rolled back every change, the cluster is not
-// listed, and no container carries its k3d.cluster label. Only then may the
-// startup rollback remove its state directory; otherwise the directory stays
-// for occ dev down.
+// listed, and no container or volume carries its k3d.cluster label. Only then
+// may the startup rollback remove its state directory; otherwise the directory
+// stays for occ dev down.
 func (r *runner) k3dRolledBackCleanly(ctx context.Context, createErr error, cluster string) bool {
 	var failure *k3dCreateFailure
 	if !errors.As(createErr, &failure) || !failure.rolledBack || ctx.Err() != nil {
@@ -158,7 +172,11 @@ func (r *runner) k3dRolledBackCleanly(ctx context.Context, createErr error, clus
 		return false
 	}
 	containers, err := r.output(ctx, r.engine, "ps", "--all", "--quiet", "--filter", "label=k3d.cluster="+cluster)
-	return err == nil && len(containers) == 0
+	if err != nil || len(containers) != 0 {
+		return false
+	}
+	volumes, err := r.output(ctx, r.engine, "volume", "ls", "--quiet", "--filter", "label=k3d.cluster="+cluster)
+	return err == nil && len(volumes) == 0
 }
 
 // kubernetesDownCommand is the cleanup command for a Kubernetes development

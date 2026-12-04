@@ -20,16 +20,16 @@ with OpenShell custody remains unverified.
 
 - Use matching controller, runtime, CLI, and Helm artifacts. For OCC custody,
   [configure managed credential delivery](../integrations/drivers.md#configure-managed-credential-delivery).
-  For the OpenShell development preview, follow the
+  For OpenShell custody, follow the
   [Workspace setup](../../reference/credential-sources/openshell.md#configure-the-installation)
-  and keep OpenShell selected as TokenService. In both cases the Sandbox
-  supplies the Credential Proxy. Leave `drivers.credential_proxy` unset.
+  and keep OpenShell selected as TokenService. OCC registers the Sandbox's
+  paired Credential Proxy with either custody option.
 - Use a dedicated Codex Agent draft in a ready Namespace. Set up the
   [managed model Source](../deploy/deploy-first-agent.md#1-select-or-register-the-model-credential)
-  before deploying. Save repository policy before the first deployment.
+  before deploying. Save the Client and repository selections in the Agent draft.
 - Use an approved test repository with an initial commit. Install a GitHub App
   with **Contents write** and **Metadata read** on that repository. Keep its
-  App and installation IDs for the registry and its PEM signing key for registration.
+  numeric App ID and PEM signing key for registration.
 - Use an Installation administrator for setup. In the operator shell, check
   `gh auth status` with a GitHub account approved to read the test repository.
 
@@ -37,7 +37,14 @@ with OpenShell custody remains unverified.
 
 ## 1. Configure Source-backed repository access
 
-Select the GitHub Backend with `repository.id` and
+For Console setup, [configure the GitHub Backend](../../reference/backends.md#github-repository-credentials)
+without a registry. [Register the App and assign repositories](../repository-credentials.md#register-the-app).
+With OpenShell custody, review the [Gateway reveal setting](../../reference/credential-sources/openshell.md#github-app-custody)
+first. After assigning access, continue with [the Agent](#2-grant-the-agent-access-and-deploy).
+
+### Use a configured registry
+
+If you keep repository policy in a file, select the GitHub Backend with `repository.id` and
 `repository.configuration.sessionDurationSeconds`. Set `appId` and
 `githubInstallationId` once in the registry. They apply to all its repositories.
 In Helm, set `repositoryCredentials.registryConfigMapName` to the registry
@@ -48,7 +55,7 @@ You can configure repositories now or register the key first. To start without
 repository access, set `"repositories": []` and omit `installationAccess`.
 Start the API and Worker with the same registry.
 
-### Register the Client
+### Register the configured Client
 
 As Installation administrator, open **Credentials → Credential clients → Register
 client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
@@ -59,14 +66,16 @@ verifies the key and saves the approved URL on the Client.
 Use **Rotate GitHub App key** to replace the key for the same App and installation.
 Rotation preserves the allowed URLs. If the App or installation changes, or if
 the Client lacks the configured token URL, register a new Client. Select it on
-each affected Agent and redeploy before the current tokens expire.
+each affected Agent and redeploy before the current tokens expire. OCC never
+adds a token URL to an existing Client. Saving or deploying an Agent with such a
+Client returns `409 RESOURCE_CONFLICT` saying to register the Client again.
 
 For API registration, read `meta.githubAppRegistration` from
 `GET /credential-clients`. Send its `appId` and, optionally, its `tokenUrl`
 as `expectedTokenUrl` on `POST /credential-clients`. The Console sends both.
 OCC rejects a mismatch before verifying or storing the key.
 
-### Configure the repository
+### Configure the repository in the registry
 
 With OpenShell custody, set `repository` to
 `OWNER/REPO` and `repositoryId` to the numeric ID as a string in the approved
@@ -78,6 +87,8 @@ and `metadata: read`. Set `access: write` in the
 
 If you changed the registry or ceiling, restart the API and Worker to load the settings.
 You can keep the same Client.
+
+### Check network access for either setup
 
 Check the Sandbox's default network rules. Remove any rule that overlaps
 the managed GitHub routes, such as an unrestricted grant for `/usr/bin/git`

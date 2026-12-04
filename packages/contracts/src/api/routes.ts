@@ -51,12 +51,22 @@ import {
   CreateCredentialClientBody,
   CredentialClientListResponse,
   CredentialClientParams,
+  GitHubPreviewBody,
+  GitHubPreviewResponse,
+  GitHubSavedQuery,
+  GitHubInstallationsResponse,
+  GitHubInstallationsBody,
+  GitHubInstallationParams,
+  GitHubRepositoriesResponse,
+  GitHubRepositoriesBody,
+  GitHubPolicyResponse,
   CredentialClientResponse,
   RotateCredentialClientBody,
 } from "./credential-clients.ts";
 
 import {
   AgentParams,
+  RepositoryOptionsQuery,
   AuditId,
   FirstDeploymentIntent,
   AgentDeploymentBody,
@@ -85,7 +95,6 @@ import {
   ProvisionAgentBody,
   ValidateAgentCreateBody,
   CreateSecretBody,
-  CreateCredentialSourceBody,
   AgentCredentialSourceParams,
   CredentialSourceParams,
   CreateServiceAccountBody,
@@ -706,6 +715,89 @@ export const occApiRoutes = [
     },
   },
   {
+    operationId: "previewGitHubApp",
+    method: "POST",
+    path: "/credential-clients/github-app/preview",
+    action: "openclaw.credential_clients.github_app.preview",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Verify a GitHub App and list installations before storing its key",
+    tags: ["Connections"],
+    schema: {
+      querystring: EmptyQuery,
+      body: GitHubPreviewBody,
+      response: { 200: GitHubPreviewResponse, ...createErrors },
+    },
+  },
+  {
+    operationId: "listGitHubAppInstallations",
+    method: "GET",
+    path: "/credential-clients/:credentialClientId/github-app/installations",
+    action: "openclaw.credential_clients.github_app.installations.list",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Review GitHub installations for a registered App",
+    tags: ["Connections"],
+    schema: {
+      querystring: GitHubSavedQuery,
+      params: CredentialClientParams,
+      response: { 200: GitHubInstallationsResponse, ...mutationErrors },
+    },
+  },
+  {
+    operationId: "updateGitHubAppInstallations",
+    method: "PUT",
+    path: "/credential-clients/:credentialClientId/github-app/installations",
+    action: "openclaw.credential_clients.github_app.installations.update",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Replace approved installations for a GitHub App Client",
+    tags: ["Connections"],
+    schema: {
+      querystring: EmptyQuery,
+      params: CredentialClientParams,
+      body: GitHubInstallationsBody,
+      response: { 200: CredentialClientResponse, ...createErrors },
+    },
+  },
+  {
+    operationId: "listGitHubAppRepositories",
+    method: "GET",
+    path: "/credential-clients/:credentialClientId/github-app/installations/:installationId/repositories",
+    action: "openclaw.credential_clients.github_app.repositories.list",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Review available repositories and saved access for a GitHub installation",
+    tags: ["Connections"],
+    schema: {
+      querystring: GitHubSavedQuery,
+      params: GitHubInstallationParams,
+      response: { 200: GitHubRepositoriesResponse, ...mutationErrors },
+    },
+  },
+  {
+    operationId: "updateGitHubAppRepositories",
+    method: "PUT",
+    path: "/credential-clients/:credentialClientId/github-app/installations/:installationId/repositories",
+    action: "openclaw.credential_clients.github_app.repositories.update",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary:
+      "Edit Namespace grants for a Client or separately restrict repositories across Clients",
+    tags: ["Connections"],
+    schema: {
+      querystring: EmptyQuery,
+      params: GitHubInstallationParams,
+      body: GitHubRepositoriesBody,
+      response: { 200: GitHubPolicyResponse, ...createErrors },
+    },
+  },
+  {
     operationId: "rotateCredentialClient",
     method: "POST",
     path: "/credential-clients/:credentialClientId/rotate",
@@ -1282,13 +1374,12 @@ export const occApiRoutes = [
     iamAction: "create",
     resourceKind: "credential_source",
     authorizationTarget: "namespace_collection",
-    summary: "Register a credential source",
+    summary: "Register a TokenService credential source",
     tags: ["Credential sources"],
     schema: {
       querystring: EmptyQuery,
       params: NamespaceParams,
       body: Type.Union([
-        CreateCredentialSourceBody,
         Type.Ref("RegisterTokenServiceSourceBody"),
         Type.Ref("RegisterGitHubAppTokenServiceSourceBody"),
       ]),
@@ -1324,7 +1415,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: CredentialSourceParams,
-      response: { 200: CredentialSourceResponseRef, ...readErrors },
+      response: { 200: CredentialSourceResponseRef, ...readErrors, 409: ErrorResponseRef },
     },
   },
   {
@@ -1373,22 +1464,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: CredentialSourceParams,
-      response: {
-        204: Type.Null(),
-        ...mutationErrors,
-        503: {
-          allOf: [ErrorResponseRef],
-          headers: {
-            "Retry-After": Type.Optional(
-              Type.String({
-                pattern: "^[1-9][0-9]*$",
-                description:
-                  "Whole seconds before retrying DELETE when error.reason is credential_registration_pending. Absent for other dependency failures.",
-              }),
-            ),
-          },
-        },
-      },
+      response: { 204: Type.Null(), ...mutationErrors },
     },
   },
   {
@@ -1772,7 +1848,7 @@ export const occApiRoutes = [
     summary: "List approved repository choices for Agent creation in one Namespace",
     tags: ["Agents"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: RepositoryOptionsQuery,
       params: NamespaceParams,
       response: {
         200: RepositoryOptionListResponse,
@@ -1780,7 +1856,7 @@ export const occApiRoutes = [
         409: ErrorResponseRef,
         503: Type.Ref("ErrorResponse", {
           description:
-            "Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding. Successful discovery returns a data array, including an empty array when no repositories are approved.",
+            "Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding.",
         }),
       },
     },
@@ -1796,7 +1872,7 @@ export const occApiRoutes = [
     summary: "List approved repository choices for updating one Agent",
     tags: ["Agents"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: RepositoryOptionsQuery,
       params: AgentParams,
       response: {
         200: RepositoryOptionListResponse,

@@ -1024,6 +1024,8 @@ exec "$TEST_KUBECTL" "$@"
         // Stub only the off-cluster AWS inventory. Every Kubernetes request still
         // passes through genuine kubectl, which verifies the loopback TLS endpoint.
         const clusterArn = "arn:aws:eks:us-west-2:123456789012:cluster/fixture";
+        // EKS can return an uppercase first label. The tunnel copies it verbatim for TLS.
+        const eksHostname = "GATEWAY.test.invalid";
         const awsCommand = join(directory, "aws");
         const awsCalls = join(directory, "aws-inventory-calls");
         const inventory = {
@@ -1032,7 +1034,7 @@ exec "$TEST_KUBECTL" "$@"
             cluster: {
               arn: clusterArn,
               name: "fixture",
-              endpoint: `https://${dnsName}`,
+              endpoint: `https://${eksHostname}`,
               certificateAuthority: { data: caBundle.toString("base64") },
               resourcesVpcConfig: {
                 vpcId: "vpc-123abc",
@@ -1140,7 +1142,7 @@ esac
             assert.equal(await readFile(awsCalls, "utf8"), "");
 
             // Use the kubeconfig exec entry aws eks update-kubeconfig writes for this cluster.
-            const execTunnel = { ...endpoint.bearer, "tls-server-name": dnsName };
+            const execTunnel = { ...endpoint.bearer, "tls-server-name": eksHostname };
             const awsConfig = (cluster = execTunnel) =>
               config(
                 "bearer",
@@ -1196,7 +1198,7 @@ esac
               assert.equal(stdout, "");
               assert.match(stderr, reason);
             }
-            // An opt-in never authorizes the plugin for a different cluster or CA.
+            // An opt-in never authorizes the plugin for a different cluster, TLS name or CA.
             const mismatches = [
               {
                 kubeconfig: awsConfig(),
@@ -1205,6 +1207,10 @@ esac
                   clusterArn.replace(/fixture$/u, "other"),
                   ...args.slice(2),
                 ],
+              },
+              {
+                kubeconfig: awsConfig({ ...execTunnel, "tls-server-name": "other.test.invalid" }),
+                args,
               },
               {
                 kubeconfig: awsConfig({ ...execTunnel, "certificate-authority": client.certPath }),
@@ -1223,7 +1229,7 @@ esac
               assert.ok(
                 httpsRequests.every(
                   ({ bearer, tlsServerName }) =>
-                    bearer === "Bearer " + token && tlsServerName === dnsName,
+                    bearer === "Bearer " + token && tlsServerName === eksHostname,
                 ),
               );
               assert.equal(httpRequests.length, 0);
