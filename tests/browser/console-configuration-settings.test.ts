@@ -131,7 +131,11 @@ test("a setting changed in Settings shows in the JSON and saves", async (t) => {
 });
 
 test("a JSON edit shows in Settings, and Reset removes the setting", async (t) => {
-  const { fixture, page, values, configurationPath, saved } = await openDraft(t, "Settings reset");
+  const { fixture, page, values, configurationPath, saved } = await openDraft(t, "Settings reset", {
+    diagnostics: { flags: ["alpha"] },
+    transcripts: { autoStart: [{ providerId: "meet" }] },
+    session: { resetByChannel: { slack: { mode: "idle" } } },
+  });
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
   await jsonEditor(page).fill(JSON.stringify({ ...values, logging: { level: "warn" } }));
 
@@ -158,16 +162,45 @@ test("a JSON edit shows in Settings, and Reset removes the setting", async (t) =
   await viewButton(page, "JSON").click();
   assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), values);
 
-  // A text setting saves as text.
+  // The last item removed leaves an empty list, an empty list of objects, or no entries. The
+  // runtime can read an empty list otherwise than no list (no skills, not every skill), so only
+  // Reset removes the setting.
   await viewButton(page, "Settings").click();
   const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  for (const [path, row, remove] of [
+    ["diagnostics.flags", "diagnostics.flags", "Remove alpha"],
+    ["transcripts.autoStart", "transcripts.autoStart.0", "Remove meet"],
+    ["session.resetByChannel", "session.resetByChannel.slack", "Remove slack"],
+  ] as const) {
+    await search.fill(path);
+    await search.press("Enter");
+    await settingRow(page, row).getByRole("button", { name: remove, exact: true }).click();
+    await settingRow(page, row).getByRole("button", { name: remove, exact: true }).waitFor({
+      state: "detached",
+    });
+  }
+  const emptied = {
+    diagnostics: { flags: [] },
+    transcripts: { autoStart: [] },
+    session: { resetByChannel: {} },
+  };
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), { ...values, ...emptied });
+  // The emptied list says that it is set, and has Reset.
+  await search.fill("diagnostics.flags");
+  await search.press("Enter");
+  await settingRow(page, "diagnostics.flags").getByPlaceholder("Empty. Add a value…").waitFor();
+  await settingRow(page, "diagnostics.flags")
+    .getByRole("button", { name: /^Reset .* to default$/ })
+    .waitFor();
+
+  // A text setting saves as text, with the emptied lists.
   await search.fill("ack reaction emoji");
   await search.press("Enter");
   const reaction = settingRow(page, "messages.ackReaction").getByRole("textbox");
   await reaction.fill("eyes");
   await reaction.press("Tab");
   await saveConfiguration(page, fixture.origin, configurationPath);
-  assert.deepEqual(await saved(), { ...values, messages: { ackReaction: "eyes" } });
+  assert.deepEqual(await saved(), { ...values, ...emptied, messages: { ackReaction: "eyes" } });
 });
 
 test("a search with no match says so and changes nothing", async (t) => {

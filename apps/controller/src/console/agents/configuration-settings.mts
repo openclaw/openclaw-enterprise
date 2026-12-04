@@ -1344,9 +1344,13 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
             : button(
                 "×",
                 () => {
-                  const next = listAt(path).filter((_, i) => i !== index);
+                  // The last value removed leaves an empty list, which the runtime can read
+                  // otherwise than no list (no skills, not every skill). Reset removes the list.
                   pending = { id };
-                  commit(path, next.length ? next : undefined);
+                  commit(
+                    path,
+                    listAt(path).filter((_, i) => i !== index),
+                  );
                 },
                 { className: "configuration-chip-remove", "aria-label": `Remove ${display(item)}` },
               ),
@@ -1355,7 +1359,13 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     });
     if (readOnly) {
       if (!items.length) {
-        box.append(element("span", { className: "configuration-row-summary" }, placeholder(field)));
+        box.append(
+          element(
+            "span",
+            { className: "configuration-row-summary" },
+            value === undefined ? placeholder(field) : "Empty",
+          ),
+        );
       }
       // A read-only list has no input; its label points at the chips.
       box.id = id;
@@ -1368,8 +1378,8 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
       list: listId,
       autocomplete: "off",
       spellcheck: "false",
-      // An empty list still reads as a list, not as one text value.
-      placeholder: "Add a value…",
+      // An empty list still reads as a list, not as one text value. One that is set says so.
+      placeholder: Array.isArray(value) && !value.length ? "Empty. Add a value…" : "Add a value…",
     });
     const itemType = typeOf(node.items ?? {});
     function addItem() {
@@ -1508,7 +1518,9 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
       );
     }
     return {
-      summary: plural(names.length, "entry", "entries"),
+      // No entries that are set are not the default.
+      summary:
+        isRecord(value) && !names.length ? "Empty" : plural(names.length, "entry", "entries"),
       control: readOnly
         ? null
         : button(
@@ -1525,7 +1537,16 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
       body: () => [
         ...names.map((name) =>
           settingRow(childOf(field, name, entry, "*"), {
-            onRemove: () => commit([...path, name], undefined),
+            // The entries that stay, also when none does: Reset removes the setting.
+            onRemove() {
+              const now = getAt(current, path);
+              commit(
+                path,
+                Object.fromEntries(
+                  Object.entries(isRecord(now) ? now : {}).filter(([key]) => key !== name),
+                ),
+              );
+            },
           }),
         ),
         readOnly || !isOpen(addKey) ? null : addRow(),
@@ -1539,7 +1560,8 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     const items = Array.isArray(value) ? value : [];
     const itemSchema = field.node.items ?? {};
     return {
-      summary: plural(items.length, "item", "items"),
+      summary:
+        Array.isArray(value) && !items.length ? "Empty" : plural(items.length, "item", "items"),
       control: readOnly
         ? null
         : button(
@@ -1562,8 +1584,11 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
             onRemove() {
               // Items after this one move up, so none keeps another's open rows.
               forget(path);
-              const next = listAt(path).filter((_, i) => i !== index);
-              commit(path, next.length ? next : undefined);
+              // The items that stay, also when none does: Reset removes the setting.
+              commit(
+                path,
+                listAt(path).filter((_, i) => i !== index),
+              );
             },
           }),
         ),
