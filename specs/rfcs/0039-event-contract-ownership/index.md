@@ -8,7 +8,7 @@ author: kevinlin-openai
 
 - **ID:** RFC-0039
 - **Created:** 2026-11-06
-- **Last updated:** 2026-12-03
+- **Last updated:** 2026-12-04
 - **RFC PR:** [#4974](https://github.com/openclaw/openclaw-enterprise/pull/4974)
 - **Related:** [Platform audit](../0013-platform-audit/index.md), [production observability](../0012-production-observability.md), [platform design](../../../docs/design.md#implementation-status).
 - **Plan:** [Control-plane audit coverage](../../plans/0039-event-contract-ownership.md)
@@ -41,8 +41,9 @@ compliance APIs, without copying their infrastructure or schemas.
 ### 1. Separate logs from required events
 
 Diagnostic logs explain component behavior. Their level, sampling and external
-backend remain configurable. Required event types cannot be disabled by log level or sampled away. Delivery
-is best effort for new operations: an audit failure can leave evidence missing.
+backend remain configurable. Required event types cannot be disabled by log level
+or sampled away. Most observations are best effort and may be missing.
+[Strict tool dispatch](#runtime-tool-audit-delivery) requires a durable receipt.
 Keep the Collector's content filters.
 
 The event's registered `kind` and `action` determine its schema, producer,
@@ -87,7 +88,12 @@ Gateway which tool requested approval.
 
 The Helm chart leaves Control Plane audit off by default; while audit is off,
 neither mode emits approval records. When audit is enabled, the Installation
-operator chooses `controlPlaneAudit.approvalReporting`.
+operator chooses `controlPlaneAudit.approvalReporting`. The call column applies
+only when [tool collection](#runtime-tool-audit-delivery) is enabled. With
+`toolDelivery: none`, omit call-bound approvals in either reporting mode.
+Do not relabel a known call as a turn-only decision. Independently eligible
+turn-only decisions still follow the last column. The tool must obtain the
+same human decision whether or not OCE records it.
 
 | Setting               | When the enforcement owner can verify the call | When it can verify only the turn and the human decision |
 | --------------------- | ---------------------------------------------- | ------------------------------------------------------- |
@@ -152,16 +158,19 @@ image, a missing trusted signal and a qualified producer through the reader.
 
 State owns durable metadata and protected content in the existing PostgreSQL
 deployment. OCC and runtime producers deliver observations in bounded background
-queues. No audit-only wait, insert, quota, or failed disclosure record may stop,
-roll back, or change an otherwise permitted operation. Authorization, approval,
+queues. Except for the required records in `require_ack`, no audit-only wait,
+insert, quota, or failed disclosure record may stop, roll back, or change an
+otherwise permitted operation. Authorization, approval,
 claim ownership, effect receipts, duplicate-execution prevention, and required
 business state remain authoritative and can still refuse work. A database outage
 can stop work that needs the database for its own purpose.
 
 This revises the M1–M3 rules for new operations. Historical transactional
-records and `openclaw.runtime.tool_attempt.admitted` retain their original,
-stronger meaning. New tool permission observations use
-`agent.tool_attempt.authorized`; they do not assert durable admission or execution.
+records keep their original meaning. In `async` and `require_ack`, the managed MCP policy queues
+`agent.tool_attempt.authorized` after it grants permission, including any
+required human approval. Use the same attempt ID for authorization, strict
+admission when required, start and completion. Only the policy owner can
+report authorization. That observation proves neither admission nor execution.
 API and chat admission records describe observed authorization or relay admission,
 not a durable prerequisite. State changes and evidence no longer commit together.
 
@@ -179,6 +188,44 @@ retry may repeat delivery of evidence, never the user effect. Report queue press
 writer failures, and known gaps independently of the ledger. After recovery, append
 a gap observation with only known times and counts. Volatile queues can lose data
 on process failure; do not imply complete coverage.
+
+#### Runtime tool audit delivery
+
+An Installation operator can keep session, turn and model observations without
+making every covered tool wait for the control plane. Set
+`controlPlaneAudit.toolDelivery` for Gateway and managed MCP tool events.
+
+| Mode | What happens before a permitted tool runs |
+| --- | --- |
+| `none` | Skip tool audit. Other enabled event families continue. |
+| `async` | Try the [bounded local queue](runtime-audit-producers.md#write-and-read-behavior). Dispatch without waiting for a remote receipt, even if the recorder is unavailable or the queue is full. Report missing evidence. |
+| `require_ack` | Keep today's gate. Where the Gateway or managed MCP requires a record, OCC must acknowledge it before dispatch. Refuse the call if the receipt is missing. |
+
+In every mode enforce tool policy, human approval, cancellation and native
+duplicate-attempt checks. A missing recorder cannot grant permission. Never
+change modes on failure. Worker tools that already report asynchronously
+acquire no new wait.
+
+Omitting the setting preserves both fresh installs and upgrades. The chart
+defaults Control Plane audit off. Without managed runtime collection there is
+no tool audit. With it enabled, the default remains `require_ack`. Operators
+must opt in to `async`. Reject unknown modes and requests for delivery without
+managed runtime collection. Bind the effective mode to the deployed revision.
+Both plugins need it even if the recorder fails to start. A restart must not
+silently change an existing revision's guarantee.
+
+Keep `tool_attempt.admitted` for a centrally recorded admission. In `async`,
+report the request, decision and observed execution stages as they occur.
+Replay evidence by its original ID. Never replay the tool. The mode does not select how HTTP chat,
+State mutations, disclosure or send receipts deliver their own observations.
+
+Verify an allowed call, a denial and a human approval through the normal
+dispatch path with OCC unavailable. Repeat with a missing recorder, a full
+queue, cancellation and a duplicate attempt. Check both the invocation count
+and the evidence. A lost acknowledgment after a strict admission commits must
+still result in zero dispatches. With `none`, check both approval reporting choices. An approved
+call runs once with no call record. Only an independently eligible turn-only
+decision appears with `include-turn`.
 
 ### 4. Protect content separately
 
@@ -242,8 +289,8 @@ The [Milestone 3 network proposal](network-audit-producer.md) defines how
 the Sandbox Driver registers the source of network decisions. For tool calls,
 extend the enrolled runtime's reporting role to cover requests, local policy
 decisions, approval requests and resolutions, and attempt admissions and results.
-For new calls, report authorization asynchronously wherever the Gateway plugin can
-observe the actual permission decision.
+Apply the [selected tool delivery mode](#runtime-tool-audit-delivery) at the
+Gateway and managed MCP boundaries.
 The managed MCP policy can stop the node invocation after review. A runtime
 hook can stop the call at the hook. Label each boundary so a reader can
 distinguish permission to proceed from a reported result. The repository and
