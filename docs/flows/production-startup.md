@@ -152,14 +152,12 @@ require `NODE_ENV=production`. Bare legacy entries permit only unflagged apply.
 up to 32 fields without values.
 
 [`loadInstallationConfiguration`](../../apps/controller/src/composition/installation-config.ts)
-validates compatible Sandbox and Credential Proxy selections. The API shows
-the selected Proxy in the Installation administrator's Settings.
-For [OpenShell custody](../reference/credential-sources/openshell.md), startup
-also requires Kubernetes Compute and a matching Backend with a fixed
-authenticated HTTPS endpoint. The chart's `deployments.yaml` mounts
-optional operator credentials only in the API. At activation,
-[`token-service.ts`](../../apps/controller/src/composition/token-service.ts)
-checks the Gateway store identity.
+checks Sandbox–Proxy compatibility. Admin Settings lists the selected Proxy.
+[OpenShell custody](../reference/credential-sources/openshell.md) requires
+Kubernetes Compute and a matching Backend with a fixed authenticated HTTPS
+endpoint. Helm mounts optional operator credentials only in the API.
+[TokenService](../../apps/controller/src/composition/token-service.ts) verifies
+Gateway store identity at activation.
 
 `openclaw.listenerEnv` passes routing settings to the hook, API and worker.
 `requireChartGatewayRouting` reports mismatched fields without values.
