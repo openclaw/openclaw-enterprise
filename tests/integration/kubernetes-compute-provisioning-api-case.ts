@@ -112,7 +112,7 @@ function observePreparationFailures(
 function observeDriverCall(
   driver: KubernetesComputeDriver,
   method: "reconcile" | "deleteGatewayPrivateStateClaim",
-  observe: (args: readonly unknown[], error?: unknown) => void,
+  observe: (args: readonly unknown[], error?: unknown) => void | Promise<void>,
 ): () => void {
   const original: unknown = driver[method];
   assert.ok(typeof original === "function");
@@ -124,10 +124,10 @@ function observeDriverCall(
       try {
         result = await Reflect.apply(original, driver, args);
       } catch (error) {
-        observe(args, error);
+        await observe(args, error);
         throw error;
       }
-      observe(args);
+      await observe(args);
       return result;
     },
   });
@@ -600,6 +600,39 @@ export async function runProvisioningApiCase(
     `${legacyPath}/deploy`,
   );
 
+  // The fixture cannot reach runtime readiness. The Worker retires this Source-backed
+  // candidate before reporting failure, so read the real ConfigMap while it exists.
+  const gatewayConfigName = `${gatewayName(provisioned.agentId)}-rev-${hash(provisioned.revisionId)}`;
+  const provisionedClaimName = `gateway-state-${hash(provisioned.agentId)}`;
+  let renderedGatewayConfiguration: Static<typeof RenderedConfiguration> | undefined;
+  let claimReconciliations = 0;
+  const restoreReconciliation = observeDriverCall(
+    driver,
+    "reconcile",
+    async ([desired, ownership], error) => {
+      if (error !== undefined || asRecord(ownership)?.agentId !== provisioned.agentId) {
+        return;
+      }
+      const object = asRecord(desired);
+      const metadata = asRecord(object?.metadata);
+      if (metadata?.namespace !== placement) {
+        return;
+      }
+      if (object?.kind === "ConfigMap" && metadata.name === gatewayConfigName) {
+        renderedGatewayConfiguration ??= await readResource(
+          RenderedConfiguration,
+          "configmap",
+          gatewayConfigName,
+          placement,
+        );
+      }
+      if (object?.kind === "PersistentVolumeClaim" && metadata.name === provisionedClaimName) {
+        claimReconciliations += 1;
+      }
+    },
+  );
+  context.after(restoreReconciliation);
+
   await fixture.startWorker();
   const failedDeployment = await waitForFailedWork(
     "legacy RWX deployment to fail",
@@ -628,15 +661,8 @@ export async function runProvisioningApiCase(
   );
   assert.equal(initialFailure.agentId, provisioned.agentId);
   assert.equal(initialFailure.revisionId, provisioned.revisionId);
-  // Inspect the actual immutable document rendered by Compute through the API/worker
-  // path. OCC's saved input alone cannot catch a renderer that drops human grants.
-  // Fixture runtime qualification fails later; it does not undo this rendered snapshot.
-  const renderedGatewayConfiguration = await readResource(
-    RenderedConfiguration,
-    "configmap",
-    `${gatewayName(provisioned.agentId)}-rev-${hash(provisioned.revisionId)}`,
-    placement,
-  );
+  assert.ok(renderedGatewayConfiguration, "Compute must write the immutable Gateway ConfigMap");
+  assert.equal(await missing("configmap", gatewayConfigName, placement), true);
   assert.equal(renderedGatewayConfiguration.immutable, true);
   const renderedGateway: unknown = JSON.parse(renderedGatewayConfiguration.data["openclaw.json"]);
   assert.deepEqual(
@@ -648,7 +674,6 @@ export async function runProvisioningApiCase(
     "the provisioning worker must preserve human identities and grants in the rendered Gateway ConfigMap",
   );
   const provisionedPath = `${namespacePath}/agents/${provisioned.agentId}`;
-  const provisionedClaimName = `gateway-state-${hash(provisioned.agentId)}`;
   const originalClaim = await readResource(
     Claim,
     "persistentvolumeclaim",
@@ -664,24 +689,7 @@ export async function runProvisioningApiCase(
     "original fixture deployment work to finish",
     `agent_revision:${provisioned.revisionId}:reconcile`,
   );
-  // No other work for this unique Agent is queued during this observation.
-  const reconciledClaims: { name: unknown; namespace: unknown }[] = [];
-  const restoreReconciliation = observeDriverCall(
-    driver,
-    "reconcile",
-    ([desired, ownership], error) => {
-      const claim = asRecord(desired);
-      if (
-        error === undefined &&
-        claim?.kind === "PersistentVolumeClaim" &&
-        asRecord(ownership)?.agentId === provisioned.agentId
-      ) {
-        const metadata = asRecord(claim.metadata);
-        reconciledClaims.push({ name: metadata?.name, namespace: metadata?.namespace });
-      }
-    },
-  );
-  context.after(restoreReconciliation);
+  const previousReconciliations = claimReconciliations;
   const replacement = await fixture.requestChecked(
     AgentRevisionResponse,
     202,
@@ -698,9 +706,8 @@ export async function runProvisioningApiCase(
   // ConfigMap creation precedes PVC verification. Only a successful real
   // reconciliation proves this replacement accepted the retained claim.
   assert.ok(
-    reconciledClaims.some(
-      ({ name, namespace }) => name === provisionedClaimName && namespace === placement,
-    ),
+    claimReconciliations > previousReconciliations,
+    "the replacement must reuse the Gateway state claim",
   );
   const retainedClaim = await readResource(
     Claim,
