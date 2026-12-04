@@ -655,7 +655,16 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
   const newNames = new Map<string, string>();
   const commonMemo = new Map<string, boolean>();
   // What takes focus after the next render: a control by id, or a setting's row.
-  let pending: { id?: string; path?: Path; reveal?: boolean } | null = null;
+  let pending: {
+    id?: string;
+    path?: Path;
+    reveal?: boolean;
+    /** What had focus when the edit asked. */
+    from: Element | null;
+  } | null = null;
+  const focusAfterRender = (target: { id?: string; path?: Path; reveal?: boolean }) => {
+    pending = { ...target, from: document.activeElement };
+  };
 
   const idOf = (path: Path, suffix = "") =>
     `${prefix}-${path.map((key) => encodeURIComponent(key)).join(".")}${suffix}`;
@@ -1057,7 +1066,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         toggled.set(pathKey(prefixPath), true);
       }
     });
-    pending = { path, reveal: true };
+    focusAfterRender({ path, reveal: true });
     render();
   }
 
@@ -1365,7 +1374,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
                 () => {
                   // The last value removed leaves an empty list, which the runtime can read
                   // otherwise than no list (no skills, not every skill). Reset removes the list.
-                  pending = { id };
+                  focusAfterRender({ id });
                   commit(
                     path,
                     listAt(path).filter((_, i) => i !== index),
@@ -1415,7 +1424,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
       // A list can repeat a value (two "-e" arguments, say), so one it holds is added again.
       // A list that outgrows its row carries on in its opened editor.
       toggled.set(pathKey(path), true);
-      pending = { id };
+      focusAfterRender({ id });
       commit(path, [...listAt(path), entry]);
     }
     input.addEventListener("keydown", (event) => {
@@ -1515,7 +1524,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         newNames.delete(key);
         toggled.delete(addKey);
         toggled.set(pathKey(entryPath), true);
-        pending = { path: entryPath };
+        focusAfterRender({ path: entryPath });
         commit(entryPath, initialEntry(entry));
       }
       nameInput.addEventListener("keydown", (event) => {
@@ -1526,7 +1535,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
           event.preventDefault();
           event.stopPropagation();
           toggled.delete(addKey);
-          pending = { path };
+          focusAfterRender({ path });
           render();
         }
       });
@@ -1548,7 +1557,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
             () => {
               toggled.set(key, true);
               toggled.set(addKey, true);
-              pending = { id: newId };
+              focusAfterRender({ id: newId });
               render();
             },
             { size: "sm", id: idOf(path, "-add"), "aria-label": `Add to ${label}` },
@@ -1591,7 +1600,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
               const itemPath = [...path, String(now.length)];
               toggled.set(pathKey(path), true);
               toggled.set(pathKey(itemPath), true);
-              pending = { path: itemPath };
+              focusAfterRender({ path: itemPath });
               commit(path, [...now, initialEntry(itemSchema)]);
             },
             { size: "sm", id: idOf(path, "-add"), "aria-label": `Add to ${label}` },
@@ -1709,7 +1718,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
           ? button(
               "↺",
               () => {
-                pending = { path };
+                focusAfterRender({ path });
                 commit(path, undefined);
               },
               {
@@ -1832,15 +1841,18 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
 
   function render() {
     renderDue = false;
-    const focused =
-      document.activeElement instanceof HTMLElement && container.contains(document.activeElement)
-        ? document.activeElement.id
-        : "";
+    const before = document.activeElement;
+    const focused = before instanceof HTMLElement && container.contains(before) ? before.id : "";
     renderUnknown();
     const section = sections.find((candidate) => candidate.id === active);
     renderPicker();
     list.replaceChildren(...(section ? levelRows(section.parent, section.fields()) : []));
-    const target = pending;
+    // A render can come after the edit that asked for focus: it waits for the pointer and a
+    // timer. A reader who has moved on since then, to the search say, keeps their place.
+    const target =
+      pending && (before === pending.from || before === document.body || before === null)
+        ? pending
+        : null;
     pending = null;
     if (target?.path) {
       const row = list.querySelector<HTMLElement>(

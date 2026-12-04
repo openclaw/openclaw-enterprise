@@ -388,11 +388,22 @@ test("text typed in a setting is unsaved work before the setting loses focus", a
   await settingRow(page, "messages.ackReaction")
     .getByPlaceholder("Empty", { exact: true })
     .waitFor();
-  await page
-    .getByRole("button", { name: "Reset Ack Reaction Emoji to default", exact: true })
-    .click();
+  // The rows are drawn again a moment after Reset. A reader who has gone to the search by then
+  // keeps their place: the redraw does not take focus back to the row.
+  const reset = page.getByRole("button", {
+    name: "Reset Ack Reaction Emoji to default",
+    exact: true,
+  });
+  await reset.evaluate((button: HTMLElement) => {
+    button.click();
+    globalThis.document
+      .querySelector<HTMLElement>('[role="combobox"][aria-label="Search settings"]')
+      ?.focus();
+  });
+  await reset.waitFor({ state: "detached" });
   await page.getByRole("status").filter({ hasText: "No Configuration changes to save." }).waitFor();
   assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), values);
+  assert.equal(await search.evaluate((box) => box === globalThis.document.activeElement), true);
 
   // Text that the schema requires a character of has no empty value: an emptied box is unset.
   await search.fill("node worker run container image");
@@ -441,7 +452,11 @@ test("Settings keeps what a reader typed when the next click changes the same li
   assert.equal("port" in JSON.parse(await jsonEditor(page).inputValue()).gateway, false);
   assert.equal(await asksBeforeUnload(page), true);
   await port.pressSequentially("18789");
+  // Leaving the box draws the rows again, after a timer. The next steps type in the new box, so
+  // they wait until the old one is gone.
+  const typedIn = await port.elementHandle();
   await port.press("Tab");
+  await page.waitForFunction((box) => !box?.isConnected, typedIn);
   assert.equal(await jsonEditor(page).inputValue(), draft);
   assert.equal(await asksBeforeUnload(page), false);
 
