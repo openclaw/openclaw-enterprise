@@ -213,11 +213,6 @@ RUN --mount=type=secret,id=build-ca,required=false \
     rm -rf /tmp/pnpm-store
 COPY --from=openclaw-source /source/ ./
 
-# Forward the scoped Google placeholder to native worker children.
-COPY deploy/runtime/openclaw-google-worker-placeholder.patch /tmp/openclaw-google-worker-placeholder.patch
-RUN echo 'cfd027b90c833f0a0266c94e01dc9387143a265c711868d168fb01864468bb38  /tmp/openclaw-google-worker-placeholder.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-google-worker-placeholder.patch
-
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 COPY deploy/runtime/openclaw-node-setup-renewal.patch /tmp/openclaw-node-setup-renewal.patch
 RUN echo 'f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
@@ -271,7 +266,7 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     src/gateway/server-methods.suspension-admission.test.ts \
     src/gateway/server.auth.delegation.test.ts src/gateway/trusted-proxy-delegation.test.ts \
     src/state/user-profile-delegation.test.ts \
-    src/infra/gateway-lock-recovery.test.ts src/node-host/node-worker-google-placeholder.test.ts \
+    src/infra/gateway-lock-recovery.test.ts \
     extensions/codex/src/app-server/thread-policy.test.ts extensions/codex/src/app-server/thread-lifecycle.adoption.test.ts \
     extensions/codex/src/app-server/config.test.ts extensions/codex/src/app-server/config-network-proxy.test.ts \
     src/node-host/runner.test.ts \
@@ -513,6 +508,7 @@ COPY --chmod=0444 deploy/runtime/openshell-bootstrap.cjs /opt/oce/runtime/opensh
 COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
 COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib/oce/openshell-direct-credentials.cjs
+COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
 # The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
 RUN install -d -m 1777 -o root -g root /opt/oce/managed \

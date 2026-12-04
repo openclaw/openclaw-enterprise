@@ -202,8 +202,6 @@ export type SupportsCredentialDeployment = (input: {
   readonly sandbox: SandboxDriver;
   readonly proxy: CredentialProxyDriver;
   readonly policy: DeploymentPolicy;
-  /** Current Source Templates supplied at admission; required when native qualification depends on Template method bounds (for example OpenShell GET-implies-HEAD). */
-  readonly templates?: ReadonlyMap<string, ConnectionTemplateVersion>;
   /** Receives a refusal reason the Agent's owner can act on. The result alone decides support. */
   readonly explain?: (reason: string) => void;
 }) => boolean;
@@ -923,7 +921,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           sandbox: delivery.sandbox,
           proxy: delivery.proxy,
           policy,
-          templates,
           explain: (reason) => {
             refusal ??= reason;
           },
@@ -935,9 +932,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       throw new ResourceStateConflictError(
         refusal ??
           (descriptions.size > 0 && directBindings.length > 0
-            ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin or credential source policy. On OpenShell, a Plugin Template that permits GET must also permit HEAD for the same host, port and path."
+            ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin or credential source policy."
             : descriptions.size > 0
-              ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path."
+              ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy."
               : directBindings.length > 0
                 ? "The selected Sandbox and Credential Proxy cannot enforce the credential source policy."
                 : "The staged model credential and network policy cannot be enforced."),

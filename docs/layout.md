@@ -55,11 +55,11 @@ owns their deployment, workspace resource rendering, and image import.
 | `apps/controller/src/composition/`                        | Runtime assembly and wiring of selected implementations.                                                                                  |
 | `apps/controller/src/drivers/`                            | Bundled infrastructure Driver implementations, organized by capability.                                                                   |
 | `apps/controller/src/drivers/credential-proxy/`           | [Credential Proxy Drivers](../apps/controller/src/drivers/credential-proxy/README.md) for OpenShell and Strands Box.                      |
-| `apps/controller/src/drivers/plugin/google-workspace/`    | Google Workspace operation loading and request authorization for the shared plugin guard.                                                 |
+| `apps/controller/src/drivers/plugin/google-workspace/`    | Reviewed Google Workspace operations and Plugin request selection.                                                                        |
 | `apps/controller/src/drivers/sandbox/`                    | [Sandbox Drivers](../apps/controller/src/drivers/sandbox/README.md) in `openshell/` and `strands-box/`, each with its own helpers.        |
 | `apps/controller/src/drivers/credential-service/`         | [CredentialService Drivers](../apps/controller/src/drivers/credential-service/README.md) in `occ/` and `openshell/`, with shared helpers. |
 | `apps/controller/src/backends/`                           | Backend implementations.                                                                                                                  |
-| `apps/controller/src/backends/openshell/`                 | [OpenShell Backend](../apps/controller/src/backends/openshell/README.md), shared Gateway client and supervisor middleware.                |
+| `apps/controller/src/backends/openshell/`                 | [OpenShell Backend](../apps/controller/src/backends/openshell/README.md), shared Gateway client and transport.                            |
 | `apps/controller/src/gateway/`                            | Agent gateway transport and workspace access.                                                                                             |
 | `apps/controller/src/console/`                            | Browser console modules, styles, and assets.                                                                                              |
 | `apps/controller/src/drivers/repo/access/`                | Private repository credential contracts, sessions, custody, lifecycle, listeners, and transport.                                          |
@@ -150,7 +150,6 @@ The quickstart’s shared operator-session helpers, Agent onboarding, cluster in
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `deploy/helm/openclaw-enterprise/`                       | Helm chart for Kubernetes installation.                                                          |
 | `deploy/helm/openclaw-execution/`                        | Execution-cluster access roles and authenticated Harness routing infrastructure.                 |
-| `deploy/helm/openclaw-plugin-request-guard/`             | Shared OpenShell request middleware for managed plugins in an execution cluster.                 |
 | `deploy/runtime/`, `deploy/logging/`, `deploy/examples/` | Runtime packaging, logging configuration, and deployment examples.                               |
 | `deploy/runtime/managed-runtime-audit/`                  | OCE Gateway plugin that sends runtime observations to the private audit listener.                |
 | `deploy/presets/`                                        | Installable Agent Preset requests; see [standard Codex](guides/topics/standard-codex-preset.md). |
