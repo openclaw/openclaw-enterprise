@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-03"
-last_updated_session: "authoring-run/0b350bae-fa76-4b54-ac5a-4ec3ceb608b6"
+updated: "2026-12-04"
+last_updated_session: "authoring-run/6d4358df-a94a-4562-bc09-43bec20011c3"
 ---
 
 # Run the Strands Box companion
@@ -184,9 +184,9 @@ revision in one transaction. With repository access it also queues retirement wh
 activation attempt with a staged withdrawal still pending.
 
 After Compute confirms shutdown and credential removal, the Worker settles withdrawals for the
-stopped revision’s staged Box bindings. Under the Namespace and Agent locks, it renews its claim.
-If the service principal and active revision still match, it settles late withdrawals for those
-bindings and clears the pointer in one transaction. A newer revision stays selected.
+stopped revision’s staged Box bindings. Both retirement and explicit Stop check again under the
+Namespace and Agent locks. If the service principal and active revision still match, the Worker
+settles late withdrawals and clears the pointer in one transaction. A newer deployment supersedes Stop.
 
 ## Kubernetes startup convergence
 
@@ -262,6 +262,6 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
-- 2026-12-03 22:36: Trace failed activation retirement and late staged withdrawal settlement (authoring-run/0b350bae-fa76-4b54-ac5a-4ec3ceb608b6 - 9fed43a80163256054d1c3582be764f77ac5f5a4)
+- 2026-12-04 03:44: Explain how Stop settles overlapping withdrawals (authoring-run/6d4358df-a94a-4562-bc09-43bec20011c3 - 15054a1dc4f91dbeb4fe219f8d6951c02a88922d)
 
 Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).

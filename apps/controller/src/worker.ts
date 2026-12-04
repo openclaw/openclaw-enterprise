@@ -3859,6 +3859,7 @@ export class ControllerWorker {
   private async processAgentStop(claim: ClaimedWork): Promise<void> {
     let result: AgentStopDispatchResult;
     let stoppingRevisionId: string | undefined;
+    let stoppedActive: Readonly<AgentRevision> | undefined;
     try {
       if (
         claim.agentId === undefined ||
@@ -3994,6 +3995,7 @@ export class ControllerWorker {
         stoppingRevisionId = revision.id;
         await this.stopYieldingDrain(claim, revision);
       }
+      stoppedActive = active;
       result = {
         outcome: "success",
         code: active === undefined ? "AGENT_ALREADY_STOPPED" : "AGENT_STOPPED",
@@ -4006,7 +4008,7 @@ export class ControllerWorker {
           ? { outcome: "pending", code: "AGENT_STOP_YIELDED", revisionId: stoppingRevisionId }
           : agentTeardownFailure(error);
     }
-    await this.finalizeAgentStop(claim, result);
+    await this.finalizeAgentStop(claim, result, stoppedActive);
   }
 
   /**
@@ -4395,7 +4397,12 @@ export class ControllerWorker {
   private async finalizeAgentStop(
     claim: ClaimedWork,
     observed: AgentStopDispatchResult,
+    stoppedActive?: Readonly<AgentRevision>,
   ): Promise<void> {
+    const settleWithdrawals = stoppedActive && this.retiredWithdrawalSettlement(stoppedActive);
+    const queueOptions = settleWithdrawals
+      ? { ...this.queueOptions, readCommitted: true }
+      : this.queueOptions;
     const result = await this.state.transactWithQueue(async (unit, queue) => {
       let settled = observed;
       requireClaimRenewal(await queue.heartbeat(claim));
@@ -4411,6 +4418,9 @@ export class ControllerWorker {
           observed.revisionId !== undefined &&
           agent.activeRevisionId === observed.revisionId
         ) {
+          // Admission may have committed a withdrawal since this exact revision stopped.
+          // Rescan after acquiring both owner locks, before closing admission at the pointer.
+          await settleWithdrawals?.(unit, claim);
           await unit.agents.compareAndClearActiveRevision(
             claim.namespaceId,
             agent.id,
@@ -4423,7 +4433,7 @@ export class ControllerWorker {
         result: settled,
       });
       return settled;
-    }, this.queueOptions);
+    }, queueOptions);
     this.passOutcome = this.outcomeWithAttemptLimit(claim, result.outcome);
     if (result.outcome === "success" && result.code !== "STOP_SUPERSEDED") {
       this.metrics?.observeAgentOperation("stop", this.workAgeMs(claim) / 1000);

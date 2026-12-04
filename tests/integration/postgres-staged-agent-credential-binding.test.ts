@@ -3658,6 +3658,110 @@ test(
       });
     }
 
+    // Queue the real withdrawal behind the first scan. Hold its Source FK check until
+    // the same Worker attempt waits for the Namespace held by that admission.
+    const withdrawBehindRetirementScan = async ({
+      pid,
+      releaseScan,
+      revision,
+      sourceId,
+      app,
+      harness,
+      workerName,
+      workKey,
+      whileBlocked,
+    }: {
+      pid: number;
+      releaseScan: () => Promise<unknown>;
+      revision: Readonly<AgentRevision>;
+      sourceId: string;
+      app: typeof nativeApp;
+      harness: Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
+      workerName: string;
+      workKey: string;
+      whileBlocked?: () => Promise<void>;
+    }) => {
+      const queue = new PostgresWorkQueue(pool);
+      const latePath = withdrawalPath(revision.agentId, sourceId);
+      let blockedAttemptId: string | undefined;
+      let submitted;
+      let scanHeld = true;
+      try {
+        const scan = await waitForLockWaiter(pool, pid, "retirement recording withdrawal", {
+          queryLike: "%UPDATE occ.credential_withdrawals SET last_reason%",
+        });
+        const scanning = await queue.findWork(workKey);
+        assert.equal(scanning?.state, "claimed");
+        assert.equal(scanning.leaseActive, true);
+        assert.ok(scanning.auditAttemptId);
+        assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
+        assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
+        const sourceLock = await pool.connect();
+        try {
+          await sourceLock.query("BEGIN");
+          const held = await sourceLock.query<{ pid: number }>(
+            "SELECT pg_backend_pid() AS pid FROM occ.credential_sources WHERE namespace_id=$1 AND id=$2 FOR UPDATE",
+            [namespaceId, sourceId],
+          );
+          assert.equal(held.rowCount, 1);
+          submitted = Promise.resolve(inject("POST", `${latePath}/withdraw`, undefined, app));
+          const admission = await waitForLockWaiter(
+            pool,
+            scan,
+            "late withdrawal waiting for the Namespace",
+            { queryLike: "%FROM occ.namespaces%FOR UPDATE%" },
+          );
+          await releaseScan();
+          scanHeld = false;
+          const inserting = await waitForLockWaiter(
+            pool,
+            held.rows[0]!.pid,
+            "admission checking the Source foreign key",
+            { queryLike: "%INSERT INTO occ.credential_withdrawals%" },
+          );
+          assert.equal(inserting, admission);
+          const settlement = await waitForLockWaiter(
+            pool,
+            admission,
+            "settlement waiting for the Namespace held by admission",
+            { queryLike: "%FROM occ.namespaces%FOR UPDATE%" },
+          );
+          const { rows } = await pool.query(
+            "SELECT application_name FROM pg_stat_activity WHERE pid=$1",
+            [settlement],
+          );
+          assert.equal(rows[0].application_name, workerName);
+          // A new claim after a lost lease would already see the committed withdrawal.
+          const blocked = await queue.findWork(workKey);
+          assert.equal(blocked?.state, "claimed");
+          assert.equal(blocked.leaseActive, true);
+          assert.equal(blocked.auditAttemptId, scanning.auditAttemptId);
+          blockedAttemptId = blocked.auditAttemptId;
+          await whileBlocked?.();
+        } finally {
+          await sourceLock.query("ROLLBACK").finally(() => sourceLock.release(true));
+        }
+      } finally {
+        try {
+          if (scanHeld) {
+            await releaseScan();
+          }
+        } finally {
+          await Promise.allSettled([submitted]);
+        }
+      }
+      assert.ok(submitted);
+      const response = remember(await submitted);
+      assert.equal(response.statusCode, 202, response.body);
+      const admitted = response.json().data;
+      assert.equal(admitted.revisionId, revision.id);
+      assert.equal(admitted.credentialSourceId, sourceId);
+      assert.equal(admitted.state, "pending");
+      assert.equal(admitted.withdrawalInProgress, true);
+      assert.ok(blockedAttemptId);
+      return blockedAttemptId;
+    };
+
     await t.test(
       "Strands Box direct static + rotating OAuth Sources enforce AC-3 admission, PATCH 409, renewal guards, chat continuity, and Stop retirement",
       async (subtest) => {
@@ -4322,85 +4426,9 @@ test(
         // Queue the real withdrawal behind the retirement scan, ahead of the pointer clear.
         // Hold its Source FK check until the settlement is waiting on admission. That puts
         // the pending row's commit after settlement takes its first snapshot.
-        const latePath = withdrawalPath(directBoxAgent.id, stripeSource.id);
         const retirementKey = repositoryRetirementWorkKey(revision.id);
         let blockedAttemptId: string | undefined;
         const blocker = await pool.connect();
-        const withdrawBehindScan = async (pid: number) => {
-          let submitted;
-          let scanHeld = true;
-          try {
-            const scan = await waitForLockWaiter(pool, pid, "retirement recording withdrawal", {
-              queryLike: "%UPDATE occ.credential_withdrawals SET last_reason%",
-            });
-            const scanning = await maintenanceQueue.findWork(retirementKey);
-            assert.equal(scanning?.state, "claimed");
-            assert.equal(scanning.leaseActive, true);
-            assert.ok(scanning.auditAttemptId);
-            assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
-            assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
-            const sourceLock = await pool.connect();
-            try {
-              await sourceLock.query("BEGIN");
-              const held = await sourceLock.query<{ pid: number }>(
-                "SELECT pg_backend_pid() AS pid FROM occ.credential_sources WHERE namespace_id=$1 AND id=$2 FOR UPDATE",
-                [namespaceId, stripeSource.id],
-              );
-              assert.equal(held.rowCount, 1);
-              submitted = Promise.resolve(
-                inject("POST", `${latePath}/withdraw`, undefined, box.app),
-              );
-              const admission = await waitForLockWaiter(
-                pool,
-                scan,
-                "late withdrawal waiting for the Namespace",
-                { queryLike: "%FROM occ.namespaces%FOR UPDATE%" },
-              );
-              await blocker.query("ROLLBACK");
-              scanHeld = false;
-              const inserting = await waitForLockWaiter(
-                pool,
-                held.rows[0]!.pid,
-                "admission checking the Source foreign key",
-                { queryLike: "%INSERT INTO occ.credential_withdrawals%" },
-              );
-              assert.equal(inserting, admission);
-              const settlement = await waitForLockWaiter(
-                pool,
-                admission,
-                "settlement waiting for the Namespace held by admission",
-                { queryLike: "%FROM occ.namespaces%FOR UPDATE%" },
-              );
-              const { rows } = await pool.query(
-                "SELECT application_name FROM pg_stat_activity WHERE pid=$1",
-                [settlement],
-              );
-              assert.equal(rows[0].application_name, retirementWorkerName);
-              // A new claim after a lost lease would already see the committed withdrawal.
-              const blocked = await maintenanceQueue.findWork(retirementKey);
-              assert.equal(blocked?.state, "claimed");
-              assert.equal(blocked.leaseActive, true);
-              assert.equal(blocked.auditAttemptId, scanning.auditAttemptId);
-              blockedAttemptId = blocked.auditAttemptId;
-              await sourceLock.query("ROLLBACK");
-            } finally {
-              sourceLock.release(true);
-            }
-          } finally {
-            if (scanHeld) {
-              await blocker.query("ROLLBACK");
-            }
-            await Promise.allSettled([submitted]);
-          }
-          assert.ok(submitted);
-          const response = remember(await submitted);
-          assert.equal(response.statusCode, 202, response.body);
-          const admitted = response.json().data;
-          assert.equal(admitted.revisionId, revision.id);
-          assert.equal(admitted.credentialSourceId, stripeSource.id);
-          assert.equal(admitted.state, "pending");
-          assert.equal(admitted.withdrawalInProgress, true);
-        };
         try {
           await blocker.query("BEGIN");
           const held = await blocker.query<{ pid: number }>(
@@ -4411,7 +4439,18 @@ test(
           );
           assert.equal(held.rowCount, 1);
           const results = await Promise.allSettled([
-            withdrawBehindScan(held.rows[0]!.pid),
+            withdrawBehindRetirementScan({
+              pid: held.rows[0]!.pid,
+              releaseScan: () => blocker.query("ROLLBACK"),
+              revision,
+              sourceId: stripeSource.id,
+              app: box.app,
+              harness,
+              workerName: retirementWorkerName,
+              workKey: retirementKey,
+            }).then((attemptId) => {
+              blockedAttemptId = attemptId;
+            }),
             retire(),
           ]);
           for (const result of results) {
@@ -4717,6 +4756,208 @@ test(
           5,
         );
         assert.equal(modelHarness.hasObject("Deployment", modelHarness.harnessName), false);
+      },
+    );
+
+    await t.test(
+      "explicit Stop settles a withdrawal admitted after the first Box scan",
+      async (subtest) => {
+        // A single revision leaves no predecessor teardown between this scan and Stop's finalizer.
+        const model = await createStaticSource("Stop model", {
+          config: { provider_preset: "openai" },
+        });
+        const template = await request(
+          "POST",
+          "/connection-templates",
+          {
+            namespaceId,
+            displayName: "Stop direct source",
+            mode: "static",
+            destinations: [
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+            ],
+          },
+          201,
+        );
+        const direct = await createStaticSource("Stop direct", {
+          connectionTemplateId: template.id,
+        });
+        const agent = await request(
+          "POST",
+          `${base}/agents`,
+          {
+            name: `Box explicit Stop ${randomUUID()}`,
+            configurationId: codexConfiguration.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: model.id },
+            credentialSources: [
+              { sourceId: model.id },
+              { sourceId: direct.id, environment: "STRIPE_API_KEY" },
+            ],
+          },
+          201,
+        );
+        const path = `${base}/agents/${agent.id}`;
+        const box = await mountStockBox(
+          subtest,
+          stockBoxInstallation({
+            arch: "amd64",
+            providerHarness: "pod-spec",
+            agentGrants: [{ profile: "openai-responses", agentId: agent.id, sourceId: model.id }],
+            endpoints: [
+              { host: "api.openai.com", ports: [443] },
+              { host: "api.stripe.com", ports: [443] },
+            ],
+          }),
+        );
+        const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+        const revision = await box.controller.transact((unit) =>
+          unit.revisions.findRevision(namespaceId, agent.id, deployed.id),
+        );
+        assert.ok(revision);
+        assert.equal(revision.egressPlan, undefined);
+        const harness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: agent.id,
+          revision,
+          core,
+        });
+        const read = (id: string) =>
+          state.read((view) =>
+            view.credentialSources.findCredentialWithdrawal(namespaceId, revision.id, id),
+          );
+        const drained = () =>
+          state.read(
+            async (view) =>
+              !(await view.operations.hasOutstandingCredentialWithdrawalWork(
+                namespaceId,
+                revision.id,
+              )),
+          );
+        const queue = new PostgresWorkQueue(pool);
+        await withWorker(
+          box.drivers,
+          async () => {
+            await waitForReconcileWork(agent.id, revision.id, "explicit Stop fixture to activate");
+          },
+          5,
+        );
+        await withWorker(box.drivers, async () => {
+          await request(
+            "POST",
+            `${withdrawalPath(agent.id, direct.id)}/withdraw`,
+            undefined,
+            202,
+            box.app,
+          );
+          await waitUntil("the first withdrawal to settle pending", drained);
+          assert.equal(
+            (await read(direct.id))?.lastReason,
+            "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT",
+          );
+        });
+        await request(
+          "POST",
+          `${path}/stop?expectedActiveRevisionId=${revision.id}`,
+          undefined,
+          202,
+          box.app,
+        );
+        const stop = await pool.query<{ id: string }>(
+          "SELECT idempotency_key AS id FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped'",
+          [namespaceId, agent.id],
+        );
+        assert.equal(stop.rowCount, 1);
+        const key = stop.rows[0]!.id;
+        const workerName = `explicit-stop-${randomUUID()}`;
+        const workerPool = new pg.Pool({
+          connectionString: databaseUrl,
+          application_name: workerName,
+          options: "-c default_transaction_isolation=repeatable\\ read",
+        });
+        const blocker = await pool.connect();
+        try {
+          await blocker.query("BEGIN");
+          const locked = await blocker.query<{ pid: number }>(
+            `SELECT pg_backend_pid() AS pid FROM occ.credential_withdrawals
+           WHERE namespace_id=$1 AND revision_id=$2 AND credential_source_id=$3 AND state='pending' FOR UPDATE`,
+            [namespaceId, revision.id, direct.id],
+          );
+          assert.equal(locked.rowCount, 1);
+          const scanPid = locked.rows[0]!.pid;
+          await withWorker(
+            box.drivers,
+            async () => {
+              try {
+                const { rows } = await workerPool.query("SHOW default_transaction_isolation");
+                assert.equal(rows[0].default_transaction_isolation, "repeatable read");
+                const blockedAttemptId = await withdrawBehindRetirementScan({
+                  pid: scanPid,
+                  releaseScan: () => blocker.query("ROLLBACK"),
+                  revision,
+                  sourceId: model.id,
+                  app: box.app,
+                  harness,
+                  workerName,
+                  workKey: key,
+                  whileBlocked: async () => {
+                    assert.equal((await read(direct.id))?.state, "revoked");
+                    assert.equal(await read(model.id), undefined);
+                    const before = await state.read((view) =>
+                      view.agents.findAgent(namespaceId, agent.id),
+                    );
+                    assert.equal(before?.status, "active");
+                    assert.equal(before.desiredRuntimeState, "stopped");
+                    assert.equal(before.activeRevisionId, revision.id);
+                  },
+                });
+                const stopped = await waitForStopWork(agent.id);
+                assert.equal(stopped.id, key);
+                assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
+                assert.equal((await queue.findWork(key))?.auditAttemptId, blockedAttemptId);
+                const after = await request("GET", path, undefined, 200, box.app);
+                assert.equal(after.activeRevisionId ?? undefined, undefined);
+                const late = await read(model.id);
+                assert.equal(
+                  late?.state,
+                  "revoked",
+                  "explicit Stop must close the late withdrawal before clearing the active pointer",
+                );
+                assert.equal(late.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+                assert.ok(late.completedAt);
+                await waitUntil("late withdrawal work to finish", drained);
+                const audit = await pool.query(
+                  `SELECT outcome, details->>'reasonCode' AS reason FROM occ.audit_events
+           WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'
+             AND details->>'revisionId'=$3 AND details->'credentialSourceIds' ? $4`,
+                  [namespaceId, agent.id, revision.id, model.id],
+                );
+                assert.deepEqual(audit.rows, [
+                  { outcome: "success", reason: "WITHDRAWAL_REVISION_RETIRED" },
+                ]);
+                const latest = await pool.query(
+                  `SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2
+           AND revision_id=$3 AND agent_target='credentials_withdrawn' ORDER BY created_at DESC LIMIT 1`,
+                  [namespaceId, agent.id, revision.id],
+                );
+                assert.deepEqual(latest.rows[0], {
+                  state: "succeeded",
+                  reason_code: "RECONCILE_SUCCEEDED",
+                });
+              } finally {
+                await blocker.query("ROLLBACK");
+              }
+            },
+            1,
+            workerPool,
+          );
+        } finally {
+          blocker.release(true);
+        }
       },
     );
 

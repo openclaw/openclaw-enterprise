@@ -8,6 +8,7 @@ This record preserves the dated changes to the Strands Box companion flow. See t
 
 ## Changelog
 
+- 2026-12-03 22:36: Trace failed activation retirement and late staged withdrawal settlement (authoring-run/0b350bae-fa76-4b54-ac5a-4ec3ceb608b6 - 9fed43a80163256054d1c3582be764f77ac5f5a4)
 - 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
 - 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
 - 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)
