@@ -21,6 +21,7 @@ import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 
 const OWNER_ROLE = "role_config_owner";
 const AGENT_CREATOR_ROLE = "role_config_agent_creator";
@@ -238,12 +239,15 @@ test(
       { resource_kind: "configuration", resource_id: configuration.data.id },
       { resource_kind: "secret", resource_id: secret.data.ref.id },
     ]);
-    const ownerAudit = await pool.query(
-      `SELECT resource_id FROM occ.audit_events
-       WHERE action = 'openclaw.iam.access_bindings.create' AND actor_id = $1
-         AND details->>'reason' = 'creator' ORDER BY resource_id`,
-      [alice.principalId],
-    );
+    const ownerAudit = await waitFor("the three creator binding audit entries", async () => {
+      const result = await pool.query(
+        `SELECT resource_id FROM occ.audit_events
+         WHERE action = 'openclaw.iam.access_bindings.create' AND actor_id = $1
+           AND details->>'reason' = 'creator' ORDER BY resource_id`,
+        [alice.principalId],
+      );
+      return result.rows.length >= 3 ? result : undefined;
+    });
     assert.equal(ownerAudit.rowCount, 3);
 
     const deployed = await alice.request("POST", `${base}/agents/${agent.data.id}/deploy`);
@@ -254,12 +258,15 @@ test(
       [agent.data.servicePrincipalId, secret.data.ref.id],
     );
     assert.equal(grants.rowCount, 1);
-    const grantAudit = await pool.query(
-      `SELECT actor_id FROM occ.audit_events
-       WHERE action = 'openclaw.iam.access_bindings.create' AND resource_id = $1
-         AND details->>'reason' = 'agent_deploy'`,
-      [secret.data.ref.id],
-    );
+    const grantAudit = await waitFor("the deployed Agent's Secret grant audit entry", async () => {
+      const result = await pool.query(
+        `SELECT actor_id FROM occ.audit_events
+         WHERE action = 'openclaw.iam.access_bindings.create' AND resource_id = $1
+           AND details->>'reason' = 'agent_deploy'`,
+        [secret.data.ref.id],
+      );
+      return result.rows.length >= 1 ? result : undefined;
+    });
     assert.deepEqual(grantAudit.rows, [{ actor_id: alice.principalId }]);
 
     // Bob shares the Namespace but not Alice's resources: he cannot see, read, change, or use
@@ -549,14 +556,17 @@ test(
           : role,
       );
     await restartedController(controller, state, narrowed).applyIAMConfiguration();
-    const changes = await pool.query(
-      `SELECT action, details->>'roleId' AS role_id FROM occ.audit_events
-       WHERE actor_id = $1 AND details->>'reason' = 'installation_configuration'
-         AND action IN ('openclaw.iam.access_bindings.delete', 'openclaw.iam.roles.delete',
-                        'openclaw.iam.roles.update')
-       ORDER BY action`,
-      [controller.installation.id],
-    );
+    const changes = await waitFor("the three installation IAM change audit entries", async () => {
+      const result = await pool.query(
+        `SELECT action, details->>'roleId' AS role_id FROM occ.audit_events
+         WHERE actor_id = $1 AND details->>'reason' = 'installation_configuration'
+           AND action IN ('openclaw.iam.access_bindings.delete', 'openclaw.iam.roles.delete',
+                          'openclaw.iam.roles.update')
+         ORDER BY action`,
+        [controller.installation.id],
+      );
+      return result.rows.length >= 3 ? result : undefined;
+    });
     assert.deepEqual(changes.rows, [
       { action: "openclaw.iam.access_bindings.delete", role_id: "role_config_namespace_creator" },
       { action: "openclaw.iam.roles.delete", role_id: "role_config_namespace_creator" },
@@ -602,13 +612,16 @@ test(
       const refused = await bob.request("POST", "/namespaces", { name: refusedName });
       assert.equal(refused.status, 403, JSON.stringify(refused.error));
       assert.equal(refused.error?.code, "FORBIDDEN");
-      const denial = await pool.query<{ authorization: AuthorizationRequest }>(
-        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
-         FROM occ.audit_events WHERE actor_id = $1 AND action = 'openclaw.namespaces.create'
-           AND kind = 'authorization_denial' AND outcome = 'denied'
-           AND details->'__occAuditMetadata'->>'requestId' = $2`,
-        [bob.principalId, refused.meta.requestId],
-      );
+      const denial = await waitFor("the refused Namespace creation audit entry", async () => {
+        const result = await pool.query<{ authorization: AuthorizationRequest }>(
+          `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+           FROM occ.audit_events WHERE actor_id = $1 AND action = 'openclaw.namespaces.create'
+             AND kind = 'authorization_denial' AND outcome = 'denied'
+             AND details->'__occAuditMetadata'->>'requestId' = $2`,
+          [bob.principalId, refused.meta.requestId],
+        );
+        return result.rows.length >= 1 ? result : undefined;
+      });
       assert.equal(denial.rowCount, 1);
       const authorization = denial.rows[0]?.authorization;
       assert.ok(authorization);
