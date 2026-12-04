@@ -5,6 +5,11 @@ import hashlib
 import json
 import sys
 
+AMD64_ARCHITECTURES = {
+    "native": "SCMP_ARCH_X86_64",
+    "allowed": {"SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"},
+}
+
 BASELINES = {
     # Linux arm64, containerd 2.2.10-k3s1, nonroot user namespaces, drop ALL.
     "e3ac895975aa081e0425db9a5144c6f04d916eecd29c24b2eef5af0b5fd01b12": {
@@ -12,10 +17,9 @@ BASELINES = {
         "allowed": {"SCMP_ARCH_AARCH64", "SCMP_ARCH_ARM"},
     },
     # Linux amd64, containerd 2.2.7-k3s1 (K3s v1.35.9+k3s1), nonroot user namespaces, drop ALL.
-    "78ff78a367b4eb58d9520e1e742bed04daf6ca9cd05260162b6e4d4393c99114": {
-        "native": "SCMP_ARCH_X86_64",
-        "allowed": {"SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"},
-    },
+    "78ff78a367b4eb58d9520e1e742bed04daf6ca9cd05260162b6e4d4393c99114": AMD64_ARCHITECTURES,
+    # Linux amd64, containerd 2.3.8, nonroot user namespaces, drop ALL.
+    "8df67ae0ca210c03eb7b1229d80dfa78b97827fd7412302bed8c3ac713a2eaba": AMD64_ARCHITECTURES,
 }
 
 
