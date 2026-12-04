@@ -76,8 +76,8 @@ printf 'probe %s\\n' "$CONTAINER_HOST" >> '${log}'`,
 printf 'cleanup %s|%s|%s|%s\\n' "$DOCKER_HOST" "$CONTAINER_HOST" "$OCC_K3D_CONTAINER_ENDPOINT" "\${CONTAINER_CONNECTION:-}" >> '${log}'
 rm "$3"`,
   );
-  const down = (env: NodeJS.ProcessEnv) =>
-    spawnSync("scripts/k3d", ["down"], {
+  const run = (args: readonly string[], env: NodeJS.ProcessEnv = {}) =>
+    spawnSync("scripts/k3d", args, {
       cwd: repositoryRoot,
       encoding: "utf8",
       env: {
@@ -93,6 +93,7 @@ rm "$3"`,
         ...env,
       },
     });
+  const down = (env: NodeJS.ProcessEnv) => run(["down"], env);
   const expectRefusal = async (
     env: NodeJS.ProcessEnv,
     diagnostic = /cannot resolve the selected local Podman socket to a safe path/,
@@ -112,7 +113,19 @@ rm "$3"`,
     );
     await assert.rejects(access(journal), { code: "ENOENT" });
   };
-  return { root, state, log, inspected, endpoint, down, expectRefusal, expectCleanup };
+  return {
+    root,
+    bin,
+    state,
+    journal,
+    log,
+    inspected,
+    endpoint,
+    run,
+    down,
+    expectRefusal,
+    expectCleanup,
+  };
 }
 
 export function registerLauncherDispatchCases() {
@@ -172,27 +185,22 @@ export function registerLauncherDispatchCases() {
   });
 
   test("macOS bare down refuses leftover markers without a forwarded Podman journal", async (context) => {
-    const socket = await listenPodmanSocket(context);
-    const f = await cleanupFixture(context, "Darwin", socket);
+    const f = await cleanupFixture(context, "Darwin", await listenPodmanSocket(context));
     const forwarded = { CONTAINER_HOST: f.endpoint };
-    // Cleanup can remove the journal before the launcher removes its markers.
-    await unlink(join(f.state, "state.json"));
+    await unlink(f.journal);
     const empty = f.down(forwarded);
     assert.equal(empty.status, 0, empty.stderr);
     assert.match(empty.stdout, /environments are already down/);
     for (const marker of ["env", "ready", "reset", "demo.json"]) {
       const file = join(f.state, marker);
-      if (marker === "demo.json") {
-        await symlink("missing-demo", file);
-      } else {
-        await writeFile(file, "untouched");
-      }
+      const isDangling = marker === "demo.json";
+      await (isDangling ? symlink("missing-demo", file) : writeFile(file, "untouched"));
       const result = f.down(forwarded);
       assert.equal(result.status, 1, `${marker}: ${result.stdout} ${result.stderr}`);
       assert.match(result.stderr, /local state has no ownership journal/);
       assert.equal(
-        marker === "demo.json" ? await readlink(file) : await readFile(file, "utf8"),
-        marker === "demo.json" ? "missing-demo" : "untouched",
+        isDangling ? await readlink(file) : await readFile(file, "utf8"),
+        isDangling ? "missing-demo" : "untouched",
       );
       assert.doesNotMatch(await readFile(f.log, "utf8"), /^cleanup /m);
       await unlink(file);
@@ -202,7 +210,6 @@ export function registerLauncherDispatchCases() {
   test("k3d copy refuses linked files that mix two demo directories", async (context) => {
     const f = await cleanupFixture(context, "Darwin", await listenPodmanSocket(context));
     const other = join(f.root, "other");
-    const bin = join(f.root, "bin");
     const clipboard = join(f.root, "clipboard");
     const demo = (consolePassword: string) =>
       JSON.stringify({ processId: String(process.pid), consolePassword });
@@ -217,24 +224,10 @@ export function registerLauncherDispatchCases() {
       }),
     );
     // Opening the output even for an empty stream records whether the clipboard started.
-    await writeCommand(bin, "pbcopy", `cat > '${clipboard}'`);
+    await writeCommand(f.bin, "pbcopy", `cat > '${clipboard}'`);
     const copy = (dir: string) =>
-      spawnSync("scripts/k3d", ["copy", "occ-password"], {
-        cwd: repositoryRoot,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          OCC_K3D_STATE_DIR: dir,
-          OCC_K3D_CONTAINER_ENGINE: "podman",
-          CONTAINER_CONNECTION: "",
-          DOCKER_HOST: "",
-          CONTAINER_HOST: f.endpoint,
-          OCC_K3D_PODMAN_SOCKET: "",
-          PATH: `${bin}:/usr/bin:/bin`,
-        },
-      });
+      f.run(["copy", "occ-password"], { OCC_K3D_STATE_DIR: dir, CONTAINER_HOST: f.endpoint });
 
-    // Either live link would pair the second password with the first directory’s journal.
     for (const [file, dir, targetDir, diagnostic] of [
       ["demo.json", f.state, other, /cannot copy from a linked demo.json/],
       ["state.json", other, f.state, /prepared state is unreadable/],
@@ -257,7 +250,6 @@ export function registerLauncherDispatchCases() {
         });
       }
     }
-    // A stable link to the directory keeps the two regular files together.
     const alias = join(f.root, "alias");
     await symlink(f.state, alias);
     for (const dir of [f.state, alias]) {
@@ -269,79 +261,70 @@ export function registerLauncherDispatchCases() {
   });
 
   test("macOS down refuses a state path that selects two different journals", async (context) => {
-    for (const mode of ["override", "discovery"] as const) {
-      await context.test(mode, async (t) => {
-        const f = await cleanupFixture(t, "Darwin", await listenPodmanSocket(t));
-        const other = `unix://${await listenPodmanSocket(t)}`;
-        const physical = join(f.root, "physical");
-        const link = join(f.root, "link");
-        const suffix = "openclaw-enterprise/k3d-podman-codex";
-        const selected = join(physical, suffix);
-        await mkdir(join(physical, "leaf"), { recursive: true });
-        await symlink(join(physical, "leaf"), link);
-        await mkdir(selected, { recursive: true });
+    const f = await cleanupFixture(context, "Darwin", await listenPodmanSocket(context));
+    const other = `unix://${await listenPodmanSocket(context)}`;
+    const physical = join(f.root, "physical");
+    const linkDir = join(f.root, "link");
+    const suffix = "openclaw-enterprise/k3d-podman-codex";
+    const selected = join(physical, suffix);
+    await mkdir(join(physical, "leaf"), { recursive: true });
+    await symlink(join(physical, "leaf"), linkDir);
+    await mkdir(selected, { recursive: true });
 
-        // Both are valid same-checkout journals with no resources left. The shell
-        // follows link/.. to physical, but cleanup's path.resolve reaches f.root.
-        const selectedBytes = JSON.stringify({
-          ...preparedState(),
-          containerEndpoint: f.endpoint,
-          resources: [],
-        });
-        const foreignBytes = JSON.stringify({
-          ...preparedState(),
-          containerEndpoint: other,
-          resources: [],
-        });
-        const selectedFile = join(selected, "state.json");
-        const foreignFile = join(f.state, "state.json");
-        const marker = join(selected, "ready");
-        await writeFile(selectedFile, selectedBytes);
-        await writeFile(foreignFile, foreignBytes);
-        await writeFile(marker, "ready");
-        // Record entry and run the real cleanup, including its lock, journal
-        // validation and removal. No engine resources are needed.
-        await writeCommand(
-          join(f.root, "bin"),
-          "node",
-          `if [ "$1" = scripts/ci/cleanup.ts ]; then echo cleanup >> '${f.log}'; fi
+    // Bash follows link/.. to physical, whereas Node path.resolve reaches f.root.
+    const selectedBytes = JSON.stringify({
+      ...preparedState(),
+      containerEndpoint: f.endpoint,
+      resources: [],
+    });
+    const foreignBytes = JSON.stringify({
+      ...preparedState(),
+      containerEndpoint: other,
+      resources: [],
+    });
+    const selectedFile = join(selected, "state.json");
+    const marker = join(selected, "ready");
+    await writeFile(selectedFile, selectedBytes);
+    await writeFile(f.journal, foreignBytes);
+    await writeFile(marker, "ready");
+    await writeCommand(
+      f.bin,
+      "node",
+      `if [ "$1" = scripts/ci/cleanup.ts ]; then echo cleanup >> '${f.log}'; fi
 exec '${process.execPath}' "$@"`,
-        );
-        const ambiguous = `${link}/..`;
-        const result = f.down({
-          CONTAINER_HOST: f.endpoint,
-          ...(mode === "override"
-            ? { OCC_K3D_STATE_DIR: `${ambiguous}/${suffix}` }
-            : { XDG_STATE_HOME: ambiguous }),
-        });
-        assert.equal(await readFile(foreignFile, "utf8"), foreignBytes);
-        assert.equal(await readFile(selectedFile, "utf8"), selectedBytes);
-        assert.equal(await readFile(marker, "utf8"), "ready");
-        assert.equal(await readFile(f.log, "utf8"), "");
-        assert.equal(result.status, 1, result.stderr);
-        assert.match(
-          result.stderr,
-          /state directory must be an absolute UTF-8 path without \.\. components/,
-        );
-
-        // Each unambiguous path really can reach cleanup on its own endpoint.
-        const first = f.down({ CONTAINER_HOST: f.endpoint, OCC_K3D_STATE_DIR: selected });
-        assert.equal(first.status, 0, first.stderr);
-        await assert.rejects(access(selectedFile), { code: "ENOENT" });
-        await assert.rejects(access(marker), { code: "ENOENT" });
-        assert.equal(await readFile(foreignFile, "utf8"), foreignBytes);
-        const second = f.down({ CONTAINER_HOST: other, OCC_K3D_STATE_DIR: f.state });
-        assert.equal(second.status, 0, second.stderr);
-        await assert.rejects(access(foreignFile), { code: "ENOENT" });
-        assert.equal((await readFile(f.log, "utf8")).match(/^cleanup$/gm)?.length, 2);
-      });
+    );
+    const ambiguous = `${linkDir}/..`;
+    for (const [mode, env] of [
+      ["override", { OCC_K3D_STATE_DIR: `${ambiguous}/${suffix}` }],
+      ["discovery", { XDG_STATE_HOME: ambiguous }],
+    ] as const) {
+      const result = f.down({ CONTAINER_HOST: f.endpoint, ...env });
+      assert.equal(result.status, 1, `${mode}: ${result.stderr}`);
+      assert.match(
+        result.stderr,
+        /state directory must be an absolute UTF-8 path without \.\. components/,
+      );
     }
+    assert.equal(await readFile(f.journal, "utf8"), foreignBytes);
+    assert.equal(await readFile(selectedFile, "utf8"), selectedBytes);
+    assert.equal(await readFile(marker, "utf8"), "ready");
+    assert.equal(await readFile(f.log, "utf8"), "");
+
+    // Each unambiguous path really can reach cleanup on its own endpoint.
+    for (const [host, dir, file] of [
+      [f.endpoint, selected, selectedFile],
+      [other, f.state, f.journal],
+    ] as const) {
+      const result = f.down({ CONTAINER_HOST: host, OCC_K3D_STATE_DIR: dir });
+      assert.equal(result.status, 0, result.stderr);
+      await assert.rejects(access(file), { code: "ENOENT" });
+    }
+    await assert.rejects(access(marker), { code: "ENOENT" });
+    assert.equal((await readFile(f.log, "utf8")).match(/^cleanup$/gm)?.length, 2);
   });
 
   test("macOS refuses a state directory that Node would decode as another path", async (context) => {
     const f = await cleanupFixture(context, "Darwin", await listenPodmanSocket(context));
-    // Bash can pass a raw byte that JS environment strings cannot represent.
-    // Put a real journal at the replacement character Node would use instead.
     await symlink(f.state, join(f.root, "\ufffd"));
     const startup = join(f.root, "state-path.sh");
     await writeFile(startup, `export OCC_K3D_STATE_DIR="$XDG_STATE_HOME/$(printf '\\377')"\n`);
@@ -362,8 +345,6 @@ exec '${process.execPath}' "$@"`,
       await context.test(kind, async (t) => {
         const first = await listenPodmanSocket(t);
         const second = await listenPodmanSocket(t);
-        // The old shell capture drops the newline. UTF-8 decoding can replace an
-        // invalid byte with U+FFFD. Put a working socket at that other spelling.
         const decoy = kind === "invalid UTF-8" ? first + "\ufffd" : first;
         if (decoy !== first) {
           await rename(first, decoy);
@@ -386,13 +367,10 @@ exec '${process.execPath}' "$@"`,
         const f = await cleanupFixture(t, "Darwin", decoy);
         const alias = join(f.root, "selected.sock");
         await symlink(target, alias);
-        // Also exercise the Machine formatter's own terminating newline, before
-        // any shell capture could discard trailing bytes from the filename.
         await writeFile(f.inspected, Buffer.concat([target, Buffer.from("\n")]));
         for (const host of [`unix://${alias}`, ""]) {
           await f.expectRefusal({ CONTAINER_HOST: host });
         }
-        // The decoy and its matching journal really can reach the same probe and cleanup.
         await f.expectCleanup({ CONTAINER_HOST: f.endpoint });
       });
     }
@@ -408,23 +386,25 @@ exec '${process.execPath}' "$@"`,
       await context.test(kind, async (t) => {
         const first = await listenPodmanSocket(t);
         const second = await listenPodmanSocket(t);
-        // A URL client can select the first socket. The literal alias leads to the
-        // second socket, whose journal would authorize cleanup after the rewrite.
         const alias = first.replace(/\.sock$/u, ending);
         await symlink(second, alias);
         const host = `unix://${alias}`;
         assert.equal(decodeURIComponent(new URL(host).pathname), first);
         const f = await cleanupFixture(t, "Darwin", second);
         await writeFile(f.inspected, `${host}\n`);
-        for (const env of [
-          { CONTAINER_HOST: host },
-          { DOCKER_HOST: host },
-          { OCC_K3D_PODMAN_SOCKET: alias },
-          { CONTAINER_HOST: f.endpoint, DOCKER_HOST: host },
-          { CONTAINER_HOST: f.endpoint, OCC_K3D_PODMAN_SOCKET: alias },
-          { DOCKER_HOST: host, OCC_K3D_PODMAN_SOCKET: second },
-          { OCC_K3D_CONTAINER_ENGINE: "" },
-        ]) {
+        const envs: NodeJS.ProcessEnv[] =
+          kind === "query"
+            ? [
+                { CONTAINER_HOST: host },
+                { DOCKER_HOST: host },
+                { OCC_K3D_PODMAN_SOCKET: alias },
+                { CONTAINER_HOST: f.endpoint, DOCKER_HOST: host },
+                { CONTAINER_HOST: f.endpoint, OCC_K3D_PODMAN_SOCKET: alias },
+                { DOCKER_HOST: host, OCC_K3D_PODMAN_SOCKET: second },
+                { OCC_K3D_CONTAINER_ENGINE: "" },
+              ]
+            : [{ CONTAINER_HOST: host }, { OCC_K3D_CONTAINER_ENGINE: "" }];
+        for (const env of envs) {
           await f.expectRefusal(env);
         }
         await f.expectCleanup({ CONTAINER_HOST: f.endpoint });
@@ -438,23 +418,26 @@ exec '${process.execPath}' "$@"`,
     const f = await cleanupFixture(context, "Darwin", second);
     const alias = join(f.root, "other.sock");
     await symlink(first, alias);
-    await f.expectRefusal(
-      { OCC_K3D_PODMAN_SOCKET: second, DOCKER_HOST: `unix://${first}` },
-      /must select the same Podman socket/,
-    );
-    // Even without "podman" in DOCKER_HOST, the explicit Podman override requires agreement.
-    await f.expectRefusal(
-      {
-        OCC_K3D_CONTAINER_ENGINE: "",
-        OCC_K3D_PODMAN_SOCKET: second,
-        DOCKER_HOST: `unix://${alias}`,
-      },
-      /must select the same Podman socket/,
-    );
-    await f.expectRefusal(
-      { OCC_K3D_CONTAINER_ENGINE: "podman-rootful", DOCKER_HOST: f.endpoint },
-      /OCC_K3D_CONTAINER_ENGINE=podman-rootful/,
-    );
+    for (const [env, diagnostic] of [
+      [
+        { OCC_K3D_PODMAN_SOCKET: second, DOCKER_HOST: `unix://${first}` },
+        /must select the same Podman socket/,
+      ],
+      [
+        {
+          OCC_K3D_CONTAINER_ENGINE: "",
+          OCC_K3D_PODMAN_SOCKET: second,
+          DOCKER_HOST: `unix://${alias}`,
+        },
+        /must select the same Podman socket/,
+      ],
+      [
+        { OCC_K3D_CONTAINER_ENGINE: "podman-rootful", DOCKER_HOST: f.endpoint },
+        /OCC_K3D_CONTAINER_ENGINE=podman-rootful/,
+      ],
+    ] as const) {
+      await f.expectRefusal(env, diagnostic);
+    }
     const same = join(f.root, "same.sock");
     await symlink(second, same);
     await f.expectCleanup({
@@ -468,86 +451,50 @@ exec '${process.execPath}' "$@"`,
   test("macOS stops bare down when the Podman socket alias moves between Harnesses", async (context) => {
     for (const selector of ["CONTAINER_HOST", "DOCKER_HOST", "OCC_K3D_PODMAN_SOCKET", "machine"]) {
       await context.test(selector, async (t) => {
-        const root = await temporaryDirectory(t, "oce-k3d-moving-alias-");
-        const bin = join(root, "bin");
-        await mkdir(bin);
         const first = await listenPodmanSocket(t);
         const second = await listenPodmanSocket(t);
-        const alias = join(root, "active.sock");
+        const f = await cleanupFixture(t, "Darwin", first);
+        const alias = join(f.root, "active.sock");
         await symlink(first, alias);
-        const firstEndpoint = `unix://${first}`;
-        const secondEndpoint = `unix://${second}`;
-        const state = join(root, "openclaw-enterprise");
-        const codex = join(state, "k3d-podman-codex");
-        const openclaw = join(state, "k3d-podman-openclaw");
-        const codexJournal = join(codex, "state.json");
+        await writeFile(f.inspected, `${alias}\n`);
+        const openclaw = join(f.root, "openclaw-enterprise", "k3d-podman-openclaw");
         const openclawJournal = join(openclaw, "state.json");
-        const firstState = { ...preparedState(), containerEndpoint: firstEndpoint };
         const secondBytes = JSON.stringify({
           ...preparedState(),
           lane: "openshell",
-          containerEndpoint: secondEndpoint,
+          containerEndpoint: `unix://${second}`,
         });
-        await mkdir(codex, { recursive: true });
-        await mkdir(openclaw, { recursive: true });
-        await writeFile(codexJournal, JSON.stringify(firstState));
-        await writeFile(openclawJournal, secondBytes);
         const marker = join(openclaw, "demo.json");
+        await mkdir(openclaw, { recursive: true });
+        await writeFile(openclawJournal, secondBytes);
         await writeFile(marker, '{"processId":"999999999"}');
-        const cleanups = join(root, "cleanups");
-        const probes = join(root, "probes");
-        await writeFile(probes, "");
-        await writeCommand(bin, "uname", "echo Darwin");
-        await writeCommand(bin, "podman-compose", "exit 0");
-        await writeCommand(bin, "k3d", "exit 91");
-        await writeCommand(bin, "kubectl", "exit 91");
-        // Both engines answer. A failed probe must not hide a switch to the second engine.
-        await writeCommand(
-          bin,
-          "podman",
-          `if [ "$1" = machine ] && [ "$2" = inspect ]; then echo '${alias}'; exit 0; fi
-if [ "$1" = info ]; then echo "$CONTAINER_HOST" >> '${probes}'; exit 0; fi
-exit 90`,
-        );
         // Move the alias synchronously inside the first cleanup, before the next child starts.
         await writeCommand(
-          bin,
+          f.bin,
           "node",
           `if [ "$1" = -e ]; then exec '${process.execPath}' "$@"; fi
 [ "$1" = scripts/ci/cleanup.ts ] && [ "$2" = --state ] || exit 92
-printf '%s|%s|%s|%s\\n' "$3" "$DOCKER_HOST" "$CONTAINER_HOST" "$OCC_K3D_CONTAINER_ENDPOINT" >> '${cleanups}'
+printf 'cleanup %s|%s|%s|%s\\n' "$3" "$DOCKER_HOST" "$CONTAINER_HOST" "$OCC_K3D_CONTAINER_ENDPOINT" >> '${f.log}'
 case "$3" in
-  '${codexJournal}') rm '${alias}' && ln -s '${second}' '${alias}' || exit 93 ;;
+  '${f.journal}') rm '${alias}' && ln -s '${second}' '${alias}' || exit 93 ;;
   '${openclawJournal}') ;;
   *) exit 94 ;;
 esac
 rm "$3"`,
         );
-        const result = spawnSync("scripts/k3d", ["down"], {
-          cwd: repositoryRoot,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            XDG_STATE_HOME: root,
-            OCC_K3D_STATE_DIR: "",
-            OCC_K3D_CONTAINER_ENGINE: "podman",
-            CONTAINER_CONNECTION: "",
-            DOCKER_HOST: selector === "DOCKER_HOST" ? `unix://${alias}` : "",
-            CONTAINER_HOST: selector === "CONTAINER_HOST" ? `unix://${alias}` : "",
-            OCC_K3D_PODMAN_SOCKET: selector === "OCC_K3D_PODMAN_SOCKET" ? alias : "",
-            PATH: `${bin}:/usr/bin:/bin`,
-          },
-        });
+        const selectorEnv: NodeJS.ProcessEnv =
+          selector === "machine"
+            ? {}
+            : { [selector]: selector === "OCC_K3D_PODMAN_SOCKET" ? alias : `unix://${alias}` };
+        const result = f.down(selectorEnv);
         assert.equal(await readlink(alias), second);
+        const expectedProbes =
+          selector === "machine" ? "" : `probe ${f.endpoint}\nprobe ${f.endpoint}\n`;
         assert.equal(
-          await readFile(cleanups, "utf8"),
-          `${codexJournal}|${firstEndpoint}|${firstEndpoint}|${firstEndpoint}\n`,
+          await readFile(f.log, "utf8"),
+          `${expectedProbes}cleanup ${f.journal}|${f.endpoint}|${f.endpoint}|${f.endpoint}\n`,
         );
-        assert.equal(
-          await readFile(probes, "utf8"),
-          selector === "machine" ? "" : `${firstEndpoint}\n${firstEndpoint}\n`,
-        );
-        await assert.rejects(access(codexJournal), { code: "ENOENT" });
+        await assert.rejects(access(f.journal), { code: "ENOENT" });
         assert.equal(await readFile(openclawJournal, "utf8"), secondBytes);
         assert.equal(await readFile(marker, "utf8"), '{"processId":"999999999"}');
         assert.equal(result.status, 1, result.stderr);

@@ -18,7 +18,10 @@ export function registerLauncherLifecycleCases() {
       }),
       /prepared state belongs to the .* container endpoint/,
     );
-    for (const stateContainerEndpoint of [foreign, null]) {
+    for (const [stateContainerEndpoint, diagnostic] of [
+      [foreign, /prepared state belongs to the .* container endpoint/],
+      [null, /prepared state does not record the container endpoint/],
+    ] as const) {
       for (const action of ["down", "reset"] as const) {
         const dir = await temporaryDirectory(context, "oce-k3d-forwarded-state-");
         await assert.rejects(
@@ -28,9 +31,7 @@ export function registerLauncherLifecycleCases() {
             stateContainerEndpoint,
             staleDemo: true,
           }),
-          stateContainerEndpoint === null
-            ? /prepared state does not record the container endpoint/
-            : /prepared state belongs to the .* container endpoint/,
+          diagnostic,
         );
         assert.equal(
           JSON.parse(await readFile(join(dir, "demo.json"), "utf8")).processId,
@@ -47,59 +48,63 @@ export function registerLauncherLifecycleCases() {
   });
 
   test("macOS checks the selected demo endpoint before starting the clipboard", async (context) => {
-    // Main discovers the password in one read. Check the journal beside the selected
-    // demo, even when discovery selects the second Harness or the caller names a directory.
     const selected = await runLauncher(context, "podman", ["copy", "occ-password"], {
       podmanHost: "forwarded",
       preparedHarness: "openclaw",
     });
     assert.equal(selected.clipboard, "development-password");
-    for (const stateDirOverride of [
-      undefined,
-      await temporaryDirectory(context, "oce-k3d-copy-"),
-    ]) {
+
+    const foreign = "unix:///fixture/other-podman.sock";
+    const mismatch = /prepared state belongs to the .* container endpoint/;
+    for (const [args, options, diagnostic] of [
+      [
+        ["copy", "occ-password"],
+        { preparedHarness: "openclaw" as const, stateContainerEndpoint: foreign },
+        mismatch,
+      ],
+      [
+        ["copy", "occ-password"],
+        {
+          preparedHarness: "openclaw" as const,
+          stateDirOverride: await temporaryDirectory(context, "oce-k3d-copy-"),
+          stateContainerEndpoint: foreign,
+        },
+        mismatch,
+      ],
+      [
+        ["copy", "occ-password", "--harness", "openclaw"],
+        { preparedHarness: "openclaw" as const, stateContainerEndpoint: foreign },
+        mismatch,
+      ],
+      [
+        ["copy", "occ-password"],
+        { demoContents: "{}", ambiguousDemo: true },
+        /local state has no ownership journal/,
+      ],
+    ] as const) {
       await assert.rejects(
-        runLauncher(context, "podman", ["copy", "occ-password"], {
-          podmanHost: "forwarded",
-          preparedHarness: "openclaw",
-          ...(stateDirOverride === undefined ? {} : { stateDirOverride }),
-          stateContainerEndpoint: "unix:///fixture/other-podman.sock",
-        }),
-        /prepared state belongs to the .* container endpoint/,
+        runLauncher(context, "podman", args, { podmanHost: "forwarded", ...options }),
+        diagnostic,
       );
     }
-    await assert.rejects(
-      runLauncher(context, "podman", ["copy", "occ-password", "--harness", "openclaw"], {
-        podmanHost: "forwarded",
-        preparedHarness: "openclaw",
-        stateContainerEndpoint: "unix:///fixture/other-podman.sock",
-      }),
-      /prepared state belongs to the .* container endpoint/,
-    );
-    // Only the second Harness has a password. Its demo has no adjacent journal.
-    await assert.rejects(
-      runLauncher(context, "podman", ["copy", "occ-password"], {
-        podmanHost: "forwarded",
-        demoContents: "{}",
-        ambiguousDemo: true,
-      }),
-      /local state has no ownership journal/,
-    );
   });
 
   test("k3d info withholds demo and container details when the journal has no endpoint", async (context) => {
-    // A live demo and a ready marker cannot establish which engine owns the journal.
     const root = await temporaryDirectory(context, "oce-k3d-info-");
     const podmanLog = join(root, "podman.log");
     const output = await runLauncher(context, "podman", ["info"], {
       stateContainerEndpoint: null,
       podmanLog,
     });
-    assert.match(output, /Prepared state:\s+incomplete/);
-    assert.match(output, /Demo:\s+not available/);
-    assert.match(output, /Kubeconfig:\s+not available/);
-    assert.match(output, /^\x20{2}PostgreSQL container: +not prepared$/m);
-    assert.match(output, /^\x20{2}k3d containers: +not prepared$/m);
+    for (const expected of [
+      /Prepared state:\s+incomplete/,
+      /Demo:\s+not available/,
+      /Kubeconfig:\s+not available/,
+      /^\x20{2}PostgreSQL container: +not prepared$/m,
+      /^\x20{2}k3d containers: +not prepared$/m,
+    ]) {
+      assert.match(output, expected);
+    }
     assert.doesNotMatch(
       output,
       /admin@openclaw\.local|openclaw_ci_pg_test_postgres_1|k3d-openclaw-k8s-test-server-0/,
@@ -111,7 +116,6 @@ export function registerLauncherLifecycleCases() {
       [],
     );
 
-    // A matching journal must reach the same ps recorder and show the actual Podman names.
     const ready = await runLauncher(context, "podman", ["info"], { podmanLog });
     assert.match(
       ready,
@@ -126,51 +130,36 @@ export function registerLauncherLifecycleCases() {
 
   test("k3d distinguishes unusable journal entries from missing legacy journals", async (context) => {
     for (const journalEntry of ["directory", "dangling"] as const) {
-      await context.test(`${journalEntry} withholds demo details`, async (t) => {
+      await context.test(journalEntry, async (t) => {
         const output = await runLauncher(t, "docker", ["info"], { journalEntry });
         assert.match(output, /Prepared state:\s+incomplete/);
         assert.match(output, /Demo:\s+not available/);
         assert.doesNotMatch(output, /admin@openclaw\.local|agt_demo/);
-      });
-      await context.test(`${journalEntry} blocks clipboard startup`, async (t) => {
-        await assert.rejects(
-          runLauncher(t, "podman", ["copy", "occ-password"], { journalEntry }),
-          /prepared state is unreadable/,
-        );
-      });
-      await context.test(
-        `${journalEntry} blocks bare down even without a demo marker`,
-        async (t) => {
+        for (const [engine, args, extra] of [
+          ["podman", ["copy", "occ-password"], {}],
+          ["docker", ["down"], {}],
+          ["docker", ["down", "--harness", "codex"], { staleDemo: true }],
+        ] as const) {
           await assert.rejects(
-            runLauncher(t, "docker", ["down"], { journalEntry }),
+            runLauncher(t, engine, args, { journalEntry, ...extra }),
             /prepared state is unreadable/,
           );
-        },
-      );
-      await context.test(
-        `${journalEntry} preserves the stale marker during direct down`,
-        async (t) => {
-          await assert.rejects(
-            runLauncher(t, "docker", ["down", "--harness", "codex"], {
-              journalEntry,
-              staleDemo: true,
-            }),
-            /prepared state is unreadable/,
-          );
-        },
-      );
+        }
+      });
     }
-    const output = await runLauncher(context, "docker", ["info"], { journalEntry: "missing" });
-    assert.match(output, /admin@openclaw\.local/);
-    const copied = await runLauncher(context, "podman", ["copy", "occ-password"], {
-      journalEntry: "missing",
-    });
-    assert.equal(copied.clipboard, "development-password");
-    const down = await runLauncher(context, "docker", ["down"], {
-      journalEntry: "missing",
-      staleDemo: true,
-    });
-    assert.match(down, /environment is already down/);
+    assert.match(
+      await runLauncher(context, "docker", ["info"], { journalEntry: "missing" }),
+      /admin@openclaw\.local/,
+    );
+    assert.equal(
+      (await runLauncher(context, "podman", ["copy", "occ-password"], { journalEntry: "missing" }))
+        .clipboard,
+      "development-password",
+    );
+    assert.match(
+      await runLauncher(context, "docker", ["down"], { journalEntry: "missing", staleDemo: true }),
+      /environment is already down/,
+    );
   });
 
   test("macOS can clean a legacy Podman Machine journal through discovery", async (context) => {
