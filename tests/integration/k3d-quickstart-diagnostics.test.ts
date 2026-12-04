@@ -1,11 +1,28 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import {
+  access,
+  copyFile,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import {
+  classifyAssistantFrame,
+  createAssistantFrameCounters,
+  evaluateAssistantFrames,
+  formatTerminalAssistantTimeoutError,
+} from "../../scripts/ci/k3d-quickstart/browser.ts";
 
 const wrapper = fileURLToPath(
   new URL("../../scripts/ci/k3d-quickstart/private-step.sh", import.meta.url),
@@ -14,6 +31,8 @@ const wrapper = fileURLToPath(
 const linearEvidence = fileURLToPath(
   new URL("../../scripts/ci/k3d-quickstart/linear-evidence.ts", import.meta.url),
 );
+
+const k3dDemoScript = fileURLToPath(new URL("../../scripts/k3d-demo.ts", import.meta.url));
 
 test("quickstart registers the staged token as a Codex PAT and keeps its ready Source ID", async (t) => {
   const run = await mkdtemp(join(tmpdir(), "oce-quickstart-source-"));
@@ -472,3 +491,684 @@ test("quickstart Linear history requires prompt and result text", async (t) => {
     });
   }
 });
+
+async function stageK3dDemoFixture(root: string, topologySource: string) {
+  await mkdir(join(root, "scripts"), { recursive: true });
+  await mkdir(join(root, "tests/helpers"), { recursive: true });
+  const scriptPath = join(root, "scripts/k3d-demo.ts");
+  await copyFile(k3dDemoScript, scriptPath);
+  await writeFile(join(root, "tests/helpers/harness-topology-k3d-real.mjs"), topologySource);
+  return scriptPath;
+}
+
+async function waitForOutput(read: () => string, marker: string, timeoutMs = 8_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (read().includes(marker)) {
+      return;
+    }
+    await delay(20);
+  }
+  throw new Error(`Timed out waiting for marker ${marker}; output was: ${read()}`);
+}
+
+async function waitForChildExit(child: ReturnType<typeof spawn>, timeoutMs = 8_000) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return { code: child.exitCode, signal: child.signalCode };
+  }
+  return new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("Timed out waiting for k3d-demo child process to exit"));
+    }, timeoutMs);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal });
+    });
+  });
+}
+
+test("k3d demo helpers keep persistent signal listeners, abort races cleanly, and run LIFO cleanups", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "oce-k3d-demo-helpers-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const scriptPath = await stageK3dDemoFixture(
+    root,
+    `export async function arrangeProductionTopology() { throw new Error("should not run on import"); }
+export async function assertActualModelTurn() { throw new Error("should not run on import"); }
+`,
+  );
+  const demo = (await import(pathToFileURL(scriptPath).href)) as {
+    createDemoStopController: typeof import("../../scripts/k3d-demo.ts").createDemoStopController;
+    duplicateTeardownNotice: string;
+    raceWithStop: typeof import("../../scripts/k3d-demo.ts").raceWithStop;
+    runDemoCleanups: typeof import("../../scripts/k3d-demo.ts").runDemoCleanups;
+  };
+
+  const emitter = new EventEmitter();
+  const stderrChunks: string[] = [];
+  const stop = demo.createDemoStopController({
+    target: emitter,
+    writeStderr: (chunk) => stderrChunks.push(chunk),
+  });
+  assert.equal(emitter.listenerCount("SIGINT"), 1);
+  assert.equal(emitter.listenerCount("SIGTERM"), 1);
+  assert.equal(stop.isStopRequested(), false);
+  assert.equal(stop.signal.aborted, false);
+
+  emitter.emit("SIGINT", "SIGINT");
+  assert.equal(stop.isStopRequested(), true);
+  assert.equal(stop.signal.aborted, true);
+  await stop.stopping;
+  assert.equal(emitter.listenerCount("SIGINT"), 1);
+  assert.equal(emitter.listenerCount("SIGTERM"), 1);
+  assert.deepEqual(stderrChunks, []);
+
+  stop.beginTeardown();
+  emitter.emit("SIGINT", "SIGINT");
+  emitter.emit("SIGTERM", "SIGTERM");
+  assert.deepEqual(stderrChunks, [demo.duplicateTeardownNotice]);
+
+  stop.dispose();
+  assert.equal(emitter.listenerCount("SIGINT"), 0);
+  assert.equal(emitter.listenerCount("SIGTERM"), 0);
+
+  let rejectLate!: (error: Error) => void;
+  const lateOperation = new Promise<string>((_, reject) => {
+    rejectLate = reject;
+  });
+  const raced = await demo.raceWithStop(lateOperation, stop);
+  assert.deepEqual(raced, { stopped: true });
+  rejectLate(new Error("late rejection after stop"));
+  await delay(10);
+
+  const order: string[] = [];
+  const failures = await demo.runDemoCleanups([
+    () => {
+      order.push("state-file");
+    },
+    () => {
+      order.push("middle-fails");
+      throw new Error("boom-middle");
+    },
+    () => {
+      order.push("last-registered");
+    },
+  ]);
+  assert.deepEqual(order, ["last-registered", "middle-fails", "state-file"]);
+  assert.equal(failures.length, 1);
+  assert.match(String(failures[0]), /boom-middle/);
+});
+
+test(
+  "k3d demo runs cleanups in LIFO order removing the state file last even when a cleanup throws",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "oce-k3d-demo-lifo-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const state = join(root, "demo.json");
+    const logPath = join(root, "cleanup-order.log");
+    await writeFile(state, '{"processId":"1"}\n');
+    await stageK3dDemoFixture(
+      root,
+      `import { existsSync } from "node:fs";
+import { appendFile } from "node:fs/promises";
+const state = process.env.OCC_K3D_DEMO_STATE;
+const logPath = ${JSON.stringify(logPath)};
+export async function arrangeProductionTopology(context) {
+  context.after(async () => {
+    await appendFile(logPath, \`first:state=\${existsSync(state)}\\n\`);
+  });
+  context.after(async () => {
+    await appendFile(logPath, \`second:state=\${existsSync(state)}\\n\`);
+    throw new Error("middle cleanup failed");
+  });
+  context.after(async () => {
+    await appendFile(logPath, \`third:state=\${existsSync(state)}\\n\`);
+  });
+  throw new Error("setup aborted");
+}
+export async function assertActualModelTurn() {
+  throw new Error("unexpected model turn");
+}
+`,
+    );
+    const result = spawnSync(process.execPath, ["scripts/k3d-demo.ts"], {
+      cwd: root,
+      env: { ...process.env, OCC_K3D_DEMO_STATE: state },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1);
+    assert.deepEqual((await readFile(logPath, "utf8")).trim().split("\n"), [
+      "third:state=true",
+      "second:state=true",
+      "first:state=true",
+    ]);
+    await assert.rejects(access(state), { code: "ENOENT" });
+    assert.match(result.stderr, /setup aborted/);
+    assert.match(result.stderr, /middle cleanup failed/);
+  },
+);
+
+test(
+  "k3d demo aborts before workspace connect and billed model turn when SIGINT arrives during startup",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "oce-k3d-demo-sigint-startup-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const state = join(root, "demo.json");
+    const release = join(root, "release");
+    const callsLog = join(root, "calls.log");
+    await writeFile(state, '{"processId":"1"}\n');
+    await stageK3dDemoFixture(
+      root,
+      `import { existsSync } from "node:fs";
+import { appendFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+const release = ${JSON.stringify(release)};
+const callsLog = ${JSON.stringify(callsLog)};
+const state = process.env.OCC_K3D_DEMO_STATE;
+export async function arrangeProductionTopology(context) {
+  context.after(async () => {
+    await appendFile(callsLog, \`cleanup:state=\${existsSync(state)}\\n\`);
+  });
+  process.stdout.write("ARRANGE_STARTED\\n");
+  while (!existsSync(release)) {
+    await delay(15);
+  }
+  return {
+    controllerUrl: "http://127.0.0.1:18889",
+    gatewayUrl: "http://127.0.0.1:18888",
+    gatewayPassword: "secret",
+    placement: "oce-demo",
+    namespaceId: "ns-1",
+    credentials: { email: "admin@openclaw.local", password: "pw" },
+    agent: { id: "agent-1" },
+    workspaceGateway: {
+      async connect() {
+        await appendFile(callsLog, "connect\\n");
+      },
+    },
+  };
+}
+export async function assertActualModelTurn() {
+  await appendFile(callsLog, "model-turn\\n");
+}
+`,
+    );
+    const child = spawn(process.execPath, ["scripts/k3d-demo.ts"], {
+      cwd: root,
+      env: { ...process.env, OCC_K3D_DEMO_STATE: state },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+
+    await waitForOutput(() => stdout, "ARRANGE_STARTED");
+    child.kill("SIGINT");
+    await delay(50);
+    await writeFile(release, "go\n");
+    const exit = await waitForChildExit(child);
+
+    assert.equal(exit.signal, null, stderr);
+    assert.equal(exit.code, 0, stderr);
+    assert.equal((await readFile(callsLog, "utf8")).trim(), "cleanup:state=true");
+    await assert.rejects(access(state), { code: "ENOENT" });
+    assert.match(stdout, /k3d demo stopped; demo resources and port-forwards were removed\./);
+  },
+);
+
+test(
+  "k3d demo stops pending workspace connect on SIGTERM without calling the billed model turn",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "oce-k3d-demo-sigterm-connect-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const state = join(root, "demo.json");
+    const callsLog = join(root, "calls.log");
+    await writeFile(state, '{"processId":"1"}\n');
+    await stageK3dDemoFixture(
+      root,
+      `import { appendFile } from "node:fs/promises";
+const callsLog = ${JSON.stringify(callsLog)};
+export async function arrangeProductionTopology(context) {
+  let connectTimer;
+  let rejectConnect;
+  context.after(async () => {
+    clearInterval(connectTimer);
+    rejectConnect?.(new Error("connect aborted during teardown"));
+    await appendFile(callsLog, "cleanup\\n");
+  });
+  return {
+    controllerUrl: "http://127.0.0.1:18889",
+    gatewayUrl: "http://127.0.0.1:18888",
+    gatewayPassword: "secret",
+    placement: "oce-demo",
+    namespaceId: "ns-1",
+    credentials: { email: "admin@openclaw.local", password: "pw" },
+    agent: { id: "agent-1" },
+    workspaceGateway: {
+      connect() {
+        process.stdout.write("CONNECT_STARTED\\n");
+        connectTimer = setInterval(() => {}, 60_000);
+        return new Promise((_, reject) => {
+          rejectConnect = reject;
+        });
+      },
+    },
+  };
+}
+export async function assertActualModelTurn() {
+  await appendFile(callsLog, "model-turn\\n");
+}
+`,
+    );
+    const child = spawn(process.execPath, ["scripts/k3d-demo.ts"], {
+      cwd: root,
+      env: { ...process.env, OCC_K3D_DEMO_STATE: state },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+
+    await waitForOutput(() => stdout, "CONNECT_STARTED");
+    child.kill("SIGTERM");
+    const exit = await waitForChildExit(child);
+
+    assert.equal(exit.signal, null, stderr);
+    assert.equal(exit.code, 0, stderr);
+    assert.equal((await readFile(callsLog, "utf8")).trim(), "cleanup");
+    await assert.rejects(access(state), { code: "ENOENT" });
+  },
+);
+
+test(
+  "k3d demo ignores duplicate SIGINT and SIGTERM during teardown and logs one concise notice",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "oce-k3d-demo-duplicate-sigint-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const state = join(root, "demo.json");
+    const release = join(root, "release-teardown");
+    const orderLog = join(root, "teardown.log");
+    await stageK3dDemoFixture(
+      root,
+      `import { existsSync } from "node:fs";
+import { appendFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+const release = ${JSON.stringify(release)};
+const orderLog = ${JSON.stringify(orderLog)};
+const state = process.env.OCC_K3D_DEMO_STATE;
+export async function arrangeProductionTopology(context) {
+  context.after(async () => {
+    await appendFile(orderLog, \`earlier:state=\${existsSync(state)}\\n\`);
+  });
+  context.after(async () => {
+    process.stdout.write("TEARDOWN_STARTED\\n");
+    while (!existsSync(release)) {
+      await delay(15);
+    }
+    await appendFile(orderLog, \`later:state=\${existsSync(state)}\\n\`);
+  });
+  return {
+    controllerUrl: "http://127.0.0.1:18889",
+    gatewayUrl: "http://127.0.0.1:18888",
+    gatewayPassword: "secret",
+    placement: "oce-demo",
+    namespaceId: "ns-1",
+    credentials: { email: "admin@openclaw.local", password: "pw" },
+    agent: { id: "agent-1" },
+    workspaceGateway: {
+      async connect() {},
+    },
+  };
+}
+export async function assertActualModelTurn() {}
+`,
+    );
+    const child = spawn(process.execPath, ["scripts/k3d-demo.ts"], {
+      cwd: root,
+      env: { ...process.env, OCC_K3D_DEMO_STATE: state },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+
+    await waitForOutput(() => stdout, "Press Ctrl-C to remove the demo Agent resources.");
+    child.kill("SIGINT");
+    await waitForOutput(() => stdout, "TEARDOWN_STARTED");
+    child.kill("SIGINT");
+    await waitForOutput(
+      () => stderr,
+      "k3d-demo: teardown already in progress; waiting for cleanup to finish...",
+    );
+    child.kill("SIGTERM");
+    await delay(50);
+    await writeFile(release, "done\n");
+    const exit = await waitForChildExit(child);
+
+    assert.equal(exit.signal, null, stderr);
+    assert.equal(exit.code, 0, stderr);
+    assert.deepEqual((await readFile(orderLog, "utf8")).trim().split("\n"), [
+      "later:state=true",
+      "earlier:state=true",
+    ]);
+    await assert.rejects(access(state), { code: "ENOENT" });
+    const noticeMatches = stderr.match(
+      /k3d-demo: teardown already in progress; waiting for cleanup to finish\.\.\./g,
+    );
+    assert.equal(noticeMatches?.length, 1, stderr);
+  },
+);
+
+test("quickstart browser matcher accepts bare or prose nonce replies and reports secret-free drop counters", () => {
+  const sessionKey = "agent:main:dashboard:11111111-1111-4111-8111-111111111111";
+  const otherSessionKey = "agent:main:dashboard:22222222-2222-4222-8222-222222222222";
+  const secretToken = "sk-live-secret-should-never-appear";
+  const secretUrl = "https://native.secret.invalid/chat?token=" + secretToken;
+  const nonce = "OCE_ONBOARDED_deadbeef";
+  const prompt = `Complete onboarding with ${secretToken} and reply with exactly ${nonce}.`;
+
+  for (const [label, frame] of [
+    [
+      "bare nonce in chat final",
+      {
+        type: "event",
+        event: "chat",
+        payload: { sessionKey, state: "final", message: { role: "assistant", content: nonce } },
+      },
+    ],
+    [
+      "nonce with punctuation and prose in session.message array blocks",
+      {
+        type: "event",
+        event: "session.message",
+        payload: {
+          sessionKey,
+          message: {
+            role: "assistant",
+            stopReason: "stop",
+            __openclaw: { runTerminal: true },
+            content: [
+              { type: "text", text: "All done! " },
+              { type: "text", text: `${nonce}.` },
+            ],
+          },
+        },
+      },
+    ],
+  ] as const) {
+    const result = evaluateAssistantFrames([classifyAssistantFrame(JSON.stringify(frame))], {
+      prompt,
+      expected: nonce,
+      sessionKey,
+    });
+    assert.equal(result.matched, true, label);
+    assert.equal(result.sessionKey, sessionKey, label);
+  }
+
+  const readyPrompt = "Reply with OCE_READY.";
+  const readyProse = evaluateAssistantFrames(
+    [
+      classifyAssistantFrame(
+        JSON.stringify({
+          type: "event",
+          event: "chat",
+          payload: {
+            sessionKey,
+            state: "final",
+            message: { role: "assistant", content: "OCE_READY." },
+          },
+        }),
+      ),
+    ],
+    { prompt: readyPrompt, expected: "OCE_READY", sessionKey },
+  );
+  assert.equal(readyProse.matched, true);
+
+  const droppedRawFrames = [
+    "{malformed-json",
+    JSON.stringify({ type: "res", id: "1", ok: true }),
+    JSON.stringify({
+      type: "event",
+      event: "session.message",
+      payload: { sessionKey, message: { role: "user", content: prompt } },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "chat",
+      payload: { state: "final", message: { role: "assistant", content: nonce } },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "chat",
+      payload: {
+        sessionKey: otherSessionKey,
+        state: "final",
+        message: { role: "assistant", content: nonce },
+      },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "chat",
+      payload: {
+        sessionKey,
+        state: "final",
+        message: { role: "assistant", isError: true, content: `${nonce} ${secretUrl}` },
+      },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "session.message",
+      payload: {
+        sessionKey,
+        message: {
+          role: "assistant",
+          stopReason: "aborted",
+          __openclaw: { runTerminal: true },
+          content: nonce,
+        },
+      },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "chat",
+      payload: { sessionKey, state: "aborted" },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "session.message",
+      payload: {
+        sessionKey,
+        message: {
+          role: "assistant",
+          stopReason: "error",
+          __openclaw: { runTerminal: true },
+          content: nonce,
+        },
+      },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "session.message",
+      payload: {
+        sessionKey,
+        message: {
+          role: "assistant",
+          stopReason: "toolUse",
+          __openclaw: { runTerminal: true },
+          content: nonce,
+        },
+      },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "chat",
+      payload: { sessionKey, state: "delta", message: { role: "assistant", content: nonce } },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "session.message",
+      payload: {
+        sessionKey,
+        message: { role: "assistant", stopReason: "stop", content: nonce },
+      },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "chat",
+      payload: {
+        sessionKey,
+        state: "final",
+        message: { role: "assistant", content: `Echo: ${prompt}` },
+      },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "chat",
+      payload: {
+        sessionKey,
+        state: "final",
+        message: { role: "assistant", content: `Completed without marker ${secretUrl}` },
+      },
+    }),
+  ].map(classifyAssistantFrame);
+
+  // Poll in two slices to verify cursor increments never double-count frames.
+  const counters = createAssistantFrameCounters();
+  const firstPoll = evaluateAssistantFrames(droppedRawFrames.slice(0, 6), {
+    prompt,
+    expected: nonce,
+    sessionKey,
+    counters,
+    startIndex: 0,
+  });
+  assert.equal(firstPoll.matched, false);
+  assert.equal(firstPoll.nextIndex, 6);
+
+  const secondPoll = evaluateAssistantFrames(droppedRawFrames, {
+    prompt,
+    expected: nonce,
+    sessionKey,
+    counters,
+    startIndex: firstPoll.nextIndex,
+  });
+  assert.equal(secondPoll.matched, false);
+  assert.equal(secondPoll.nextIndex, droppedRawFrames.length);
+  assert.deepEqual(counters, {
+    total: 14,
+    assistant: 10,
+    missingSessionKey: 1,
+    wrongSessionKey: 1,
+    isError: 1,
+    aborted: 2,
+    errorStop: 1,
+    toolUse: 1,
+    nonTerminal: 2,
+    promptEcho: 1,
+    textMismatch: 1,
+  });
+
+  const errorMessage = formatTerminalAssistantTimeoutError(counters);
+  assert.equal(
+    errorMessage,
+    "Expected a new terminal assistant message (total=14 assistant=10 missingSessionKey=1 wrongSessionKey=1 isError=1 aborted=2 errorStop=1 toolUse=1 nonTerminal=2 promptEcho=1 textMismatch=1)",
+  );
+  for (const sensitive of [prompt, nonce, secretToken, secretUrl, sessionKey, otherSessionKey]) {
+    assert.ok(!errorMessage.includes(sensitive), `unexpected sensitive text in: ${errorMessage}`);
+  }
+});
+
+test(
+  "quickstart private-step forwards only exact numeric terminal assistant timeout counters",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "oce-quickstart-browser-counters-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const scripts = join(directory, "scripts/ci/k3d-quickstart");
+    const credentials = join(directory, "oce-credentials");
+    const run = join(directory, "run");
+    await Promise.all([scripts, credentials, run].map((path) => mkdir(path, { recursive: true })));
+    const privateOutput = `private-browser-${randomUUID()}`;
+    const validLine = formatTerminalAssistantTimeoutError({
+      total: 14,
+      assistant: 10,
+      missingSessionKey: 1,
+      wrongSessionKey: 1,
+      isError: 1,
+      aborted: 2,
+      errorStop: 1,
+      toolUse: 1,
+      nonTerminal: 2,
+      promptEcho: 1,
+      textMismatch: 1,
+    });
+    await writeFile(
+      join(scripts, "browser-recall.sh"),
+      [
+        "#!/usr/bin/env bash",
+        "cat >&2 <<'PRIVATE_OUTPUT'",
+        privateOutput,
+        validLine,
+        `${validLine} ${privateOutput}`,
+        validLine.replace("total=14", "total=1234567890"),
+        validLine.replace("total=14", `total=${privateOutput}`),
+        "quickstart-location browser.ts:285",
+        "Control UI verification failed during recall saved preference.",
+        "PRIVATE_OUTPUT",
+        "exit 1",
+        "",
+      ].join("\n"),
+    );
+    const result = spawnSync("bash", [wrapper, "browser-recall"], {
+      cwd: directory,
+      env: { ...process.env, RUNNER_TEMP: directory, RUN_DIR: run },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1);
+    const published = result.stdout + result.stderr;
+    assert.deepEqual(
+      published
+        .split("\n")
+        .filter((line) => line.startsWith("Expected a new terminal assistant message")),
+      [validLine],
+    );
+    assert.match(published, /^quickstart-location browser\.ts:285$/m);
+    assert.match(published, /^Control UI verification failed during recall saved preference\.$/m);
+    assert.ok(!published.includes(privateOutput));
+    assert.ok(
+      (await readFile(join(credentials, "browser-recall.log"), "utf8")).includes(privateOutput),
+    );
+  },
+);
