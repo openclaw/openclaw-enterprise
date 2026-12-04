@@ -83,7 +83,7 @@ revision copy. See the [qualification plan](../plans/20261126-credential-source-
 
 - **Slack validation:** Channel Driver uses authorized values transiently. Bot validation calls Slack `auth.test`; directory requests use the bot token. App-token validation checks its role locally without opening a socket. Preserve named accounts and HTTP mode.
 - **Dedicated models:** Credential Proxy enforces the admitted destination and credential presentation. Gateway export must not deliver model credentials to Harness.
-- **Upstream proxy:** The Worker still resolves a Namespace Secret. Compute supplies the Basic credential only to Envoy and clears the slot on managed retirement. Source withdrawal remains an open design question.
+- **Upstream proxy:** The Worker passes the authorized Namespace Secret reference to Compute. Compute reads the Basic credential for Envoy and clears the slot on managed retirement. Source withdrawal remains an open design question.
 - **Guided provisioning:** A Preset can supply a fixed model Source. OCC checks the caller's exact access and the approved model policy again before resumed work creates resources.
 
 ## Interface changes

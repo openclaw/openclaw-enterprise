@@ -818,15 +818,15 @@ export function registerStartupDriverResolutionCases(
       });
     assert.ok((await withMount(directory))?.openShellTokenServiceBackend?.client.hasOperatorTls);
     await assert.rejects(withMount(""), /operatorSecretName and OpenShell operatorTls together/);
-    // Ordinary RPCs must not use the operator key through an alias.
+    // Kubernetes projects the same operator key under ..data during Secret rotation.
     const shared = {
       ...gateway,
       configuration: {
         ...gateway.configuration,
         auth: {
           mode: "mtls",
-          ...operatorTls,
-          privateKeyPath: `${directory}/./tls.key`,
+          certificatePath: `${directory}/..data/tls.crt`,
+          privateKeyPath: `${directory}/..data/tls.key`,
         },
       },
     };

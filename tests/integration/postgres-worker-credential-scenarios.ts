@@ -134,9 +134,6 @@ export async function gatewaySourceWorkerFixture(
       },
     },
   };
-  if (loaded.openShellTokenServiceBackend) {
-    context.after(() => loaded.openShellTokenServiceBackend!.client.close());
-  }
   const controller = new OpenClawController(fixture.installation, {
     state: fixture.state,
     ...installationControllerOptions(runtime.installation),

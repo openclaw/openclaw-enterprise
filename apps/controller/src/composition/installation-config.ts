@@ -1035,7 +1035,8 @@ async function composeInstallationConfiguration(
       !operatorDir ||
       tls?.certificatePath !== `${operatorDir}/tls.crt` ||
       tls.privateKeyPath !== `${operatorDir}/tls.key` ||
-      (management?.mode === "mtls" && normalize(management.privateKeyPath) === tls.privateKeyPath)
+      (management?.mode === "mtls" &&
+        normalize(management.privateKeyPath).startsWith(`${operatorDir}/`))
     ) {
       throw new InstallationFieldError([
         {

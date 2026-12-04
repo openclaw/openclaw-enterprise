@@ -64,7 +64,9 @@ export async function createSourceWorkspace(
   t.after(async () => {
     try {
       const signal = AbortSignal.timeout(15_000);
-      const current = await client.getWorkspace(workspace, signal);
+      // Worker shutdown can close the client that created the Workspace.
+      const cleanup = gateway.clientForNamespace(workspace);
+      const current = await cleanup.getWorkspace(workspace, signal);
       if (current !== undefined) {
         assert.equal(
           current.id,
@@ -75,11 +77,11 @@ export async function createSourceWorkspace(
         // these Sources. Remove only its enrolled Providers in the verified Workspace.
         for (const sourceId of retainedSources) {
           const name = openShellProviderName(sourceId);
-          await client.deleteProvider(workspace, name, signal);
-          await client.deleteProviderProfile(workspace, name, signal);
+          await cleanup.deleteProvider(workspace, name, signal);
+          await cleanup.deleteProviderProfile(workspace, name, signal);
         }
-        await client.deleteWorkspace(workspace, signal);
-        assert.equal(await client.getWorkspace(workspace, signal), undefined);
+        await cleanup.deleteWorkspace(workspace, signal);
+        assert.equal(await cleanup.getWorkspace(workspace, signal), undefined);
       }
     } finally {
       gateway.close();
