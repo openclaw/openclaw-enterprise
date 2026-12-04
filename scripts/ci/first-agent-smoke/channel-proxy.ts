@@ -552,7 +552,7 @@ async function enableSlack(
       appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
       botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
       dmPolicy: suffix === "a" ? "allowlist" : "disabled",
-      ...(suffix === "a" ? { allowFrom: ["USMOKE001"], streaming: "off" } : {}),
+      ...(suffix === "a" ? { allowFrom: ["USMOKE001"], streaming: { mode: "off" } } : {}),
       groupPolicy: "allowlist",
     },
   };
