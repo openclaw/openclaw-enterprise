@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37"
+last_updated_session: "authoring-run/d34f1b62-2c11-488a-ac2a-cc4303478139"
 ---
 
 # Agent repository credential flow
@@ -126,12 +126,13 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-Token permissions must match. For an existing versioned GitHub assignment, the Console offers
-**Reload draft** if its preflight finds a change. Otherwise it submits the saved version.
+Token permissions must match. The Console offers **Reload draft** if its preflight finds a change.
+It sends the saved version for an existing assignment and `null` when adding a GitHub
+account to an unassigned draft.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the server's version
 before discovery. With session and IAM authority, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent`
-checks the prepared and any submitted versions under the Agent lock. A mismatch returns
-`409 RESOURCE_CONFLICT`. An unassigned Agent has no saved version to submit.
+checks the prepared version and any submitted condition under the Agent lock.
+A mismatch returns `409 RESOURCE_CONFLICT`.
 Deployment rechecks IDs, names and permissions on every attempt.
 The [Worker](../../apps/controller/src/worker.ts) rechecks membership before activation.
 OpenShell custody requires [Worker operator access](../reference/credential-sources/openshell.md#github-app-custody).
@@ -377,6 +378,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 13:03: Document the first GitHub assignment guard. (authoring-run/d34f1b62-2c11-488a-ac2a-cc4303478139 - b97818a40b1f623e1037637509ff57158c7c06c4)
 
 - 2026-12-04 12:25: Explain versioned Console repository saves. (authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37 - f1f0ae25def5df8dcbaeb57e7c792e2730af4bdc)
 

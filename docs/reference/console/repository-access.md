@@ -12,11 +12,10 @@ An Agent editor can then choose repositories within the Namespace assignments.
 Choose the same access for all selected repositories. For Write, they must
 also agree on pull request creation. See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access).
 If a name or permission changes, refresh and review the selection before deployment.
-When an Agent already has a versioned GitHub assignment, the Console checks it before
-saving or clearing repository access. If the preflight finds a change, the Console offers
-**Reload draft** without sending the update. Otherwise it sends the saved version. If the server
-refuses that version with `409 RESOURCE_CONFLICT`, select **Reload draft** too. Review the
-current assignment and approved choices before saving again.
+The Console checks the draft before assigning a GitHub account, saving repository
+choices, or clearing the account. If someone changes the account or repository choices
+before your save takes effect, select **Reload draft**. Review the current assignment
+and approved choices before saving again.
 
 Leave repositories unselected for a model-only Agent, including when a Git
 Credential Proxy is configured. Selected repositories require approved access

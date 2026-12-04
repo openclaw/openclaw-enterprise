@@ -1459,6 +1459,224 @@ async function discoveryConsole(t: TestContext) {
   return { ...setup, github, githubServer, apiOrigin };
 }
 
+test("Console refuses a stale initial GitHub assignment from an administrator tab", async (t) => {
+  const setup = await discoveryConsole(t);
+  const { fixture, namespaceId, github } = setup;
+  const key = {
+    appId: fixtureAppId,
+    privateKey: github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+  const preview = await fixture.request("POST", "/credential-clients/github-app/preview", {
+    body: key,
+  });
+  assert.equal(preview.status, 200);
+  const client = await fixture.request("POST", "/credential-clients", {
+    body: {
+      kind: "github-app",
+      displayName: "Initial assignment fixture",
+      namespaceId,
+      ...key,
+      registrationId: crypto.randomUUID(),
+      installations: [preview.data.installations[0]],
+    },
+  });
+  assert.equal(client.status, 201);
+  const clientId = client.data.id;
+  const policyPath = `/credential-clients/${clientId}/github-app/installations/${fixtureInstallationId}/repositories`;
+  const policy = await fixture.request("GET", policyPath + "?savedOnly=true");
+  assert.equal(policy.status, 200);
+  const grant = await fixture.request("PUT", policyPath, {
+    body: {
+      version: policy.data.version,
+      changes: [
+        {
+          repositoryId: "73",
+          repository: "acme/site",
+          namespaces: [{ namespaceId, access: "read" }],
+        },
+      ],
+    },
+  });
+  assert.equal(grant.status, 200);
+
+  const { page: creator, agents } = await openRepositoryCreate(t, setup);
+  const account = creator.getByLabel("GitHub account and Client");
+  await account.waitFor();
+  await account.selectOption({ label: "No GitHub account" });
+  await openCreateTab(creator, "basics");
+  const create = creator.getByRole("button", { name: "Create Agent", exact: true });
+  await waitForEnabled(create);
+  const creation = responseTo(creator, "POST", fixture.origin + agents);
+  await create.click();
+  const created = await creation;
+  assert.equal(created.status(), 201, await created.text());
+  const { id, configurationId } = (await created.json()).data;
+  const agentPath = agents + "/" + id;
+  const agentUrl = fixture.origin + agentPath;
+  const draft = String(detailUrl(fixture, namespaceId, id, "draft", "repositories"));
+  const before = await fixture.request("GET", agentPath);
+  assert.equal(before.status, 200);
+  assert.equal(before.data.repositoryAccess?.githubInstallationId, undefined);
+  assert.equal(before.data.repositoryAssignmentVersion, undefined);
+
+  const { page: first } = await newPage(t, fixture);
+  const { page: second } = await newPage(t, fixture);
+  assert.notEqual(first.context(), second.context());
+  for (const page of [first, second]) {
+    await loginThroughForm(page, fixture, draft);
+    await page.getByLabel("GitHub account and Client").selectOption("0");
+  }
+  await repositoryCheckbox(first, "acme/site").check();
+  await second.getByLabel(/Assign this account to the Agent/).check();
+  const saveButton = (page: Page) =>
+    page.getByRole("button", { name: "Save repository access", exact: true });
+  const held = await holdRequests(t, first, agentUrl, { method: "PATCH", once: true });
+  const preflight = responseTo(first, "GET", agentUrl);
+  const lateSave = responseTo(first, "PATCH", agentUrl);
+  let winner: { repositoryAssignmentVersion: string; repositoryAccess: RepositoryAccess };
+  let winningExpectation: unknown;
+  try {
+    await saveButton(first).click();
+    await held.requested;
+    const read = await preflight;
+    assert.equal(read.status(), 200, await read.text());
+    const unassigned = (await read.json()).data;
+    assert.equal(unassigned.repositoryAccess?.githubInstallationId, undefined);
+    assert.equal(unassigned.repositoryAssignmentVersion, undefined);
+
+    const winningSave = responseTo(second, "PATCH", agentUrl);
+    await saveButton(second).click();
+    const saved = await winningSave;
+    assert.equal(saved.status(), 200, await saved.text());
+    winningExpectation = saved.request().postDataJSON().expectedRepositoryAssignmentVersion;
+    const stored = await fixture.request("GET", agentPath);
+    assert.equal(stored.status, 200);
+    winner = stored.data;
+    assert.deepEqual(winner.repositoryAccess, (await saved.json()).data.repositoryAccess);
+    assert.match(winner.repositoryAssignmentVersion, /^[a-f0-9]{32}$/);
+    assert.equal(winner.repositoryAccess.githubAppClientId, clientId);
+    assert.equal(winner.repositoryAccess.githubInstallationId, fixtureInstallationId);
+    assert.deepEqual(winner.repositoryAccess.repositories, []);
+  } finally {
+    held.release();
+  }
+
+  const late = await lateSave;
+  const after = await fixture.request("GET", agentPath);
+  assert.equal(after.status, 200);
+  const repositories = (access: RepositoryAccess) =>
+    access.repositories.map(({ repository }) => repository).join(",") || "none";
+  t.diagnostic(
+    `first-assignment stale HTTP=${late.status()}; saved=${repositories(after.data.repositoryAccess)}`,
+  );
+  assert.equal(late.status(), 409, await late.text());
+  assert.equal(late.request().postDataJSON().expectedRepositoryAssignmentVersion, null);
+  assert.equal(winningExpectation, null);
+  const { error } = await late.json();
+  assert.equal(error.code, "RESOURCE_CONFLICT");
+  assert.deepEqual(error.details, [
+    { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+  ]);
+  assert.equal(after.data.repositoryAssignmentVersion, winner.repositoryAssignmentVersion);
+  assert.deepEqual(after.data.repositoryAccess, winner.repositoryAccess);
+
+  const reload = first.getByRole("button", { name: "Reload draft", exact: true });
+  await reload.waitFor({ state: "visible" });
+  assert.equal(await saveButton(first).isDisabled(), true);
+  const reread = responseTo(first, "GET", agentUrl);
+  await reload.click();
+  const refreshed = await reread;
+  assert.equal(refreshed.status(), 200, await refreshed.text());
+  assert.equal(
+    (await refreshed.json()).data.repositoryAssignmentVersion,
+    winner.repositoryAssignmentVersion,
+  );
+  const site = repositoryCheckbox(first, "acme/site");
+  await site.waitFor();
+  assert.equal(await site.isChecked(), false);
+  await site.check();
+  const retry = responseTo(first, "PATCH", agentUrl);
+  await saveButton(first).click();
+  const resaved = await retry;
+  assert.equal(resaved.status(), 200, await resaved.text());
+  assert.equal(
+    resaved.request().postDataJSON().expectedRepositoryAssignmentVersion,
+    winner.repositoryAssignmentVersion,
+  );
+  const selected = await fixture.request("GET", agentPath);
+  assert.equal(selected.status, 200);
+  assert.equal(repositories(selected.data.repositoryAccess), "acme/site");
+  assert.notEqual(selected.data.repositoryAssignmentVersion, winner.repositoryAssignmentVersion);
+  t.diagnostic("first-assignment Reload draft HTTP=200; deliberate versioned retry HTTP=200");
+
+  const accountOnly = { configurationId, repositoryAccess: winner.repositoryAccess };
+  const tokenIssues = github.issuesOfTokens.length;
+  for (const malformed of [false, 42, "0".repeat(31), {}]) {
+    const refused = await fixture.request("PATCH", agentPath, {
+      body: { ...accountOnly, expectedRepositoryAssignmentVersion: malformed },
+    });
+    assert.equal(refused.status, 400);
+    assert.equal(refused.body.error.code, "INVALID_REQUEST");
+  }
+  assert.equal(github.issuesOfTokens.length, tokenIssues);
+  const afterMalformed = await fixture.request("GET", agentPath);
+  assert.equal(afterMalformed.status, 200);
+  assert.equal(
+    afterMalformed.data.repositoryAssignmentVersion,
+    selected.data.repositoryAssignmentVersion,
+  );
+  assert.deepEqual(afterMalformed.data.repositoryAccess, selected.data.repositoryAccess);
+
+  // Omitting the condition still allows existing API clients to edit the assignment.
+  const legacy = await fixture.request("PATCH", agentPath, { body: accountOnly });
+  assert.equal(legacy.status, 200);
+  assert.deepEqual(legacy.data.repositoryAccess, winner.repositoryAccess);
+  const clear = {
+    configurationId,
+    repositoryAccess: { defaultProfile: winner.repositoryAccess.defaultProfile, repositories: [] },
+  };
+  const missingClear = await fixture.request("PATCH", agentPath, { body: clear });
+  assert.equal(missingClear.status, 409);
+  const nullClear = await fixture.request("PATCH", agentPath, {
+    body: { ...clear, expectedRepositoryAssignmentVersion: null },
+  });
+  assert.equal(nullClear.status, 409);
+  const cleared = await fixture.request("PATCH", agentPath, {
+    body: {
+      ...clear,
+      expectedRepositoryAssignmentVersion: legacy.data.repositoryAssignmentVersion,
+    },
+  });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.data.repositoryAssignmentVersion, undefined);
+  assert.equal(cleared.data.repositoryAccess.githubInstallationId, undefined);
+
+  // An absence expectation never grants authority to assign the account.
+  const member = await fixture.createNamespaceMember("initial-assignment-editor", namespaceId, [
+    ...MEMBER_WRITE,
+    ["operate", "credential_source"],
+    ["read", "credential_source"],
+  ]);
+  const memberSession = await fixture.signIn(member.credentials);
+  const beforeDenial = github.issuesOfTokens.length;
+  const denied = await fixture.request("PATCH", agentPath, {
+    session: memberSession,
+    body: { ...accountOnly, expectedRepositoryAssignmentVersion: null },
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(github.issuesOfTokens.length, beforeDenial);
+  const unassigned = await fixture.request("GET", agentPath);
+  assert.equal(unassigned.status, 200);
+  assert.equal(unassigned.data.repositoryAssignmentVersion, undefined);
+  assert.equal(unassigned.data.repositoryAccess.githubInstallationId, undefined);
+  const legacyAssignment = await fixture.request("PATCH", agentPath, { body: accountOnly });
+  assert.equal(legacyAssignment.status, 200);
+  assert.deepEqual(legacyAssignment.data.repositoryAccess, winner.repositoryAccess);
+  t.diagnostic(
+    "first-assignment malformed=400; no-authority=403; legacy edits and versioned Clear preserved",
+  );
+});
+
 test("Console approves a discovered GitHub account and saves only assigned repositories by stable identity", async (t) => {
   const setup = await discoveryConsole(t);
   const { github, githubServer, apiOrigin } = setup;

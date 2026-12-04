@@ -232,7 +232,7 @@ export interface ValidateAgentCreateInput {
 }
 
 export interface UpdateAgentInput {
-  readonly expectedRepositoryAssignmentVersion?: string;
+  readonly expectedRepositoryAssignmentVersion?: string | null;
   readonly repositoryStandingApproval?: RepositoryStandingApprovalChange;
   readonly namespaceId: string;
   readonly agentId: string;
@@ -1121,10 +1121,14 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           repositoryAccess.githubInstallationId === undefined;
         const expected = input.expectedRepositoryAssignmentVersion;
         const current = agent.repositoryAccess?.assignmentVersion;
-        // A prepared edit must still use the assignment it observed before discovery.
+        const assignmentChanged =
+          expected === null
+            ? agent.repositoryAccess?.githubInstallationId !== undefined
+            : (removesAssignment || expected !== undefined) && (!current || expected !== current);
+        // A prepared edit must also use the assignment it observed before discovery.
         if (
           (review !== undefined && review.previousAssignmentVersion !== current) ||
-          ((removesAssignment || expected !== undefined) && (!current || expected !== current))
+          assignmentChanged
         ) {
           throw new ResourceStateConflictError(
             "The GitHub account assignment changed. Reload the Agent before saving.",
