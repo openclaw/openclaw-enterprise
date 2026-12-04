@@ -8,9 +8,9 @@ author: stevenlee-oai
 
 **RFC-20261126-credential-source-consolidation** · Created 2026-11-26 · Depends on [Gateway startup credentials](20261125-gateway-startup-credentials.md).
 
-The [Gateway and proxy amendment](../plans/20261126-credential-source-consolidation.md)
-covers OpenShell export, authenticated channel egress and guided provisioning.
-Model delivery and public Namespace Secret retirement remain separate work.
+The [Gateway amendment](../plans/20261126-credential-source-consolidation.md)
+covers OpenShell delivery and guided provisioning. The upstream channel proxy
+still uses Namespace Secrets. Its proposed migration below remains open.
 
 ## Decision
 
@@ -60,29 +60,30 @@ For every selection, OCC checks the caller's exact `credential_source:operate` a
 
 ### OpenShell-owned Gateway credentials
 
-Allow the same explicit Gateway bindings for ready static Sources with
-OpenShell as with OCC custody.
-The API can read a bound value for Slack validation or a selected bot token for
-directory lookup. Worker can read it for Compute. The OpenShell Provider stays
-authoritative. Native Sandbox attachment still works without exporting a value.
+Both TokenService drivers already implement `resolveCredential`. OCC checks
+the explicit binding, Source type, owner and permissions for either driver.
+For an OpenShell-owned static Source, the API can read the token for Slack
+validation and directory lookup. The Worker can read it for Gateway startup.
+The Provider remains the authoritative store.
 
-Use the selected Backend's configured `operatorTls` identity after the OCC
-checks above. Without it, refuse export and keep native attachment available.
+Use one OCC operator certificate for the API and Worker. When an operator sets
+`backend.openshell.operatorSecretName`, Helm mounts that Secret in both
+processes. **On upgrade, this gives the Worker the same cross-Workspace
+operator access as the API.** Rotate the shared key together. OpenShell sees
+one identity. Keep the management certificate separate.
 
-Operator certificates grant administrative access across OpenShell Workspaces.
-Keep each key with its process. Helm must require a separate, explicit Worker
-mount for delivery. API access alone permits directory lookup but cannot
-authorize a deployment that needs the Worker to read a Source.
-Only the bound value reaches the Gateway, where
-namespace workload managers can access the revision copy. If the operator
-read fails or the Provider identity changes, refuse the read without fallback.
-See the [qualification plan](../plans/20261126-credential-source-consolidation.md#qualify-openshell-owned-gateway-credentials).
+Use the Backend's `operatorTls` connection for `GetProviderCredentials`.
+Leave Workspace Secret reveal disabled unless another feature requires it.
+Without operator access, keep native Sandbox attachment available and refuse
+export. Also refuse the read if the Provider identity changes. Only the bound
+value reaches the Gateway. Namespace workload managers can access the
+revision copy. See the [qualification plan](../plans/20261126-credential-source-consolidation.md#qualify-openshell-owned-gateway-credentials).
 
 ### Other consumers
 
 - **Slack validation:** Channel Driver uses authorized values transiently. Bot validation calls Slack `auth.test`; directory requests use the bot token. App-token validation checks its role locally without opening a socket. Preserve named accounts and HTTP mode.
 - **Models:** Credential Proxy enforces the admitted destination and credential presentation. Gateway export must not deliver model credentials to Harness.
-- **Upstream proxy:** Worker resolves the selected OCC-owned static Source for Envoy. Workload managers in the OCC release namespace can mount the staged copy. Managed redeploy picks up changes. Withdrawal blocks new delivery and reuse. If Envoy has a copy, withdrawal waits for Stop or retirement to drain the route and clear the slot. Gateway and Harness receive no copy.
+- **Upstream proxy:** Compute calls Worker's authorization and resolution callbacks, supplies the Basic authorization value only to Envoy's credential slot, and clears it on withdrawal or retirement. It must not inject the value into Gateway or Harness.
 - **Guided provisioning:** A Preset can supply a fixed model Source. OCC checks the caller's exact access and the approved model policy again before resumed work creates resources.
 
 ## Interface changes
@@ -115,6 +116,11 @@ Use Source IAM and existing target permissions. Remove the public Secret IAM cat
 1. Complete Gateway Source delivery while preserving the current Slack Namespace Secret path.
 2. Switch Slack validation, bindings, directory APIs, Console callers, and generated contracts together. Qualify actual Gateway Slack startup before claiming support.
 3. Complete remaining model and upstream proxy replacements, then remove public Secrets after no supported runtime caller depends on them.
+
+## Open decisions
+
+- **Models:** Do embedded/direct-only profiles get an admitted Proxy path, or are they retired? Qualify remaining supported flows, including active revision replacement and Anthropic presentation, under the model contract.
+- **Envoy:** Should the Installation own a credential for each approved endpoint, or should Agents select a credential independently? If the proxy uses Sources, decide which owners it supports and how to handle workload access, rotation and withdrawal.
 
 ## Simplifications
 

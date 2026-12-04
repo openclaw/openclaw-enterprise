@@ -2,9 +2,9 @@
 rfc: ../rfcs/20261126-credential-source-consolidation.md
 ---
 
-# Gateway and channel proxy delivery
+# Gateway delivery and guided provisioning
 
-[Gateway and proxy delivery](https://github.com/openclaw/openclaw-enterprise/pull/7486)
+[Gateway delivery](https://github.com/openclaw/openclaw-enterprise/pull/7486)
 extends the existing dedicated Gateway path. Public Namespace Secrets still
 serve other callers. The [storage amendment](https://github.com/openclaw/openclaw-enterprise/pull/7939)
 proposes a separate change to the Secret Driver contract.
@@ -15,12 +15,11 @@ Follow the [operator authority decision](../rfcs/20261126-credential-source-cons
 with Kubernetes Compute and the paired
 OpenShell Sandbox and Credential Proxy.
 
-1. In controller composition, qualify the selected OpenShell owner for Gateway
-   bindings and Slack only when its Backend configures `operatorTls`. Worker
-   uses that same installed owner. In Helm, require its separate operator mount
-   before accepting deployment or provisioning. API directory lookup can use
-   its own certificate independently. Keep owner maintenance separate. The shared
-   qualification check must not extend export to Envoy or change model support.
+1. Use the installed TokenService in both processes. For OpenShell, mount the
+   existing `operatorSecretName` in the API and Worker and use the same
+   `operatorTls` paths. Verify the chart keeps this Secret separate from
+   management and out of Agent Pods. Explain the expanded Worker access on
+   upgrade. Leave upstream proxy authorization unchanged.
 2. Keep the existing IAM checks. Saving requires Configuration create or update
    and `operate` on each exact same-Namespace Source. Directory lookup requires
    bot Source `operate` and Agent create, Agent update or Configuration update
@@ -50,18 +49,6 @@ Extend the existing OpenShell and Gateway integration workflows.
   dedicated Harness receives neither value and no workload gets the operator
   key. Verify withdrawal blocks managed reuse. After the Pods exit, verify
   retirement or Stop removes their copy and leaves the Provider usable.
-
-## Authenticated channel proxy
-
-Bind the upstream Basic credential by Source ID. Pin the selected OCC
-TokenService instance in the revision. Recheck permission before managed
-launch, including reuse of the Envoy slot. Reject incompatible proxy settings
-before upgrade stops an affected Agent.
-
-Verify denied Deploy creates no revision. Exercise replacement on redeploy.
-When withdrawal finds a staged copy, verify the route drains and the slot
-clears before withdrawal completes. A Gateway startup check alone cannot
-prove Envoy used the credential.
 
 ## Guided provisioning
 
