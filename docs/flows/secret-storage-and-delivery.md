@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-04
-last_updated_session: authoring-run/4758b8a4-8580-43fc-856c-2a10fa6f297c
+last_updated_session: authoring-run/4b681a73-1df8-4782-989d-8ebf76118965
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -180,7 +180,8 @@ and grants exact `credential_source:operate`. `--replace-key` PATCHes the Source
 TokenService commits and notifies Credential Proxy. Without OpenShell,
 replacement updates the Namespace Secret. Reruns preserve Harness and Sandbox Driver.
 `scripts/first-agent.ts:withRecord` uses a PID lock and atomically writes the record
-at `0600` regardless of umask. Existing locks stop record access and provisioning.
+at `0600` regardless of umask. Only a missing file starts a new record.
+Unrecognized records stay intact. Existing locks stop record access and provisioning.
 The helper leaves other invocations' locks untouched. Only exclusive creation
 registers cleanup, including on initialization failure. A release failure prints
 the lock path, sets a failing exit status, and preserves the original error.
@@ -334,6 +335,7 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-04 18:13: Preserve unrecognized resume records. (authoring-run/4b681a73-1df8-4782-989d-8ebf76118965 - b9be3836093a44642a59a007e8d865b0ecc82d24)
 - 2026-12-04 17:29: Explain invalid saved Secret references. (authoring-run/4758b8a4-8580-43fc-856c-2a10fa6f297c - fe05e283cfe630415b2a425b961569143d2492de)
 - 2026-12-04 16:03: Require complete Secret lookup output. (authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 

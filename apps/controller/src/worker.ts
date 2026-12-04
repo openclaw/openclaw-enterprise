@@ -154,10 +154,10 @@ import {
   validateBackendDefinitions,
 } from "@openclaw-enterprise/occ";
 import type { GitHubAppIssuerOptions } from "./connections/github-app-issuer.ts";
+import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
 import type { InstallationRuntimeDrivers } from "./composition/installation-config.ts";
 import {
   installTokenServiceDriver,
-  oauthIssuerForTokenService,
   gatewayStartupSourceDelivery,
 } from "./composition/token-service.ts";
 import { resolveApprovedHarness } from "./composition/production-harness.ts";
@@ -1741,7 +1741,7 @@ export class ControllerWorker {
       this.tokenServiceDrivers?.installation,
     );
     const provisioningOptions = {
-      oauthIssuer: oauthIssuerForTokenService(this.tokenServiceDrivers),
+      oauthIssuer: oauthIssuerOperations,
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
       gatewayStartupSourceDelivery: qualifyGatewayDelivery,
