@@ -32,8 +32,75 @@ export type FrameDropReason =
 
 export type ClassifiedFrame =
   | { kind: "other" }
-  | { kind: "dropped"; reason: FrameDropReason; assistant: boolean }
+  | {
+      kind: "dropped";
+      reason: FrameDropReason;
+      assistant: boolean;
+      sessionKey?: string | undefined;
+    }
   | { kind: "assistant"; sessionKey: string; text: string };
+
+const maxDiagnosticCounter = 999_999_999;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildExpectedTokenPattern(expected: string): RegExp | undefined {
+  if (expected.length === 0) {
+    return undefined;
+  }
+  return new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(expected)}(?![A-Za-z0-9_-])`);
+}
+
+function normalizeForEchoCheck(value: string): string {
+  return value
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?]+$/, "");
+}
+
+function promptEchoCandidates(prompt: string, expected: string): string[] {
+  const normalizedPrompt = normalizeForEchoCheck(prompt);
+  if (normalizedPrompt.length === 0) {
+    return [];
+  }
+  const candidates = [normalizedPrompt];
+  const segments = prompt
+    .trim()
+    .replace(/[.!?]+$/, "")
+    .split(/(?:[.!?]+(?:\s+|$)|[\r\n]+)/)
+    .map((segment) => normalizeForEchoCheck(segment))
+    .filter((segment) => segment.length > 0);
+  const lastClause = segments.at(-1);
+  const normalizedExpected = normalizeForEchoCheck(expected);
+  if (
+    lastClause !== undefined &&
+    lastClause !== normalizedPrompt &&
+    normalizedExpected.length > 0 &&
+    /\breply with\b/.test(lastClause) &&
+    lastClause.includes(normalizedExpected)
+  ) {
+    candidates.push(lastClause);
+  }
+  return candidates;
+}
+
+function isPromptEcho(text: string, candidates: readonly string[]): boolean {
+  if (candidates.length === 0) {
+    return false;
+  }
+  const normalizedText = normalizeForEchoCheck(text);
+  return candidates.some((candidate) => normalizedText.includes(candidate));
+}
+
+function clampDiagnosticCounter(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.min(maxDiagnosticCounter, Math.trunc(value));
+}
 
 export type AssistantFrameCounters = {
   total: number;
@@ -76,33 +143,65 @@ export function classifyAssistantFrame(frameText: string): ClassifiedFrame {
     return { kind: "other" };
   }
   const { message, sessionKey } = event.payload;
+  const normalizedSessionKey =
+    typeof sessionKey === "string" && sessionKey.length > 0 ? sessionKey : undefined;
   if (!isRecord(message)) {
     if (event.event === "chat" && event.payload.state === "aborted") {
-      return { kind: "dropped", reason: "aborted", assistant: false };
+      return {
+        kind: "dropped",
+        reason: "aborted",
+        assistant: false,
+        sessionKey: normalizedSessionKey,
+      };
     }
     if (event.event === "chat" && event.payload.state === "error") {
-      return { kind: "dropped", reason: "errorStop", assistant: false };
+      return {
+        kind: "dropped",
+        reason: "errorStop",
+        assistant: false,
+        sessionKey: normalizedSessionKey,
+      };
     }
     return { kind: "other" };
   }
   if (message.role !== "assistant") {
     return { kind: "other" };
   }
-  if (typeof sessionKey !== "string" || sessionKey.length === 0) {
+  if (normalizedSessionKey === undefined) {
     return { kind: "dropped", reason: "missingSessionKey", assistant: true };
   }
   if (message.isError) {
-    return { kind: "dropped", reason: "isError", assistant: true };
+    return {
+      kind: "dropped",
+      reason: "isError",
+      assistant: true,
+      sessionKey: normalizedSessionKey,
+    };
   }
   const { content, stopReason } = message;
   if (stopReason === "aborted" || (event.event === "chat" && event.payload.state === "aborted")) {
-    return { kind: "dropped", reason: "aborted", assistant: true };
+    return {
+      kind: "dropped",
+      reason: "aborted",
+      assistant: true,
+      sessionKey: normalizedSessionKey,
+    };
   }
   if (stopReason === "error" || (event.event === "chat" && event.payload.state === "error")) {
-    return { kind: "dropped", reason: "errorStop", assistant: true };
+    return {
+      kind: "dropped",
+      reason: "errorStop",
+      assistant: true,
+      sessionKey: normalizedSessionKey,
+    };
   }
   if (stopReason === "toolUse") {
-    return { kind: "dropped", reason: "toolUse", assistant: true };
+    return {
+      kind: "dropped",
+      reason: "toolUse",
+      assistant: true,
+      sessionKey: normalizedSessionKey,
+    };
   }
   const terminal =
     (event.event === "chat" && event.payload.state === "final") ||
@@ -110,7 +209,12 @@ export function classifyAssistantFrame(frameText: string): ClassifiedFrame {
       isRecord(message.__openclaw) &&
       message.__openclaw.runTerminal === true);
   if (!terminal) {
-    return { kind: "dropped", reason: "nonTerminal", assistant: true };
+    return {
+      kind: "dropped",
+      reason: "nonTerminal",
+      assistant: true,
+      sessionKey: normalizedSessionKey,
+    };
   }
   let text = "";
   if (typeof content === "string") {
@@ -123,7 +227,7 @@ export function classifyAssistantFrame(frameText: string): ClassifiedFrame {
       }
     }
   }
-  return { kind: "assistant", sessionKey, text };
+  return { kind: "assistant", sessionKey: normalizedSessionKey, text };
 }
 
 export function evaluateAssistantFrames(
@@ -140,6 +244,8 @@ export function evaluateAssistantFrames(
   | { matched: false; nextIndex: number; counters: AssistantFrameCounters } {
   const counters = options.counters ?? createAssistantFrameCounters();
   const startIndex = options.startIndex ?? 0;
+  const echoCandidates = promptEchoCandidates(options.prompt, options.expected);
+  const expectedPattern = buildExpectedTokenPattern(options.expected);
   for (let index = startIndex; index < frames.length; index += 1) {
     const frame = frames[index];
     if (!frame) {
@@ -153,6 +259,14 @@ export function evaluateAssistantFrames(
       if (frame.assistant) {
         counters.assistant += 1;
       }
+      if (
+        options.sessionKey !== undefined &&
+        frame.sessionKey !== undefined &&
+        frame.sessionKey !== options.sessionKey
+      ) {
+        counters.wrongSessionKey += 1;
+        continue;
+      }
       counters[frame.reason] += 1;
       continue;
     }
@@ -161,11 +275,11 @@ export function evaluateAssistantFrames(
       counters.wrongSessionKey += 1;
       continue;
     }
-    if (options.prompt.length > 0 && frame.text.includes(options.prompt)) {
+    if (isPromptEcho(frame.text, echoCandidates)) {
       counters.promptEcho += 1;
       continue;
     }
-    if (options.expected.length === 0 || !frame.text.includes(options.expected)) {
+    if (expectedPattern === undefined || !expectedPattern.test(frame.text)) {
       counters.textMismatch += 1;
       continue;
     }
@@ -175,19 +289,18 @@ export function evaluateAssistantFrames(
 }
 
 export function formatTerminalAssistantTimeoutError(counters: AssistantFrameCounters): string {
-  const count = (value: number) => Math.max(0, Math.trunc(value));
   const summary = [
-    `total=${count(counters.total)}`,
-    `assistant=${count(counters.assistant)}`,
-    `missingSessionKey=${count(counters.missingSessionKey)}`,
-    `wrongSessionKey=${count(counters.wrongSessionKey)}`,
-    `isError=${count(counters.isError)}`,
-    `aborted=${count(counters.aborted)}`,
-    `errorStop=${count(counters.errorStop)}`,
-    `toolUse=${count(counters.toolUse)}`,
-    `nonTerminal=${count(counters.nonTerminal)}`,
-    `promptEcho=${count(counters.promptEcho)}`,
-    `textMismatch=${count(counters.textMismatch)}`,
+    `total=${clampDiagnosticCounter(counters.total)}`,
+    `assistant=${clampDiagnosticCounter(counters.assistant)}`,
+    `missingSessionKey=${clampDiagnosticCounter(counters.missingSessionKey)}`,
+    `wrongSessionKey=${clampDiagnosticCounter(counters.wrongSessionKey)}`,
+    `isError=${clampDiagnosticCounter(counters.isError)}`,
+    `aborted=${clampDiagnosticCounter(counters.aborted)}`,
+    `errorStop=${clampDiagnosticCounter(counters.errorStop)}`,
+    `toolUse=${clampDiagnosticCounter(counters.toolUse)}`,
+    `nonTerminal=${clampDiagnosticCounter(counters.nonTerminal)}`,
+    `promptEcho=${clampDiagnosticCounter(counters.promptEcho)}`,
+    `textMismatch=${clampDiagnosticCounter(counters.textMismatch)}`,
   ].join(" ");
   return `Expected a new terminal assistant message (${summary})`;
 }

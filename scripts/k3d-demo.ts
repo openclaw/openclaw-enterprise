@@ -17,12 +17,14 @@ export type DemoSignalTarget = {
 };
 
 export type DemoStopController = {
-  readonly signal: AbortSignal;
   readonly stopping: Promise<void>;
   isStopRequested(): boolean;
   beginTeardown(): void;
   dispose(): void;
 };
+
+export const stopRequestedNotice =
+  "k3d-demo: stop requested; waiting for current step to finish before teardown...\n";
 
 export const duplicateTeardownNotice =
   "k3d-demo: teardown already in progress; waiting for cleanup to finish...\n";
@@ -33,27 +35,30 @@ export function createDemoStopController(options?: {
 }): DemoStopController {
   const target = options?.target ?? process;
   const writeStderr = options?.writeStderr ?? ((chunk: string) => process.stderr.write(chunk));
-  const abortController = new AbortController();
   let resolveStopping!: () => void;
   const stopping = new Promise<void>((resolve) => {
     resolveStopping = resolve;
   });
   let stopRequested = false;
   let teardownStarted = false;
+  let stopNoticeLogged = false;
   let duplicateNoticeLogged = false;
 
-  const onSignal = (signal: DemoSignal) => {
+  const onSignal = () => {
     if (!stopRequested) {
       stopRequested = true;
-      abortController.abort(signal);
       resolveStopping();
-      if (!teardownStarted) {
-        return;
-      }
     }
-    if (teardownStarted && !duplicateNoticeLogged) {
-      duplicateNoticeLogged = true;
-      writeStderr(duplicateTeardownNotice);
+    if (teardownStarted) {
+      if (!duplicateNoticeLogged) {
+        duplicateNoticeLogged = true;
+        writeStderr(duplicateTeardownNotice);
+      }
+      return;
+    }
+    if (!stopNoticeLogged) {
+      stopNoticeLogged = true;
+      writeStderr(stopRequestedNotice);
     }
   };
 
@@ -61,7 +66,6 @@ export function createDemoStopController(options?: {
   target.on("SIGTERM", onSignal);
 
   return {
-    signal: abortController.signal,
     stopping,
     isStopRequested(): boolean {
       return stopRequested;
@@ -76,35 +80,13 @@ export function createDemoStopController(options?: {
   };
 }
 
-export async function raceWithStop<T>(
-  operation: Promise<T>,
-  stop: Pick<DemoStopController, "isStopRequested" | "stopping">,
-): Promise<{ stopped: true } | { stopped: false; value: T }> {
-  if (stop.isStopRequested()) {
-    operation.catch(() => {});
-    return { stopped: true };
-  }
-  const outcome = await Promise.race([
-    operation.then(
-      (value) => ({ stopped: false as const, value }),
-      (error: unknown) => {
-        if (stop.isStopRequested()) {
-          return { stopped: true as const };
-        }
-        throw error;
-      },
-    ),
-    stop.stopping.then(() => ({ stopped: true as const })),
-  ]);
-  if (outcome.stopped) {
-    operation.catch(() => {});
-  }
-  return outcome;
-}
-
-export async function runDemoCleanups(cleanups: readonly (() => unknown)[]): Promise<unknown[]> {
+export async function runDemoCleanups(cleanups: (() => unknown)[]): Promise<unknown[]> {
   const failures: unknown[] = [];
-  for (const cleanup of [...cleanups].reverse()) {
+  while (cleanups.length > 0) {
+    const cleanup = cleanups.pop();
+    if (!cleanup) {
+      continue;
+    }
     try {
       await cleanup();
     } catch (error) {
@@ -156,20 +138,14 @@ async function runStartupAndWait(
   const { agent, workspaceGateway } = topology;
   assert.ok(workspaceGateway, "the demo requires a workspace gateway");
   assert.ok(agent && typeof agent === "object" && "id" in agent && typeof agent.id === "string");
-  const connected = await raceWithStop(
-    Promise.resolve().then(() => workspaceGateway.connect(topology)),
-    stop,
-  );
-  if (connected.stopped || stop.isStopRequested()) {
+  await workspaceGateway.connect(topology);
+  if (stop.isStopRequested()) {
     return;
   }
 
   process.stderr.write("[k3d:demo] Running a real model turn before exposing the demo.\n");
-  const turned = await raceWithStop(
-    Promise.resolve().then(() => assertActualModelTurn(topology)),
-    stop,
-  );
-  if (turned.stopped || stop.isStopRequested()) {
+  await assertActualModelTurn(topology);
+  if (stop.isStopRequested()) {
     return;
   }
 
@@ -243,7 +219,9 @@ async function main() {
   try {
     await runStartupAndWait(context, stop, demoStatePath, harnessId);
   } catch (error) {
-    failures.push(error);
+    if (!stop.isStopRequested()) {
+      failures.push(error);
+    }
   } finally {
     stop.beginTeardown();
     try {

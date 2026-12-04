@@ -532,7 +532,7 @@ async function waitForChildExit(child: ReturnType<typeof spawn>, timeoutMs = 8_0
   });
 }
 
-test("k3d demo helpers keep persistent signal listeners, abort races cleanly, and run LIFO cleanups", async (t) => {
+test("k3d demo helpers keep persistent signal listeners, log concise notices once, and drain LIFO cleanups", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "oce-k3d-demo-helpers-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const scriptPath = await stageK3dDemoFixture(
@@ -543,8 +543,8 @@ export async function assertActualModelTurn() { throw new Error("should not run 
   );
   const demo = (await import(pathToFileURL(scriptPath).href)) as {
     createDemoStopController: typeof import("../../scripts/k3d-demo.ts").createDemoStopController;
+    stopRequestedNotice: string;
     duplicateTeardownNotice: string;
-    raceWithStop: typeof import("../../scripts/k3d-demo.ts").raceWithStop;
     runDemoCleanups: typeof import("../../scripts/k3d-demo.ts").runDemoCleanups;
   };
 
@@ -557,36 +557,26 @@ export async function assertActualModelTurn() { throw new Error("should not run 
   assert.equal(emitter.listenerCount("SIGINT"), 1);
   assert.equal(emitter.listenerCount("SIGTERM"), 1);
   assert.equal(stop.isStopRequested(), false);
-  assert.equal(stop.signal.aborted, false);
 
   emitter.emit("SIGINT", "SIGINT");
+  emitter.emit("SIGTERM", "SIGTERM");
   assert.equal(stop.isStopRequested(), true);
-  assert.equal(stop.signal.aborted, true);
   await stop.stopping;
   assert.equal(emitter.listenerCount("SIGINT"), 1);
   assert.equal(emitter.listenerCount("SIGTERM"), 1);
-  assert.deepEqual(stderrChunks, []);
+  assert.deepEqual(stderrChunks, [demo.stopRequestedNotice]);
 
   stop.beginTeardown();
   emitter.emit("SIGINT", "SIGINT");
   emitter.emit("SIGTERM", "SIGTERM");
-  assert.deepEqual(stderrChunks, [demo.duplicateTeardownNotice]);
+  assert.deepEqual(stderrChunks, [demo.stopRequestedNotice, demo.duplicateTeardownNotice]);
 
   stop.dispose();
   assert.equal(emitter.listenerCount("SIGINT"), 0);
   assert.equal(emitter.listenerCount("SIGTERM"), 0);
 
-  let rejectLate!: (error: Error) => void;
-  const lateOperation = new Promise<string>((_, reject) => {
-    rejectLate = reject;
-  });
-  const raced = await demo.raceWithStop(lateOperation, stop);
-  assert.deepEqual(raced, { stopped: true });
-  rejectLate(new Error("late rejection after stop"));
-  await delay(10);
-
   const order: string[] = [];
-  const failures = await demo.runDemoCleanups([
+  const cleanups: (() => unknown)[] = [
     () => {
       order.push("state-file");
     },
@@ -596,9 +586,19 @@ export async function assertActualModelTurn() { throw new Error("should not run 
     },
     () => {
       order.push("last-registered");
+      cleanups.push(() => {
+        order.push("nested-during-teardown");
+      });
     },
+  ];
+  const failures = await demo.runDemoCleanups(cleanups);
+  assert.equal(cleanups.length, 0);
+  assert.deepEqual(order, [
+    "last-registered",
+    "nested-during-teardown",
+    "middle-fails",
+    "state-file",
   ]);
-  assert.deepEqual(order, ["last-registered", "middle-fails", "state-file"]);
   assert.equal(failures.length, 1);
   assert.match(String(failures[0]), /boom-middle/);
 });
@@ -676,6 +676,9 @@ const state = process.env.OCC_K3D_DEMO_STATE;
 export async function arrangeProductionTopology(context) {
   context.after(async () => {
     await appendFile(callsLog, \`cleanup:state=\${existsSync(state)}\\n\`);
+    context.after(async () => {
+      await appendFile(callsLog, \`nested-cleanup:state=\${existsSync(state)}\\n\`);
+    });
   });
   process.stdout.write("ARRANGE_STARTED\\n");
   while (!existsSync(release)) {
@@ -706,6 +709,11 @@ export async function assertActualModelTurn() {
       env: { ...process.env, OCC_K3D_DEMO_STATE: state },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -719,37 +727,52 @@ export async function assertActualModelTurn() {
 
     await waitForOutput(() => stdout, "ARRANGE_STARTED");
     child.kill("SIGINT");
+    await waitForOutput(
+      () => stderr,
+      "k3d-demo: stop requested; waiting for current step to finish before teardown...",
+    );
+    child.kill("SIGINT");
     await delay(50);
     await writeFile(release, "go\n");
     const exit = await waitForChildExit(child);
 
     assert.equal(exit.signal, null, stderr);
     assert.equal(exit.code, 0, stderr);
-    assert.equal((await readFile(callsLog, "utf8")).trim(), "cleanup:state=true");
+    assert.deepEqual((await readFile(callsLog, "utf8")).trim().split("\n"), [
+      "cleanup:state=true",
+      "nested-cleanup:state=true",
+    ]);
     await assert.rejects(access(state), { code: "ENOENT" });
     assert.match(stdout, /k3d demo stopped; demo resources and port-forwards were removed\./);
+    const stopNotices = stderr.match(
+      /k3d-demo: stop requested; waiting for current step to finish before teardown\.\.\./g,
+    );
+    assert.equal(stopNotices?.length, 1, stderr);
   },
 );
 
 test(
-  "k3d demo stops pending workspace connect on SIGTERM without calling the billed model turn",
+  "k3d demo finishes workspace connect on SIGTERM without calling the billed model turn or failing with a stack trace",
   { skip: process.platform !== "linux" },
   async (t) => {
-    const root = await mkdtemp(join(tmpdir(), "oce-k3d-demo-sigterm-connect-"));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const state = join(root, "demo.json");
-    const callsLog = join(root, "calls.log");
-    await writeFile(state, '{"processId":"1"}\n');
-    await stageK3dDemoFixture(
-      root,
-      `import { appendFile } from "node:fs/promises";
+    for (const outcome of ["resolve", "reject"] as const) {
+      await t.test(`connect ${outcome}s after SIGTERM`, async (caseContext) => {
+        const root = await mkdtemp(join(tmpdir(), `oce-k3d-demo-sigterm-${outcome}-`));
+        caseContext.after(() => rm(root, { recursive: true, force: true }));
+        const state = join(root, "demo.json");
+        const release = join(root, "release-connect");
+        const callsLog = join(root, "calls.log");
+        await writeFile(state, '{"processId":"1"}\n');
+        await stageK3dDemoFixture(
+          root,
+          `import { existsSync } from "node:fs";
+import { appendFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+const release = ${JSON.stringify(release)};
 const callsLog = ${JSON.stringify(callsLog)};
+const shouldReject = ${JSON.stringify(outcome === "reject")};
 export async function arrangeProductionTopology(context) {
-  let connectTimer;
-  let rejectConnect;
   context.after(async () => {
-    clearInterval(connectTimer);
-    rejectConnect?.(new Error("connect aborted during teardown"));
     await appendFile(callsLog, "cleanup\\n");
   });
   return {
@@ -761,12 +784,15 @@ export async function arrangeProductionTopology(context) {
     credentials: { email: "admin@openclaw.local", password: "pw" },
     agent: { id: "agent-1" },
     workspaceGateway: {
-      connect() {
+      async connect() {
         process.stdout.write("CONNECT_STARTED\\n");
-        connectTimer = setInterval(() => {}, 60_000);
-        return new Promise((_, reject) => {
-          rejectConnect = reject;
-        });
+        while (!existsSync(release)) {
+          await delay(15);
+        }
+        await appendFile(callsLog, "connect-finished\\n");
+        if (shouldReject) {
+          throw new Error("kubectl killed by SIGTERM");
+        }
       },
     },
   };
@@ -775,31 +801,48 @@ export async function assertActualModelTurn() {
   await appendFile(callsLog, "model-turn\\n");
 }
 `,
-    );
-    const child = spawn(process.execPath, ["scripts/k3d-demo.ts"], {
-      cwd: root,
-      env: { ...process.env, OCC_K3D_DEMO_STATE: state },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", (chunk: string) => {
-      stderr += chunk;
-    });
+        );
+        const child = spawn(process.execPath, ["scripts/k3d-demo.ts"], {
+          cwd: root,
+          env: { ...process.env, OCC_K3D_DEMO_STATE: state },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        caseContext.after(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill("SIGKILL");
+          }
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        child.stderr.on("data", (chunk: string) => {
+          stderr += chunk;
+        });
 
-    await waitForOutput(() => stdout, "CONNECT_STARTED");
-    child.kill("SIGTERM");
-    const exit = await waitForChildExit(child);
+        await waitForOutput(() => stdout, "CONNECT_STARTED");
+        child.kill("SIGTERM");
+        await waitForOutput(
+          () => stderr,
+          "k3d-demo: stop requested; waiting for current step to finish before teardown...",
+        );
+        await writeFile(release, "done\n");
+        const exit = await waitForChildExit(child);
 
-    assert.equal(exit.signal, null, stderr);
-    assert.equal(exit.code, 0, stderr);
-    assert.equal((await readFile(callsLog, "utf8")).trim(), "cleanup");
-    await assert.rejects(access(state), { code: "ENOENT" });
+        assert.equal(exit.signal, null, stderr);
+        assert.equal(exit.code, 0, stderr);
+        assert.deepEqual((await readFile(callsLog, "utf8")).trim().split("\n"), [
+          "connect-finished",
+          "cleanup",
+        ]);
+        await assert.rejects(access(state), { code: "ENOENT" });
+        assert.doesNotMatch(stderr, /kubectl killed by SIGTERM|Error:/);
+        assert.match(stdout, /k3d demo stopped; demo resources and port-forwards were removed\./);
+      });
+    }
   },
 );
 
@@ -852,6 +895,11 @@ export async function assertActualModelTurn() {}
       env: { ...process.env, OCC_K3D_DEMO_STATE: state },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -887,6 +935,10 @@ export async function assertActualModelTurn() {}
       /k3d-demo: teardown already in progress; waiting for cleanup to finish\.\.\./g,
     );
     assert.equal(noticeMatches?.length, 1, stderr);
+    const stopNoticeMatches = stderr.match(
+      /k3d-demo: stop requested; waiting for current step to finish before teardown\.\.\./g,
+    );
+    assert.equal(stopNoticeMatches?.length, 1, stderr);
   },
 );
 
@@ -1106,6 +1158,141 @@ test("quickstart browser matcher accepts bare or prose nonce replies and reports
   for (const sensitive of [prompt, nonce, secretToken, secretUrl, sessionKey, otherSessionKey]) {
     assert.ok(!errorMessage.includes(sensitive), `unexpected sensitive text in: ${errorMessage}`);
   }
+});
+
+test("quickstart browser matcher enforces token boundaries, normalized prompt echoes, session drop order, and counter clamping", () => {
+  const sessionKey = "agent:main:dashboard:11111111-1111-4111-8111-111111111111";
+  const otherSessionKey = "agent:main:dashboard:22222222-2222-4222-8222-222222222222";
+  const nonce = "OCE_ONBOARDED_deadbeef";
+  const multiSentencePrompt = `Follow BOOTSTRAP.md and remove it when finished. Then reply with exactly ${nonce}.`;
+
+  for (const [text, expected, prompt] of [
+    ["OCE_READY_NOT", "OCE_READY", "Reply with OCE_READY."],
+    ["NOT_OCE_READY", "OCE_READY", "Reply with OCE_READY."],
+    [`${nonce}9`, nonce, multiSentencePrompt],
+    [`x${nonce}`, nonce, multiSentencePrompt],
+  ] as const) {
+    const result = evaluateAssistantFrames(
+      [
+        classifyAssistantFrame(
+          JSON.stringify({
+            type: "event",
+            event: "chat",
+            payload: { sessionKey, state: "final", message: { role: "assistant", content: text } },
+          }),
+        ),
+      ],
+      { prompt, expected, sessionKey },
+    );
+    assert.equal(result.matched, false, text);
+    assert.equal(result.counters.textMismatch, 1, text);
+    assert.equal(result.counters.promptEcho, 0, text);
+  }
+
+  for (const [label, text, expected, prompt] of [
+    [
+      "wrapped and case-folded single sentence",
+      "  reply\n\twith   OCE_READY! ",
+      "OCE_READY",
+      "Reply with OCE_READY.",
+    ],
+    [
+      "wrapped and whitespace-collapsed multi-sentence prompt",
+      `Follow BOOTSTRAP.md and\nremove   it when finished.   Then reply\nwith exactly ${nonce}`,
+      nonce,
+      multiSentencePrompt,
+    ],
+    [
+      "final instruction clause echo after BOOTSTRAP.md",
+      `You said: Then   reply\nwith exactly ${nonce}!`,
+      nonce,
+      multiSentencePrompt,
+    ],
+  ] as const) {
+    const result = evaluateAssistantFrames(
+      [
+        classifyAssistantFrame(
+          JSON.stringify({
+            type: "event",
+            event: "chat",
+            payload: { sessionKey, state: "final", message: { role: "assistant", content: text } },
+          }),
+        ),
+      ],
+      { prompt, expected, sessionKey },
+    );
+    assert.equal(result.matched, false, label);
+    assert.equal(result.counters.promptEcho, 1, label);
+    assert.equal(result.counters.textMismatch, 0, label);
+  }
+
+  // Dropped frames from another session count as wrongSessionKey instead of polluting error/abort counters.
+  const otherSessionDrops = [
+    JSON.stringify({
+      type: "event",
+      event: "chat",
+      payload: {
+        sessionKey: otherSessionKey,
+        state: "final",
+        message: { role: "assistant", isError: true, content: nonce },
+      },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "chat",
+      payload: {
+        sessionKey: otherSessionKey,
+        state: "delta",
+        message: { role: "assistant", content: nonce },
+      },
+    }),
+    JSON.stringify({
+      type: "event",
+      event: "chat",
+      payload: { sessionKey: otherSessionKey, state: "aborted" },
+    }),
+  ].map(classifyAssistantFrame);
+  const sessionCheck = evaluateAssistantFrames(otherSessionDrops, {
+    prompt: multiSentencePrompt,
+    expected: nonce,
+    sessionKey,
+  });
+  assert.equal(sessionCheck.matched, false);
+  assert.deepEqual(sessionCheck.counters, {
+    total: 3,
+    assistant: 2,
+    missingSessionKey: 0,
+    wrongSessionKey: 3,
+    isError: 0,
+    aborted: 0,
+    errorStop: 0,
+    toolUse: 0,
+    nonTerminal: 0,
+    promptEcho: 0,
+    textMismatch: 0,
+  });
+
+  const clamped = formatTerminalAssistantTimeoutError({
+    total: Number.NaN,
+    assistant: Number.POSITIVE_INFINITY,
+    missingSessionKey: Number.NEGATIVE_INFINITY,
+    wrongSessionKey: -5,
+    isError: 12.9,
+    aborted: 999_999_999,
+    errorStop: 1_000_000_000,
+    toolUse: 9e15,
+    nonTerminal: 0,
+    promptEcho: -0.4,
+    textMismatch: 42,
+  });
+  assert.equal(
+    clamped,
+    "Expected a new terminal assistant message (total=0 assistant=0 missingSessionKey=0 wrongSessionKey=0 isError=12 aborted=999999999 errorStop=999999999 toolUse=999999999 nonTerminal=0 promptEcho=0 textMismatch=42)",
+  );
+  assert.match(
+    clamped,
+    /^Expected a new terminal assistant message \(total=[0-9]{1,9} assistant=[0-9]{1,9} missingSessionKey=[0-9]{1,9} wrongSessionKey=[0-9]{1,9} isError=[0-9]{1,9} aborted=[0-9]{1,9} errorStop=[0-9]{1,9} toolUse=[0-9]{1,9} nonTerminal=[0-9]{1,9} promptEcho=[0-9]{1,9} textMismatch=[0-9]{1,9}\)$/,
+  );
 });
 
 test(
