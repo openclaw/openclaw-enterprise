@@ -35,12 +35,10 @@ A Channel Driver already declares its provider's outbound destinations with
 provider. Slack needs nothing else, because its Gateway opens an outbound
 connection.
 
-Teams needs an inbound path. The first version of this proposal and its
-implementation put that path in Kubernetes Compute as a Teams route and Teams
-settings rules. Each later provider with a callback would then need more
-Compute code. [Review of this RFC](https://github.com/openclaw/openclaw-enterprise/pull/7806)
-asked for a Driver method instead, and for callbacks to reuse the public
-listener that HTML previews use.
+Teams needs an inbound path. If Kubernetes Compute held a Teams route and
+Teams settings rules, each later provider with a callback would need more
+Compute code. A Driver declaration keeps Compute provider-neutral, as for
+outbound traffic.
 
 ## Goals
 
@@ -200,8 +198,8 @@ No changes.
 ## Simplifications
 
 Kubernetes Compute needs no Teams route type and no Teams settings rules. The
-next provider with a callback needs a Driver and no Compute change. This RFC no
-longer adds a listener, Helm values, or a Compute setting.
+next provider with a callback needs a Driver and no Compute change. This RFC
+adds no listener, Helm values, or Compute setting.
 
 ## Acceptance Criteria
 
@@ -224,27 +222,24 @@ longer adds a listener, Helm values, or a Compute setting.
 
 ## Delivery and verification
 
-PR #7771 implements Teams. It currently has its own `channels` listener and
-Teams code in Kubernetes Compute, and must be reworked to this contract. Its
-callback route needs the public listener from the Gateway routing domains RFC,
-which is not implemented. The live callback results in that PR predate this
-contract and must be run again. A token from another tenant is not yet tested
-against the Teams SDK check.
+PR #7771 implements this contract with the Teams Channel Driver. Its callback
+route needs the public listener from the Gateway routing domains RFC. A token
+from another tenant is not yet tested against the Teams SDK check.
 
 ## Rationale and alternatives
 
 - **Driver declaration (proposed).** Matches `enableRouting()`, keeps provider
   knowledge in the Driver, and keeps Compute provider-neutral.
-- **Provider code in Kubernetes Compute.** The first version of this RFC.
-  Each provider with a callback adds Compute code. Rejected in review.
+- **Provider code in Kubernetes Compute.** Each provider with a callback adds
+  Compute code. Rejected.
 - **The Driver returns the public hostname or listener port.** The operator
   owns both, in Helm. A Driver that returned them could not be correct for
   every installation. Not proposed.
 - **A port in the declaration.** The pinned Teams plugin serves its callback
   on the Gateway's main HTTP port, and its separate-port listener is a legacy
   mode. No supported provider needs its own port. Not proposed.
-- **A separate `channels` listener.** The first version of this RFC. It adds a
-  second certificate and peer list. Replaced by the shared public listener.
+- **A separate `channels` listener.** It adds a second certificate and peer
+  list beside the preview listener. Rejected.
 
 ## References
 
