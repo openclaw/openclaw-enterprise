@@ -20,11 +20,6 @@ no fallback. See the [retirement notice](../guides/deploy/local-openshell-images
 
 For existing installations, retain state and ownership evidence for withdrawal and cleanup.
 
-Bundled OpenShell cannot enforce this profile. Candidate Kubernetes Compute verifies
-the current installation before signing the workload release. Other Compute Drivers
-refuse protected admission. [Qualify the installed pair](#installed-runtime-and-provider-qualification)
-before relying on [this boundary](../reference/credential-sources/protected-inference.md#execution-admission-cutoff).
-
 ## Check a Credential Proxy change
 
 The static inference and installation exchange suites ran against the retired
@@ -36,7 +31,7 @@ For the current Driver, follow the [Credential Proxy guide](../guides/credential
 These synthetic checks covered one part of the old profile. The installed pair
 required separate [exchange and response custody checks](protected-repository-custody.md#qualify-installed-custody).
 
-`static-egress.test.mjs` exercises Fastify authentication, source and Agent admission,
+The retired `static-egress.test.mjs` suite exercised Fastify authentication, source and Agent admission,
 native IAM, controller transactions, OpenShell adapters, Ed25519 identity, TLS gRPC
 and an HTTPS provider fixture. The Kubernetes Secret Driver reads UID and resourceVersion
 over TLS; one case deliberately gives logical and runtime Namespaces different names.

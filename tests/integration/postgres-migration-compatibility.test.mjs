@@ -5622,7 +5622,7 @@ test(
         [namespace83],
       )
     ).rows[0];
-    const { source, protectedRevision } = await seedProtectedRevision(
+    const { source, plan, protectedRevision } = await seedProtectedRevision(
       db83,
       installation83,
       namespace83,
@@ -5663,6 +5663,11 @@ test(
       ok: true,
       history: "preRevisionEgressInstallations",
     });
+
+    // The same stopped revision can still have a retained enrollment. Before
+    // 0084 there is no retired flag, so the upgrade treats every such row as live.
+    await recordProtectedInstallation(db83, source.sender, plan);
+    assert.deepEqual(await runHistoryCommand(db83, "production", "--check", refusal83), blocked83);
   },
 );
 
@@ -6278,6 +6283,21 @@ async function seedProtectedRevision(db, installation, namespace, agent, revisio
   return { source, plan, protectedRevision, snapshot };
 }
 
+async function recordProtectedInstallation(db, sender, plan) {
+  await db.app.query(
+    `INSERT INTO occ.egress_installations
+      (sender_id,sandbox_id,namespace_id,revision_id,agent_id,installation)
+     VALUES($1,'migration-sandbox',$2,$3,$4,$5)`,
+    [
+      sender.id,
+      plan.execution.namespaceId,
+      plan.execution.revisionId,
+      plan.execution.agentId,
+      { sender, plan, sandboxId: "migration-sandbox" },
+    ],
+  );
+}
+
 /** @param {import("node:test").TestContext} context @param {Awaited<ReturnType<typeof historyDatabase>>} db */
 async function assertLegacyProxySourceRetirement(context, db) {
   const namespace = `ns_${randomUUID()}`;
@@ -6382,18 +6402,7 @@ async function assertLegacyProxySourceRetirement(context, db) {
     pending,
   );
   await assertRetirementBlocked();
-  await db.app.query(
-    `INSERT INTO occ.egress_installations
-      (sender_id,sandbox_id,namespace_id,revision_id,agent_id,installation)
-     VALUES($1,'migration-sandbox',$2,$3,$4,$5)`,
-    [
-      driverId,
-      namespace,
-      protectedRevision,
-      agent,
-      { sender: source.sender, plan, sandboxId: "migration-sandbox" },
-    ],
-  );
+  await recordProtectedInstallation(db, source.sender, plan);
   await db.app.query(
     "UPDATE occ.agents SET active_revision_id=NULL,desired_runtime_state='stopped' WHERE id=$1",
     [agent],

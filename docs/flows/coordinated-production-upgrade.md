@@ -167,9 +167,10 @@ and CA Secret identities.
 `--check` and `--check-for-installation` call
 `scripts/migration-history.mjs:migrateWithHistory`.
 [0095/0097 preflight](production-startup.md) refuses cutover and OAuth blockers
-before shutdown. From schema 0084, preflight also refuses unsettled legacy Proxy
-delivery. Cleanup advice needs a failed Job whose sole migration event confirms
-refusal. Apply rechecks.
+before shutdown. For every supported schema with legacy Proxy delivery, both
+commands run the migration's settlement check in a read-only transaction.
+The migration checks again before removing the old Sources. Cleanup advice
+requires a failed Job whose sole migration event confirms refusal.
 
 The API Job tests themes. Both Jobs load startup and Installation configuration
 without database access and check token readability, not contents.
