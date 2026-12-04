@@ -1218,20 +1218,18 @@ async function main(options: Options) {
     }
 
     let expectedConfiguration: ReturnType<typeof nativeConfiguration> | undefined;
-    let beforeReplacement: string | undefined;
     // Saved revisions frozen with the former PAT policy: reported if this run verifies one.
     const priorPatRevisions = new Set<unknown>();
     if (agent) {
       assertManagedAgent(agent, record);
       record.agentId = agent.id;
       expectedConfiguration = await ensureManagedConfiguration(agent);
-      if (options.replaceKey) {
-        // A lost Deploy reply or an external redeploy can leave the local record behind.
-        // Only a revision newer than this one can be reused after replacing the value.
-        beforeReplacement = await newestRevisionId(api, `${base}/agents/${agent.id}`);
-      }
+      // Check for drift even when a lost Deploy reply left the record behind.
+      const latest = options.replaceKey
+        ? await newestRevisionId(api, `${base}/agents/${agent.id}`)
+        : undefined;
       for (const revisionId of new Set(
-        [agent.activeRevisionId, record.revisionId, beforeReplacement].filter(Boolean),
+        [agent.activeRevisionId, record.revisionId, latest].filter(Boolean),
       )) {
         const storedRevision = await objectResponse(
           api,
@@ -1325,7 +1323,8 @@ async function main(options: Options) {
       } else {
         await api("PATCH", `${base}/secrets/${modelCredential.id}`, { value: enteredCredential });
       }
-      record.previousRevisionId = beforeReplacement;
+      // The write succeeded. If the next lookup fails, retry it without replacing the key again.
+      record.previousRevisionId = null;
       delete record.revisionId;
       await save(record);
     }
@@ -1377,6 +1376,12 @@ async function main(options: Options) {
 
     if (!record.revisionId) {
       const newest = await newestRevisionId(api, agentPath);
+      if (record.previousRevisionId === null) {
+        // A revision deployed while the operator entered the key may already use the old value.
+        // Save the latest ID after replacement so only a later Deploy can be reused on retry.
+        record.previousRevisionId = newest;
+        await save(record);
+      }
       const latest = newest
         ? await objectResponse(
             api,
