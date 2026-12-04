@@ -1835,7 +1835,12 @@ export async function runOidcAgentChatUpgradeScenario(
   // A disposable client admits this run's exact Console callback without changing
   // the separately prepared sign-in fixture or weakening redirect validation.
   const [preparedClient] = keycloakRealmRows(
-    await keycloakRealmAdmin(issuer, secrets.admin, "GET", `/clients?clientId=${secrets.clientId}`),
+    await keycloakRealmAdmin(
+      issuer,
+      secrets.admin,
+      "GET",
+      `/clients?clientId=${encodeURIComponent(secrets.clientId)}`,
+    ),
   );
   assert.ok(preparedClient);
   const clientId = `oce-native-${randomUUID()}`;

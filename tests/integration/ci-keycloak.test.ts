@@ -5,7 +5,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { keycloakRealmFile, prepareKeycloak } from "../../scripts/ci/keycloak.ts";
+import { keycloakIssuer, keycloakRealmFile, prepareKeycloak } from "../../scripts/ci/keycloak.ts";
+import {
+  keycloakAdminRequestUrl,
+  keycloakClientTokenUrl,
+  keycloakIssuerOrigin,
+} from "../helpers/ci-keycloak-urls.ts";
 import { commandCalls, writeCommand } from "../helpers/fake-commands.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -69,6 +74,179 @@ type KeycloakResource = { name: string; directory: string };
 function fixture(t: TestContext) {
   return temporaryDirectory(t, "ci-keycloak-test-");
 }
+
+test("Keycloak credential URLs reject destinations outside the prepared lane", () => {
+  assert.equal(keycloakIssuerOrigin(keycloakIssuer), "https://keycloak.oce.localhost");
+  assert.equal(
+    keycloakIssuerOrigin("https://keycloak.oce.test/realms/oce-partner/"),
+    "https://keycloak.oce.test",
+  );
+  for (const issuer of [
+    "http://keycloak.oce.localhost/realms/oce",
+    "https://keycloak.oce.localhost:8443/realms/oce",
+    "https://127.0.0.1/realms/oce",
+    "https://keycloak.oce.localhost.example.test/realms/oce",
+    "https://user@keycloak.oce.localhost/realms/oce",
+    "https://keycloak.oce.localhost/realms/oce?redirect=1",
+    "https://keycloak.oce.localhost/realms/oce#fragment",
+    "https://keycloak.oce.localhost/realms/oce%2fother",
+    "https://keycloak.oce.localhost/not-a-realm",
+  ]) {
+    assert.throws(() => keycloakIssuerOrigin(issuer), /Keycloak fixture/);
+  }
+});
+
+test("Keycloak admin URLs confine paths to the selected realm", () => {
+  const clientId = "console&search=other#fragment";
+  const clients = new URL(
+    keycloakAdminRequestUrl(
+      keycloakIssuer,
+      `/clients?clientId=${encodeURIComponent(clientId)}`,
+      "oce-partner",
+    ),
+  );
+  assert.equal(clients.origin, "https://keycloak.oce.localhost");
+  assert.equal(clients.pathname, "/admin/realms/oce-partner/clients");
+  assert.deepEqual([...clients.searchParams], [["clientId", clientId]]);
+  assert.equal(
+    keycloakAdminRequestUrl(keycloakIssuer, "/users/user_1/groups/group-1"),
+    "https://keycloak.oce.localhost/admin/realms/oce/users/user_1/groups/group-1",
+  );
+  for (const path of [
+    "/../../master",
+    "/clients/../users",
+    "/clients/%2e%2e/users",
+    "/clients/a%2fb",
+    "//other.example.test/admin",
+    "/clients\\..\\users",
+    "/clients#fragment",
+    "/clients?search=raw\nline",
+  ]) {
+    assert.throws(() => keycloakAdminRequestUrl(keycloakIssuer, path), /realm admin path/);
+  }
+  assert.throws(
+    () => keycloakAdminRequestUrl(keycloakIssuer, "/clients", "../master"),
+    /Keycloak fixture realm/,
+  );
+});
+
+test("Keycloak secret rotation accepts only the selected realm token endpoint", () => {
+  const path = "/realms/oce-partner/protocol/openid-connect/token";
+  const tokenUrl = `https://keycloak.oce.test${path}`;
+  assert.equal(keycloakClientTokenUrl(keycloakIssuer, tokenUrl, "oce-partner"), tokenUrl);
+  for (const candidate of [
+    `http://keycloak.oce.test${path}`,
+    `https://other.example.test${path}`,
+    `https://keycloak.oce.test:8443${path}`,
+    "https://keycloak.oce.test/realms/oce/protocol/openid-connect/token",
+    `${tokenUrl}?redirect=1`,
+    `${tokenUrl}#fragment`,
+  ]) {
+    assert.throws(
+      () => keycloakClientTokenUrl(keycloakIssuer, candidate, "oce-partner"),
+      /Keycloak fixture/,
+    );
+  }
+});
+
+test("Keycloak realm requests validate before sending credentials", async (t) => {
+  const { keycloakRealmAdmin } = await import("../helpers/ci-keycloak-realm.ts");
+  const requests: { url: string; redirect: RequestRedirect | undefined }[] = [];
+  // The real helper must reject before fetch; the interceptor cannot contact a provider.
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    requests.push({ url, redirect: init?.redirect });
+    return Response.json(
+      new URL(url).pathname === "/realms/master/protocol/openid-connect/token"
+        ? { access_token: "synthetic-admin-token" }
+        : [],
+    );
+  });
+  const admin = { username: "fixture-admin", password: "synthetic-admin-password" };
+  await assert.rejects(
+    keycloakRealmAdmin("https://other.example.test/realms/oce", admin, "GET", "/clients"),
+    /Keycloak fixture/,
+  );
+  await assert.rejects(
+    keycloakRealmAdmin(keycloakIssuer, admin, "GET", "/clients/%2e%2e/%2e%2e/master"),
+    /realm admin path/,
+  );
+  assert.deepEqual(requests, []);
+  assert.deepEqual(await keycloakRealmAdmin(keycloakIssuer, admin, "GET", "/clients"), []);
+  assert.deepEqual(requests, [
+    {
+      url: "https://keycloak.oce.localhost/realms/master/protocol/openid-connect/token",
+      redirect: "error",
+    },
+    { url: "https://keycloak.oce.localhost/admin/realms/oce/clients", redirect: "error" },
+  ]);
+});
+
+test("Keycloak realm lifecycle and rotation reject redirects at every credential request", async (t) => {
+  const { createKeycloakTestRealm, rotateKeycloakClientSecret } =
+    await import("../helpers/ci-keycloak-realm.ts");
+  const requests: {
+    url: string;
+    method: string | undefined;
+    redirect: RequestRedirect | undefined;
+  }[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    requests.push({ url, method: init?.method, redirect: init?.redirect });
+    const target = new URL(url);
+    if (target.pathname === "/realms/master/protocol/openid-connect/token") {
+      return Response.json({ access_token: "synthetic-admin-token" });
+    }
+    if (target.pathname === "/admin/realms" && init?.method === "POST") {
+      return new Response(null, { status: 201 });
+    }
+    if (target.pathname === "/admin/realms/oce-partner" && init?.method === "DELETE") {
+      return new Response(null, { status: 204 });
+    }
+    if (target.pathname === "/admin/realms/oce-partner/clients") {
+      assert.deepEqual([...target.searchParams], [["clientId", "console&search=other"]]);
+      return Response.json([{ id: "client-1" }]);
+    }
+    if (target.pathname === "/admin/realms/oce-partner/clients/client-1/client-secret") {
+      return Response.json({ value: "synthetic-next-secret" });
+    }
+    assert.equal(
+      target.href,
+      "https://keycloak.oce.test/realms/oce-partner/protocol/openid-connect/token",
+    );
+    return Response.json({ error: "invalid_client" }, { status: 401 });
+  });
+  const admin = { username: "fixture-admin", password: "synthetic-admin-password" };
+  await assert.rejects(
+    rotateKeycloakClientSecret(
+      keycloakIssuer,
+      admin,
+      "console",
+      "synthetic-old-secret",
+      "https://other.example.test/realms/oce/protocol/openid-connect/token",
+    ),
+    /Keycloak fixture/,
+  );
+  assert.equal(requests.length, 0);
+  await t.test("the registered cleanup stays on the prepared server", async (child) => {
+    const realm = await createKeycloakTestRealm(child, keycloakIssuer, admin, "oce-partner");
+    assert.equal(realm.issuer, "https://keycloak.oce.localhost/realms/oce-partner");
+  });
+  assert.equal(
+    await rotateKeycloakClientSecret(
+      keycloakIssuer,
+      admin,
+      "console&search=other",
+      "synthetic-old-secret",
+      "https://keycloak.oce.test/realms/oce-partner/protocol/openid-connect/token",
+      "oce-partner",
+    ),
+    "synthetic-next-secret",
+  );
+  assert.equal(requests.length, 9);
+  assert.ok(requests.every((request) => request.redirect === "error"));
+  assert.ok(requests.some((request) => request.method === "DELETE"));
+});
 
 test("the Keycloak realm fixture holds no secret", async () => {
   const realm = parseRealm(await readFile(keycloakRealmFile, "utf8"));

@@ -31,6 +31,24 @@ import {
   preparedRepositoryInstallation,
 } from "./lib/prepared-repository-installation.ts";
 
+type OidcEnrollmentValues = Omit<ReturnType<typeof oidcEnrollmentPolicy>, "createAccount"> & {
+  createAccount:
+    | Exclude<ReturnType<typeof oidcEnrollmentPolicy>["createAccount"], { enabled: false }>
+    | { enabled: false; requireVerifiedEmail: boolean };
+};
+interface OidcProviderValues {
+  secretName?: string;
+  clientIdKey?: string;
+  clientSecretKey?: string;
+  issuer: string;
+  authorizationUrl: string;
+  tokenUrl: string;
+  jwksUrl: string;
+  tokenAuth?: string;
+  displayName?: string;
+  enrollment?: OidcEnrollmentValues;
+  legacyCallback?: boolean;
+}
 interface SignInValues {
   enabled: boolean;
   secretName?: string;
@@ -43,11 +61,8 @@ interface SignInValues {
   jwksUrl?: string;
   tokenAuth?: string;
   displayName?: string;
-  enrollment?: Omit<ReturnType<typeof oidcEnrollmentPolicy>, "createAccount"> & {
-    createAccount:
-      | Exclude<ReturnType<typeof oidcEnrollmentPolicy>["createAccount"], { enabled: false }>
-      | { enabled: false; requireVerifiedEmail: boolean };
-  };
+  enrollment?: OidcEnrollmentValues;
+  providers?: Record<string, OidcProviderValues>;
 }
 interface ExternalSignInValues {
   recoveryUserId?: string | undefined;
@@ -1114,6 +1129,10 @@ const oidcEndpoint =
 // must not name a port. Returns the lowercase host, or undefined.
 function oidcEndpointHost(value: string, { issuer = false } = {}) {
   const trimmed = value.trim();
+  // Match the API before URL parsing can strip an embedded tab or newline.
+  if (/\p{C}/u.test(trimmed)) {
+    return undefined;
+  }
   const match = oidcEndpoint.exec(trimmed);
   if (match === null || match[1]!.length > 253 || (issuer && /^https:\/\/[^/]*:/i.test(trimmed))) {
     return undefined;
@@ -1134,39 +1153,144 @@ function oidcEndpointHost(value: string, { issuer = false } = {}) {
     : undefined;
 }
 
-function renderOidc(source: InputRecord, diagnostics: Errors) {
-  const path: FieldPath = ["controlPlane", "oidc"];
-  const rendered = signInProvider(source, "oidc", diagnostics);
+type OidcAuthModule = typeof import("../apps/controller/src/auth/oidc.ts");
+interface OidcAuthRules {
+  MAX_OIDC_PROVIDERS: OidcAuthModule["MAX_OIDC_PROVIDERS"];
+  OIDC_PROVIDER_KEY_PATTERN: OidcAuthModule["OIDC_PROVIDER_KEY_PATTERN"];
+  OIDC_DISPLAY_NAME_PATTERN: OidcAuthModule["OIDC_DISPLAY_NAME_PATTERN"];
+  oidcDisplayNamesMatch: OidcAuthModule["oidcDisplayNamesMatch"];
+}
+
+function loadOidcRules(diagnostics: Errors): OidcAuthRules | undefined {
+  // Load the OIDC owner lazily so a plain checkout without node_modules still runs
+  // non-OIDC preflight checks (oidc.ts imports better-auth/oauth2).
+  let MAX_OIDC_PROVIDERS: OidcAuthModule["MAX_OIDC_PROVIDERS"];
+  let OIDC_PROVIDER_KEY_PATTERN: OidcAuthModule["OIDC_PROVIDER_KEY_PATTERN"];
+  let OIDC_DISPLAY_NAME_PATTERN: OidcAuthModule["OIDC_DISPLAY_NAME_PATTERN"];
+  let oidcDisplayNamesMatch: OidcAuthModule["oidcDisplayNamesMatch"];
+  try {
+    ({
+      MAX_OIDC_PROVIDERS,
+      OIDC_PROVIDER_KEY_PATTERN,
+      OIDC_DISPLAY_NAME_PATTERN,
+      oidcDisplayNamesMatch,
+    } = createRequire(import.meta.url)("../apps/controller/src/auth/oidc.ts"));
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code !== "MODULE_NOT_FOUND" &&
+      (error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND"
+    ) {
+      throw error;
+    }
+    diagnostics.errors.push(
+      "OIDC sign-in validation needs installed dependencies: run pnpm install first.",
+    );
+    return undefined;
+  }
+  return {
+    MAX_OIDC_PROVIDERS,
+    OIDC_PROVIDER_KEY_PATTERN,
+    OIDC_DISPLAY_NAME_PATTERN,
+    oidcDisplayNamesMatch,
+  };
+}
+
+const singleProviderOidcFields = [
+  "enrollment",
+  "issuer",
+  "authorizationUrl",
+  "tokenUrl",
+  "jwksUrl",
+  "secretName",
+  "clientIdKey",
+  "clientSecretKey",
+  "tokenAuth",
+  "displayName",
+];
+const oidcProviderFields = [...singleProviderOidcFields, "legacyCallback"];
+
+function renderOidcProvider(
+  source: InputRecord,
+  path: FieldPath,
+  options: { named: boolean; key?: string; displayNamePattern: RegExp },
+  diagnostics: Errors,
+): { values: OidcProviderValues; buttonLabel: string } {
+  const secretName = options.named
+    ? asString(source, [...path, "secretName"], diagnostics, resourceNameRule)
+    : optionalString(source, [...path, "secretName"], diagnostics, resourceNameRule);
+  const clientIdKey = optionalString(source, [...path, "clientIdKey"], diagnostics, secretKeyRule);
+  const clientSecretKey = optionalString(
+    source,
+    [...path, "clientSecretKey"],
+    diagnostics,
+    secretKeyRule,
+  );
+  // Omitted keys retain these chart defaults; a one-key override can collide too.
+  if ((clientIdKey ?? "client-id") === (clientSecretKey ?? "client-secret")) {
+    diagnostics.errors.push(
+      `${path.join(".")} client ID and client secret must use different Secret keys.`,
+    );
+  }
   const issuer = asString(source, [...path, "issuer"], diagnostics, {
     validate: (value) => oidcEndpointHost(value, { issuer: true }) !== undefined,
     description:
       "an https URL on port 443 with a DNS host name and no query or fragment, written without a port",
   });
-  rendered.issuer = issuer;
-  for (const key of ["authorizationUrl", "tokenUrl", "jwksUrl"] as const) {
-    rendered[key] = asString(source, [...path, key], diagnostics, {
-      validate: (value) => oidcEndpointHost(value) !== undefined,
-      description: "an https URL on port 443 with a DNS host name and no query or fragment",
-    });
-  }
+  const authorizationUrl = asString(source, [...path, "authorizationUrl"], diagnostics, {
+    validate: (value) => oidcEndpointHost(value) !== undefined,
+    description: "an https URL on port 443 with a DNS host name and no query or fragment",
+  });
+  const tokenUrl = asString(source, [...path, "tokenUrl"], diagnostics, {
+    validate: (value) => oidcEndpointHost(value) !== undefined,
+    description: "an https URL on port 443 with a DNS host name and no query or fragment",
+  });
+  const jwksUrl = asString(source, [...path, "jwksUrl"], diagnostics, {
+    validate: (value) => oidcEndpointHost(value) !== undefined,
+    description: "an https URL on port 443 with a DNS host name and no query or fragment",
+  });
   const tokenAuth = optionalString(source, [...path, "tokenAuth"], diagnostics, {
     validate: (value) => ["client_secret_post", "client_secret_basic"].includes(value),
     description: "client_secret_post or client_secret_basic",
   });
-  if (tokenAuth !== undefined) {
-    rendered.tokenAuth = tokenAuth;
+  let displayName: string | undefined;
+  let buttonLabel: string;
+  if (options.named) {
+    if (source.displayName === undefined) {
+      buttonLabel = options.key ?? "";
+    } else {
+      displayName = optionalString(source, [...path, "displayName"], diagnostics, {
+        validate: (value) => options.displayNamePattern.test(value.trim()),
+        description: "1 to 40 printable characters",
+      });
+      buttonLabel = displayName !== undefined ? displayName.trim() : "";
+    }
+  } else {
+    const rawDisplayName = source.displayName;
+    if (rawDisplayName === undefined) {
+      buttonLabel = "single sign-on";
+    } else if (typeof rawDisplayName !== "string") {
+      diagnostics.errors.push(
+        `${path.join(".")}.displayName must be 1 to 40 printable characters.`,
+      );
+      buttonLabel = "single sign-on";
+    } else {
+      const trimmed = rawDisplayName.trim();
+      if (trimmed.length > 0 && !options.displayNamePattern.test(trimmed)) {
+        diagnostics.errors.push(
+          `${path.join(".")}.displayName must be 1 to 40 printable characters.`,
+        );
+      }
+      if (rawDisplayName.length > 0) {
+        displayName = rawDisplayName;
+      }
+      buttonLabel = trimmed.length > 0 ? trimmed : "single sign-on";
+    }
   }
-  const displayName = optionalString(source, [...path, "displayName"], diagnostics, {
-    validate: (value) => /^[^\p{C}\p{Zl}\p{Zp}]{1,40}$/u.test(value.trim()),
-    description: "1 to 40 printable characters",
-  });
-  if (displayName !== undefined) {
-    rendered.displayName = displayName;
-  }
+  let enrollment: OidcEnrollmentValues | undefined;
   if (source.enrollment !== undefined) {
     try {
       const policy = oidcEnrollmentPolicy(source.enrollment);
-      rendered.enrollment = {
+      enrollment = {
         ...policy,
         // The resolved disabled policy has no Role; omit the internal null so
         // the rendered operator input still passes the same configuration parser.
@@ -1175,10 +1299,118 @@ function renderOidc(source: InputRecord, diagnostics: Errors) {
           : { enabled: false, requireVerifiedEmail: policy.createAccount.requireVerifiedEmail },
       };
     } catch (error) {
-      diagnostics.errors.push(`controlPlane.oidc.enrollment: ${(error as Error).message}`);
+      diagnostics.errors.push(`${path.join(".")}.enrollment: ${(error as Error).message}`);
     }
   }
-  return rendered;
+  return {
+    values: {
+      ...(secretName === undefined ? {} : { secretName }),
+      ...(clientIdKey === undefined ? {} : { clientIdKey }),
+      ...(clientSecretKey === undefined ? {} : { clientSecretKey }),
+      issuer,
+      authorizationUrl,
+      tokenUrl,
+      jwksUrl,
+      ...(tokenAuth === undefined ? {} : { tokenAuth }),
+      ...(displayName === undefined ? {} : { displayName }),
+      ...(enrollment === undefined ? {} : { enrollment }),
+    },
+    buttonLabel,
+  };
+}
+
+function renderOidc(source: InputRecord, hasGoogle: boolean, diagnostics: Errors): SignInValues {
+  const rules = loadOidcRules(diagnostics);
+  if (rules === undefined) {
+    return { enabled: true };
+  }
+  const {
+    MAX_OIDC_PROVIDERS,
+    OIDC_PROVIDER_KEY_PATTERN,
+    OIDC_DISPLAY_NAME_PATTERN,
+    oidcDisplayNamesMatch,
+  } = rules;
+  const seenLabels: string[] = hasGoogle ? ["Google"] : [];
+  const checkLabel = (path: string, buttonLabel: string) => {
+    const existing = seenLabels.find((label) => oidcDisplayNamesMatch(buttonLabel, label));
+    if (existing !== undefined) {
+      diagnostics.errors.push(
+        `${path} display label ${JSON.stringify(buttonLabel)} conflicts with another configured sign-in provider label ${JSON.stringify(existing)}.`,
+      );
+    } else {
+      seenLabels.push(buttonLabel);
+    }
+  };
+  if (source.providers === undefined) {
+    const { values, buttonLabel } = renderOidcProvider(
+      source,
+      ["controlPlane", "oidc"],
+      { named: false, displayNamePattern: OIDC_DISPLAY_NAME_PATTERN },
+      diagnostics,
+    );
+    checkLabel("controlPlane.oidc", buttonLabel);
+    return { enabled: true, ...values };
+  }
+  for (const field of singleProviderOidcFields) {
+    if (source[field] !== undefined) {
+      diagnostics.errors.push(
+        `controlPlane.oidc.${field} cannot be combined with controlPlane.oidc.providers.`,
+      );
+    }
+  }
+  const rawProviders = record(source.providers, "controlPlane.oidc.providers", diagnostics);
+  const providerKeys = Object.keys(rawProviders).sort();
+  if (
+    typeof source.providers === "object" &&
+    source.providers !== null &&
+    !Array.isArray(source.providers) &&
+    (providerKeys.length === 0 || providerKeys.length > MAX_OIDC_PROVIDERS)
+  ) {
+    diagnostics.errors.push(
+      `controlPlane.oidc.providers must define 1 to ${MAX_OIDC_PROVIDERS} providers.`,
+    );
+  }
+  const providers: Record<string, OidcProviderValues> = {};
+  let legacyCallbackKey: string | undefined;
+  for (const key of providerKeys) {
+    const providerPath: FieldPath = ["controlPlane", "oidc", "providers", key];
+    const providerLabel = providerPath.join(".");
+    if (!OIDC_PROVIDER_KEY_PATTERN.test(key)) {
+      diagnostics.errors.push(
+        `${providerLabel} key must match ${OIDC_PROVIDER_KEY_PATTERN.source}.`,
+      );
+    }
+    const providerSource = record(rawProviders[key], providerLabel, diagnostics);
+    closed(providerSource, providerLabel, oidcProviderFields, diagnostics);
+    const { values, buttonLabel } = renderOidcProvider(
+      providerSource,
+      providerPath,
+      { named: true, key, displayNamePattern: OIDC_DISPLAY_NAME_PATTERN },
+      diagnostics,
+    );
+    if (providerSource.legacyCallback !== undefined) {
+      const legacyCallback = asBoolean(
+        providerSource,
+        [...providerPath, "legacyCallback"],
+        diagnostics,
+      );
+      if (legacyCallback) {
+        if (legacyCallbackKey !== undefined) {
+          diagnostics.errors.push(
+            `at most one provider in controlPlane.oidc.providers may set legacyCallback: true (set on both ${legacyCallbackKey} and ${key}).`,
+          );
+        } else {
+          legacyCallbackKey = key;
+        }
+        values.legacyCallback = true;
+      }
+    }
+    if (buttonLabel.length > 0) {
+      checkLabel(providerLabel, buttonLabel);
+    }
+    providers[key] = values;
+  }
+  return { enabled: true, providers };
 }
 
 // Mirrors the chart's auth.google/auth.oidc checks. Activation is one-way, so every
@@ -1220,7 +1452,9 @@ function renderExternalSignIn(
     ...(controlPlane.google === undefined
       ? {}
       : { google: signInProvider(google, "google", diagnostics) }),
-    ...(controlPlane.oidc === undefined ? {} : { oidc: renderOidc(oidc, diagnostics) }),
+    ...(controlPlane.oidc === undefined
+      ? {}
+      : { oidc: renderOidc(oidc, controlPlane.google !== undefined, diagnostics) }),
   };
 }
 
@@ -1440,23 +1674,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
     diagnostics,
   );
   const oidc = section(controlPlane, "oidc", diagnostics, false);
-  closed(
-    oidc,
-    "controlPlane.oidc",
-    [
-      "enrollment",
-      "issuer",
-      "authorizationUrl",
-      "tokenUrl",
-      "jwksUrl",
-      "secretName",
-      "clientIdKey",
-      "clientSecretKey",
-      "tokenAuth",
-      "displayName",
-    ],
-    diagnostics,
-  );
+  closed(oidc, "controlPlane.oidc", [...singleProviderOidcFields, "providers"], diagnostics);
   const trustedProxy = section(controlPlane, "trustedProxy", diagnostics, false);
   closed(
     trustedProxy,
@@ -1555,15 +1773,32 @@ function dedicatedSecrets(
       : []),
     ["controlPlane.databaseCa.secretName", values.database.caSecretName, "ca"],
     ["controlPlane.gatewayApiKeySecretName", values.gatewayRouting.apiKeySecretName],
-    ...Object.entries(signInSecretDefaults)
-      .filter(([name]) => values.auth[name as "google" | "oidc"] !== undefined)
-      .map(
-        ([name, fallback]) =>
+    ...(values.auth.google === undefined
+      ? []
+      : [
           [
-            `controlPlane.${name}.secretName`,
-            values.auth[name as "google" | "oidc"]!.secretName ?? fallback,
+            "controlPlane.google.secretName",
+            values.auth.google.secretName ?? signInSecretDefaults.google,
           ] as const,
-      ),
+        ]),
+    ...(values.auth.oidc === undefined
+      ? []
+      : values.auth.oidc.providers !== undefined
+        ? Object.keys(values.auth.oidc.providers)
+            .sort()
+            .map(
+              (key) =>
+                [
+                  `controlPlane.oidc.providers.${key}.secretName`,
+                  values.auth.oidc!.providers![key]!.secretName,
+                ] as const,
+            )
+        : [
+            [
+              "controlPlane.oidc.secretName",
+              values.auth.oidc.secretName ?? signInSecretDefaults.oidc,
+            ] as const,
+          ]),
     ...(repository.enabled
       ? [
           ...(

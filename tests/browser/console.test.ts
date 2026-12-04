@@ -2188,6 +2188,195 @@ test("OIDC sign-in uses the discovered label and accepts only the discovered end
   await expectNoText(page, /Continue with Acme SSO/, () => waitForIdleFetches(page));
 });
 
+test("multi-provider OIDC renders buttons in server order, pins each start URL, and confirms via the named result route", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = namedResource(
+    await fixture.createNamespace("Partner workflow", { ready: true }),
+  );
+  const agent = namedResource(await fixture.createAgent(namespace.id, "Partner Agent"));
+  const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+  const envelope = (data: unknown) => ({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ data, meta: { requestId: "browser-multi-oidc" } }),
+  });
+  const corpEndpoint = "https://corp.example.test/oauth2/authorize";
+  const partnerEndpoint =
+    "https://partner.example.test/realms/partner/protocol/openid-connect/auth";
+  const attemptId = "p".repeat(43);
+  let sessionKey: string | undefined;
+  await page.route("**/api/auth/providers", (route) =>
+    route.fulfill(
+      envelope({
+        google: false,
+        oidc: true,
+        oidcSignIn: { label: "Corp SSO", authorizationUrl: corpEndpoint },
+        oidcProviders: [
+          { key: "corp", route: "oidc", label: "Corp SSO", authorizationUrl: corpEndpoint },
+          {
+            key: "insecure",
+            route: "oidc/insecure",
+            label: "Insecure SSO",
+            authorizationUrl: "http://insecure.example.test/authorize",
+          },
+          {
+            key: "partner",
+            route: "oidc/partner",
+            label: "Partner SSO",
+            authorizationUrl: partnerEndpoint,
+          },
+        ],
+        password: true,
+        sessionBinding: true,
+      }),
+    ),
+  );
+  const starts = [
+    `${corpEndpoint}?client_id=wrong-provider`,
+    `${partnerEndpoint}?client_id=partner&state=s`,
+  ];
+  await page.route("**/api/auth/providers/oidc/partner/start", (route) =>
+    route.fulfill(envelope({ url: starts.shift(), attemptId })),
+  );
+  await page.route("https://partner.example.test/**", async (route) => {
+    const signedIn = await page.context().request.post(`${fixture.origin}/api/auth/sign-in/email`, {
+      headers: { origin: fixture.origin },
+      data: { email: fixture.credentials.email, password: fixture.credentials.password },
+    });
+    assert.equal(signedIn.status(), 200);
+    const session = await page.context().request.get(`${fixture.origin}/api/auth/session`);
+    const body: unknown = await session.json();
+    const key = jsonObject(jsonObject(body).data).sessionKey;
+    assert.ok(typeof key === "string");
+    sessionKey = key;
+    await route.fulfill({ status: 302, headers: { location: `${fixture.origin}/console/` } });
+  });
+  await page.route("**/api/auth/providers/oidc/partner/result", async (route) => {
+    const submitted: unknown = route.request().postDataJSON();
+    assert.equal(jsonObject(submitted).attemptId, attemptId);
+    await route.fulfill(envelope({ sessionKey }));
+  });
+
+  await page.goto(
+    `${fixture.origin}/console/agents/${agent.id}?namespace=${namespace.id}&tab=credentials`,
+  );
+  const partner = page.getByRole("button", { name: "Continue with Partner SSO", exact: true });
+  await partner.waitFor();
+  assert.deepEqual(await page.locator(".auth-providers button").allTextContents(), [
+    "Continue with Corp SSO",
+    "Continue with Partner SSO",
+  ]);
+  assert.equal(await page.getByRole("button", { name: "Continue with Insecure SSO" }).count(), 0);
+
+  // A cross-provider authorization URL from another configured OIDC provider is rejected.
+  await partner.click();
+  await page
+    .getByText("Partner SSO sign-in is unavailable. Try again or use your password.", {
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(requests.includes("/api/auth/providers/oidc/partner/result"), false);
+
+  await partner.click();
+  await page.waitForURL(`**/console/agents/${agent.id}?namespace=${namespace.id}&tab=credentials`);
+  await page.getByRole("heading", { name: "Partner Agent", exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("tab", { name: "Credentials", exact: true }).getAttribute("aria-selected"),
+    "true",
+  );
+  assert.equal(requests.includes("/api/auth/providers/oidc/partner/start"), true);
+  assert.equal(requests.includes("/api/auth/providers/oidc/partner/result"), true);
+  assert.equal(requests.includes("/api/auth/providers/oidc/start"), false);
+  assert.equal(requests.includes("/api/auth/providers/oidc/result"), false);
+  assert.equal(requests.includes("/api/auth/providers/google/result"), false);
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem("occ.console.externalAttempt")),
+    null,
+  );
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("occ.console.loginIntent")), null);
+});
+
+test("named OIDC callback errors name the provider, ignore invalid routes, and hide recovery-only password sign-in", async (t) => {
+  const fixture = await signInApp(t);
+  const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
+  let password = false;
+  await page.route("**/api/auth/providers", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          google: false,
+          oidc: false,
+          oidcProviders: [
+            {
+              key: "partner",
+              route: "oidc/partner",
+              label: "Partner SSO",
+              authorizationUrl: "https://partner.example.test/oauth2/authorize",
+            },
+          ],
+          password,
+          sessionBinding: true,
+        },
+        meta: { requestId: "browser-named-oidc-errors" },
+      }),
+    }),
+  );
+
+  // Named-only OIDC (with oidc: false and google: false) still hides password sign-in under recovery-only.
+  await page.goto(`${fixture.origin}/console/login`);
+  const partner = page.getByRole("button", { name: "Continue with Partner SSO", exact: true });
+  const recovery = page.getByRole("button", { name: "Recovery sign-in", exact: true });
+  await partner.waitFor();
+  assert.equal(await recovery.isVisible(), true);
+  assert.equal(await page.getByLabel("Password").isVisible(), false);
+  assert.equal(await page.locator("#username-hint").isVisible(), false);
+  await recovery.click();
+  assert.equal(await recovery.isVisible(), false);
+  await page.getByText("Use the recovery account's email.", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Password").isVisible(), true);
+
+  // Callback errors use the remembered label for the named route.
+  await page.goto(`${fixture.origin}/console/?authError=oidc/partner`);
+  await page
+    .getByText(
+      "Could not sign in with Partner SSO. Try again, or ask an Installation administrator to attach your Partner SSO identity to your account.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(await page.getByLabel("Password").isVisible(), false);
+  assert.equal(await recovery.isVisible(), true);
+
+  await page.goto(`${fixture.origin}/console/?authError=oidc/partner&authReason=account-disabled`);
+  await page
+    .getByText(
+      "Your account is disabled, so you cannot sign in with Partner SSO. Ask an Installation administrator to enable it.",
+      { exact: true },
+    )
+    .waitFor();
+
+  password = true;
+  await page.goto(`${fixture.origin}/console/?authError=oidc/partner`);
+  await page
+    .getByText("Could not sign in with Partner SSO. Try again or use your password.", {
+      exact: true,
+    })
+    .waitFor();
+
+  // Invalid authError values are ignored completely.
+  await page.goto(`${fixture.origin}/console/?authError=oidc/../bad&authReason=account-disabled`);
+  await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+  await expectNoText(page, /Could not sign in|disabled|single sign-on/, () =>
+    waitForIdleFetches(page),
+  );
+});
+
 test("unknown provider callback reasons keep the generic refusal", async (t) => {
   const fixture = await signInApp(t);
   const { page } = await newPage(t, fixture);

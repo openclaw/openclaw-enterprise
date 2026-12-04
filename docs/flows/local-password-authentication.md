@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: "2026-11-18 20:21"
-last_updated_session: "authoring-run/b1e7eb2d-074c-4160-95df-a704f3d29ce9"
+updated: "2026-12-03 22:39"
+last_updated_session: "authoring-run/bb414793-18af-46f2-bb46-fbf10aa5361a"
 ---
 
 # Bootstrap and human authentication flow
@@ -14,9 +14,8 @@ Human sign-in requires exact IAM authorization.
 ## Entry Points
 
 - Trigger: `node scripts/bootstrap-installation.mjs` with `NODE_ENV=development`
-  or `production`, `POST /api/auth/sign-in/email`, `POST /api/auth/providers/oidc/start`,
-  `GET /api/auth/providers/oidc/callback`, the matching `google` routes, or a protected
-  controller request.
+  or `production`, `POST /api/auth/sign-in/email`, external sign-in under
+  `/api/auth/providers`, or a protected controller request.
 - Source: [`scripts/bootstrap-installation.mjs`](../../scripts/bootstrap-installation.mjs),
   [`apps/controller/src/auth/index.ts:createControllerAuth`](../../apps/controller/src/auth/index.ts),
   and [`apps/controller/src/index.ts:createFastifyApp`](../../apps/controller/src/index.ts).
@@ -167,28 +166,26 @@ check account, method, version and Principal; sessions expire after eight hours
 without refresh. HTTPS uses the [shared session cookie](../reference/authentication.md#native-admin-shared-sessions);
 session reads and logout reject duplicates.
 
-OIDC start reaches `auth/human-login.ts:oidcProvider`. It binds the five-minute
-attempt to the provider instance, client-secret digest, and enrollment-policy
-digest; `createPostgresControllerAuth` resolves default Groups first. The attempt
-stores state and browser-secret digests, callback, and PKCE verifier. A host-only
-HttpOnly cookie binds the browser. Callback consumption commits before exchange;
-invalid or consumed attempts cannot exchange codes.
+`auth/oidc.ts:oidcLoginConfigurations` resolves up to eight providers in
+`OCC_AUTH_OIDC_PROVIDERS` order. `createPostgresControllerAuth` resolves default
+Groups. The Console uses labels and routes from `GET /api/auth/providers`.
+`auth/index.ts:resolveOidcRoutes` selects the exact route for start, callback,
+and result. Named providers use `oidc/<key>`. One can keep `oidc` instead with
+`legacyCallback: true`.
 
-`auth/oidc.ts:oidcLoginConfiguration` pins the selected HTTPS endpoints.
-`exchangeOidcSubject` sends client authentication only to the token URL, fetches
-the selected JWKS, and checks the issuer exactly;
-`auth/provider-transport.ts:providerJSON` refuses redirects.
+`auth/human-login.ts:oidcProvider` binds the callback URL to that route.
+The five-minute attempt binds issuer, client ID, client-secret and policy
+digests, state and browser-secret digests, callback, and PKCE verifier. A
+host-only HttpOnly cookie binds the browser. Callback commits
+attempt consumption before exchange.
 
-`apps/controller/src/auth/oidc.ts:exchangeOidcSubject` verifies the ID token and,
-when configured, its admission claim. One string is one group. Arrays require
-strings only. Matching is exact and case-sensitive, with no trimming or comma
-splitting. Missing, malformed or unmatched claims fail before account lookup.
-Signed `sub` selects the identity. Only eligible unknown identities reach
-[enrollment profile checks](#6-enroll-an-oidc-identity). No provider token enters State.
-
-The signed login receipt binds provider, session and attempt. The Console
-[consumes it once](../reference/authentication/external-sign-in.md) with the
-matching origin and session cookie.
+`auth/oidc.ts:exchangeOidcSubject` uses the pinned token and JWKS endpoints.
+`auth/provider-transport.ts:providerJSON` refuses redirects. The exchange checks
+the exact issuer and configured signed admission claim (string or string array)
+before lookup by `sub`. Only eligible unknown identities reach [enrollment](#6-enroll-an-oidc-identity).
+State receives no provider token. The Console [redeems the signed provider,
+session and attempt receipt once](../reference/authentication/external-sign-in.md)
+with matching origin and session cookie.
 
 Google reuses `auth/human-login.ts:externalProviderEndpoints`.
 `apps/controller/src/auth/google.ts:exchangeGoogleSubject` verifies its ID token,
@@ -202,12 +199,13 @@ header hops.
 
 Password admission validates email before known-device or State reads.
 Each profile owns its refusal audit. See [errors and failure accounting](../reference/authentication.md#session-lifecycle).
-Google and OIDC share process-local rate and concurrency limits for start,
-callback and result admission (`keyedAdmission`). The key is the client address
-behind trusted proxies or the browser cookie otherwise. Provider HTTP shares a
-deadline and response-byte cap. State limits pending attempts and expired cleanup,
-and stores attempt and session deadlines. Cookie Max-Age subtracts monotonic
-elapsed time. Expired completion releases no cookie.
+`auth/human-login.ts:externalProviderEndpoints` limits callbacks before exchange.
+One provider gets four active callbacks per key, eight per controller.
+With N providers (including Google), each gets two per key and four per controller
+within shared limits of 2N and 4N. The rate limit still spans providers. See
+[admission keys, start and result limits, and transport bounds](../reference/authentication/external-sign-in.md#session-and-recovery-controls).
+State limits pending attempts and expired cleanup, and stores deadlines.
+Cookie Max-Age subtracts monotonic elapsed time. Expired completion releases no cookie.
 
 `scripts/auth-maintain.ts` calls
 `scripts/lib/auth-maintain-arguments.ts:parseAuthMaintainArguments` before
@@ -350,6 +348,8 @@ issuing its cookie.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 22:39: Trace named OIDC routing and callback limits. (authoring-run/bb414793-18af-46f2-bb46-fbf10aa5361a - 2c3c13eec6e1c03d6f58785d5baf062100cf990a)
 
 - 2026-11-18 20:21: Trace the PostgreSQL password session and audit commit. (authoring-run/b1e7eb2d-074c-4160-95df-a704f3d29ce9 - 86265b4ed8e8b22ae3882889d4febccdef1b5f65)
 

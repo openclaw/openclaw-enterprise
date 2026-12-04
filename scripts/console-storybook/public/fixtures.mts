@@ -16,6 +16,7 @@ import type {
   SecretReference,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
+import type { NamedOidcProvider } from "./scenario-groups/sign-in.mts";
 import type { StoredConfiguration } from "./configuration-store.mts";
 import { createConfigurationStore } from "./configuration-store.mts";
 import { candidateDeploymentError } from "./deployment-fixture.mts";
@@ -105,6 +106,7 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     emptyBackends?: boolean;
     harnessGrantMissing?: boolean;
     oidcEnabled?: boolean;
+    oidcProviders?: readonly NamedOidcProvider[];
     googleEnabled?: boolean;
     passwordRecoveryOnly?: boolean;
     namespaceDeleteDenied?: boolean;
@@ -448,31 +450,33 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const answer = async (url: URL, method: string, body: unknown): Promise<Response> => {
     const path = url.pathname;
     if (path === "/api/auth/providers" && method === "GET") {
+      const named = scenario.oidcProviders;
+      const legacy =
+        named?.find((provider) => provider.route === "oidc") ??
+        (scenario.oidcEnabled
+          ? { label: "single sign-on", authorizationUrl: "https://idp.example.test/authorize" }
+          : undefined);
+      const google = scenario.googleEnabled === true;
       return response({
-        oidc: scenario.oidcEnabled === true,
-        ...(scenario.oidcEnabled
-          ? {
-              oidcSignIn: {
-                label: "single sign-on",
-                authorizationUrl: "https://idp.example.test/authorize",
-              },
-            }
-          : {}),
-        google: scenario.googleEnabled === true,
+        oidc: legacy !== undefined,
+        ...(legacy && {
+          oidcSignIn: { label: legacy.label, authorizationUrl: legacy.authorizationUrl },
+        }),
+        ...(named && { oidcProviders: named }),
+        google,
         password: scenario.passwordRecoveryOnly !== true,
-        sessionBinding: scenario.oidcEnabled === true || scenario.googleEnabled === true,
+        sessionBinding: google || legacy !== undefined || (named?.length ?? 0) > 0,
       });
     }
     if (
-      (path === "/api/auth/providers/oidc/start" || path === "/api/auth/providers/google/start") &&
+      /^\/api\/auth\/providers\/(?:google|oidc(?:\/[a-z][a-z0-9-]{0,31})?)\/start$/.test(path) &&
       method === "POST"
     ) {
       // Keep the preview local; provider navigation needs real backend verification.
       return error(503);
     }
     if (
-      (path === "/api/auth/providers/oidc/result" ||
-        path === "/api/auth/providers/google/result") &&
+      /^\/api\/auth\/providers\/(?:google|oidc(?:\/[a-z][a-z0-9-]{0,31})?)\/result$/.test(path) &&
       method === "POST"
     ) {
       return response({ sessionKey: session.sessionKey });

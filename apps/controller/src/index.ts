@@ -107,7 +107,9 @@ import {
 } from "./auth/configuration.ts";
 import {
   isAuthCommitOutcomeUnknown,
+  MAX_OIDC_PROVIDERS,
   OCC_SERVICE_KEY_HEADER,
+  OIDC_PROVIDER_KEY_PATTERN,
   SERVICE_KEY_NAME_MAX_LENGTH,
   ServiceKeyNameRefused,
   type ClientAddressConfiguration,
@@ -2866,12 +2868,33 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               oidcSignIn: {
                 type: "object",
                 description:
-                  "Present only when OIDC sign-in is configured: the Console's button label and the configured authorization endpoint that the start URL must use.",
+                  "Present only when OIDC sign-in is configured on the legacy /oidc route: the Console's button label and the configured authorization endpoint that the start URL must use.",
                 additionalProperties: false,
                 required: ["label", "authorizationUrl"],
                 properties: {
                   label: { type: "string", minLength: 1, maxLength: 40 },
                   authorizationUrl: { type: "string", format: "uri" },
+                },
+              },
+              oidcProviders: {
+                type: "array",
+                description:
+                  "Present only when named OIDC sign-in providers are configured: each provider's key, route segment, Console button label and configured authorization endpoint.",
+                minItems: 1,
+                maxItems: MAX_OIDC_PROVIDERS,
+                items: {
+                  type: "object",
+                  additionalProperties: false,
+                  required: ["key", "route", "label", "authorizationUrl"],
+                  properties: {
+                    key: { type: "string", pattern: OIDC_PROVIDER_KEY_PATTERN.source },
+                    route: {
+                      type: "string",
+                      pattern: "^oidc(?:/[a-z][a-z0-9-]{0,31})?$",
+                    },
+                    label: { type: "string", minLength: 1, maxLength: 40 },
+                    authorizationUrl: { type: "string", format: "uri" },
+                  },
                 },
               },
               password: {
@@ -2887,17 +2910,20 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       async (request, reply) => {
         reply.header("cache-control", "no-store");
         const google = options.auth.googleEnabled === true;
-        const oidc = options.auth.oidcEnabled === true;
+        const oidc = options.auth.oidcSignIn !== undefined;
+        const oidcProviders =
+          options.auth.oidcProviders !== undefined && options.auth.oidcProviders.length > 0
+            ? options.auth.oidcProviders
+            : undefined;
         const password = options.auth.passwordSignIn !== "recovery-only";
         return {
           data: {
             google,
             oidc,
-            ...(oidc && options.auth.oidcSignIn !== undefined
-              ? { oidcSignIn: options.auth.oidcSignIn }
-              : {}),
+            ...(oidc ? { oidcSignIn: options.auth.oidcSignIn } : {}),
+            ...(oidcProviders === undefined ? {} : { oidcProviders }),
             password,
-            sessionBinding: google || oidc,
+            sessionBinding: google || options.auth.oidcEnabled === true,
           },
           meta: { requestId: request.id },
         };
@@ -2989,6 +3015,113 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         async (request, reply) => options.auth[`${provider.name}Result`](request, reply),
       );
     }
+    const namedOidcParams = {
+      type: "object",
+      additionalProperties: false,
+      required: ["providerKey"],
+      properties: {
+        providerKey: { type: "string", pattern: OIDC_PROVIDER_KEY_PATTERN.source },
+      },
+    };
+    routes.post(
+      "/api/auth/providers/oidc/:providerKey/start",
+      {
+        ...requestAuditHooks({ operationId: "startNamedOidcSignIn", method: "POST" }),
+        schema: {
+          operationId: "startNamedOidcSignIn",
+          summary: "Start named OIDC sign-in for an enrolled account",
+          description:
+            "Requires the exact configured browser Origin and, when Sec-Fetch-Site is present, same-origin. Creates a one-use browser-bound login attempt for the named OIDC provider and returns its public attemptId for the result exchange; does not create an account or grant access.",
+          tags: ["Authentication"],
+          security: [],
+          params: namedOidcParams,
+          response: {
+            400: { description: "Bad Request", ...error },
+            ...responses({
+              type: "object",
+              additionalProperties: false,
+              required: ["url", "attemptId"],
+              properties: {
+                url: { type: "string", format: "uri" },
+                attemptId: { type: "string", pattern: "^[A-Za-z0-9_-]{43}$" },
+              },
+            }),
+            403: { description: "Forbidden", ...error },
+          },
+        },
+      },
+      async (request, reply) =>
+        options.auth.oidcStart(
+          request,
+          reply,
+          (request.params as { providerKey: string }).providerKey,
+        ),
+    );
+    // The login producer records callbacks bound to a real attempt. Unmatched callbacks do
+    // not identify an actor or an attempt and use only the existing operational counter.
+    routes.get(
+      "/api/auth/providers/oidc/:providerKey/callback",
+      {
+        schema: {
+          operationId: "completeNamedOidcSignIn",
+          summary: "Complete an enrolled named OIDC sign-in",
+          description:
+            "Consumes the browser-bound attempt for the named OIDC provider before provider exchange. Redirects to Console after session and audit commit or with a fixed failure classification.",
+          tags: ["Authentication"],
+          security: [],
+          params: namedOidcParams,
+          response: {
+            302: { description: "Redirect to Console", type: "null" },
+            400: { description: "Bad Request", ...error },
+          },
+        },
+      },
+      async (request, reply) =>
+        options.auth.oidcCallback(
+          request,
+          reply,
+          (request.params as { providerKey: string }).providerKey,
+        ),
+    );
+    routes.post(
+      "/api/auth/providers/oidc/:providerKey/result",
+      {
+        ...requestAuditHooks({ operationId: "confirmNamedOidcSignIn", method: "POST" }),
+        schema: {
+          operationId: "confirmNamedOidcSignIn",
+          summary: "Confirm which session a named OIDC sign-in created",
+          description:
+            "Requires the configured browser Origin, the one-use login receipt cookie set by the callback, the matching attemptId and the session cookie that callback issued. Returns that session's sessionKey; never issues or extends a session.",
+          tags: ["Authentication"],
+          security: [{ sessionCookie: [] }],
+          params: namedOidcParams,
+          body: {
+            type: "object",
+            additionalProperties: false,
+            required: ["attemptId"],
+            properties: { attemptId: { type: "string", pattern: "^[A-Za-z0-9_-]{43}$" } },
+          },
+          response: {
+            // A body without the exact attemptId or an invalid providerKey fails the schema.
+            400: { description: "Bad Request", ...error },
+            ...responses({
+              type: "object",
+              additionalProperties: false,
+              required: ["sessionKey"],
+              properties: { sessionKey: { type: "string" } },
+            }),
+            403: { description: "Forbidden", ...error },
+            ...bodyErrors,
+          },
+        },
+      },
+      async (request, reply) =>
+        options.auth.oidcResult(
+          request,
+          reply,
+          (request.params as { providerKey: string }).providerKey,
+        ),
+    );
 
     function accountAdmission(operation: RequestOperation) {
       return {
@@ -3206,9 +3339,17 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       },
       {
         operationName: "oidc",
+        action: "openclaw.auth.accounts.oidc",
         path: "/api/auth/accounts/:userId/providers/oidc",
         operationId: "attachOidcIdentity",
         summary: "Attach an exact OIDC identity to an existing account",
+      },
+      {
+        operationName: "oidc-named",
+        action: "openclaw.auth.accounts.oidc",
+        path: "/api/auth/accounts/:userId/providers/oidc/:providerKey",
+        operationId: "attachNamedOidcIdentity",
+        summary: "Attach an exact named OIDC identity to an existing account",
       },
       {
         operationName: "disable",
@@ -3235,12 +3376,14 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         summary: "Detach an external sign-in identity from an account",
       },
     ] as const;
-    for (const { operationName, path, operationId, summary } of accountOperations) {
+    for (const entry of accountOperations) {
+      const { operationName, path, operationId, summary } = entry;
+      const action = "action" in entry ? entry.action : `openclaw.auth.accounts.${operationName}`;
       const operation = installationAuthOperation({
         operationId,
         method: "POST",
         path,
-        action: `openclaw.auth.accounts.${operationName}`,
+        action,
         summary,
       });
       routes.post(
@@ -3267,12 +3410,16 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             }
             const { subject } = request.body as { subject: string };
             await options.auth.attachGoogle(userId, subject, actor, expectedVersion);
-          } else if (operationName === "oidc") {
+          } else if (operationName === "oidc" || operationName === "oidc-named") {
             if (!options.auth.attachOidc || !options.auth.oidcEnabled) {
               throw failure(409, "RESOURCE_CONFLICT", "OIDC sign-in is not configured.");
             }
             const { subject } = request.body as { subject: string };
-            await options.auth.attachOidc(userId, subject, actor, expectedVersion);
+            const providerKey =
+              operationName === "oidc-named"
+                ? (request.params as { providerKey: string }).providerKey
+                : undefined;
+            await options.auth.attachOidc(userId, subject, actor, expectedVersion, providerKey);
           } else if (operationName === "detach") {
             if (!options.auth.detachMethod) {
               throw dependencyUnavailable();

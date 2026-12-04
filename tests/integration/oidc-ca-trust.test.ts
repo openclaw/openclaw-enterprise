@@ -82,7 +82,7 @@ const callbackObservation = Type.Object({
 test(
   "OIDC CA chart wiring adds trust only to the API and preserves Gateway selection",
   tooling,
-  async () => {
+  async (t) => {
     for (const gateway of [{}, gatewayValues, externalGateway, externalGatewayCa]) {
       const original = await render({ ...oidcValues, ...gateway, ...databaseCaValues });
       const configured = await render({ ...oidcValues, ...gateway, ...caValues });
@@ -167,6 +167,80 @@ test(
       );
       assert.equal(pod(original, "api").initContainers, undefined);
     }
+
+    await t.test(
+      "shared auth.oidc.caSecretName mounts cleanly when auth.oidc.providers is configured",
+      async () => {
+        const multiOidcValues = {
+          "auth.recoveryUserId": "existing-administrator",
+          "auth.oidc.enabled": "true",
+          "auth.oidc.providers.corp.issuer": "https://corp.sso.example.test",
+          "auth.oidc.providers.corp.authorizationUrl": "https://corp.sso.example.test/authorize",
+          "auth.oidc.providers.corp.tokenUrl": "https://corp.sso.example.test/token",
+          "auth.oidc.providers.corp.jwksUrl": "https://corp.sso.example.test/jwks",
+          "auth.oidc.providers.corp.secretName": "occ-oidc-corp",
+          "auth.oidc.providers.partner.issuer": "https://partner.sso.example.test",
+          "auth.oidc.providers.partner.authorizationUrl":
+            "https://partner.sso.example.test/authorize",
+          "auth.oidc.providers.partner.tokenUrl": "https://partner.sso.example.test/token",
+          "auth.oidc.providers.partner.jwksUrl": "https://partner.sso.example.test/jwks",
+          "auth.oidc.providers.partner.secretName": "occ-oidc-partner",
+        };
+        const configured = await render({ ...multiOidcValues, ...caValues });
+        const api = pod(configured, "api");
+        const init = assembler(api);
+        const container = firstContainer(api);
+        assert.deepEqual(secretVolume(api, "oidc-ca"), {
+          secretName: "idp-ca",
+          items: [{ key: "roots.pem", path: "ca.crt" }],
+        });
+        assert.deepEqual(
+          container.env.filter(({ name }) => name === "NODE_EXTRA_CA_CERTS"),
+          [{ name: "NODE_EXTRA_CA_CERTS", value: "/etc/openclaw/api-extra-ca/ca.crt" }],
+        );
+        assert.deepEqual(
+          container.env.filter(({ name }) => name === "OCC_AUTH_OIDC_PROVIDERS"),
+          [{ name: "OCC_AUTH_OIDC_PROVIDERS", value: "corp,partner" }],
+        );
+        assert.equal(
+          container.volumeMounts.find(({ name }) => name === "api-extra-ca")?.readOnly,
+          true,
+        );
+        assert.equal(
+          container.volumeMounts.some(({ name }) => name === "oidc-ca"),
+          false,
+        );
+        assert.deepEqual(init.env, [
+          {
+            name: "OCC_CA_SOURCES",
+            value: JSON.stringify({
+              "/etc/openclaw/oidc-ca/ca.crt":
+                'auth.oidc.caSecretName Secret "idp-ca" key "roots.pem"',
+            }),
+          },
+        ]);
+        const worker = pod(configured, "worker");
+        assert.equal(worker.initContainers, undefined);
+        assert.equal(
+          firstContainer(worker).env.some(({ name }) => name.startsWith("OCC_AUTH_OIDC_")),
+          false,
+        );
+        // The shared CA Secret must not collide with any named provider's credential Secret.
+        await assert.rejects(
+          renderProductionChart({
+            ...multiOidcValues,
+            ...caValues,
+            "auth.oidc.caSecretName": "occ-oidc-corp",
+          }),
+          (failure: unknown) => {
+            const error = execFailure(failure);
+            assert.equal(error.code, 1);
+            assert.match(error.stderr, /auth\.oidc\.caSecretName must name a dedicated Secret/);
+            return true;
+          },
+        );
+      },
+    );
   },
 );
 

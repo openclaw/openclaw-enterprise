@@ -198,13 +198,14 @@ suites for those outcomes.
 
 ## Keycloak OIDC tests
 
-The `keycloak-oidc` lane checks real browser sign-in, key rotation, rejection,
-and sign-out against a disposable Keycloak server. It uses generated fixture
-credentials and an in-process production API with PostgreSQL.
+The `keycloak-oidc` lane verifies browser sign-in, key rotation, rejection,
+sign-out, and multi-provider OIDC against Keycloak realms (in-process on
+PostgreSQL and via Helm on k3d).
 
 ### Verified Keycloak flows
 
-The [cases](../../tests/integration/keycloak-oidc-sign-in.test.mjs) check:
+The [in-process](../../tests/integration/keycloak-oidc-sign-in.test.mjs) and
+[Helm/k3d](../../tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts) cases check:
 
 | Case                               | Evidence                                                                                                                                                                    |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -214,12 +215,13 @@ The [cases](../../tests/integration/keycloak-oidc-sign-in.test.mjs) check:
 | Signing-key rotation               | A new key signs the next successful sign-in without a controller restart.                                                                                                   |
 | Unattached user                    | Sign-in is rejected and audited; no OCE user or session is created.                                                                                                         |
 | Sign-out and user disablement      | OCE sign-out ends its session; the surviving Keycloak session permits sign-in again. Disabling the user blocks the next sign-in but leaves the existing OCE session active. |
+| Multi-provider realms and Helm/k3d | Two realms check dual sign-in, enrollment, cross-provider refusal, rotation/removal, and live Helm upgrades on k3d.                                                         |
 
 A skipped or missing case fails the lane.
 
 ### Run the Keycloak lane
 
-You need Node.js 24, Docker or Podman, OpenSSL, and
+You need Node.js 24, Docker or Podman, OpenSSL, `k3d`, `kubectl`, `helm`, and
 [Chromium](local.md#console-browser-checks). Docker requires a free, bindable
 `127.0.0.1:443`. Set `OCC_DOCKER_BIN=podman` for Podman and keep
 `127.0.0.1:18443` free. The browser and host-side test requests use that socket

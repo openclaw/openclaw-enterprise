@@ -30,7 +30,12 @@ Activation enrolls qualifying existing accounts and reports accounts that cannot
 sign in. Account creation remains available after activation.
 
 A human administrator explicitly attaches the provider's immutable subject to an
-existing OCE account. Attachment keeps its user ID, Principal and grants, advances
+existing OCE account (`POST /api/auth/accounts/:userId/providers/oidc` for
+single-provider OIDC or `POST /api/auth/accounts/:userId/providers/oidc/:providerKey`
+for a named provider under `auth.oidc.providers.<key>`). Each OIDC identity is
+scoped to `(issuer, clientId, subject)` through the derived provider instance ID,
+isolating identities across configured providers even when subjects or issuers
+overlap. Attachment keeps the account's user ID, Principal and grants, advances
 its account version, and invalidates sessions and pending proofs. An identity
 already held by another account returns `409 RESOURCE_CONFLICT`. Email association,
 identity transfer and self-service linking are unsupported. Opt-in
@@ -47,10 +52,14 @@ Repository GitHub credentials remain separate.
 ## Browser callback and audit
 
 `GET /api/auth/providers` returns `google`, `oidc`, `password` and `sessionBinding`.
-When OIDC is configured, `oidcSignIn` supplies its `label` and `authorizationUrl`.
-A same-origin `POST /api/auth/providers/oidc/start` returns `data.url` and a public
-`data.attemptId`, and sets a browser-binding cookie. Google uses the matching
-`google` routes. Callers cannot select callback or return destinations.
+When single-provider OIDC is configured, `oidcSignIn` supplies its `label` and
+`authorizationUrl`; when named providers are configured, `oidcProviders` lists each
+entry's `key`, `route`, `label`, and `authorizationUrl`. A same-origin
+`POST /api/auth/providers/<route>/start` (`oidc` for single-provider or the one
+`legacyCallback: true` provider; `oidc/:providerKey` for other named providers)
+returns `data.url` and a public `data.attemptId`, and sets a browser-binding cookie.
+Google uses the matching `google` routes. Callers cannot select callback or return
+destinations.
 
 The callback consumes a five-minute, browser-bound attempt before exchanging its
 code. Signature, issuer, audience, expiry and nonce checks precede identity lookup.
@@ -218,13 +227,20 @@ sign-in can still sign in on that attempt with the correct password. Under
 `recovery-only`, only the recovery account can do so. If the limit blocks
 sign-in, the API returns `429` with `Retry-After`. A browser with a valid
 [known-device cookie](../authentication.md#known-devices) for the email spends its own
-budget instead. Google and OIDC start, callback, and result each allow 30
-requests/minute and four active per client address, eight active in all; a sign-in
-spends one of each. Without
-[trusted proxies](../cheatsheets/environment-variables.md#controller-and-authentication)
-every browser behind an ingress shares its address, so the address is never a key:
-callback and result key on the browser's attempt and receipt cookies, and start is
-limited only by the active request cap and the 1,000 pending attempts (oldest evicted).
+budget instead.
+
+Each external sign-in uses one start, one callback, and one result request. Each
+step allows 30 requests per minute per key across Google and OIDC. Start and
+result each allow four active requests per key and eight in total. With one
+provider, callback has the same limits. With two or more providers, each provider
+can handle up to two active callbacks per key and four in total. Across all providers,
+multiply those limits by the number of configured providers, including Google
+if enabled. For example, three providers allow six per key and twelve in total.
+
+With [trusted proxies](../cheatsheets/environment-variables.md#controller-and-authentication),
+the key is the client address. Without them, callback and result use the browser's
+attempt and receipt cookies, respectively. Start has no per-key limit in this case.
+The active request cap and the 1,000 pending attempts (oldest evicted) still apply.
 Startup and Helm's install notes warn
 ([trusted proxies](../settings/production.md#external-sign-in-and-trusted-proxies)).
 A 4,096-key table bounds memory. Provider calls share a ten-second deadline, refuse

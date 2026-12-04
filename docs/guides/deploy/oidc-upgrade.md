@@ -177,3 +177,38 @@ access separately.
 Reconcile account disablements, session revocations and service-key revocations
 that occurred after the selected recovery point. Check existing sessions
 separately from new sign-ins.
+
+## Upgrade from single-provider to multiple OIDC providers
+
+Move an existing single-provider `auth.oidc` deployment to `auth.oidc.providers.<key>`
+without re-attaching identities or changing the IdP redirect URI during the upgrade:
+
+1. Move `issuer`, `authorizationUrl`, `tokenUrl`, `jwksUrl`, and any
+   `enrollment` rule from `auth.oidc` to `auth.oidc.providers.<key>` (for
+   example, `auth.oidc.providers.primary`). Keep the same `tokenAuth` method.
+   If it was empty or unset, omit it to use `client_secret_post`.
+   In the new entry, set `legacyCallback: true` and
+   set `secretName` to the existing Secret (by default, `occ-oidc-login`). Move
+   any `clientIdKey` and `clientSecretKey` overrides too. Otherwise the new entry
+   looks for `client-id` and `client-secret`.
+
+   Move `displayName` if it is nonblank. If it is blank or unset, set
+   `displayName: single sign-on` to keep the old button label, or omit
+   `displayName` to use the provider key. A named provider rejects a blank label.
+   Remove the old provider fields from `auth.oidc`. Keep `enabled: true` and any
+   shared `caSecretName` and `caSecretKey` there.
+
+2. Run `helm upgrade`. The same issuer and client ID preserve the provider ID
+   and attached identities. When the replacement API Pod is ready, verify that
+   an existing valid session still works and that a fresh sign-in reaches the
+   same account. With `legacyCallback: true`, the redirect URI still ends in
+   `/api/auth/providers/oidc/callback`.
+3. **Add additional providers:** Configure up to seven more entries under
+   `auth.oidc.providers.<otherKey>` in the same or a later upgrade, each with its
+   own dedicated Secret, distinct case-insensitive display label, and registered IdP
+   redirect URI `<OCC_AUTH_BASE_URL>/api/auth/providers/oidc/<otherKey>/callback`.
+4. **Optional redirect-URI cutover:** To retire the legacy callback path, add
+   `<OCC_AUTH_BASE_URL>/api/auth/providers/oidc/<key>/callback` alongside the
+   existing URI in the original IdP client, remove `legacyCallback: true`, run
+   `helm upgrade`, verify a fresh sign-in on the keyed callback, and then remove
+   `/api/auth/providers/oidc/callback` from the IdP client.
