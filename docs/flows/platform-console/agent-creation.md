@@ -24,8 +24,6 @@ operator procedure.
 
 ## Flow
 
-The Console saves a draft for managed credentials and per-repository Git access.
-
 ```mermaid
 ---
 config:
