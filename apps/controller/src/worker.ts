@@ -6,6 +6,7 @@ import {
 } from "./composition/strands-box-credential-admission.ts";
 import {
   admitOpenShellRepositoryCredentials,
+  resolveOpenShellRepositoryBinding,
   stagedRepositoryRequestsApproved,
 } from "./composition/openshell-credential-admission.ts";
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
@@ -100,6 +101,7 @@ import {
   ActivationFailedError,
   ComputePreparationFailedError,
   ActivationPendingError,
+  CredentialDeploymentAuthorizationError as BaseCredentialDeploymentAuthorizationError,
   CredentialDeploymentFailedError,
   CredentialSourceRevisionError,
   CredentialWithdrawalRefusedError,
@@ -747,9 +749,21 @@ interface RevisionDispatchResult extends DispatchResult {
   readonly supersededBy?: Readonly<AgentRevision>;
   readonly expectedActiveRevisionId?: string;
   readonly context?: ComputeRevisionContext;
+  readonly preparedSourceIds?: ReadonlySet<string>;
 }
 
-class CredentialDeploymentAuthorizationError extends Error {
+function mergeSourceIds(
+  existing: ReadonlySet<string> | undefined,
+  current: Iterable<string>,
+): ReadonlySet<string> {
+  const merged = new Set(existing);
+  for (const id of current) {
+    merged.add(id);
+  }
+  return merged;
+}
+
+class CredentialDeploymentAuthorizationError extends BaseCredentialDeploymentAuthorizationError {
   readonly denial: RevisionDispatchResult;
 
   constructor(denial: RevisionDispatchResult) {
@@ -2194,6 +2208,9 @@ export class ControllerWorker {
         this.untouchedCandidate === claim ? { ...denied, candidateNotStarted: true } : denied,
       );
     }
+    if (revision.credentialDeployment !== undefined) {
+      throw new CredentialDeploymentAuthorizationError(denied);
+    }
     throw new RepositoryCredentialAuthorityError(denied.code);
   }
 
@@ -2211,7 +2228,10 @@ export class ControllerWorker {
       agent.desiredRuntimeState !== "running" ||
       agent.servicePrincipalId !== revision.servicePrincipalId
     ) {
-      throw new RepositoryCredentialAuthorityError("REPOSITORY_REVISION_STOPPED");
+      if (revision.repositoryCredentials !== undefined || isScopedDeployment(claim, revision)) {
+        throw new RepositoryCredentialAuthorityError("REPOSITORY_REVISION_STOPPED");
+      }
+      throw new DependencyUnavailableError("The staged Agent revision is no longer current.");
     }
     // A withdrawal can commit while the final Compute dispatch waits on this
     // same lock, including after the active revision pointer was published.
@@ -2241,30 +2261,122 @@ export class ControllerWorker {
     ) {
       return this.withClaimHeartbeat(claim, effect);
     }
-    return this.withClaimHeartbeat(claim, async (signal) => {
-      // Hand off under the same IAM, Namespace, Agent and claim locks as the
-      // decision. Keep the Driver in its original context and await it after release.
-      const dispatch = AsyncLocalStorage.bind(async () => effect());
-      let pending: Promise<T> | undefined;
-      try {
-        await this.state.transactWithQueue(
-          async (unit, queue) => {
-            await this.fenceScopedDeployment(unit, claim, revision);
-            requireClaimRenewal(await queue.heartbeat(claim));
-            signal.throwIfAborted();
-            this.untouchedCandidate = undefined;
-            pending = dispatch();
-            // The Driver can reject while the transaction is finishing.
-            void pending.catch(() => {});
-          },
-          { ...this.queueOptions, readCommitted: true },
+    return this.withClaimHeartbeat(claim, (signal) =>
+      this.dispatchFencedRevisionWrite(claim, revision, effect, signal),
+    );
+  }
+
+  private async dispatchFencedRevisionWrite<T>(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+    effect: () => Promise<T>,
+    signal?: AbortSignal,
+    check?: (
+      unit: PlatformUnitOfWork,
+      queue: Pick<PostgresWorkQueue, "repositoryExpiryState">,
+      agent: Readonly<Agent>,
+    ) => Promise<void>,
+  ): Promise<T> {
+    // Hand off under the same IAM, Namespace, Agent and claim locks as the
+    // decision. Keep the Driver in its original context and await it after release.
+    const dispatch = AsyncLocalStorage.bind(async () => effect());
+    let pending: Promise<T> | undefined;
+    try {
+      await this.state.transactWithQueue(
+        async (unit, queue) => {
+          const agent = await this.fenceScopedDeployment(unit, claim, revision);
+          await check?.(unit, queue, agent);
+          requireClaimRenewal(await queue.heartbeat(claim));
+          signal?.throwIfAborted();
+          this.untouchedCandidate = undefined;
+          pending = dispatch();
+          // The Driver can reject while the transaction is finishing.
+          void pending.catch(() => {});
+        },
+        { ...this.queueOptions, readCommitted: true },
+      );
+    } catch (error) {
+      await pending?.catch(() => {});
+      throw error;
+    }
+    return pending!;
+  }
+
+  private withStagedHandoffFence<T>(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+    activating: boolean,
+    preparedSourceIds: ReadonlySet<string>,
+    effect: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    return this.dispatchFencedRevisionWrite(
+      claim,
+      revision,
+      effect,
+      signal,
+      async (unit, queue, agent) => {
+        const { namespaceId, agentId, id: revisionId } = revision;
+        const newest = (await unit.revisions.listRevisionMetadata(namespaceId, agentId)).at(-1);
+        if (
+          newest?.id !== revisionId ||
+          claim.revisionId !== revisionId ||
+          (activating && agent.activeRevisionId !== revisionId)
+        ) {
+          throw new DependencyUnavailableError("The staged Agent revision is no longer current.");
+        }
+        const repositoryBinding = revision.credentialDeployment?.bindings.find(
+          ({ consumer }) => consumer.kind === "repository",
         );
-      } catch (error) {
-        await pending?.catch(() => {});
-        throw error;
-      }
-      return pending!;
-    });
+        if (repositoryBinding) {
+          const snapshot = revisionCredentialSourceSnapshot(
+            revision,
+            repositoryBinding.sourceRef.id,
+          );
+          if (!snapshot) {
+            throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
+          }
+          const { source, withdrawal } = await resolveRevisionCredentialSource(
+            this.state,
+            revision,
+            snapshot,
+            unit,
+          );
+          const removal = await queue.repositoryExpiryState({ namespaceId, agentId, revisionId });
+          const alreadyRevoked = !preparedSourceIds.has(repositoryBinding.sourceRef.id);
+          // A confirmed withdrawal has already detached Git. It must not prevent
+          // maintenance of the remaining non-repository routes.
+          if (
+            removal === "retiring" ||
+            (!(alreadyRevoked && withdrawal?.state === "revoked") &&
+              (removal !== undefined ||
+                !repositoryAccessAuthorizesStagedRevision(
+                  agent.repositoryAccess,
+                  revision,
+                  source,
+                  (input) =>
+                    resolveOpenShellRepositoryBinding(
+                      this.tokenServiceDrivers?.repositoryRegistry,
+                      input,
+                    ),
+                )))
+          ) {
+            throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
+          }
+        }
+        this.requireDeploymentAuthorization(
+          claim,
+          revision,
+          await this.authorizeRevisionResources(
+            claim,
+            revision,
+            "reconcile",
+            unit,
+            preparedSourceIds,
+          ),
+        );
+      },
+    );
   }
 
   private async stagedRevision(
@@ -2273,6 +2385,8 @@ export class ControllerWorker {
     revision: Readonly<AgentRevision>,
     signal: AbortSignal,
     context?: ComputeRevisionContext,
+    preparedSourceIds?: ReadonlySet<string>,
+    activating = false,
   ): Promise<void> {
     const stage = this.compute[operation];
     if (typeof stage !== "function") {
@@ -2297,6 +2411,19 @@ export class ControllerWorker {
       }
     };
     if (
+      operation === "activateRevision" &&
+      revision.credentialDeployment !== undefined &&
+      preparedSourceIds !== undefined
+    ) {
+      await this.withStagedHandoffFence(
+        claim,
+        revision,
+        activating,
+        preparedSourceIds,
+        applyStage,
+        signal,
+      );
+    } else if (
       operation === "activateRevision" &&
       revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined
     ) {
@@ -2401,11 +2528,11 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
     verifyMembership = false,
-  ): Promise<void> {
+  ): Promise<ReadonlySet<string> | undefined> {
     if (revision.executionAdmission.mode !== "standalone") {
       await this.assertRepositoryAuthority(claim, revision);
       this.repositoryCredentials.validate(revision);
-      return;
+      return undefined;
     }
     if (!isNativeStagedRepositoryRevision(revision)) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
@@ -2418,16 +2545,21 @@ export class ControllerWorker {
     if (backend !== undefined) {
       throw new RepositoryCredentialAuthorityError(backend.code);
     }
-    await this.withClaimHeartbeat(claim, (signal) =>
+    const authorized = await this.withClaimHeartbeat(claim, (signal) =>
       this.authorizedCredentialDeployment(claim, revision, signal, verifyMembership),
     );
+    return new Set(authorized.sources.keys());
   }
 
   private async prepareRevision(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
     context: ComputeRevisionContext,
-  ): Promise<{ readonly observation: ComputeReadiness; readonly context: ComputeRevisionContext }> {
+  ): Promise<{
+    readonly observation: ComputeReadiness;
+    readonly context: ComputeRevisionContext;
+    readonly preparedSourceIds?: ReadonlySet<string>;
+  }> {
     if (!this.revisionPluginDriverAvailable(revision)) {
       throw new Error("PLUGIN_DRIVER_MISMATCH");
     }
@@ -2482,7 +2614,11 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
     context: ComputeRevisionContext,
-  ): Promise<{ readonly observation: ComputeReadiness; readonly context: ComputeRevisionContext }> {
+  ): Promise<{
+    readonly observation: ComputeReadiness;
+    readonly context: ComputeRevisionContext;
+    readonly preparedSourceIds?: ReadonlySet<string>;
+  }> {
     // Preparing a revision can recreate its runtime, so it is no longer known stopped.
     this.stoppedPredecessors.delete(revision.id);
     let earlier: readonly Readonly<AgentRevisionMetadata>[] = [];
@@ -2633,13 +2769,18 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
     context: ComputeRevisionContext,
-  ): Promise<{ readonly observation: ComputeReadiness; readonly context: ComputeRevisionContext }> {
+  ): Promise<{
+    readonly observation: ComputeReadiness;
+    readonly context: ComputeRevisionContext;
+    readonly preparedSourceIds?: ReadonlySet<string>;
+  }> {
     let prepared = context;
+    let preparedSourceIds: ReadonlySet<string> | undefined;
     if (revision.repositoryCredentials !== undefined) {
       if (revision.executionAdmission.mode === "standalone") {
         // This recipient never opens a repository session. It must independently satisfy
         // the current Repo, issuer, Source, IAM and frozen native policy checks first.
-        await this.assertCurrentRepositoryAuthority(claim, revision);
+        preparedSourceIds = await this.assertCurrentRepositoryAuthority(claim, revision);
       } else {
         const repositoryCredentials = await this.repositoryCredentials.prepare(claim, revision);
         prepared = {
@@ -2660,14 +2801,17 @@ export class ControllerWorker {
         context.existingHarnessOnly &&
         revision.credentialDeployment.driver.implementation === "strands-box"
       ) {
-        await this.withClaimHeartbeat(claim, (signal) =>
+        const authorized = await this.withClaimHeartbeat(claim, (signal) =>
           this.authorizedCredentialDeployment(claim, revision, signal),
         );
+        preparedSourceIds = mergeSourceIds(preparedSourceIds, authorized.sources.keys());
       }
       prepared = {
         ...prepared,
         configureCredentialDeployment: (expected, signal) =>
-          this.configureCredentialDeployment(claim, revision, expected, signal),
+          this.configureCredentialDeployment(claim, revision, expected, signal, (sourceIds) => {
+            preparedSourceIds = mergeSourceIds(preparedSourceIds, sourceIds);
+          }),
       };
     }
     this.preparedThisPass = revision.id;
@@ -2717,7 +2861,11 @@ export class ControllerWorker {
         throw new RepositoryCredentialAuthorityError("INVALID_DRIVER_OBSERVATION");
       }
     }
-    return { observation, context: prepared };
+    return {
+      observation,
+      context: prepared,
+      ...(preparedSourceIds === undefined ? {} : { preparedSourceIds }),
+    };
   }
 
   private async processRepositoryCleanup(
@@ -5517,6 +5665,7 @@ export class ControllerWorker {
         } catch (error) {
           if (
             error instanceof ScopedDeploymentRefusal ||
+            error instanceof CredentialDeploymentAuthorizationError ||
             error instanceof WorkClaimLostError ||
             agent.activeRevisionId !== revision.id
           ) {
@@ -5786,7 +5935,11 @@ export class ControllerWorker {
         maintenance &&
         this.sandbox?.maintenanceIntervalMs !== undefined &&
         this.sandbox.id === revision.sandboxDriverId;
-      const { observation, context } = await this.prepareRevision(
+      const {
+        observation,
+        context,
+        preparedSourceIds: initialPreparedSourceIds,
+      } = await this.prepareRevision(
         claim,
         revision,
         existingHarnessOnly ? { ...secretContext, existingHarnessOnly: true } : secretContext,
@@ -5811,14 +5964,27 @@ export class ControllerWorker {
         return;
       }
       if (this.shouldActivatePublishedRevision(compute)) {
+        let preparedSourceIds = initialPreparedSourceIds;
         if (revision.repositoryCredentials !== undefined) {
-          await this.assertCurrentRepositoryAuthority(claim, revision);
+          const ids = await this.assertCurrentRepositoryAuthority(claim, revision);
+          if (ids !== undefined) {
+            preparedSourceIds = mergeSourceIds(preparedSourceIds, ids);
+          }
         }
         await this.withClaimHeartbeat(claim, async (signal) => {
           if (revision.credentialDeployment !== undefined) {
-            await this.authorizedCredentialDeployment(claim, revision, signal);
+            const authorized = await this.authorizedCredentialDeployment(claim, revision, signal);
+            preparedSourceIds = mergeSourceIds(preparedSourceIds, authorized.sources.keys());
           }
-          await this.stagedRevision(claim, "activateRevision", revision, signal, context);
+          await this.stagedRevision(
+            claim,
+            "activateRevision",
+            revision,
+            signal,
+            context,
+            preparedSourceIds,
+            true,
+          );
         });
       }
       await this.assertRepositoryGitMaterial(claim, revision);
@@ -6158,6 +6324,16 @@ export class ControllerWorker {
     if (denied !== undefined) {
       return denied;
     }
+    return this.authorizeRevisionResources(claim, revision, operation, view);
+  }
+
+  private async authorizeRevisionResources(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+    operation: "reconcile" | "withdraw",
+    view?: PlatformReadView,
+    preparedSourceIds?: ReadonlySet<string>,
+  ): Promise<RevisionDispatchResult | undefined> {
     const driver = this.iam;
     const configurationAuthorization: AuthorizationRequest = {
       principalId: claim.actorId,
@@ -6218,6 +6394,14 @@ export class ControllerWorker {
     const withdrawnSourceIds = new Set(
       withdrawals.map(({ credentialSourceId }) => credentialSourceId),
     );
+    // During a staged write, material prepared before a withdrawal must not be
+    // released. Already detached Sources are absent from the prepared set.
+    if (
+      preparedSourceIds &&
+      withdrawals.some(({ credentialSourceId }) => preparedSourceIds.has(credentialSourceId))
+    ) {
+      throw new DependencyUnavailableError("The staged source is unavailable or withdrawn.");
+    }
     const sources: ResourceRef[] = revisionCredentialSourceIds(revision)
       .filter((id) => !withdrawnSourceIds.has(id))
       .map((id) => ({ kind: "credential_source", id, namespaceId: revision.namespaceId }));
@@ -6307,8 +6491,18 @@ export class ControllerWorker {
           ...(runtimeFailure === undefined ? {} : { data: { runtimeFailure } }),
         };
       }
+      let preparedSourceIds = prepared.preparedSourceIds;
       if (revision.repositoryCredentials !== undefined) {
-        await this.assertCurrentRepositoryAuthority(claim, revision, true);
+        const ids = await this.assertCurrentRepositoryAuthority(claim, revision, true);
+        if (ids !== undefined) {
+          preparedSourceIds = mergeSourceIds(preparedSourceIds, ids);
+        }
+      } else if (
+        this.compute.activationOrder === "beforeCommit" &&
+        revision.credentialDeployment !== undefined
+      ) {
+        const authorized = await this.authorizedCredentialDeployment(claim, revision, signal, true);
+        preparedSourceIds = mergeSourceIds(preparedSourceIds, authorized.sources.keys());
       }
       const agent = await this.state.read((view) =>
         view.agents.findAgent(revision.namespaceId, revision.agentId),
@@ -6321,7 +6515,15 @@ export class ControllerWorker {
         return { outcome: "success", code: "REVISION_STOPPED" };
       }
       if (this.compute.activationOrder === "beforeCommit") {
-        await this.stagedRevision(claim, "activateRevision", revision, signal, context);
+        await this.stagedRevision(
+          claim,
+          "activateRevision",
+          revision,
+          signal,
+          context,
+          preparedSourceIds,
+          false,
+        );
       } else if (
         this.mode === "production" &&
         revision.harness.mode === "dedicated" &&
@@ -6336,6 +6538,7 @@ export class ControllerWorker {
         revision,
         ...(resultData === undefined ? {} : { resultData }),
         context,
+        ...(preparedSourceIds === undefined ? {} : { preparedSourceIds }),
         ...(previous === undefined ? {} : { previous }),
         ...(expectedActiveRevisionId === undefined ? {} : { expectedActiveRevisionId }),
       };
@@ -6743,7 +6946,14 @@ export class ControllerWorker {
         !grants ||
         source?.ownerCapability !== "token_service" ||
         source.type !== "github-app-installation" ||
-        !(owner instanceof OCCTokenServiceDriver || owner instanceof OpenShellTokenServiceDriver)
+        !(owner instanceof OCCTokenServiceDriver || owner instanceof OpenShellTokenServiceDriver) ||
+        !repositoryAccessAuthorizesStagedRevision(
+          agent.repositoryAccess,
+          revision,
+          source,
+          (input) =>
+            resolveOpenShellRepositoryBinding(this.tokenServiceDrivers?.repositoryRegistry, input),
+        )
       ) {
         throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
       }
@@ -6852,6 +7062,7 @@ export class ControllerWorker {
     revision: Readonly<AgentRevision>,
     expected: CredentialDeploymentConfiguration,
     signal: AbortSignal,
+    onPreparedSources?: (sourceIds: ReadonlySet<string>) => void,
   ) {
     const target = expected.targetRef;
     if (
@@ -6865,6 +7076,8 @@ export class ControllerWorker {
       throw new DependencyUnavailableError("The staged target does not match this revision.");
     }
     const current = await this.authorizedCredentialDeployment(claim, revision, signal, true);
+    const preparedSourceIds = new Set(current.sources.keys());
+    onPreparedSources?.(preparedSourceIds);
     const proxy = this.credentialDeploymentProxy;
     if (proxy === undefined) {
       throw new DependencyUnavailableError(
@@ -6876,6 +7089,7 @@ export class ControllerWorker {
       throw new DependencyUnavailableError("The staged Sandbox placement is unavailable.");
     }
     const resolved = new Map<string, Promise<ResolvedCredential>>();
+    const settled = new Map<string, ResolvedCredential>();
     let open = true;
     const requireOpen = () => {
       signal.throwIfAborted();
@@ -6895,6 +7109,19 @@ export class ControllerWorker {
         ) {
           throw new DependencyUnavailableError("The authorized staged source is unavailable.");
         }
+        await this.withStagedHandoffFence(
+          claim,
+          revision,
+          false,
+          preparedSourceIds,
+          async () => {},
+          signal,
+        );
+        requireOpen();
+        const cached = settled.get(binding.sourceRef.id);
+        if (cached !== undefined) {
+          return cached;
+        }
         let value = resolved.get(binding.sourceRef.id);
         if (!value) {
           value = current.owner.resolveCredential(
@@ -6907,7 +7134,16 @@ export class ControllerWorker {
           resolved.set(binding.sourceRef.id, value);
         }
         const credential = await value;
+        settled.set(binding.sourceRef.id, credential);
         requireOpen();
+        await this.withStagedHandoffFence(
+          claim,
+          revision,
+          false,
+          preparedSourceIds,
+          async () => {},
+          signal,
+        );
         return credential;
       },
     }));
@@ -6933,13 +7169,21 @@ export class ControllerWorker {
           );
         }
       }
-      const result = await proxy.configureDeployment(
-        { namespace, revision, signal } satisfies CredentialDeploymentContext,
-        {
-          ...expected,
-          injectionPolicies: current.policy.injectionPolicies,
-          bindings,
-        },
+      const result = await this.withStagedHandoffFence(
+        claim,
+        revision,
+        false,
+        preparedSourceIds,
+        () =>
+          proxy.configureDeployment(
+            { namespace, revision, signal } satisfies CredentialDeploymentContext,
+            {
+              ...expected,
+              injectionPolicies: current.policy.injectionPolicies,
+              bindings,
+            },
+          ),
+        signal,
       );
       if (
         !Array.isArray(result.credentialProjections) ||
@@ -7387,12 +7631,22 @@ export class ControllerWorker {
           return;
         }
         if (this.shouldActivateAfterCommit(compute)) {
+          let preparedSourceIds = resolved.preparedSourceIds;
           if (activated.repositoryCredentials !== undefined) {
-            await this.assertCurrentRepositoryAuthority(claim, activated);
+            const ids = await this.assertCurrentRepositoryAuthority(claim, activated);
+            if (ids !== undefined) {
+              preparedSourceIds = mergeSourceIds(preparedSourceIds, ids);
+            }
           }
           await this.withClaimHeartbeat(claim, async (signal) => {
             if (activated.credentialDeployment !== undefined) {
-              await this.authorizedCredentialDeployment(claim, activated, signal, true);
+              const authorized = await this.authorizedCredentialDeployment(
+                claim,
+                activated,
+                signal,
+                true,
+              );
+              preparedSourceIds = mergeSourceIds(preparedSourceIds, authorized.sources.keys());
             }
             await this.stagedRevision(
               claim,
@@ -7400,6 +7654,8 @@ export class ControllerWorker {
               activated,
               signal,
               resolved.context,
+              preparedSourceIds,
+              true,
             );
           });
         }
