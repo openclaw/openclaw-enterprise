@@ -202,9 +202,9 @@ function checkedGitHubScope(
     config,
     namespaceId,
     scope.repositories,
-    // Only a deployment can add read families or issue creation to the approved ceiling.
+    // Only a deployment can add repository reads or issue creation to the approved ceiling.
     deployment &&
-      ((config.registry.readPermissions !== undefined && scope.permissions.issues !== "write") ||
+      ((config.registry.repositoryReads === true && scope.permissions.issues !== "write") ||
         (scope.permissions.contents === "write" && scope.permissions.issues === "write")),
   );
   if (

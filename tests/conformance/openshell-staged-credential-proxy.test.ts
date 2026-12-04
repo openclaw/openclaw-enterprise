@@ -6143,11 +6143,17 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path: "/repos/fixture/write" },
   };
-  const reads = ["issues", "pulls"].map((resource): DeploymentRequestMatch => ({
+  const readPaths = [
+    "/repos/fixture/write/issues",
+    "/repos/fixture/write/pulls",
+    "/repositories/74/issues",
+    "/repositories/74/pulls",
+  ];
+  const reads = readPaths.map((base): DeploymentRequestMatch => ({
     binary: ANY_EXECUTABLE,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: `/repositories/74/${resource}/**` },
+    requestPolicy: { type: "http", method: "GET", path: `${base}/**` },
   }));
   const repoRequests = [
     ...openShellRepositoryCredentialRequests(grants),
@@ -6272,7 +6278,11 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
       disjoint,
       context.revision.sandboxPolicy!.defaults,
     );
-    assert.ok(!frozen.credentialRoutes.some((r) => r.path.startsWith("/repositories/")));
+    assert.ok(
+      !frozen.credentialRoutes.some(
+        (r) => r.path.endsWith("/issues/**") || r.path.endsWith("/pulls/**"),
+      ),
+    );
   }
   assert.equal(approved(withDirectPath("/fixture/write.git/**")), false, "overlaps Git");
   assert.equal(
@@ -6301,8 +6311,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     const endpoints = Object.values(record(fullCombined.combined.network_policies)).flatMap(
       (rule) => (record(rule).endpoints as Wire[] | undefined) ?? [],
     );
-    for (const resource of ["issues", "pulls"]) {
-      const base = `/repositories/74/${resource}`;
+    for (const base of readPaths) {
       const paths = [base, `${base}/**`];
       const endpoint = endpoints.find((item) => item.path === paths[1])!;
       assert.deepEqual(

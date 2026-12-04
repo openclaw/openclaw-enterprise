@@ -3560,7 +3560,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     }
     const projectionEnvironments = new Set(projections.map(({ environment }) => environment));
     const preparedProjections = projections.map(
-      ({ bindingRef, environment, placeholder, account, githubRepositoryIds }) => {
+      ({ bindingRef, environment, placeholder, account }) => {
         const binding = bindings.find((candidate) => candidate.bindingRef === bindingRef)!;
         const nativeEnvironment =
           this.nativeSourceOwner &&
@@ -3582,8 +3582,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
           environment,
           placeholder,
           ...(account === undefined ? {} : { account }),
-          ...(binding.consumer.kind === "repository" &&
-            githubRepositoryIds && { githubRepositoryIds }),
           ...(runtimeEnvironment === undefined ? {} : { runtimeEnvironment }),
           ...(plugin && { plugin: true }),
           ...(binding.consumer.kind === "credential_source" ? { direct: true } : {}),

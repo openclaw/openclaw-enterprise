@@ -5,6 +5,7 @@ import {
   isCanonicalRepositoryGrantList,
   injectionRequestMatch,
   bindingUsesHeader,
+  pathCovered,
   type AgentRevision,
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
@@ -16,7 +17,7 @@ import { limitRepositoryApi } from "../../repo/access/delivery.ts";
 import {
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
-  githubRepositoryReadRequest,
+  githubRepositoryReadRequests,
   isGitHubIssueCreationRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
@@ -123,33 +124,26 @@ export function narrowOpenShellRepositoryRoutes(
           githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
         )
       : [];
-  const reads: ReturnType<typeof githubRepositoryReadRequest>[] = [];
+  const reads: DeploymentRequestMatch[] = [];
   if (requests.some(isGitHubRepositoryReadRequest)) {
     const ids = (revision.repositoryCredentials?.bindings ?? [])
       .map(({ grant }) => grant.repositoryId)
-      .sort((a, b) => Number(a) - Number(b));
-    if (ids.length !== grants.length || new Set(ids).size !== ids.length) {
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (
+      ids.length !== grants.length ||
+      new Set(ids).size !== ids.length ||
+      grants.some(
+        ({ apiLimits }) =>
+          limitRepositoryApi(apiLimits, "issues", true, false) === "none" ||
+          limitRepositoryApi(apiLimits, "pull_requests", true, false) === "none",
+      )
+    ) {
       throw new Error("The admitted repository credential policy is unsupported.");
     }
-    // One installation token has the same read families on every selected repository.
-    const families = (["issues", "pulls"] as const).filter((resource) => {
-      const permission = resource === "issues" ? "issues" : "pull_requests";
-      const first = githubRepositoryReadRequest(ids[0]!, resource);
-      return (
-        grants.every(
-          ({ apiLimits }) => limitRepositoryApi(apiLimits, permission, true, false) !== "none",
-        ) && requests.some((r) => isDeepStrictEqual(r, first))
-      );
-    });
-    // The GitHub Issues collection also returns pull requests.
-    if (!families.includes("pulls")) {
-      throw new Error("The admitted repository credential policy is unsupported.");
-    }
-    for (const id of ids) {
-      for (const resource of families) {
-        reads.push(githubRepositoryReadRequest(id, resource));
-      }
-    }
+    reads.push(
+      ...grants.flatMap(({ repository }) => githubRepositoryReadRequests("repos", repository)),
+      ...ids.flatMap((id) => githubRepositoryReadRequests("repositories", id)),
+    );
   }
   const api = [...publication, ...issues, ...reads];
   if (!isDeepStrictEqual(requests, [...git, ...api])) {
@@ -172,18 +166,26 @@ export function narrowOpenShellRepositoryRoutes(
       throw new Error("The repository credential needs a REST network rule.");
     }
     const allowed = route.rules[0]?.allow;
+    const expectedApi = api.filter(
+      ({ binary, host, requestPolicy }) =>
+        requestPolicy?.type === "http" &&
+        route.binary === binary &&
+        route.host === host &&
+        route.port === 443 &&
+        route.endpointPath === route.path &&
+        pathCovered(route.path, requestPolicy.path),
+    );
     if (
-      api.some(
-        ({ binary, host, requestPolicy: { method, path } }) =>
-          route.binary === binary &&
-          route.host === host &&
-          route.port === 443 &&
-          route.path === path &&
-          route.endpointPath === path &&
-          isDeepStrictEqual(
-            route.rules,
-            requestPaths(path).map((p) => ({ allow: { method, path: p } })),
-          ),
+      expectedApi.some(({ requestPolicy }) => requestPolicy?.path === route.path) &&
+      isDeepStrictEqual(
+        route.rules,
+        expectedApi.flatMap(({ requestPolicy }) =>
+          requestPolicy?.type === "http"
+            ? requestPaths(requestPolicy.path).map((p) => ({
+                allow: { method: requestPolicy.method, path: p },
+              }))
+            : [],
+        ),
       )
     ) {
       // TODO: Require HTTPS and the socket-opening executable when OpenShell supports them.

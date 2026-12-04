@@ -55,7 +55,7 @@ export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
 /** OpenShell also matches HEAD on GET. Keep it out of read grants unless explicitly admitted. */
 export function openShellCredentialMethodLimits(route: OpenShellCredentialRoute) {
   const denyHeadWhenGetOnly =
-    (route.binding.consumer.kind === "repository" && route.path.endsWith("/**")) ||
+    (route.binding.consumer.kind === "repository" && route.host === "api.github.com") ||
     (route.binding.consumer.kind === "model" &&
       route.host === CODEX_HOSTED_PLUGIN_API.host &&
       route.port === CODEX_HOSTED_PLUGIN_API.port &&
@@ -446,7 +446,6 @@ export function compileOpenShellCredentialPolicy(
           !(
             binding.consumer.kind === "repository" &&
             route.binding.bindingRef === binding.bindingRef &&
-            route.path === path &&
             route.protocol === protocol
           ) &&
           openShellCredentialPathsOverlap(route.path, path)

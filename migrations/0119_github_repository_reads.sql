@@ -163,22 +163,16 @@ BEGIN
                   AND requested #>> '{requestPolicy,path}' = '/' || (value->>'repository') || '.git/git-receive-pack')))
             WHEN 'api.github.com' THEN
               ((requested #>> '{requestPolicy,method}' = 'GET'
-                AND policy #>> '{driver,implementation}' = 'openshell' AND requested->>'binary' = '/**'
-                AND EXISTS (SELECT FROM jsonb_array_elements(spec #> '{repository_credentials,bindings}') b
-                  WHERE requested #>> '{requestPolicy,path}' IN (
-                    '/repositories/' || (b #>> '{grant,repositoryId}') || '/issues/**',
-                    '/repositories/' || (b #>> '{grant,repositoryId}') || '/pulls/**'))
-                -- A direct credential may not own the collection, an ancestor or a descendant.
-                AND NOT EXISTS (
-                  SELECT FROM jsonb_array_elements(policy->'injectionPolicies') other
-                  CROSS JOIN LATERAL jsonb_array_elements(other->'allowedRequests') r
-                  CROSS JOIN LATERAL jsonb_array_elements(r->'ports') p
-                  CROSS JOIN LATERAL (SELECT r #>> '{requestPolicy,path}' AS path,
-                    left(requested #>> '{requestPolicy,path}', -3) AS base) paths
-                  WHERE other->>'bindingRef' <> 'repository' AND r->>'host' IN ('api.github.com','*.github.com')
-                    AND (p->>'from')::integer <= 443 AND (p->>'to')::integer >= 443
-                    AND (path IS NULL OR path = base OR starts_with(path, base || '/')
-                      OR (right(path, 3) = '/**' AND (base = left(path, -3) OR starts_with(base, left(path, -2)))))))
+                AND policy #>> '{driver,implementation}' = 'openshell'
+                AND requested->>'binary' = '/**'
+                AND (
+                  requested #>> '{requestPolicy,path}' IN (
+                    '/repos/' || (value->>'repository') || '/issues/**',
+                    '/repos/' || (value->>'repository') || '/pulls/**')
+                  OR EXISTS (SELECT 1 FROM jsonb_array_elements(spec #> '{repository_credentials,bindings}') b
+                    WHERE requested #>> '{requestPolicy,path}' IN (
+                      '/repositories/' || (b #>> '{grant,repositoryId}') || '/issues/**',
+                      '/repositories/' || (b #>> '{grant,repositoryId}') || '/pulls/**'))))
               OR (value->>'access' = 'write'
               AND requested #>> '{requestPolicy,method}' = 'POST'
               AND ((
@@ -265,17 +259,15 @@ DECLARE
   api_paths jsonb := jsonb_path_query_array(NEW.admitted_spec,
     '$.credential_deployment.injectionPolicies[*] ? (@.bindingRef == "repository").allowedRequests[*] ? (@.host == "api.github.com").requestPolicy');
   has_issue boolean := api_paths @? '$[*] ? (@.method == "POST" && @.path like_regex "^/repos/[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9._-]{0,99}/issues$")';
-  publishes_pull boolean := api_paths @? '$[*] ? (@.method == "POST" && @.path like_regex "/pulls$")';
-  read_paths jsonb := jsonb_path_query_array(api_paths, '$[*] ? (@.method == "GET").path');
-  reads_pulls boolean := read_paths @? '$[*] ? (@ like_regex "/pulls/")';
-  reads_issues boolean := read_paths @? '$[*] ? (@ like_regex "/issues/")';
+  read_paths jsonb := jsonb_path_query_array(api_paths, '$[*] ? (@.method == "GET" && @.path like_regex "/(issues|pulls)/\\*\\*$").path');
+  has_reads boolean := jsonb_array_length(read_paths) > 0;
   matched integer;
   desired jsonb;
   scope jsonb;
 BEGIN
   -- Match the live writer's Client, installation, Agent and Sandbox policy lock order.
   -- Check the same Client again after the Agent lock.
-  IF has_issue OR reads_pulls OR reads_issues THEN
+  IF has_issue OR has_reads THEN
     SELECT c.id INTO locked_client FROM occ.oauth_clients c
       JOIN occ.agents a ON c.id=a.repository_access->>'githubAppClientId'
       WHERE a.namespace_id=NEW.namespace_id AND a.id=NEW.agent_id FOR SHARE OF c;
@@ -301,27 +293,22 @@ BEGIN
   END IF;
   -- A create can attach to a parent in any repository on the token. The identity check
   -- above matches each saved ID and name. Equal counts rule out extra members.
-  IF has_issue OR reads_pulls OR reads_issues THEN
+  IF has_issue OR has_reads THEN
     IF (has_issue AND scope #>> '{permissions,issues}' IS DISTINCT FROM 'write')
       OR jsonb_array_length(scope->'repositories') IS DISTINCT FROM jsonb_array_length(desired->'repositories') THEN
       RAISE EXCEPTION 'Issue creation requires Issues write on the exact repositories of the GitHub App Source' USING ERRCODE='23514';
     END IF;
 
-    -- An Issues response may include a PR. Require both permissions for that family.
-    IF (reads_issues AND (NOT reads_pulls OR COALESCE(scope #>> '{permissions,issues}','') NOT IN ('read','write')))
-      OR (reads_pulls AND (
-        COALESCE(scope #>> '{permissions,pull_requests}','') NOT IN ('read','write')
-        OR (scope->'permissions') - 'metadata' - 'contents' - 'issues' - 'pull_requests' <> '{}'::jsonb
-        OR scope #>> '{permissions,metadata}' IS DISTINCT FROM 'read'
-        OR (publishes_pull AND scope #>> '{permissions,pull_requests}' IS DISTINCT FROM 'write')
-        OR EXISTS (SELECT FROM jsonb_array_elements(NEW.admitted_spec#>'{repository_credentials,bindings}') b
-          WHERE b#>>'{grant,providerInstanceId}' IS DISTINCT FROM locked_client
-            OR (length(b#>>'{grant,repositoryId}')=16 AND b#>>'{grant,repositoryId}' COLLATE "C" > '9007199254740991'))
-        -- One token has the same read families on every selected repository.
-        OR jsonb_array_length(read_paths) <> jsonb_array_length(scope->'repositories') * (1 + reads_issues::integer)
-        OR EXISTS (SELECT FROM jsonb_array_elements(scope->'repositories') member
-          WHERE NOT (read_paths ? ('/repositories/' || (member->>'repositoryId') || '/pulls/**'))
-            OR (reads_issues AND NOT (read_paths ? ('/repositories/' || (member->>'repositoryId') || '/issues/**')))))) THEN
+    IF has_reads AND (
+      COALESCE(scope #>> '{permissions,issues}','') NOT IN ('read','write')
+      OR COALESCE(scope #>> '{permissions,pull_requests}','') NOT IN ('read','write')
+      OR jsonb_array_length(read_paths) <> jsonb_array_length(scope->'repositories') * 4
+      OR EXISTS (SELECT 1 FROM jsonb_array_elements(scope->'repositories') member
+        WHERE NOT (read_paths ?& ARRAY[
+          '/repos/' || lower((member->>'repository') COLLATE "C") || '/issues/**',
+          '/repos/' || lower((member->>'repository') COLLATE "C") || '/pulls/**',
+          '/repositories/' || (member->>'repositoryId') || '/issues/**',
+          '/repositories/' || (member->>'repositoryId') || '/pulls/**']))) THEN
       RAISE EXCEPTION 'GitHub reads require matching Source permissions' USING ERRCODE='23514';
     END IF;
     PERFORM 1
@@ -340,14 +327,12 @@ BEGIN
         AND (cardinality(c.allowed_token_urls)=0 OR i.approval->>'tokenUrl'=ANY(c.allowed_token_urls))
         AND i.approval #>> '{permissions,contents}' IN (saved->>'access','write')
         AND (NOT has_issue OR i.approval #>> '{permissions,issues}'='write')
-        -- Metadata read is implicit. Match actual token rights, even on GET-only routes.
-        AND (NOT reads_pulls OR (
-          scope #>> '{permissions,contents}' = saved->>'access'
-          AND (scope #>> '{permissions,pull_requests}' <> 'write' OR (saved->>'access'='write' AND a.publish_pull_request))
-          AND (scope #>> '{permissions,issues}' IS DISTINCT FROM 'write' OR saved->>'access'='write')
-          AND NOT EXISTS (SELECT FROM jsonb_each_text((scope->'permissions') - 'metadata') p(resource,level)
-            WHERE (p.level=i.approval->'permissions'->>p.resource OR
-              (p.level='read' AND i.approval->'permissions'->>p.resource='write')) IS NOT TRUE)))
+        AND (NOT has_reads OR (
+          i.approval #>> '{permissions,issues}' IN (scope #>> '{permissions,issues}','write')
+          AND i.approval #>> '{permissions,pull_requests}' IN (scope #>> '{permissions,pull_requests}','write')
+          AND scope #>> '{permissions,contents}' = saved->>'access'
+          AND (scope #>> '{permissions,pull_requests}' IS DISTINCT FROM 'write' OR (saved->>'access'='write' AND a.publish_pull_request))
+          AND (scope #>> '{permissions,issues}' IS DISTINCT FROM 'write' OR saved->>'access'='write')))
         AND NOT EXISTS (SELECT 1 FROM occ.github_repository_limits l WHERE l.repository_id=a.repository_id
           AND (l.access='none' OR (l.access='read' AND saved->>'access'='write')))
       FOR SHARE OF a,i,c;

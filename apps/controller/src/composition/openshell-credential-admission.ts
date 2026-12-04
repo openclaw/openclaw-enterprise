@@ -27,7 +27,7 @@ import {
   githubCredentialRule,
   githubPullRequestCreationRequest,
   githubIssueCreationRequest,
-  githubRepositoryReadRequest,
+  githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
@@ -215,7 +215,7 @@ export function prepareOpenShellRepositorySource(
     }
     const issues = selected.createIssues && requested.every(({ access }) => access === "write");
     const permissions = {
-      ...registry.readPermissions,
+      ...(registry.repositoryReads && { issues: "read", pull_requests: "read" }),
       ...(issues && { issues: "write" }),
       metadata: "read",
       contents: write ? "write" : "read",
@@ -331,25 +331,27 @@ export function resolveStagedRepositoryEligibility(
       operations.some((op) => op.repository === repository.toLowerCase() && op.issues === "write"),
     );
   const members = source.scope.repositories;
-  const canRead = (resource: "issues" | "pull_requests") =>
-    registry.readPermissions?.[resource] === "read" &&
-    ["read", "write"].includes(source.scope.permissions[resource] ?? "") &&
-    members.length === grants.length &&
+  const readable = (resource: "issues" | "pull_requests") =>
+    (source.scope.permissions[resource] === "read" ||
+      source.scope.permissions[resource] === "write") &&
     members.every(({ repository }) =>
       operations.some(
         (op) => op.repository === repository.toLowerCase() && op[resource] !== "none",
       ),
     );
-  const pulls = canRead("pull_requests");
-  const issueReads = pulls && canRead("issues");
-  const reads = pulls
-    ? [...members]
-        .sort((a, b) => Number(a.repositoryId) - Number(b.repositoryId))
-        .flatMap(({ repositoryId }) => [
-          ...(issueReads ? [githubRepositoryReadRequest(repositoryId, "issues")] : []),
-          githubRepositoryReadRequest(repositoryId, "pulls"),
-        ])
-    : [];
+  const reads =
+    registry.repositoryReads &&
+    members.length === grants.length &&
+    readable("issues") &&
+    readable("pull_requests")
+      ? [
+          ...grants.flatMap(({ repository }) => githubRepositoryReadRequests("repos", repository)),
+          ...members
+            .map(({ repositoryId }) => repositoryId)
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+            .flatMap((repositoryId) => githubRepositoryReadRequests("repositories", repositoryId)),
+        ]
+      : [];
   return {
     reads,
     pullRequestRepositories,

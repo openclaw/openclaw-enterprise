@@ -261,14 +261,6 @@ const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
 if (plan.state === "active") process.exit(0);
 const projections = JSON.parse(input.toString("utf8"));
 if ((plan.state !== "idle" && plan.state !== "prepared") || !Array.isArray(plan.command) || plan.command.length === 0 || !Array.isArray(projections)) process.exit(1);
-// Share only approved public identifiers with either harness. Never write the token or plan here.
-const lookup = path.join(process.env.HOME, ".oce-github-repositories.json");
-const ids = projections.find(p => p.bindingRef === "repository")?.githubRepositoryIds;
-if (ids) {
-  const tmp = lookup + "." + require("node:crypto").randomUUID();
-  fs.writeFileSync(tmp, JSON.stringify(ids), { flag: "wx", mode: 0o600 });
-  fs.renameSync(tmp, lookup);
-}
 fs.writeFileSync(planPath, JSON.stringify({ state: "prepared", command: plan.command, projections }), { mode: 0o600 });
 `;
 

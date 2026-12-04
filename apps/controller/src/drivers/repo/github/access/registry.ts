@@ -80,7 +80,7 @@ export interface GitHubInstallationAccess {
 export interface GitHubRepositoryRegistry {
   /** Live limits change independently. The revision freezes granted routes separately. */
   readonly live?: true;
-  readonly readPermissions?: Readonly<{ issues?: "read"; pull_requests?: "read" }>;
+  readonly repositoryReads?: true;
   readonly version: 1;
   readonly backendId: string;
   readonly providerInstanceId: string;
@@ -185,7 +185,7 @@ export function validateGitHubRepositoryRegistry(
   options: {
     readonly allowNameOnlyNativeRepositories?: boolean;
     readonly live?: boolean;
-    readonly readPermissions?: GitHubRepositoryRegistry["readPermissions"];
+    readonly repositoryReads?: boolean;
   } = {},
 ): GitHubRepositoryRegistry {
   const root = object(value, [
@@ -392,10 +392,7 @@ export function validateGitHubRepositoryRegistry(
     backendId,
     providerInstanceId: text(root.providerInstanceId),
     ...(options.live && { live: true as const }),
-    ...(options.live &&
-      options.readPermissions?.pull_requests && {
-        readPermissions: Object.freeze({ ...options.readPermissions }),
-      }),
+    ...(options.live && options.repositoryReads && { repositoryReads: true as const }),
     appId: numericId(root.appId),
     githubInstallationId: numericId(root.githubInstallationId),
     maximumDurationSeconds,
@@ -575,44 +572,67 @@ export function githubPullRequestCreationRequest(repository: string) {
   } satisfies DeploymentRequestMatch;
 }
 
-export function githubRepositoryReadRequest(repositoryId: string, resource: "issues" | "pulls") {
-  return {
-    binary: "/**",
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: {
-      type: "http",
-      method: "GET",
-      path: `/repositories/${numericId(repositoryId)}/${resource}/**`,
-    },
-  } satisfies DeploymentRequestMatch;
-}
-export function githubRepositoryReadId(request: DeploymentRequestMatch): string | undefined {
-  const [, , id, resource] = request.requestPolicy?.path.split("/") ?? [];
-  if (
-    !id ||
-    parseGitHubNumericId(id) === undefined ||
-    (resource !== "issues" && resource !== "pulls")
-  ) {
-    return undefined;
+const canonicalRepositoryPattern = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/;
+
+function canonicalRepositorySlug(repository: string) {
+  const normalized = repository.toLowerCase();
+  if (!canonicalRepositoryPattern.test(normalized) || normalized.endsWith(".git")) {
+    throw new Error("A verified GitHub repository name is required.");
   }
-  return isDeepStrictEqual(request, githubRepositoryReadRequest(id, resource)) ? id : undefined;
-}
-export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch) {
-  return githubRepositoryReadId(request) !== undefined;
+  return normalized;
 }
 
-const canonicalRepositoryPattern = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/;
+/** Read private issues and pull requests by verified slug, plus numeric-ID pagination links. */
+export function githubRepositoryReadRequests(
+  kind: "repos" | "repositories",
+  target: string,
+): readonly DeploymentRequestMatch[] {
+  const identifier = kind === "repos" ? canonicalRepositorySlug(target) : numericId(target);
+  return (["issues", "pulls"] as const).map(
+    (resource) =>
+      ({
+        binary: "/**",
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: {
+          type: "http",
+          method: "GET",
+          path: `/${kind}/${identifier}/${resource}/**`,
+        },
+      }) satisfies DeploymentRequestMatch,
+  );
+}
+
+export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch): boolean {
+  const match =
+    request.requestPolicy?.type === "http"
+      ? /^\/(repos|repositories)\/([^/]+(?:\/[^/]+)?)\/(issues|pulls)\/\*\*$/u.exec(
+          request.requestPolicy.path,
+        )
+      : null;
+  if (!match) {
+    return false;
+  }
+  const kind = match[1] as "repos" | "repositories";
+  const target = match[2]!;
+  if (
+    kind === "repos"
+      ? !canonicalRepositoryPattern.test(target) || target.endsWith(".git")
+      : parseGitHubNumericId(target) === undefined
+  ) {
+    return false;
+  }
+  return githubRepositoryReadRequests(kind, target).some((expected) =>
+    isDeepStrictEqual(request, expected),
+  );
+}
 
 /** Bind the verified repository slug on both runtimes. Only their Agent subject differs. */
 export function githubIssueCreationRequest(
   repository: string,
   caller: { binary: "/**"; subject?: never } | { subject: "agent"; binary?: never },
 ) {
-  const normalized = repository.toLowerCase();
-  if (!canonicalRepositoryPattern.test(normalized) || normalized.endsWith(".git")) {
-    throw new Error("A verified GitHub repository name is required.");
-  }
+  const normalized = canonicalRepositorySlug(repository);
   return {
     ...caller,
     host: "api.github.com",
@@ -1000,7 +1020,7 @@ function narrowGitHubRepositorySourcePermissions(
   selected: readonly NonNullable<ReturnType<typeof resolveRepositoryNamespacePolicy>>[],
   permissions: Readonly<Record<string, string>>,
   createIssues: boolean,
-  reads: GitHubRepositoryRegistry["readPermissions"],
+  repositoryReads: boolean,
 ): Readonly<Record<string, string>> {
   const contents = permissions.contents;
   const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
@@ -1012,7 +1032,7 @@ function narrowGitHubRepositorySourcePermissions(
     metadata: "read",
     ...(contents !== undefined && { contents }),
     ...(workflows !== undefined && { workflows }),
-    ...reads,
+    ...(repositoryReads && { issues: "read", pull_requests: "read" }),
     ...(createPullRequests && { pull_requests: "write" }),
     ...(createIssues && { issues: "write" }),
   });
@@ -1157,7 +1177,7 @@ export function resolveGitHubRepositorySourceScope(
       selected,
       permissions,
       deployment && createIssues,
-      deployment ? registry.readPermissions : undefined,
+      deployment && registry.repositoryReads === true,
     ),
   };
 }

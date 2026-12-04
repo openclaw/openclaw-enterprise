@@ -70,13 +70,10 @@ export function composeLiveRepositoryPolicy(
       installationId,
     );
     const readable = (level: string | undefined) => level === "read" || level === "write";
-    const readPulls = supportsReads() && readable(installation.permissions.pull_requests);
-    // GitHub returns pull requests from the Issues family too.
-    const readIssues = readPulls && readable(installation.permissions.issues);
-    const readPermissions = {
-      ...(readPulls && { pull_requests: "read" as const }),
-      ...(readIssues && { issues: "read" as const }),
-    };
+    const repositoryReads =
+      supportsReads() &&
+      readable(installation.permissions.issues) &&
+      readable(installation.permissions.pull_requests);
     const limits = [];
     const options = new Map<string, LiveRepositorySelection>();
     const approved: GitHubRepositoryRegistration[] = [];
@@ -97,7 +94,7 @@ export function composeLiveRepositoryPolicy(
       const permissions = {
         metadata: "read",
         contents: access,
-        ...readPermissions,
+        ...(repositoryReads && { issues: "read", pull_requests: "read" }),
         ...apiLimits,
         ...(access === "write" &&
           installation.permissions.issues === "write" &&
@@ -116,7 +113,7 @@ export function composeLiveRepositoryPolicy(
             repositoryId,
             repository,
             permissions,
-            ...(readPulls ? [readPermissions] : []),
+            ...(repositoryReads ? ["repository-reads"] : []),
           ]),
         )
         .digest("hex");
@@ -150,7 +147,7 @@ export function composeLiveRepositoryPolicy(
         maximumDurationSeconds: sessionDurationSeconds,
         repositories: approved,
       },
-      { sessionDurationSeconds, live: true, readPermissions },
+      { sessionDurationSeconds, live: true, repositoryReads },
     );
     const { registry } = selected;
     const enrollment = { registry, repositoryNetworkPolicyCeiling: Object.freeze(limits) };

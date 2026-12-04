@@ -1,8 +1,4 @@
-import { githubRepositoryReadId } from "./drivers/repo/github/access/registry.ts";
-import {
-  injectionRequestMatch,
-  isNativeStagedRepositoryRevision,
-} from "@openclaw-enterprise/contracts";
+import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
   admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
@@ -6982,33 +6978,7 @@ export class ControllerWorker {
               : undefined;
           const placeholder = projection.placeholder;
           if (placeholder.kind === "runtime") {
-            // Only reveal a name/ID pair when this revision can already read that ID.
-            let githubRepositoryIds: Readonly<Record<string, string>> | undefined;
-            if (
-              binding.consumer.kind === "repository" &&
-              source.ownerCapability === "token_service" &&
-              source.type === "github-app-installation"
-            ) {
-              const requests =
-                current.policy.injectionPolicies.find((p) => p.bindingRef === binding.bindingRef)
-                  ?.allowedRequests ?? [];
-              const readIds = new Set(
-                requests.map((r) => githubRepositoryReadId(injectionRequestMatch(r))),
-              );
-              const members = source.scope.repositories.filter(({ repositoryId }) =>
-                readIds.has(repositoryId),
-              );
-              if (members.length) {
-                githubRepositoryIds = Object.fromEntries(
-                  members.map(({ repository, repositoryId }) => [
-                    repository.toLowerCase(),
-                    repositoryId,
-                  ]),
-                );
-              }
-            }
             return {
-              ...(githubRepositoryIds && { githubRepositoryIds }),
               bindingRef: projection.bindingRef,
               environment: projection.environment,
               placeholder: { kind: "runtime" },

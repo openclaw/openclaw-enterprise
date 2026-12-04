@@ -47,22 +47,18 @@ and [withdrawal](../credential-sources/withdrawal.md).
 ### Reading private issues and pull requests
 
 On OpenShell with OCC TokenService and a Console-managed App account, both
-Read and Write can read the selected repositories' pull requests if the App
-allows that read. The Issues API also returns pull requests, so it needs both
-Issues and Pull requests read. Each GET family covers the collection and its
-descendants on the verified numeric repository ID. It includes read-only
-subresources such as reviews. It adds no write operations. Existing issue
-and pull request creation keep their own checks.
+Read and Write can read issues and pull requests on the selected repositories
+when the App grants both Issues and Pull requests read (or write). Each GET
+family covers the collection and its descendants on `/repos/{owner}/{repo}/issues/**`
+and `/repos/{owner}/{repo}/pulls/**`, plus `/repositories/{id}/issues/**` and
+`/repositories/{id}/pulls/**` so `gh api --paginate` can follow GitHub's `Link`
+headers. It adds no write operations; existing issue and pull request creation
+keep their own checks.
 
 Review the selection and deploy a new revision. A running Agent cannot gain
-these reads by renewing its token. Use the managed GitHub skill with the
-repository name from a link. The skill looks up the deployed ID locally.
-A missing mapping does not authorize a name-based request. Box and configured
-registries retain their current routes.
-
-The managed `gh` commands verify HTTPS. Stock OpenShell does not yet require
-TLS on the inspected read routes. [OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)
-tracks that limitation.
+these reads by renewing its token. Box and configured registries retain their
+current routes. Stock OpenShell does not yet require TLS on inspected read
+routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
 
 ### Optional Installation limit across Clients
 

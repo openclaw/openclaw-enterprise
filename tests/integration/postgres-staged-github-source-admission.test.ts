@@ -47,7 +47,6 @@ import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-s
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
   ANY_EXECUTABLE,
-  injectionRequestMatch,
   isNativeStagedRepositoryRevision,
   type AgentRevision,
   type ComputeRevisionContext,
@@ -333,7 +332,6 @@ function openShellGitCase(mode: "configured" | "live") {
       additionalRepositories: [repositories[1]!],
       additionalPermissions: [
         { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
-        { metadata: "read", contents: "read", pull_requests: "read" },
         { metadata: "read", contents: "write", issues: "write", pull_requests: "read" },
         { metadata: "read", contents: "write", issues: "write", pull_requests: "write" },
         { metadata: "read", contents: "write", issues: "write" },
@@ -1137,8 +1135,11 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       assert.ok(revision && binding);
       const expectedReads = repositories
-        .flatMap(({ repositoryId }) =>
-          ["issues", "pulls"].map((family) => `/repositories/${repositoryId}/${family}/**`),
+        .flatMap(({ repository, repositoryId }) =>
+          ["issues", "pulls"].flatMap((family) => [
+            `/repos/${repository.toLowerCase()}/${family}/**`,
+            `/repositories/${repositoryId}/${family}/**`,
+          ]),
         )
         .sort();
       const apiRequests = revision
@@ -1160,40 +1161,12 @@ function openShellGitCase(mode: "configured" | "live") {
       // The workload and Gateway transports are controlled. Use normal Worker
       // activation and the real Kubernetes Compute and OpenShell Proxy withdrawal.
       t.mock.method(compute, "preflight", async () => ({ warnings: [] }));
-      const proxy = runtime.credentialDeliveryRegistration!.require("credential_proxy");
-      t.mock.method(proxy, "configureDeployment", async () => ({
-        credentialProjections: revision.credentialDeployment!.bindings.map((b) => ({
-          bindingRef: b.bindingRef,
-          environment: b.projection.environment,
-          placeholder: { kind: "runtime" },
-          githubRepositoryIds: { "wrong/repo": "3" },
-        })),
+      t.mock.method(compute, "prepareRevision", async (candidate: Readonly<AgentRevision>) => ({
+        namespaceId,
+        agentId: candidate.agentId,
+        revisionId: candidate.id,
+        ready: true,
       }));
-      const projected = new Map<string, unknown>();
-      t.mock.method(
-        compute,
-        "prepareRevision",
-        async (candidate: Readonly<AgentRevision>, context: ComputeRevisionContext) => {
-          const result = await context.configureCredentialDeployment!(
-            {
-              targetRef: {
-                namespaceId,
-                agentId: candidate.agentId,
-                revisionId: candidate.id,
-                sandboxId: randomUUID(),
-              },
-              configurationId: candidate.configurationId,
-            },
-            t.signal,
-          );
-          projected.set(
-            candidate.id,
-            result.credentialProjections.find((p) => p.bindingRef === "repository")
-              ?.githubRepositoryIds,
-          );
-          return { namespaceId, agentId: candidate.agentId, revisionId: candidate.id, ready: true };
-        },
-      );
       t.mock.method(compute, "observeRevision", async () => ({ state: "running" as const }));
       t.mock.method(compute, "activateRevision", async () => {});
       const run = async (key: string) => {
@@ -1217,10 +1190,6 @@ function openShellGitCase(mode: "configured" | "live") {
         }
       };
       await run(`agent_revision:${revisionId}:reconcile`);
-      assert.deepEqual(
-        projected.get(revisionId),
-        Object.fromEntries(repositories.map((r) => [r.repository.toLowerCase(), r.repositoryId])),
-      );
       // Another serving Agent shares the installation but needs only the second repository.
       const surviving = repositories[1]!;
       const peer = await create({
@@ -1235,9 +1204,6 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.equal(other.statusCode, 202, other.body);
       const peerRevisionId: string = other.json().data.id;
       await run(`agent_revision:${peerRevisionId}:reconcile`);
-      assert.deepEqual(projected.get(peerRevisionId), {
-        [surviving.repository.toLowerCase()]: surviving.repositoryId,
-      });
       const peerRevision = await state.read((view) =>
         view.revisions.findRevision(namespaceId, peerId, peerRevisionId),
       );
@@ -1386,7 +1352,7 @@ function openShellGitCase(mode: "configured" | "live") {
         repositoryRefs: [fixtureRepositoryId],
       });
       Reflect.set(compute, "apiClients", savedClients);
-      // A Contributor without PR publication keeps issue creation and PR reads.
+      // A Write deployment without PR publication keeps issue creation and issue/PR reads.
       await change("write", "none");
       const limitedWriter = await create((await offered())(["write", "write"]));
       assert.equal(limitedWriter.statusCode, 201, limitedWriter.body);
@@ -1402,7 +1368,6 @@ function openShellGitCase(mode: "configured" | "live") {
         issues: "write",
         pull_requests: "read",
       });
-      const limitedRevisionId = limitedDeploy.json().data.id as string;
       await change("write", "both");
       const options = await offered();
       // A single token cannot combine Git Write with a Read sibling on the live path.
@@ -1455,130 +1420,27 @@ function openShellGitCase(mode: "configured" | "live") {
           .sort(),
         repositories.map((r) => `/repos/${r.repository.toLowerCase()}/pulls`).sort(),
       );
-      // A GET-only projection still carries the Source's whole permission map.
-      const db = await pool.connect();
-      try {
-        for (const variant of [
-          "same",
-          "issues",
-          "pull_requests",
-          "assignment",
-          "client",
-          "split families",
-          "unapproved PR POST",
-        ]) {
-          await t.test("Read with " + variant + " Source authority", async () => {
-            const target = variant === "unapproved PR POST" ? limitedRevisionId : rev.id;
-            await db.query("BEGIN");
-            try {
-              const {
-                rows: [{ admitted_spec: spec }],
-              } = await db.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [
-                target,
-              ]);
-              const keep = (r: {
-                host: string;
-                requestPolicy?: { method: string; path: string };
-              }) => {
-                if (r.host !== "api.github.com") {
-                  return true;
-                }
-                if (r.requestPolicy?.method === "POST") {
-                  return false;
-                }
-                return (
-                  variant !== "split families" ||
-                  r.requestPolicy?.path.includes("/" + fixtureRepositoryId + "/") ===
-                    r.requestPolicy?.path.endsWith("/issues/**")
-                );
-              };
-              const dep = spec.credential_deployment;
-              dep.networkAccessPolicy.allowed = dep.networkAccessPolicy.allowed.filter(keep);
-              for (const injection of dep.injectionPolicies) {
-                if (injection.bindingRef === "repository") {
-                  injection.allowedRequests = injection.allowedRequests.filter(keep);
-                }
-              }
-              if (variant === "unapproved PR POST") {
-                const r = rev
-                  .credentialDeployment!.injectionPolicies.find(
-                    (p) => p.bindingRef === "repository",
-                  )!
-                  .allowedRequests.find(
-                    (r) =>
-                      r.host === "api.github.com" &&
-                      r.requestPolicy?.method === "POST" &&
-                      r.requestPolicy.path.endsWith("/pulls"),
-                  )!;
-                dep.networkAccessPolicy.allowed.push(injectionRequestMatch(r));
-                dep.injectionPolicies
-                  .find((p: { bindingRef: string }) => p.bindingRef === "repository")
-                  .allowedRequests.push(r);
-              }
-              if (variant === "issues" || variant === "pull_requests") {
-                assert.equal(
-                  (
-                    await db.query(
-                      "UPDATE occ.github_installations SET approval=jsonb_set(approval,ARRAY['permissions',$2::text],to_jsonb('read'::text)) WHERE client_id=$1",
-                      [clientId, variant],
-                    )
-                  ).rowCount,
-                  1,
-                );
-              } else if (variant === "assignment") {
-                assert.equal(
-                  (
-                    await db.query(
-                      "UPDATE occ.github_repository_assignments SET publish_pull_request=false WHERE client_id=$1 AND repository_id=$2",
-                      [clientId, fixtureRepositoryId],
-                    )
-                  ).rowCount,
-                  1,
-                );
-              } else if (variant === "client") {
-                spec.repository_credentials.bindings[0].grant.providerInstanceId = "other";
-              }
-              const insert = async () => {
-                const res = await db.query(
-                  `INSERT INTO occ.agent_revisions
-                  (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
-                  SELECT $1,namespace_id,agent_id,revision_number+1,$3,admitted_at,backend_id,gateway_managed_mode
-                  FROM occ.agent_revisions WHERE id=$2`,
-                  ["rev_" + randomUUID(), target, spec],
-                );
-                assert.equal(res.rowCount, 1);
-                await db.query("SET CONSTRAINTS ALL IMMEDIATE");
-              };
-              if (variant === "same") {
-                await insert();
-              } else {
-                await assert.rejects(insert, { code: "23514" });
-              }
-            } finally {
-              await db.query("ROLLBACK");
-            }
-          });
-        }
-      } finally {
-        db.release();
+      // Cross-repository tampering on issue create or read routes fails the DB check.
+      for (const [fromPath, toPath] of [
+        [`/repos/${repositories[0]!.repository.toLowerCase()}/issues`, "/repos/evil/other/issues"],
+        [
+          `/repositories/${repositories[0]!.repositoryId}/pulls/**`,
+          "/repositories/999999/pulls/**",
+        ],
+      ]) {
+        await assert.rejects(
+          pool.query(
+            `INSERT INTO occ.agent_revisions
+          (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,
+            replace(admitted_spec::text, $3, $4)::jsonb,
+            admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+            ["rev_" + randomUUID(), rev.id, fromPath, toPath],
+          ),
+          { code: "23514" },
+        );
       }
-      // Cross-repository tampering on the issue route fails the persisted deployment check.
-      await assert.rejects(
-        pool.query(
-          `INSERT INTO occ.agent_revisions
-        (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
-        SELECT $1,namespace_id,agent_id,revision_number+1,
-          replace(admitted_spec::text, $3, '/repos/evil/other/issues')::jsonb,
-          admitted_at,backend_id,gateway_managed_mode
-        FROM occ.agent_revisions WHERE id=$2`,
-          [
-            "rev_" + randomUUID(),
-            rev.id,
-            `/repos/${repositories[0]!.repository.toLowerCase()}/issues`,
-          ],
-        ),
-        { code: "23514" },
-      );
       assert.equal(
         await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(rev.id))),
         undefined,
@@ -1620,53 +1482,51 @@ function openShellGitCase(mode: "configured" | "live") {
         await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(peerRevisionId))),
         undefined,
       );
-      // Dropping one read family fences the shared reader. A new deployment
-      // can still use the remaining family, then just Git when both disappear.
-      for (const lost of ["issues", "pull_requests"] as const) {
-        Reflect.deleteProperty(github.installations[0]!.permissions, lost);
-        const status = await request(
-          "GET",
-          "/credential-clients/" + clientId + "/github-app/installations",
-        );
-        assert.equal(status.statusCode, 200, status.body);
-        if (lost === "issues") {
-          assert.ok(
-            await state.read((v) =>
-              v.operations.findWork(repositoryRemovalWorkKey(peerRevisionId)),
-            ),
-          );
-          const rotate = await request(
-            "POST",
-            `${base}/credential-sources/${peerBinding.sourceRef.id}/rotate`,
-          );
-          assert.equal(rotate.statusCode, 409, rotate.body);
-          assert.equal(
-            rotate.json().error.message,
-            "The GitHub App Source scope is no longer approved.",
-          );
-        }
-        const fresh = await create((await offered())(["read", "read"]));
-        assert.equal(fresh.statusCode, 201, fresh.body);
-        const agent = fresh.json().data.id;
-        const deployed = await request("POST", base + "/agents/" + agent + "/deploy", {});
-        assert.equal(deployed.statusCode, 202, deployed.body);
-        const active = await state.read((v) =>
-          v.revisions.findRevision(namespaceId, agent, deployed.json().data.id),
-        );
-        const api = active!
-          .credentialDeployment!.injectionPolicies.find((p) => p.bindingRef === "repository")!
-          .allowedRequests.filter((r) => r.host === "api.github.com");
-        const pulls = lost === "issues";
-        assert.deepEqual(
-          api.map((r) => r.requestPolicy?.path).sort(),
-          pulls ? expectedReads.filter((path) => path.endsWith("/pulls/**")) : [],
-        );
-        assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
-          metadata: "read",
-          contents: "read",
-          ...(pulls && { pull_requests: "read" }),
-        });
-      }
+      // Removing Issues read fences the shared reader and falls back to Git-only on new deploys.
+      Reflect.deleteProperty(github.installations[0]!.permissions, "issues");
+      const status = await request(
+        "GET",
+        "/credential-clients/" + clientId + "/github-app/installations",
+      );
+      assert.equal(status.statusCode, 200, status.body);
+      assert.ok(
+        await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(peerRevisionId))),
+      );
+      const revokedRotate = await request(
+        "POST",
+        `${base}/credential-sources/${peerBinding.sourceRef.id}/rotate`,
+      );
+      assert.equal(revokedRotate.statusCode, 409, revokedRotate.body);
+      assert.equal(
+        revokedRotate.json().error.message,
+        "The GitHub App Source scope is no longer approved.",
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+        (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+        SELECT $1,namespace_id,agent_id,revision_number+1,admitted_spec,admitted_at,backend_id,gateway_managed_mode
+        FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), peerRevisionId],
+        ),
+        { code: "23514" },
+      );
+      const fresh = await create((await offered())(["read", "read"]));
+      assert.equal(fresh.statusCode, 201, fresh.body);
+      const freshAgent = fresh.json().data.id;
+      const deployed = await request("POST", base + "/agents/" + freshAgent + "/deploy", {});
+      assert.equal(deployed.statusCode, 202, deployed.body);
+      const active = await state.read((v) =>
+        v.revisions.findRevision(namespaceId, freshAgent, deployed.json().data.id),
+      );
+      const api = active!
+        .credentialDeployment!.injectionPolicies.find((p) => p.bindingRef === "repository")!
+        .allowedRequests.filter((r) => r.host === "api.github.com");
+      assert.deepEqual(api, []);
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "read",
+      });
       return;
     }
     assert.ok(runtime.repositoryRegistry);
