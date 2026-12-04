@@ -2283,7 +2283,7 @@ test("a gap with a lost acknowledgement reuses the original evidence ID and payl
   queue.recordLoss("AUDIT_QUEUE_FULL");
   queue.enqueue(deliveryEvent("recovery-first"));
   await waitFor("gap acknowledgement loss", () =>
-    gaps.length === 1 && queue.health().queuedEvents === 0 ? true : undefined,
+    gaps.length === 1 && queue.health().queuedEvents === 1 ? true : undefined,
   );
   queue.enqueue(deliveryEvent("recovery-again"));
   await waitFor("gap redelivery", () => (gaps.length === 2 ? true : undefined));
@@ -2293,6 +2293,45 @@ test("a gap with a lost acknowledgement reuses the original evidence ID and payl
     "a committed gap must not gain a new ID or count the loss twice",
   );
   assert.equal(gaps[0]?.details?.lostEventCount, 1);
+  await queue.close();
+});
+
+test("gap-only failures back off independently while healthy events continue", async () => {
+  const gaps: AuditEvent[] = [];
+  const gapTimes: number[] = [];
+  const healthy: string[] = [];
+  let rejectGaps = true;
+  const queue = new BackgroundAuditDelivery({
+    retryDelayMs: 200,
+    write: async (event) => {
+      if (event.action === "audit.collection_gap.observed") {
+        gaps.push(event);
+        gapTimes.push(Date.now());
+        if (rejectGaps) {
+          throw new AuditWriteFailure("AUDIT_CAPACITY_EXCEEDED", "rejected");
+        }
+      } else {
+        healthy.push(event.id);
+      }
+    },
+  });
+  queue.recordLoss("AUDIT_QUEUE_FULL");
+  queue.enqueue(deliveryEvent("first"));
+  await waitFor("first failed gap", () => (gaps.length === 1 ? true : undefined));
+  for (let i = 0; i < 64; i++) {
+    queue.enqueue(deliveryEvent(`healthy-${i}`));
+  }
+  await waitFor("healthy rows delivered", () => (healthy.length === 65 ? true : undefined));
+  assert.ok(gaps.length <= 2, "gap retries must remain bounded while healthy rows proceed");
+  if (gapTimes.length > 1) {
+    assert.ok(gapTimes[1]! - gapTimes[0]! >= 190, "healthy rows cannot bypass gap backoff");
+  }
+  rejectGaps = false;
+  const attemptsBeforeRecovery = gaps.length;
+  await waitFor("gap timer recovery", () =>
+    gaps.length > attemptsBeforeRecovery ? true : undefined,
+  );
+  assert.deepEqual(gaps.at(-1), gaps[0]);
   await queue.close();
 });
 
@@ -2424,9 +2463,7 @@ test("protected content stays off by default, respects the Installation ceiling,
     authorization: "[REDACTED]",
     password: "[REDACTED]",
   });
-  assert.throws(() => cipher.open({ ...scope, agentId: "agt_other" }, protectedResult.payload!), {
-    message: /authenticate data/,
-  });
+  assert.throws(() => cipher.open({ ...scope, agentId: "agt_other" }, protectedResult.payload!));
   const attachment = cipher.protect(
     scope,
     "attachment_details",

@@ -61,6 +61,8 @@ export class BackgroundAuditDelivery {
   private incident: Incident | undefined;
   private gapQueued = false;
   private retryGap: PendingEvent | undefined;
+  private gapRetryAt = 0;
+  private gapTimer: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
   private reasonCode: string | undefined;
   private reportedState: string | undefined;
@@ -114,8 +116,8 @@ export class BackgroundAuditDelivery {
     return Object.freeze({
       state:
         this.lostEvents || this.unconfirmedEvents ? "gap" : this.reasonCode ? "delayed" : "healthy",
-      queuedEvents: this.pending.length,
-      queuedBytes: this.bytes,
+      queuedEvents: this.pending.length + (this.retryGap ? 1 : 0),
+      queuedBytes: this.bytes + (this.retryGap?.bytes ?? 0),
       failedDeliveries: this.failedDeliveries,
       lostEvents: this.lostEvents,
       unconfirmedEvents: this.unconfirmedEvents,
@@ -218,16 +220,18 @@ export class BackgroundAuditDelivery {
         error instanceof AuditWriteFailure ? error.reasonCode : "AUDIT_WRITER_UNAVAILABLE";
       item.uncertain ||= !(error instanceof AuditWriteFailure) || error.outcome === "unconfirmed";
       this.failure(code, "failed");
-      if (item.attempts >= this.maxAttempts) {
+      if (item.gap) {
         this.remove(item);
-        if (item.gap) {
-          this.gapQueued = false;
-          // A lost acknowledgement may mean this exact gap already committed.
-          // Keep its ID and immutable payload for the next recovery attempt.
-          this.retryGap = { ...item, attempts: 0 };
-        } else {
-          this.failure(code, item.uncertain ? "unconfirmed" : "lost");
-        }
+        this.gapQueued = false;
+        // A missing acknowledgement can mean this exact gap already committed.
+        // Retry the immutable record on its own clock without delaying healthy rows.
+        this.retryGap = item;
+        const backoff = Math.min(30_000, this.retryDelayMs * 2 ** Math.min(item.attempts - 1, 20));
+        this.gapRetryAt = Date.now() + backoff;
+        this.scheduleGapRetry();
+      } else if (item.attempts >= this.maxAttempts) {
+        this.remove(item);
+        this.failure(code, item.uncertain ? "unconfirmed" : "lost");
       } else {
         delay = this.retryDelayMs * 2 ** (item.attempts - 1);
       }
@@ -237,6 +241,25 @@ export class BackgroundAuditDelivery {
       }
       this.schedule(delay);
     }
+  }
+
+  private scheduleGapRetry(): void {
+    if (this.closed || this.gapTimer || !this.retryGap) {
+      return;
+    }
+    this.gapTimer = setTimeout(
+      () => {
+        this.gapTimer = undefined;
+        const retry = this.retryGap;
+        if (!retry || this.closed) {
+          return;
+        }
+        this.queueGap(retry.event.installationId);
+        this.schedule(0);
+      },
+      Math.max(1, this.gapRetryAt - Date.now()),
+    );
+    this.gapTimer.unref();
   }
 
   private mergeIncident(prior: Incident): void {
@@ -258,12 +281,18 @@ export class BackgroundAuditDelivery {
     }
     if (this.retryGap) {
       const retry = this.retryGap;
+      if (Date.now() < this.gapRetryAt) {
+        this.scheduleGapRetry();
+        return;
+      }
       if (this.pending.length >= this.maxEvents || retry.bytes > this.maxBytes - this.bytes) {
+        this.gapRetryAt = Date.now() + this.retryDelayMs;
+        this.scheduleGapRetry();
         return;
       }
       this.retryGap = undefined;
       this.gapQueued = true;
-      this.pending.unshift(retry);
+      this.pending.push(retry);
       this.bytes += retry.bytes;
       return;
     }
@@ -308,7 +337,7 @@ export class BackgroundAuditDelivery {
 
   async close(timeoutMs = 1000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
-    while (this.pending.length && Date.now() < deadline) {
+    while ((this.pending.length || this.retryGap) && Date.now() < deadline) {
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(10, Math.max(1, deadline - Date.now()))),
       );
@@ -317,6 +346,14 @@ export class BackgroundAuditDelivery {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
+    }
+    if (this.gapTimer) {
+      clearTimeout(this.gapTimer);
+      this.gapTimer = undefined;
+    }
+    if (this.retryGap?.gap) {
+      this.mergeIncident(this.retryGap.gap);
+      this.retryGap = undefined;
     }
     const active = this.active;
     const head = active ? this.pending[0] : undefined;
