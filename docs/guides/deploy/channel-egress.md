@@ -123,12 +123,12 @@ An Agent without enabled channels creates no proxy binding or egress grant.
 
 ## Local development
 
-The local Kubernetes launcher uses the pinned controller setup and enables patch
-policies before it creates channel resources. It discovers node Pod CIDRs, cluster
-Service CIDRs and node addresses, including public addresses, and writes the same
-channel settings into Helm and the external Installation. Incomplete discovery
-fails setup. Production operators provide the complete exclusions explicitly;
-the worker does not need cluster-wide discovery permissions.
+When `OCC_DEVELOPMENT_CHANNEL_EGRESS=1` is set (off by default), the local Kubernetes
+launcher uses the pinned controller setup and enables patch policies before it creates
+channel resources. It discovers node Pod CIDRs, cluster Service CIDRs and node addresses,
+including public addresses, and writes the same channel settings into Helm and the
+external Installation. Incomplete discovery fails setup. Production operators provide the
+complete exclusions explicitly; the worker does not need cluster-wide discovery permissions.
 
 An existing Slack-proxy installation needs [One Off Upgrades](one-off-upgrades.md).
 Fresh installation setup does not perform historical Agent transitions.
