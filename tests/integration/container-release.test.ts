@@ -132,13 +132,25 @@ test("chart release binds one exact image publication to the OCE version", () =>
   );
 });
 
+function initFixtureGit(directory: string) {
+  const identity = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"];
+  const git = (...args: string[]) =>
+    execFileSync("git", [...identity, ...args], { cwd: directory, encoding: "utf8" }).trim();
+  git("init", "--quiet", "--template=");
+  function commit(message: string, ...paths: string[]) {
+    git("add", "--", ...paths);
+    const options = ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+    git(...options, "commit", "--quiet", "-m", message);
+    return git("rev-parse", "HEAD");
+  }
+  return { git, commit };
+}
+
 test("release preparation uses the reviewed image recipe, base and Helm files after main advances", async (t) => {
   const directory = await temporaryDirectory(t, "oce-chart-version-");
   const chartPath = "deploy/helm/openclaw-enterprise/Chart.yaml";
   await mkdir(join(directory, "deploy/helm/openclaw-enterprise"), { recursive: true });
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-C", directory, ...args], { encoding: "utf8" }).trim();
-  git("init", "--quiet", "--template=");
+  const { git, commit } = initFixtureGit(directory);
   await mkdir(join(directory, "deploy/runtime"), { recursive: true });
   await mkdir(join(directory, "scripts/ci/test-suites"), { recursive: true });
   const nodeBase = (version: string) =>
@@ -166,22 +178,7 @@ test("release preparation uses the reviewed image recipe, base and Helm files af
       join(directory, chartPath),
       `apiVersion: v2\nname: openclaw-enterprise\nversion: ${version}\nappVersion: "${appVersion}"\n`,
     );
-    git("add", "package.json", "deploy", "scripts");
-    git(
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.test",
-      "-c",
-      "commit.gpgsign=false",
-      "-c",
-      "core.hooksPath=/dev/null",
-      "commit",
-      "--quiet",
-      "-m",
-      "Set chart version",
-    );
-    return git("rev-parse", "HEAD");
+    return commit("Set chart version", "package.json", "deploy", "scripts");
   }
   const source = await commitVersion("1.2.3", "1.2.3");
   const head = await commitVersion("2.0.0", "2.0.1");
@@ -231,16 +228,7 @@ test("release preparation uses the reviewed image recipe, base and Helm files af
     `ARG NODE_BASE_IMAGE=${context.nodeBase}\n`,
   );
   assert.equal(git("rev-parse", "HEAD"), head);
-  const unrelated = git(
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.test",
-    "commit-tree",
-    `${source}^{tree}`,
-    "-m",
-    "Unmerged source",
-  );
+  const unrelated = git("commit-tree", `${source}^{tree}`, "-m", "Unmerged source");
   assert.throws(() => selectPreparationSource({ ...publisher, SOURCE_SHA: unrelated }), {
     status: 1,
   });
@@ -1040,6 +1028,115 @@ async function writeOciBlob(layout: string, value: object): Promise<BlobIdentity
   return { digest: `sha256:${hash}`, size: bytes.length };
 }
 
+async function writeProjectionDocker(
+  directory: string,
+  image: string,
+  digests: { index: string; amd64: string; arm64: string },
+) {
+  // Replace only Docker I/O. The real verifier parses the hashed OCI export,
+  // and the real extractor parses the tar returned for the exact image path.
+  const container = "9".repeat(64);
+  await writeCommand(
+    directory,
+    "docker",
+    `
+import json, os, pathlib, signal, sys
+root = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+owned = root / "container-label"
+platform = os.environ.get("FIXTURE_PLATFORM", "linux/arm64")
+architecture = platform.split("/")[1]
+children = {"linux/amd64": "${digests.amd64}", "linux/arm64": "${digests.arm64}"}
+if args[:2] == ["image", "inspect"]:
+    assert args[2:] in [["${image}"], ["--platform", platform, "${image}"]]
+    selected = "--platform" in args
+    digest = children[platform] if selected else "${digests.index}"
+    print(json.dumps([{"Descriptor": {"digest": digest}, "Os": "linux", "Architecture": architecture}]))
+elif args == ["image", "save", "--platform", platform, "${image}"]:
+    sys.stdout.buffer.write((root / "image.tar").read_bytes())
+elif args[0] == "create":
+    assert args[-5:] == ["--platform", platform, "--pull=never", "${image}", "/bin/true"]
+    with (root / "create.log").open("a") as log:
+        log.write("create\\n")
+    owned.write_text(args[args.index("--label") + 1].split("=", 1)[1])
+    if os.environ.get("INTERRUPT_CREATE") == "1":
+        os.kill(os.getppid(), signal.SIGTERM)
+        signal.pause()
+    print("${container}")
+elif args == ["cp", "${container}:/opt/oce/runtime/provenance.json", "-"]:
+    sys.stdout.buffer.write((root / "metadata.tar").read_bytes())
+elif args[0] == "ps":
+    if owned.exists():
+        print("${container}")
+elif args[:2] == ["container", "inspect"] and args[-1] == "${container}":
+    print(owned.read_text())
+elif args == ["rm", "--volumes", "${container}"]:
+    owned.unlink()
+else:
+    sys.exit(2)
+`,
+    { interpreter: "python3" },
+  );
+}
+
+async function writeProjectionActions(
+  preload: string,
+  name: string,
+  selectedSource: string,
+  publisherCommit: string,
+) {
+  // Stub GitHub transport alongside the fixture's Docker commands. The CLI
+  // still verifies the sealed image and reads its executable provenance.
+  await writeFile(
+    preload,
+    `
+import assert from "node:assert/strict";
+import { MessageChannel } from "node:worker_threads";
+const { FIXTURE_ARTIFACT, FIXTURE_ATTEMPT, FIXTURE_PUBLISH, FIXTURE_INTERRUPT, GH_TOKEN } = process.env;
+const repo = { id: 456, full_name: ${JSON.stringify(repository)}, private: false };
+const workflow = { id: 345, path: process.env.FIXTURE_WORKFLOW_SHA ? ${JSON.stringify(imagePublishWorkflow)} : ${JSON.stringify(publishWorkflow)}, state: "active" };
+const run = {
+  id: 123, run_attempt: Number(FIXTURE_ATTEMPT ?? "1"), workflow_id: workflow.id, path: workflow.path,
+  repository: repo, head_repository: repo, head_branch: "main", head_sha: process.env.FIXTURE_WORKFLOW_SHA ?? "${selectedSource}",
+  event: "workflow_dispatch", status: "completed", conclusion: "success",
+};
+const job = { head_sha: run.head_sha, status: "completed", conclusion: "success" };
+const prefix = "/repos/" + repo.full_name + "/actions";
+const responses = new Map([
+  [prefix + "/runs/123", run],
+  [prefix + "/workflows/" + workflow.path.split("/").at(-1), workflow],
+  ["/repos/" + repo.full_name + "/compare/${selectedSource}...${publisherCommit}", { status: "ahead" }],
+  [prefix + "/runs/123/attempts/1/jobs?per_page=100&page=1", { jobs: [
+    { ...job, name: "Publish exact OCI digests to public GHCR", conclusion: FIXTURE_PUBLISH ?? job.conclusion },
+    ...(process.env.FIXTURE_AMBIGUOUS_PUBLISH ? [{ ...job, name: "Publish exact OCI digests to public GHCR / Publish exact OCI digests to public GHCR" }] : []),
+    { ...job, name: "prepare / Smoke runtime (amd64)", started_at: "2026-11-14T10:00:00Z", completed_at: "2026-11-14T10:40:00Z" },
+  ] }],
+  [prefix + "/runs/123/artifacts?name=${name}&per_page=100&page=1", { artifacts: JSON.parse(FIXTURE_ARTIFACT) }],
+]);
+globalThis.fetch = async (url, options) => {
+  const { origin, pathname, search } = new URL(url);
+  assert.equal(origin, "https://api.github.com");
+  assert.equal(options.headers.Authorization, "Bearer " + GH_TOKEN);
+  if (FIXTURE_INTERRUPT === "1" && pathname.endsWith("/artifacts")) {
+    const { port1, port2 } = new MessageChannel();
+    port1.ref();
+    return new Promise((_, reject) => {
+      options.signal.addEventListener("abort", () => {
+        port1.close();
+        port2.close();
+        reject(options.signal.reason);
+      }, { once: true });
+      process.kill(process.pid, "SIGTERM");
+    });
+  }
+  return responses.has(pathname + search)
+    ? Response.json(responses.get(pathname + search))
+    : new Response(null, { status: 404 });
+};
+`,
+  );
+}
+
 test("offline download client projection binds image metadata to the selected publication platform", async (t) => {
   const directory = await temporaryDirectory(t, "oce-runtime-download-projection-");
   await mkdir(join(directory, "blobs/sha256"), { recursive: true });
@@ -1048,38 +1145,12 @@ test("offline download client projection binds image metadata to the selected pu
   await mkdir(join(directory, "deploy/runtime"), { recursive: true });
   const selectionPath = join(directory, selectionFile);
   await writeFile(selectionPath, JSON.stringify([selectedPath]));
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
-  git("init", "--quiet", "--template=");
-  git("add", selectionFile);
-  git(
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.test",
-    "-c",
-    "commit.gpgsign=false",
-    "-c",
-    "core.hooksPath=/dev/null",
-    "commit",
-    "--quiet",
-    "-m",
-    "Select the runtime clients",
-  );
-  const selectedSource = git("rev-parse", "HEAD");
-  const publisherCommit = git(
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.test",
-    "commit-tree",
-    `${selectedSource}^{tree}`,
-    "-p",
-    selectedSource,
-    "-m",
-    "Later publisher",
-  );
-  // A local edit must not change the selection from the authenticated publication.
+  const { commit } = initFixtureGit(directory);
+  const selectedSource = commit("Select the runtime clients", selectionFile);
+  // Give the publisher and the dirty checkout distinct selections. Only the
+  // reviewed source commit should match the provenance in the published image.
+  await writeFile(selectionPath, JSON.stringify(["/opt/tools/bin/publisher"]));
+  const publisherCommit = commit("Later publisher", selectionFile);
   await writeFile(selectionPath, JSON.stringify(["/opt/tools/bin/unreviewed"]));
   const nodeBaseImage = `docker.io/library/node:24.22.1@sha256:${"a".repeat(64)}`;
   const platformRecords = await Promise.all(
@@ -1149,51 +1220,12 @@ test("offline download client projection binds image metadata to the selected pu
   }
   await writeFile(receiptPath, JSON.stringify(receipt));
   await archiveMetadata(downloadClients);
-  // Replace only Docker I/O. The real verifier parses the hashed OCI export,
-  // and the real extractor parses the tar returned for the exact image path.
-  const container = "9".repeat(64);
   const extractLog = join(directory, "create.log");
-  await writeCommand(
-    directory,
-    "docker",
-    `
-import json, os, pathlib, signal, sys
-root = pathlib.Path(__file__).parent
-args = sys.argv[1:]
-owned = root / "container-label"
-platform = os.environ.get("FIXTURE_PLATFORM", "linux/arm64")
-architecture = platform.split("/")[1]
-children = {"linux/amd64": "${amd64.digest}", "linux/arm64": "${arm64.digest}"}
-if args[:2] == ["image", "inspect"]:
-    assert args[2:] in [["${image}"], ["--platform", platform, "${image}"]]
-    selected = "--platform" in args
-    digest = children[platform] if selected else "${index.digest}"
-    print(json.dumps([{"Descriptor": {"digest": digest}, "Os": "linux", "Architecture": architecture}]))
-elif args == ["image", "save", "--platform", platform, "${image}"]:
-    sys.stdout.buffer.write((root / "image.tar").read_bytes())
-elif args[0] == "create":
-    assert args[-5:] == ["--platform", platform, "--pull=never", "${image}", "/bin/true"]
-    with (root / "create.log").open("a") as log:
-        log.write("create\\n")
-    owned.write_text(args[args.index("--label") + 1].split("=", 1)[1])
-    if os.environ.get("INTERRUPT_CREATE") == "1":
-        os.kill(os.getppid(), signal.SIGTERM)
-        signal.pause()
-    print("${container}")
-elif args == ["cp", "${container}:/opt/oce/runtime/provenance.json", "-"]:
-    sys.stdout.buffer.write((root / "metadata.tar").read_bytes())
-elif args[0] == "ps":
-    if owned.exists():
-        print("${container}")
-elif args[:2] == ["container", "inspect"] and args[-1] == "${container}":
-    print(owned.read_text())
-elif args == ["rm", "--volumes", "${container}"]:
-    owned.unlink()
-else:
-    sys.exit(2)
-`,
-    { interpreter: "python3" },
-  );
+  await writeProjectionDocker(directory, image, {
+    index: index.digest,
+    amd64: amd64.digest,
+    arm64: arm64.digest,
+  });
   const project = (extraEnv: NodeJS.ProcessEnv = {}, nativePreload?: string) =>
     spawnSync(
       process.execPath,
@@ -1221,6 +1253,11 @@ else:
         },
       },
     );
+  function assertRefused(result: ReturnType<typeof project>, diagnostic: RegExp) {
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, diagnostic);
+  }
   const projected = project();
   assert.equal(projected.status, 0, projected.stderr);
   assert.deepEqual(JSON.parse(projected.stdout), {
@@ -1236,10 +1273,7 @@ else:
     { ...runtime, platformDigests: [amd64, { ...arm64, configDigest: digest }] },
   ];
   await writeFile(receiptPath, JSON.stringify(mismatchedSeal));
-  const rejectedSeal = project();
-  assert.equal(rejectedSeal.status, 1, rejectedSeal.stderr);
-  assert.match(rejectedSeal.stderr, /differs from the publication platform seal/);
-  assert.equal(rejectedSeal.stdout, "");
+  assertRefused(project(), /differs from the publication platform seal/);
   assert.equal(await readFile(extractLog, "utf8"), "create\n");
 
   await writeFile(receiptPath, JSON.stringify(receipt));
@@ -1253,39 +1287,33 @@ else:
     "provenance.json",
     selectionFile,
   ]);
-  const rejectedArchive = project();
-  assert.equal(rejectedArchive.status, 1, rejectedArchive.stderr);
-  assert.match(
-    rejectedArchive.stderr,
-    /Image file archive contains nonzero padding or additional data/,
-  );
-  assert.equal(rejectedArchive.stdout, "");
+  assertRefused(project(), /Image file archive contains nonzero padding or additional data/);
   await assert.rejects(readFile(join(directory, "container-label")), { code: "ENOENT" });
 
-  await archiveMetadata({
-    ...downloadClients,
-    "/usr/lib/apt/methods/https": { ...apt, binarySha256: "5".repeat(64) },
-  });
-  const rejectedMetadata = project();
-  assert.equal(rejectedMetadata.status, 1, rejectedMetadata.stderr);
-  assert.match(rejectedMetadata.stderr, /Executable aliases disagree/);
-  assert.equal(rejectedMetadata.stdout, "");
-
   const { [selectedPath]: selectedClient, ...remainingClients } = downloadClients;
-  await archiveMetadata({ ...remainingClients, "/opt/tools/bin/unreviewed": selectedClient });
-  const substituted = project();
-  assert.equal(substituted.status, 1);
-  assert.match(substituted.stderr, /Missing runtime download client provenance/);
-  assert.equal(substituted.stdout, "");
-
-  await archiveMetadata({
-    ...downloadClients,
-    [selectedPath]: { ...selectedClient, resolvedBinary: "/usr/local/bin/node" },
-  });
-  const redirected = project();
-  assert.equal(redirected.status, 1);
-  assert.match(redirected.stderr, /resolves to an unexpected path/);
-  assert.equal(redirected.stdout, "");
+  for (const [clients, diagnostic] of [
+    [
+      {
+        ...downloadClients,
+        "/usr/lib/apt/methods/https": { ...apt, binarySha256: "5".repeat(64) },
+      },
+      /Executable aliases disagree/,
+    ],
+    [
+      { ...remainingClients, "/opt/tools/bin/unreviewed": selectedClient },
+      /Missing runtime download client provenance/,
+    ],
+    [
+      {
+        ...downloadClients,
+        [selectedPath]: { ...selectedClient, resolvedBinary: "/usr/local/bin/node" },
+      },
+      /resolves to an unexpected path/,
+    ],
+  ] as const) {
+    await archiveMetadata(clients);
+    assertRefused(project(), diagnostic);
+  }
 
   // Simulate Docker creating the resource while the CLI loses its create reply.
   // Shutdown must reconcile the owned container before exiting without a projection.
@@ -1315,57 +1343,11 @@ else:
           head_sha: selectedSource,
         },
       };
-      // Stub GitHub transport alongside the fixture's Docker commands. The CLI
-      // still verifies the sealed image and reads its executable provenance.
-      await writeFile(
-        preload,
-        `
-import assert from "node:assert/strict";
-import { MessageChannel } from "node:worker_threads";
-const { FIXTURE_ARTIFACT, FIXTURE_ATTEMPT, FIXTURE_PUBLISH, FIXTURE_INTERRUPT, GH_TOKEN } = process.env;
-const repo = { id: 456, full_name: ${JSON.stringify(repository)}, private: false };
-const workflow = { id: 345, path: process.env.FIXTURE_WORKFLOW_SHA ? ${JSON.stringify(imagePublishWorkflow)} : ${JSON.stringify(publishWorkflow)}, state: "active" };
-const run = {
-  id: 123, run_attempt: Number(FIXTURE_ATTEMPT ?? "1"), workflow_id: workflow.id, path: workflow.path,
-  repository: repo, head_repository: repo, head_branch: "main", head_sha: process.env.FIXTURE_WORKFLOW_SHA ?? "${selectedSource}",
-  event: "workflow_dispatch", status: "completed", conclusion: "success",
-};
-const job = { head_sha: run.head_sha, status: "completed", conclusion: "success" };
-const prefix = "/repos/" + repo.full_name + "/actions";
-const responses = new Map([
-  [prefix + "/runs/123", run],
-  [prefix + "/workflows/" + workflow.path.split("/").at(-1), workflow],
-  ["/repos/" + repo.full_name + "/compare/${selectedSource}...${publisherCommit}", { status: "ahead" }],
-  [prefix + "/runs/123/attempts/1/jobs?per_page=100&page=1", { jobs: [
-    { ...job, name: "Publish exact OCI digests to public GHCR", conclusion: FIXTURE_PUBLISH ?? job.conclusion },
-    ...(process.env.FIXTURE_AMBIGUOUS_PUBLISH ? [{ ...job, name: "Publish exact OCI digests to public GHCR / Publish exact OCI digests to public GHCR" }] : []),
-    { ...job, name: "prepare / Smoke runtime (amd64)", started_at: "2026-11-14T10:00:00Z", completed_at: "2026-11-14T10:40:00Z" },
-  ] }],
-  [prefix + "/runs/123/artifacts?name=${name}&per_page=100&page=1", { artifacts: JSON.parse(FIXTURE_ARTIFACT) }],
-]);
-globalThis.fetch = async (url, options) => {
-  const { origin, pathname, search } = new URL(url);
-  assert.equal(origin, "https://api.github.com");
-  assert.equal(options.headers.Authorization, "Bearer " + GH_TOKEN);
-  if (FIXTURE_INTERRUPT === "1" && pathname.endsWith("/artifacts")) {
-    const { port1, port2 } = new MessageChannel();
-    port1.ref();
-    return new Promise((_, reject) => {
-      options.signal.addEventListener("abort", () => {
-        port1.close();
-        port2.close();
-        reject(options.signal.reason);
-      }, { once: true });
-      process.kill(process.pid, "SIGTERM");
-    });
-  }
-  return responses.has(pathname + search)
-    ? Response.json(responses.get(pathname + search))
-    : new Response(null, { status: 404 });
-};
-`,
-      );
-      const select = (artifacts: Record<string, unknown>[], extraEnv: NodeJS.ProcessEnv = {}) =>
+      await writeProjectionActions(preload, name, selectedSource, publisherCommit);
+      const select = (
+        artifacts: readonly Record<string, unknown>[],
+        extraEnv: NodeJS.ProcessEnv = {},
+      ) =>
         project(
           {
             FIXTURE_PLATFORM: amd64.platform,
@@ -1375,22 +1357,7 @@ globalThis.fetch = async (url, options) => {
           },
           preload,
         );
-      const historicalReceipt = receipt.map((image) => ({
-        ...image,
-        workflowSha: publisherCommit,
-      }));
-      await writeFile(receiptPath, JSON.stringify(historicalReceipt));
-      const historicalArtifact = {
-        ...actions,
-        workflow_run: { ...actions.workflow_run, head_sha: publisherCommit },
-      };
-      const historical = select([historicalArtifact], { FIXTURE_WORKFLOW_SHA: publisherCommit });
-      assert.equal(historical.status, 0, historical.stderr);
-      assert.equal(JSON.parse(historical.stdout).workflowSha, publisherCommit);
-      await writeFile(receiptPath, JSON.stringify(receipt));
-      const admitted = select([actions]);
-      assert.deepEqual([admitted.status, admitted.stderr], [0, ""]);
-      assert.deepEqual(JSON.parse(admitted.stdout), {
+      const expected = {
         sourceImage: image,
         platformImage: `${runtimeReceipt.destination}@${amd64.digest}`,
         configDigest: amd64.configDigest,
@@ -1405,7 +1372,26 @@ globalThis.fetch = async (url, options) => {
         ciRunId: "456",
         ciAttempt: "1",
         nodeBaseImage,
+      };
+      const historicalReceipt = receipt.map((image) => ({
+        ...image,
+        workflowSha: publisherCommit,
+      }));
+      await writeFile(receiptPath, JSON.stringify(historicalReceipt));
+      const historicalArtifact = {
+        ...actions,
+        workflow_run: { ...actions.workflow_run, head_sha: publisherCommit },
+      };
+      const historical = select([historicalArtifact], { FIXTURE_WORKFLOW_SHA: publisherCommit });
+      assert.equal(historical.status, 0, historical.stderr);
+      assert.deepEqual(JSON.parse(historical.stdout), {
+        ...expected,
+        workflowSha: publisherCommit,
       });
+      await writeFile(receiptPath, JSON.stringify(receipt));
+      const admitted = select([actions]);
+      assert.deepEqual([admitted.status, admitted.stderr], [0, ""]);
+      assert.deepEqual(JSON.parse(admitted.stdout), expected);
       const cases = [
         [[], /exactly one Actions artifact/, {}],
         [[{ ...actions, name: "container-runtime-123-1" }], /exactly one Actions artifact/, {}],
@@ -1424,15 +1410,11 @@ globalThis.fetch = async (url, options) => {
         ],
         [[actions], /image publication job must succeed/, { FIXTURE_PUBLISH: "skipped" }],
         [[actions], /Require the exact image publication job/, { FIXTURE_AMBIGUOUS_PUBLISH: "1" }],
+        [[actions], /'2' !== '1'/, { FIXTURE_ATTEMPT: "2" }],
       ] as const;
       for (const [artifacts, diagnostic, extraEnv] of cases) {
-        const refused = select([...artifacts], extraEnv);
-        assert.deepEqual([refused.status, refused.stdout], [1, ""], refused.stderr);
-        assert.match(refused.stderr, diagnostic);
+        assertRefused(select(artifacts, extraEnv), diagnostic);
       }
-      const otherAttempt = select([actions], { FIXTURE_ATTEMPT: "2" });
-      assert.deepEqual([otherAttempt.status, otherAttempt.stdout], [1, ""], otherAttempt.stderr);
-      assert.match(otherAttempt.stderr, /'2' !== '1'/);
       const interrupted = select([actions], { FIXTURE_INTERRUPT: "1" });
       assert.deepEqual([interrupted.status, interrupted.stdout], [143, ""], interrupted.stderr);
       assert.match(interrupted.stderr, /Interrupted by SIGTERM/);
@@ -1445,12 +1427,28 @@ globalThis.fetch = async (url, options) => {
           publication: { runId: "125", attempt: "1" },
         }),
       );
-      const resumed = select([actions]);
-      assert.deepEqual([resumed.status, resumed.stdout], [1, ""], resumed.stderr);
-      assert.match(resumed.stderr, /authenticated direct publication receipt/);
+      assertRefused(select([actions]), /authenticated direct publication receipt/);
     },
   );
 });
+
+function scratchConfig(architecture: string) {
+  return {
+    architecture,
+    os: "linux",
+    config: {},
+    rootfs: { type: "layers", diff_ids: [] },
+  };
+}
+
+function scratchManifest(config: BlobIdentity) {
+  return {
+    schemaVersion: 2,
+    mediaType: "application/vnd.oci.image.manifest.v1+json",
+    config: { mediaType: "application/vnd.oci.image.config.v1+json", ...config },
+    layers: [],
+  };
+}
 
 test("OCI archive validation binds both platforms to their real manifest and config blobs", async (t) => {
   const directory = await temporaryDirectory(t, "enterprise-oci-platforms-");
@@ -1459,18 +1457,8 @@ test("OCI archive validation binds both platforms to their real manifest and con
   // These are actual OCI scratch-image configs/manifests in a tar archive.
   // No replacement tar, Docker, or registry implementation decides the outcome.
   async function writePlatform(architecture: Architecture) {
-    const config = await blob({
-      architecture,
-      os: "linux",
-      config: {},
-      rootfs: { type: "layers", diff_ids: [] },
-    });
-    const manifest = await blob({
-      schemaVersion: 2,
-      mediaType: "application/vnd.oci.image.manifest.v1+json",
-      config: { mediaType: "application/vnd.oci.image.config.v1+json", ...config },
-      layers: [],
-    });
+    const config = await blob(scratchConfig(architecture));
+    const manifest = await blob(scratchManifest(config));
     const descriptor: PlatformDescriptor = {
       mediaType: "application/vnd.oci.image.manifest.v1+json",
       ...manifest,
@@ -1602,19 +1590,24 @@ test("metadata GET transport retries are bounded, diagnostic and do not retry de
 const architectures = ["amd64", "arm64"] as const;
 type Architecture = (typeof architectures)[number];
 const exportFaults = [
-  "platform",
-  "output-digest",
-  "layer",
-  "layer-size",
-  "source",
-  "attempt",
-  "image",
-  "emulated",
+  ["platform", /Exported platform configuration mismatch/],
+  ["output-digest", /Build output digest mismatch/],
+  ["layer", /OCI blob digest mismatch/],
+  ["layer-size", /OCI blob size mismatch/],
+  ["source", /Platform receipt sourceSha mismatch/],
+  ["attempt", /Platform receipt attempt mismatch/],
+  ["image", /Platform receipt image mismatch/],
+  ["emulated", /Platform must pass smoke on its native runner/],
 ] as const;
-type ExportFault = (typeof exportFaults)[number];
+type ExportFault = (typeof exportFaults)[number][0];
 
 test("native platform exports verify offline and assemble into a digest-bound archive", async (t) => {
   const directory = await temporaryDirectory(t, "container-platform-assembly-");
+  const layerContents = {
+    shared: { content: "retained layer bytes" },
+    amd64: { content: "amd64 layer bytes" },
+    arm64: { content: "arm64 layer bytes" },
+  };
   async function prepare(name: string, fault?: ExportFault, created = "2026-09-25T07:23:02Z") {
     const output = join(directory, name);
     const env = {
@@ -1642,16 +1635,15 @@ test("native platform exports verify offline and assemble into a digest-bound ar
         { os: "linux", architecture: fault === "platform" ? "amd64" : arch },
         "application/vnd.oci.image.config.v1+json",
       );
-      const layer = await blob(
-        { content: "retained layer bytes" },
-        "application/vnd.oci.image.layer.v1.tar",
-      );
+      const layerType = "application/vnd.oci.image.layer.v1.tar";
+      const sharedLayer = await blob(layerContents.shared, layerType);
+      const platformLayer = await blob(layerContents[arch], layerType);
       const manifest = await blob(
         {
           schemaVersion: 2,
           mediaType: "application/vnd.oci.image.manifest.v1+json",
           config,
-          layers: [layer],
+          layers: [sharedLayer, platformLayer],
         },
         "application/vnd.oci.image.manifest.v1+json",
       );
@@ -1698,8 +1690,8 @@ test("native platform exports verify offline and assemble into a digest-bound ar
       );
       if ((fault === "layer" || fault === "layer-size") && arch === "arm64") {
         await writeFile(
-          join(layout, "blobs/sha256", layer.digest.slice(7)),
-          fault === "layer-size" ? "short" : Buffer.alloc(layer.size),
+          join(layout, "blobs/sha256", sharedLayer.digest.slice(7)),
+          fault === "layer-size" ? "short" : Buffer.alloc(sharedLayer.size),
         );
       }
       return {
@@ -1714,16 +1706,15 @@ test("native platform exports verify offline and assemble into a digest-bound ar
     const platforms = { amd64: await writePlatform("amd64"), arm64: await writePlatform("arm64") };
     return { output, env, platforms };
   }
+  function runRelease(command: string, path: string, env: NodeJS.ProcessEnv) {
+    return execFileSync(process.execPath, ["scripts/ci/container-release.ts", command, path], {
+      env,
+      encoding: "utf8",
+      stdio: "pipe",
+    });
+  }
   function assemble(input: Awaited<ReturnType<typeof prepare>>) {
-    return execFileSync(
-      process.execPath,
-      ["scripts/ci/container-release.ts", "assemble", input.output],
-      {
-        env: input.env,
-        encoding: "utf8",
-        stdio: "pipe",
-      },
-    );
+    return runRelease("assemble", input.output, input.env);
   }
   // Build handoff retains bytes and provenance but cannot qualify an image before native smoke.
   const untested = await prepare("untested");
@@ -1732,21 +1723,12 @@ test("native platform exports verify offline and assemble into a digest-bound ar
     arch: Architecture,
     overrides: NodeJS.ProcessEnv = {},
   ) {
-    return execFileSync(
-      process.execPath,
-      ["scripts/ci/container-release.ts", command, join(untested.output, arch)],
-      {
-        env: {
-          ...untested.env,
-          PLATFORM: `linux/${arch}`,
-          IMAGE_DIGEST:
-            command === "record-build" ? untested.platforms[arch].rootDigest : undefined,
-          ...overrides,
-        },
-        encoding: "utf8",
-        stdio: "pipe",
-      },
-    );
+    return runRelease(command, join(untested.output, arch), {
+      ...untested.env,
+      PLATFORM: `linux/${arch}`,
+      IMAGE_DIGEST: command === "record-build" ? untested.platforms[arch].rootDigest : undefined,
+      ...overrides,
+    });
   }
   for (const arch of architectures) {
     await unlink(join(untested.output, arch, "platform.json"));
@@ -1793,20 +1775,12 @@ test("native platform exports verify offline and assemble into a digest-bound ar
   function verify(arch: Architecture, overrides: NodeJS.ProcessEnv = {}): unknown {
     const { expected, rootDigest } = valid.platforms[arch];
     return JSON.parse(
-      execFileSync(
-        process.execPath,
-        ["scripts/ci/container-release.ts", "verify-platform", join(valid.output, arch)],
-        {
-          env: {
-            ...valid.env,
-            PLATFORM: expected.platform,
-            IMAGE_DIGEST: rootDigest,
-            ...overrides,
-          },
-          encoding: "utf8",
-          stdio: "pipe",
-        },
-      ),
+      runRelease("verify-platform", join(valid.output, arch), {
+        ...valid.env,
+        PLATFORM: expected.platform,
+        IMAGE_DIGEST: rootDigest,
+        ...overrides,
+      }),
     );
   }
   const snapshot = () => execFileSync("tar", ["-cf", "-", "-C", valid.output, "amd64", "arm64"]);
@@ -1888,24 +1862,23 @@ test("native platform exports verify offline and assemble into a digest-bound ar
   }
   assemble(valid);
   const digest = (await readFile(valid.env.GITHUB_OUTPUT, "utf8")).trim().slice("digest=".length);
-  execFileSync(process.execPath, ["scripts/ci/container-release.ts", "seal", valid.output], {
-    env: { ...valid.env, IMAGE_DIGEST: digest },
-  });
+  runRelease("seal", valid.output, { ...valid.env, IMAGE_DIGEST: digest });
   const sealed = record(JSON.parse(await readFile(join(valid.output, "metadata.json"), "utf8")));
   assert.deepEqual(
     sealed.platformDigests,
     architectures.map((arch) => valid.platforms[arch].expected),
   );
   assert.equal(sealed.digest, digest);
-  const index = record(
-    JSON.parse(
-      execFileSync(
-        "tar",
-        ["-xOf", join(valid.output, "image.tar"), `blobs/sha256/${digest.slice(7)}`],
-        { encoding: "utf8" },
-      ),
-    ),
-  );
+  const readBlob = (hash: string) =>
+    execFileSync("tar", ["-xOf", join(valid.output, "image.tar"), `blobs/sha256/${hash}`]);
+  // The seal checks manifests and configs. Read the shared layer and each platform's
+  // own layer from the archive to prove their bytes survived removal of the source layouts.
+  for (const layer of Object.values(layerContents)) {
+    const bytes = Buffer.from(JSON.stringify(layer));
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    assert.deepEqual(readBlob(hash), bytes);
+  }
+  const index = record(JSON.parse(readBlob(digest.slice(7)).toString("utf8")));
   assert.ok(Array.isArray(index.manifests));
   assert.deepEqual(
     index.manifests.map((descriptor: unknown) => Object.keys(record(descriptor))),
@@ -1923,9 +1896,9 @@ test("native platform exports verify offline and assemble into a digest-bound ar
   for (const path of ["amd64", "arm64", "combined"]) {
     await assert.rejects(readFile(join(valid.output, path, "index.json")), { code: "ENOENT" });
   }
-  for (const fault of exportFaults) {
+  for (const [fault, diagnostic] of exportFaults) {
     const invalid = await prepare(fault, fault);
-    assert.throws(() => assemble(invalid), /mismatch|native runner/);
+    assert.throws(() => assemble(invalid), diagnostic);
     await assert.rejects(readFile(invalid.env.GITHUB_OUTPUT), { code: "ENOENT" });
   }
 });
@@ -2016,22 +1989,11 @@ test("native smoke rejects a transported image with another configuration before
   await mkdir(blobs, { recursive: true });
   const blob = (value: object) => writeOciBlob(directory, value);
   const architecture = process.arch === "x64" ? "amd64" : process.arch;
-  const config = {
-    architecture,
-    os: "linux",
-    config: {},
-    rootfs: { type: "layers", diff_ids: [] },
-  };
+  const config = scratchConfig(architecture);
   const original = await blob(config);
   const replacement = await blob({ ...config, config: { Cmd: ["unexpected"] } });
-  const manifest = (selected: BlobIdentity) => ({
-    schemaVersion: 2,
-    mediaType: "application/vnd.oci.image.manifest.v1+json",
-    config: { mediaType: "application/vnd.oci.image.config.v1+json", ...selected },
-    layers: [],
-  });
-  const sealed = await blob(manifest(original));
-  const transported = await blob(manifest(replacement));
+  const sealed = await blob(scratchManifest(original));
+  const transported = await blob(scratchManifest(replacement));
   const descriptor = {
     mediaType: "application/vnd.oci.image.manifest.v1+json",
     ...transported,
