@@ -9,9 +9,9 @@ Companion to [RFC-20261118-strands-box](index.md).
 ## Problem and decision
 
 A child can fail before its Pod is Ready. Compute must authenticate held startup early so Worker
-can report pending or sanitized terminal failure before timeout. Only Compute can authorize
-release after verifying containment and current delivery of every staged Source. Activation also
-requires authenticated serving status, readiness, transport, and routing.
+can report pending or sanitized terminal failure before timeout. Compute gates release after
+verifying containment and current delivery of every staged Source. Activation also requires
+authenticated serving status, readiness, transport, and routing.
 
 At `962a41087083053b585b477d4791f8aded6a9f4e`,
 [Kubernetes Compute](../../../apps/controller/src/drivers/compute/kubernetes/index.ts) needed
@@ -40,6 +40,7 @@ is still current when Sandbox releases the child.
 | Owner           | Responsibility                                                                                                              |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | OCC and IAM     | Own Agent metadata, bindings, and admission. Authorize `credential_source:operate`, repository grants, and `agent:operate`. |
+| Worker          | Recheck authority as the Driver starts each of the two startup writes.                                                  |
 | TokenService    | Commit Source values and versions. Hold issuer keys and refresh grants. Issue and renew credentials unless blocked.         |
 | CredentialProxy | Commit policy, deliver `-material` and `credsd://` updates, verify copies against TokenService, and confirm removal.        |
 | Compute         | Own revision Pods, storage, placement, and lifecycle. Authenticate held status and gate activation and retirement.          |
@@ -97,6 +98,29 @@ flowchart TB
    cannot release. The launcher verifies `-release`, consumes the challenge once, and starts Box.
    Compute publishes chat after authenticated Harness serving status, readiness, transport,
    and workspace-node enrollment all pass.
+
+### Authorization at send
+
+The Worker can authorize a Driver call before the Driver discovers its target or authenticates
+to Kubernetes. A Stop or grant change can arrive during that work.
+
+CredentialProxy uses a Worker callback when it creates the initial `-material` Secret. Sandbox
+uses it when it creates the first `-release` ConfigMap. Once discovery and SDK authentication
+finish, the callback rechecks the claim, revision, intent and grants for all staged Sources.
+Under that decision, the Driver runs the final synchronous ownership, identity and expiry checks
+and starts the exact request. The Worker releases its database locks before waiting for the reply.
+Source version and binding checks remain mandatory. A missing callback or a refusal sends no write.
+
+**A send can outlive the decision.** Kubernetes can finish a write after the Worker starts it.
+If the reply is lost, reconcile the exact write before retrying. The callback alone cannot
+prevent a late release from starting a held child. [Stop and withdrawal](#withdraw-with-stop)
+therefore require a separate guarantee. Once either is admitted, a child that was still held
+at admission must never start, even if a matching release arrives later. Enforce this when the
+launcher consumes the release, or withhold admission until a durable block prevents that launch.
+Eventual cleanup alone cannot satisfy this requirement.
+
+Other runtimes keep their existing handoff. Running renewal PATCH operations and the split-Pod
+receiver interface are unchanged.
 
 ### Renew while running
 
@@ -180,11 +204,18 @@ require separate authorization.
 
 Extend maintained integration coverage through the real Agent.
 
+Test both sides of dispatch. Change authority during SDK authentication and verify that no
+write starts. Separately, pause an already sent release before it reaches the held launcher
+and request Stop or withdrawal. If admission succeeds while the child is held, deliver the
+late release and verify that the child never starts. If admission must wait for a durable
+block, verify that OCE withholds acknowledgment until the block is effective. With unchanged
+authority, the same release must start the child.
+
 | Criterion             | Required evidence                                                                                                                                                                                                                                                     |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | AC-0 — Selection (P0) | Exercise OCC Installation, package loader, and Worker/Compute. Verify legacy and v8 `standalone` selections, one typed owner, all [selection checks](#credentialproxy-contract-selection), counts, and cleanup.                                                       |
 | AC-1 — Observation    | Read pending and validated terminal status while unready with zero activation. Reject forged, cross-revision, stale, and replacement reports.                                                                                                                         |
-| AC-2 — Release        | Prove [staged release through activation](#ownership-and-release) across all staged Sources (model, Git, approved APIs). Commit a new version between observation and release. Hold on unseen commits or stale copies. Reject stale releases. Reconcile lost replies. |
+| AC-2 — Release        | Prove [staged release](#ownership-and-release) for every Source. Commit a version after observation and before release. Hold unseen commits or stale copies. Reject stale releases. Verify send authorization, pre-dispatch refusal, and lost-reply reconciliation.   |
 | AC-3 — Authority      | Verify caller/child provenance, binding, file identity, read-only CA, `CREDSD_SOCKET` namespace isolation, and cleanup. Reject substitution, replacement, stale release, extra descriptors, and writable aliases.                                                     |
 | AC-4 — Containment    | Probe the [boundary](#trust-boundary) with sentinels. Test Policy permit/deny/absence independently of OCE and exercise [pilot criteria](strands-box-agent-policy.md#acceptance-criteria). Preserve OpenShell.                                                        |
 | AC-5 — Installation   | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) and [ordered checks](../../plans/20261118-strands-box.md#ordered-pull-requests) with independent provider readback.                                                    |
@@ -206,3 +237,4 @@ Kubernetes bootstrap hardening and any future proxy Pod.
 - 2026-11-18 — Propose a generic held-start observation and release boundary for RFC-20261118-strands-box.
 - 2026-11-19 — Select the unqualified native Box parent experiment and make descriptor-transfer requirements conditional.
 - 2026-11-30 — Align with `#7641` staged activation across multi-Source revisions, stock Box `v0.3.3` `credsd://` renewal, and verified Stop-and-redeploy withdrawal.
+- 2026-12-04 — Propose Worker authorization at send for the two initial staged Box writes.
