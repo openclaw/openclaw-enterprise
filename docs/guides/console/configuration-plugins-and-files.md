@@ -78,7 +78,9 @@ Configuration on their next deployment.
    sets a value.
 3. Change the value in its row. Select **?** to read the full help, the path of
    the setting, its default, and a documentation link. Select **Reset to
-   default** (↺) to remove the value. The runtime then uses its default.
+   default** (↺) to remove the value. The runtime then uses its default. A text
+   box that you clear sets empty text if the setting accepts it; the box then
+   shows **Empty**.
 4. Select **JSON** to read the document that the save sends, then select
    **Save Configuration**.
 

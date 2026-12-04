@@ -22,6 +22,7 @@ interface SchemaNode {
   const?: unknown;
   default?: unknown;
   minimum?: number;
+  minLength?: number;
 }
 
 /** How the runtime presents one setting; fields this form does not read are ignored. */
@@ -320,6 +321,18 @@ function scalarTypes(node: SchemaNode): Set<string> {
     return new Set(type);
   }
   return new Set(alts(node).map((branch) => String(typeOf(branch))));
+}
+
+// What an emptied text control writes. An empty string is a value of its own where the schema
+// admits one ("" disables the acknowledgement reaction, say), and Reset is what removes a
+// setting. Where text must have a character, or the setting takes no text, empty is unset.
+function emptyText(node: SchemaNode): "" | undefined {
+  const type = typeOf(node);
+  const text =
+    type === "string" || (Array.isArray(type) && type.includes("string"))
+      ? node
+      : alts(node).find((branch) => typeOf(branch) === "string");
+  return text && !((text.minLength ?? 0) > 0) ? "" : undefined;
 }
 
 function coerceText(node: SchemaNode, raw: string): unknown {
@@ -709,10 +722,36 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
 
   function commit(path: Path, value: unknown) {
     track(path, value);
+    redrawSoon();
+  }
+
+  function redrawSoon() {
     renderDue = true;
     if (!pointerDown) {
       setTimeout(renderIfDue);
     }
+  }
+
+  // Tracks what the reader types in a text or number control. The browser sends no change event
+  // when the text ends as it began (typed, then cleared), so leaving the control draws the rows.
+  function trackTyping(
+    input: HTMLInputElement,
+    path: Path,
+    typed: () => unknown,
+    valid = () => true,
+  ) {
+    let touched = false;
+    input.addEventListener("input", () => {
+      if (valid()) {
+        touched = true;
+        track(path, typed());
+      }
+    });
+    input.addEventListener("blur", () => {
+      if (touched) {
+        redrawSoon();
+      }
+    });
   }
 
   // Forgets what was open under `path`: its items moved, or its settings changed.
@@ -1178,11 +1217,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         // No range or whole-number check here: the API validates the value on save.
         input.step = "any";
         const typed = () => (input.value.trim() === "" ? undefined : Number(input.value));
-        input.addEventListener("input", () => {
-          if (!input.validity.badInput) {
-            track(path, typed());
-          }
-        });
+        trackTyping(input, path, typed, () => !input.validity.badInput);
         input.addEventListener("change", () => {
           if (input.validity.badInput) {
             setFieldError(input, "Enter a number.");
@@ -1198,14 +1233,18 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         const input = textInput(
           id,
           value,
-          placeholder(field),
+          // An empty string that is set is not the default.
+          value === "" ? "Empty" : placeholder(field),
           kind === "secret" || hintOf(field)?.sensitive ? "password" : "text",
         );
         const typed = () => {
           const raw = input.value;
-          return raw === "" ? undefined : kind === "text" ? coerceText(node, raw.trim()) : raw;
+          if (raw === "") {
+            return emptyText(node);
+          }
+          return kind === "text" ? coerceText(node, raw.trim()) : raw;
         };
-        input.addEventListener("input", () => track(path, typed()));
+        trackTyping(input, path, typed);
         input.addEventListener("change", () => commit(path, typed()));
         return input;
       }
