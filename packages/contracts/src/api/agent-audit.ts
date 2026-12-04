@@ -12,7 +12,9 @@ import { AGENT_AUDIT_ACTIONS, AuditContentDescriptorSchema } from "../audit-cont
 import { AuditId, Meta, RequestId, RevisionId, Timestamp } from "./common.ts";
 
 export const AGENT_AUDIT_PAGE_LIMIT = 100;
-export const AGENT_AUDIT_PROJECTION_VERSION = 6;
+/** Existing clients and unexpired cursors continue to use v5 unless they opt in. */
+export const AGENT_AUDIT_PROJECTION_VERSION = 5;
+export const AGENT_AUDIT_LATEST_PROJECTION_VERSION = 6;
 
 export const AGENT_HTTP_CHAT_AUDIT_ACTIONS = [
   "openclaw.agents.chat.admitted",
@@ -52,6 +54,7 @@ export const AgentAuditQuery = Type.Object(
       }),
     ),
     cursor: Type.Optional(AgentAuditCursor),
+    projectionVersion: Type.Optional(Type.Enum(["5", "6"])),
     end: Type.Optional({
       ...Timestamp,
       description:
@@ -187,6 +190,54 @@ const genericFields = {
   deletedAt: Type.Optional(Timestamp),
   auditDisposition: Type.Optional(Type.Enum(["keep", "delete_requested"])),
   attemptCount: Type.Optional(Type.Integer({ minimum: 0 })),
+  workId: Type.Optional(genericReference),
+  auditAttemptId: Type.Optional(genericReference),
+  policy: Type.Optional(
+    Type.Enum([
+      "tool_policy",
+      "gateway_tool_audit",
+      "exec_policy",
+      "codex_guardian",
+      "managed_mcp_policy",
+      "network_policy",
+      "repository_send",
+      "egress_send",
+    ]),
+  ),
+  decision: Type.Optional(
+    Type.Enum([
+      "allow",
+      "allow-once",
+      "allow-always",
+      "allow-session",
+      "deny",
+      "require_approval",
+      "expired",
+      "cancelled",
+      "unavailable",
+    ]),
+  ),
+  approvalId: Type.Optional(genericReference),
+  reviewerType: Type.Optional(Type.Enum(["auto", "human"])),
+  reviewerId: Type.Optional(genericReference),
+  observedBy: Type.Optional(Type.Enum(["gateway_hook", "runtime", "managed_mcp"])),
+};
+const actionSpecificFields: Record<string, readonly string[]> = {
+  policy: ["agent.policy.decided"],
+  decision: ["agent.policy.decided", "agent.approval.resolved"],
+  approvalId: [
+    "agent.approval.requested",
+    "agent.approval.resolved",
+    "agent.tool_attempt.authorized",
+  ],
+  reviewerType: ["agent.approval.requested", "agent.approval.resolved"],
+  reviewerId: ["agent.approval.resolved"],
+  observedBy: [
+    "agent.policy.decided",
+    "agent.approval.requested",
+    "agent.approval.resolved",
+    "agent.tool_attempt.authorized",
+  ],
 };
 const genericDetails = Type.Object(genericFields, { additionalProperties: false });
 const GenericAgentAuditEntry = Type.Object(
@@ -226,6 +277,9 @@ export function projectGenericAgentAuditDetails(
   }
   const projected: Record<string, unknown> = {};
   for (const [key, schema] of Object.entries(genericFields)) {
+    if (actionSpecificFields[key] && !actionSpecificFields[key].includes(String(action))) {
+      continue;
+    }
     const value = (details as Record<string, unknown>)[key];
     if (value !== undefined && Check(schema, value)) {
       projected[key] = value;
@@ -267,7 +321,10 @@ const AgentAuditEntry = Type.Union([
 
 const AgentAuditPage = Type.Object(
   {
-    projectionVersion: Type.Literal(AGENT_AUDIT_PROJECTION_VERSION),
+    projectionVersion: Type.Enum([
+      AGENT_AUDIT_PROJECTION_VERSION,
+      AGENT_AUDIT_LATEST_PROJECTION_VERSION,
+    ]),
     window: Type.Object({ start: Timestamp, end: Timestamp }, { additionalProperties: false }),
     events: Type.Array(AgentAuditEntry, { maxItems: AGENT_AUDIT_PAGE_LIMIT }),
     nextCursor: Type.Union([AgentAuditCursor, Type.Null()]),

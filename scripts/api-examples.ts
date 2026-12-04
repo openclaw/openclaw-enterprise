@@ -371,6 +371,7 @@ const linkedTurn = {
 export const parameterExamples = {
   auditEventId: linkedTurn.id,
   ref: uuid,
+  projectionVersion: "6",
   end: "2026-10-01T12:00:00.000Z",
   callbackId: "pna_exsFLTf_QoGvUipvvQ",
   automationId: "cron-example",

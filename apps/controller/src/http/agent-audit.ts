@@ -217,9 +217,11 @@ export function createAgentAuditReader(secret: string) {
   return async (input: AgentAuditRead): Promise<void> => {
     const { controller, auth, session, actorId, namespaceId, agentId, request, reply } = input;
     const query = request.query as AgentAuditQuery;
+    const projectionVersion: 5 | 6 =
+      query.projectionVersion === "6" ? 6 : AGENT_AUDIT_PROJECTION_VERSION;
     const scope = Buffer.from(
       JSON.stringify([
-        AGENT_AUDIT_PROJECTION_VERSION,
+        projectionVersion,
         controller.installation.id,
         namespaceId,
         agentId,
@@ -262,7 +264,7 @@ export function createAgentAuditReader(secret: string) {
         expiresAt: now + CURSOR_LIFETIME_MS,
       };
     };
-    const selection = selectWindow();
+    const selection = { ...selectWindow(), projectionVersion };
     const { start, end, limit } = selection;
     const page = await auth
       .withSessionAuthority(session, () =>
@@ -277,14 +279,14 @@ export function createAgentAuditReader(secret: string) {
               windowStart: start,
               windowEnd: end,
               returnedCount: count,
-              projectionVersion: AGENT_AUDIT_PROJECTION_VERSION,
+              projectionVersion,
             }),
         ),
       )
       .catch((error: unknown) => reportFailure(input, error));
     const last = page.events.at(-1);
     const data: AgentAuditPage = {
-      projectionVersion: AGENT_AUDIT_PROJECTION_VERSION,
+      projectionVersion,
       window: { start, end },
       events: page.events,
       nextCursor:

@@ -3093,6 +3093,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       selection.after?.occurredAt ?? null,
       selection.after?.id ?? null,
       selection.limit + 1,
+      selection.projectionVersion ?? 5,
     ]);
     return decodeQueryRows(result).map(projectAgentAuditRow);
   }

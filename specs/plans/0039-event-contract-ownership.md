@@ -171,7 +171,9 @@ M4 progress: the backend has a bounded background writer, separately encrypted
 PostgreSQL payloads, policy version checks, shared metadata and descriptor capacity,
 and bounded expiry. The content filter normalizes bounded serialized JSON before
 removing attachment payloads and links. The versioned Agent reader preserves legacy
-entries and returns generic event metadata and content descriptors separately. An
+entries and returns generic event metadata and content descriptors separately when
+clients opt into projection v6. Existing clients and live v5 cursors remain on v5
+by default. An
 exact-event content endpoint checks both direct Agent audit grants at read time,
 returns `no-store`, and queues disclosure without gating the read. Real PostgreSQL
 tests lock the ledger during permitted and restricted reads and verify recovery.

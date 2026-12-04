@@ -6,6 +6,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 
 export interface AgentAuditSelection {
+  readonly projectionVersion?: 5 | 6;
   readonly start: string;
   readonly end: string;
   readonly limit: number;

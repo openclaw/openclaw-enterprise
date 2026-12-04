@@ -26102,6 +26102,18 @@
             }
           },
           {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "6"
+              }
+            },
+            "in": "query",
+            "name": "projectionVersion",
+            "required": false,
+            "schema": { "enum": ["5", "6"] }
+          },
+          {
             "description": "UTC end of the 24-hour period. The default is the current time. Use this only on the first page.",
             "examples": {
               "example": {
@@ -26207,7 +26219,7 @@
                           }
                         ],
                         "nextCursor": null,
-                        "projectionVersion": 6,
+                        "projectionVersion": 5,
                         "window": {
                           "end": "2026-10-01T12:00:00.000Z",
                           "start": "2026-09-30T12:00:00.000Z"
@@ -26377,8 +26389,20 @@
                                         "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                         "type": "string"
                                       },
+                                      "approvalId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
                                       "attemptCount": { "minimum": 0, "type": "integer" },
                                       "attemptId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "auditAttemptId": {
                                         "maxLength": 256,
                                         "minLength": 1,
                                         "pattern": "^[A-Za-z0-9._:@/-]+$",
@@ -26387,6 +26411,19 @@
                                       "auditDisposition": { "enum": ["keep", "delete_requested"] },
                                       "coverage": {
                                         "enum": ["complete", "partial", "unsupported", "unknown"]
+                                      },
+                                      "decision": {
+                                        "enum": [
+                                          "allow",
+                                          "allow-once",
+                                          "allow-always",
+                                          "allow-session",
+                                          "deny",
+                                          "require_approval",
+                                          "expired",
+                                          "cancelled",
+                                          "unavailable"
+                                        ]
                                       },
                                       "deletedAt": {
                                         "format": "date-time",
@@ -26414,6 +26451,9 @@
                                       "observationUnit": {
                                         "enum": ["logical_call", "physical_request", "turn"]
                                       },
+                                      "observedBy": {
+                                        "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                      },
                                       "outcome": {
                                         "enum": [
                                           "succeeded",
@@ -26421,6 +26461,18 @@
                                           "cancelled",
                                           "blocked",
                                           "unknown"
+                                        ]
+                                      },
+                                      "policy": {
+                                        "enum": [
+                                          "tool_policy",
+                                          "gateway_tool_audit",
+                                          "exec_policy",
+                                          "codex_guardian",
+                                          "managed_mcp_policy",
+                                          "network_policy",
+                                          "repository_send",
+                                          "egress_send"
                                         ]
                                       },
                                       "provider": {
@@ -26437,6 +26489,13 @@
                                         "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
                                         "type": "string"
                                       },
+                                      "reviewerId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "reviewerType": { "enum": ["auto", "human"] },
                                       "sessionId": {
                                         "maxLength": 256,
                                         "minLength": 1,
@@ -26454,6 +26513,12 @@
                                         "type": "string"
                                       },
                                       "turnId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "workId": {
                                         "maxLength": 256,
                                         "minLength": 1,
                                         "pattern": "^[A-Za-z0-9._:@/-]+$",
@@ -28197,7 +28262,7 @@
                             { "type": "null" }
                           ]
                         },
-                        "projectionVersion": { "const": 6, "type": "number" },
+                        "projectionVersion": { "enum": [5, 6] },
                         "window": {
                           "additionalProperties": false,
                           "properties": {

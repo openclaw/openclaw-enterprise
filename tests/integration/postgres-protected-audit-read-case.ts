@@ -101,7 +101,7 @@ export async function checkProtectedReads(
   );
   assert.equal((await inject("DELETE", `${iam}/access-bindings/${onlyContent}`)).statusCode, 204);
   await grant("read_audit");
-  const page = await inject("GET", `${base}?limit=100`);
+  const page = await inject("GET", `${base}?limit=100&projectionVersion=6`);
   assert.equal(page.statusCode, 200, page.body);
   const row = (page.json().data as AgentAuditPage).events.find((event) => event.id === id);
   assert.equal(row?.event, "agent_activity");
@@ -196,7 +196,7 @@ export async function checkProtectedReads(
     await expiry.end();
   }
   assert.equal((await inject("GET", contentPath)).statusCode, 404);
-  const expiredPage = await inject("GET", `${base}?limit=100`);
+  const expiredPage = await inject("GET", `${base}?limit=100&projectionVersion=6`);
   assert.equal(expiredPage.statusCode, 200, expiredPage.body);
   const expired = (expiredPage.json().data as AgentAuditPage).events.find(
     (event) => event.id === id,

@@ -16,6 +16,7 @@ import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
+import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
@@ -560,6 +561,10 @@ test(
     await t.test(
       "protected content uses exact current grants and survives an audit outage",
       async () => checkProtectedReads(fixture, other, authSecret, verifiedMigrationUrl),
+    );
+    await t.test(
+      "legacy and v2 policy and tool evidence coexist without breaking v5 pages",
+      async () => checkMixedAuditHistory(fixture, other, authSecret),
     );
   },
 );

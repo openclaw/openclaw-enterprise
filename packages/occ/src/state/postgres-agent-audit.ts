@@ -17,9 +17,7 @@ function sqlStringList(actions: readonly string[]): string {
   return actions.map((action) => `'${action}'`).join(", ");
 }
 
-const genericActionSql = sqlStringList(
-  AGENT_AUDIT_ACTIONS.filter((action) => action !== "agent.tool_attempt.authorized"),
-);
+const genericActionSql = sqlStringList(AGENT_AUDIT_ACTIONS);
 const runtimeActionSql = sqlStringList(RUNTIME_AUDIT_ACTIONS);
 const httpChatActionSql = sqlStringList(AGENT_HTTP_CHAT_AUDIT_ACTIONS);
 const agentLifecycleActionSql = sqlStringList(AGENT_LIFECYCLE_AUDIT_ACTIONS.agent);
@@ -109,6 +107,7 @@ export const SELECT_LINKED_AUDIT_MESSAGE = `
 // run correlated lookups only for the final page rows.
 export const SELECT_AGENT_AUDIT = `
   SELECT ${publicColumns},
+         details->'__occAuditMetadata'->>'schemaVersion' AS "schemaVersion",
          details->'__occAuditMetadata'->>'source' AS "source",
          CASE WHEN action IN (${genericActionSql}) THEN (
            SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
@@ -178,14 +177,16 @@ export const SELECT_AGENT_AUDIT = `
       WHERE ${pageWindow}
         AND resource_kind = 'agent' AND kind = 'runtime_activity' AND resource_id = $2
         AND action IN (${runtimeActionSql})
+        AND (action <> 'agent.tool_attempt.authorized' OR details ? 'runtimeSource')
         AND ${eligibleReasonLink}
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, false AS agent_lifecycle
       FROM occ.audit_events
-      WHERE ${pageWindow} AND resource_kind='agent' AND resource_id=$2
+      WHERE $8::integer=6 AND ${pageWindow} AND resource_kind='agent' AND resource_id=$2
         AND kind IN ('runtime_activity','mutation') AND action IN (${genericActionSql})
         AND details->'__occAuditMetadata'->>'schemaVersion'='2'
+        AND (action <> 'agent.tool_attempt.authorized' OR NOT (details ? 'runtimeSource'))
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, false AS agent_lifecycle
@@ -262,7 +263,11 @@ export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEn
   if (
     typeof row.action === "string" &&
     AGENT_AUDIT_ACTIONS.includes(row.action as (typeof AGENT_AUDIT_ACTIONS)[number]) &&
-    row.action !== "agent.tool_attempt.authorized"
+    row.schemaVersion === "2" &&
+    !(
+      row.action === "agent.tool_attempt.authorized" &&
+      typeof (row.runtimeDetails as Record<string, unknown> | undefined)?.runtimeSource === "string"
+    )
   ) {
     const generic = projectGenericAgentAuditDetails(
       row.action,

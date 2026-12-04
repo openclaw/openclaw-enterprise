@@ -1985,6 +1985,7 @@ export * from "./api/common.ts";
 export {
   AGENT_AUDIT_PAGE_LIMIT,
   AGENT_AUDIT_PROJECTION_VERSION,
+  AGENT_AUDIT_LATEST_PROJECTION_VERSION,
   projectGenericAgentAuditDetails,
   AgentAuditContentResponse,
   AGENT_HTTP_CHAT_AUDIT_ACTIONS,
