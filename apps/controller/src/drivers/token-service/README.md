@@ -1,6 +1,11 @@
 # TokenService Drivers
 
 Both Drivers implement the [TokenService contract](../../../../../packages/contracts/src/drivers/token-service/index.ts).
+Each `SourceRegistrationInput` names one recipe. Template OAuth and GitHub use
+`credentialClientId` to identify the application registration for renewal.
+A public OAuth Client needs no secret. Static credentials and built-in device
+login have no parent Client.
+
 Start with the selected Driver to see where it stores credentials and how it
 renews them. Code that depends on one store lives in that Driver's directory.
 

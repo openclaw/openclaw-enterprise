@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import type {
   GitHubNamespaceAccess,
+  GitHubAppRepositorySelection,
   RepositoryAccess,
   RepositoryOption,
   RepositoryNetworkPolicyCeiling,
@@ -40,7 +41,8 @@ export interface LiveRepositoryPolicy {
   readonly version: string;
   readonly policy: InstallationRepositoryAdmission["policy"];
   readonly options: ReadonlyMap<string, LiveRepositorySelection>;
-  readonly ceiling: RepositoryNetworkPolicyCeiling;
+  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
+  resolveScope(refs: readonly string[]): GitHubAppRepositorySelection;
   readonly prepare: PrepareStagedRepositorySource;
   readonly projectCeiling: StagedRepositoryCeiling;
   readonly admit: StagedRepositoryCredentialAdmission;

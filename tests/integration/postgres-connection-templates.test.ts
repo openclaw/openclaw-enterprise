@@ -1599,7 +1599,6 @@ test(
       undefined,
       undefined,
       { apiOrigin, ca: tls.cert, clock },
-      undefined,
       admission.live,
     );
     controller.registerDriver(owner);

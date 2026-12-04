@@ -21,6 +21,7 @@ import type {
   ResolvedCredential,
   SourceLifecycleConfig,
   SourceRefreshOperation,
+  GitHubAppSourceRegistrationInput,
   SourceRegistrationInput,
   SourceUpdate,
   TokenServiceDriver,
@@ -55,7 +56,6 @@ import {
   invalidGitHubGrantExpiry,
 } from "../../../connections/github-app-issuer.ts";
 import {
-  type GitHubAppEnrollment,
   type GitHubAppPolicy,
   approvedGitHubScope,
   lockGitHubEnrollment,
@@ -207,7 +207,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   private readonly tokenServiceInstanceId: string;
   private readonly state: PlatformStateStore;
   private readonly oauth: OAuthAccountTokens | undefined;
-  private readonly githubApp: GitHubAppEnrollment | GitHubAppPolicy | undefined;
+  private readonly githubApp: GitHubAppPolicy | undefined;
   private readonly projectedDelivery: boolean;
   private readonly githubAppIssuer: GitHubAppSourceIssuer;
   private readonly renewingGitSources = new Map<string, Promise<boolean>>();
@@ -224,8 +224,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     credentialProxy?: Pick<CredentialProxyDriver, "notifyCredentialUpdated">,
     oauth?: OAuthAccountTokens,
     githubAppIssuerOptions?: GitHubAppIssuerOptions,
-    githubApp?: GitHubAppEnrollment,
-    githubAppPolicy?: GitHubAppPolicy,
+    githubApp?: GitHubAppPolicy,
     projectedDelivery = false,
   ) {
     if (!isNonEmptyString(tokenServiceInstanceId)) {
@@ -238,7 +237,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     this.state = state;
     this.credentialProxy = credentialProxy;
     this.oauth = oauth;
-    this.githubApp = githubAppPolicy ?? githubApp;
+    this.githubApp = githubApp;
     this.projectedDelivery = projectedDelivery;
     this.githubAppIssuer = createGitHubAppSourceIssuer(githubAppIssuerOptions);
   }
@@ -482,7 +481,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   }
 
   private async createGitHubAppSource(
-    input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
+    input: GitHubAppSourceRegistrationInput,
     ref: CredentialSourceReference,
     signal: AbortSignal,
   ): Promise<GitHubAppInstallationCredentialSource> {
@@ -524,15 +523,12 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         }
         // Keep the Client active until the Source reference commits.
         this.approvedKey(
-          await lockGitHubEnrollment(state, input, typeof this.githubApp === "function"),
+          await lockGitHubEnrollment(state, input, this.githubApp),
           source.namespaceId,
           source.scope,
         );
         await requireCurrentGitHubScope(state, this.githubApp, source, this.tokenServiceInstanceId);
-        await state.credentialSources.createCredentialSource(
-          source,
-          input.deploymentPermissions !== undefined,
-        );
+        await state.credentialSources.createCredentialSource(source, input.deployment);
         await withComputeAbortSignal(signal, () => this.store.create(this.storageRef(ref), stored));
         signal.throwIfAborted();
         return source;

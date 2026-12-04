@@ -1,7 +1,7 @@
 import type {
   CredentialSourceReference,
   GitHubAppInstallationCredentialSource,
-  SourceRegistrationInput,
+  GitHubAppSourceRegistrationInput,
 } from "@openclaw-enterprise/contracts";
 import { TokenServiceSourceInputError, type PlatformReadView } from "@openclaw-enterprise/occ";
 import { GITHUB_APP_INSTALLATION_STRATEGY } from "../../../backends/openshell/gateway-client.ts";
@@ -49,14 +49,14 @@ export class OpenShellGitHub {
       ownershipConflict();
     }
     const endpoint = this.installationTokenUrl(source.scope.installationId);
-    requireInstallationTokenUrl(client, endpoint, !!this.options.githubAppPolicy);
+    requireInstallationTokenUrl(client, endpoint, typeof this.options.githubApp === "function");
     return { client: { ...client, tokenServiceInstanceId }, workspaceId, endpoint };
   }
 
   async assertScope(source: Source, view: PlatformReadView) {
     await requireCurrentGitHubScope(
       view,
-      this.options.githubAppPolicy ?? this.options.githubApp,
+      this.options.githubApp,
       source,
       this.options.tokenServiceInstanceId,
     );
@@ -69,13 +69,9 @@ export class OpenShellGitHub {
   async source(
     view: PlatformReadView,
     ref: CredentialSourceReference,
-    input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
+    input: GitHubAppSourceRegistrationInput,
   ): Promise<GitHubAppInstallationCredentialSource> {
-    const scope = await approvedGitHubScope(
-      view,
-      this.options.githubAppPolicy ?? this.options.githubApp,
-      input,
-    );
+    const scope = await approvedGitHubScope(view, this.options.githubApp, input);
     const repositories = scope.repositories.map(({ repository, repositoryId }) => {
       if (!repository.includes("/") || !repositoryId) {
         throw new TokenServiceSourceInputError(

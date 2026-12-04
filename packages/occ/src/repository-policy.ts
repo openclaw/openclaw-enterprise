@@ -25,6 +25,7 @@ import {
   type CredentialInjectionRule,
   type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
+  type GitHubAppRepositorySelection,
   type RepositoryAccess,
   type RepositoryBindingRequest,
   type RepositoryBindingSelection,
@@ -122,9 +123,7 @@ export type PrepareStagedRepositorySource = (input: {
   readonly ceiling: RepositoryNetworkPolicyCeiling;
 }) =>
   | {
-      readonly appId: string;
-      readonly installationId: string;
-      readonly permissions: Readonly<Record<string, string>>;
+      readonly scope: GitHubAppRepositorySelection;
       readonly resolveGrants: (
         source: Readonly<GitHubAppInstallationCredentialSource>,
       ) => readonly RepositoryNetworkGrant[] | undefined;
@@ -828,7 +827,8 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       return undefined;
     }
     const selection = { namespaceId, source, bindings: repository.resolution.bindings };
-    const configured = live?.ceiling ?? dependencies.repositoryNetworkPolicyCeiling;
+    const configured =
+      live?.repositoryNetworkPolicyCeiling ?? dependencies.repositoryNetworkPolicyCeiling;
     const projectCeiling = live?.projectCeiling ?? dependencies.stagedRepositoryCeiling;
     const admit = (grants: readonly RepositoryNetworkGrant[]) =>
       approve({ ...selection, grants, ceiling: configured, sandbox: dependencies.sandboxDriver() });
@@ -870,7 +870,8 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
         namespaceId: agent.namespaceId,
         access,
         bindings: resolved.resolution.bindings,
-        ceiling: live?.ceiling ?? dependencies.repositoryNetworkPolicyCeiling,
+        ceiling:
+          live?.repositoryNetworkPolicyCeiling ?? dependencies.repositoryNetworkPolicyCeiling,
       });
     if (!prepared || !resolved?.unchanged()) {
       throw new ResourceStateConflictError(
@@ -908,7 +909,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     await dependencies.validateDeploymentGitHubAppClient(
       agent.namespaceId,
       clientId,
-      registration?.appId,
+      registration?.scope.appId,
       state,
       agent.repositoryAccess.githubInstallationId,
     );

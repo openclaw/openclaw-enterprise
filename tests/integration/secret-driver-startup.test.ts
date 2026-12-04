@@ -332,7 +332,8 @@ test("OCC verifies the configured GitHub App before storing or rotating the Clie
     maximumDurationSeconds: 3600,
     repositories: [],
   };
-  bindGitHubApp(controller, owner, registry, options);
+  const githubApp = { registry, repositoryNetworkPolicyCeiling: [] };
+  bindGitHubApp(controller, owner, githubApp, options);
   const register = (privateKey: string) =>
     controller.createCredentialClient(actor, {
       kind: "github-app",
@@ -373,11 +374,11 @@ test("OCC verifies the configured GitHub App before storing or rotating the Clie
     keyPair: next,
     tls: gh.tls,
   });
-  bindGitHubApp(controller, owner, registry, { apiOrigin: other.origin, ca: other.tls.ca });
+  bindGitHubApp(controller, owner, githubApp, { apiOrigin: other.origin, ca: other.tls.ca });
   await assert.rejects(rotate(nextKey), ScopeViolationError);
   assert.equal(other.trace.length, 0);
 
-  bindGitHubApp(controller, owner, registry, { apiOrigin: gh.origin });
+  bindGitHubApp(controller, owner, githubApp, { apiOrigin: gh.origin });
   const requestsBeforeUntrusted = gh.trace.length;
   await assert.rejects(rotate(nextKey), ScopeViolationError);
   assert.equal(
@@ -387,7 +388,7 @@ test("OCC verifies the configured GitHub App before storing or rotating the Clie
   );
   assert.ok(privateDigest() === firstDigest, "failed TLS verification must preserve custody");
 
-  bindGitHubApp(controller, owner, registry, options);
+  bindGitHubApp(controller, owner, githubApp, options);
   // A valid RSA key for another App must reach GitHub verification and leave current custody intact.
   const requestsBeforeWrongKey = gh.trace.length;
   await assert.rejects(rotate(nextKey), ScopeViolationError);

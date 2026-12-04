@@ -217,6 +217,9 @@ export const DeploymentFailedAfterSelection = story("deploymentFailedAfterSelect
 export const DeploymentStopped = story("deploymentStopped");
 export const DeploymentSuperseded = story("deploymentSuperseded");
 export const DeploymentSucceeded = story("deploymentSucceeded", { openInNewTab: true });
+export const DeploymentRetiredOnRefocus = story("deploymentRetiredOnRefocus", {
+  openInNewTab: true,
+});
 export const DeploymentUnavailable = story("deploymentUnavailable");
 export const DiagnosticsSuccess = story("diagnosticsSuccess");
 export const DiagnosticsFast = story("diagnosticsFast");

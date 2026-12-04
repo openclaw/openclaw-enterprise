@@ -38,7 +38,10 @@ import {
   openShellHostedPluginMethodLimits,
 } from "../drivers/sandbox/openshell/credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
-import { isGitHubAppSourceScopeCurrent } from "../connections/github-app-enrollment.ts";
+import {
+  isGitHubAppSourceScopeCurrent,
+  qualifyGitHubAppSourceScopeWithCeiling,
+} from "../connections/github-app-enrollment.ts";
 
 function templateAllowsRouteMethod(
   template: ConnectionTemplateVersion,
@@ -255,19 +258,29 @@ export function prepareOpenShellRepositorySource(
       ...(publish && { pull_requests: "write" }),
     };
     return {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
-      permissions,
+      scope: qualifyGitHubAppSourceScopeWithCeiling(
+        {
+          appId: registry.appId,
+          installationId: registry.githubInstallationId,
+          repositories: selected.repositories,
+          permissions,
+        },
+        ceiling,
+      ),
       resolveGrants(source) {
         if (!isDeepStrictEqual(source.scope.permissions, permissions)) {
           return undefined;
         }
-        const verified = selectedSourceRepositories(registry, {
-          namespaceId,
-          source,
-          bindings,
-          ceiling,
-        });
+        const verified = selectedSourceRepositories(
+          registry,
+          {
+            namespaceId,
+            source,
+            bindings,
+            ceiling,
+          },
+          selected,
+        );
         if (
           source.scope.repositories.length !== requested.length ||
           verified.length !== requested.length

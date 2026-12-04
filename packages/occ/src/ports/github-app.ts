@@ -3,6 +3,7 @@ import type {
   GitHubAppDiscovery,
   GitHubAppInstallation,
   GitHubAppRegistration,
+  GitHubAppRepositorySelection,
   GitHubDiscoveredRepository,
   GitHubRepositoryDiscovery,
 } from "@openclaw-enterprise/contracts";
@@ -11,9 +12,14 @@ type StoredApp = Extract<CredentialClientSecretRegistration, { kind: "github-app
   readonly origin: string;
 };
 
+interface ConfiguredGitHubApp {
+  readonly registration: GitHubAppRegistration;
+  resolveScope(namespaceId: string, refs: readonly string[]): GitHubAppRepositorySelection;
+}
+
 /** OCC uses the same GitHub protocol for either private store. */
 export interface GitHubAppIntegration {
-  readonly registration: GitHubAppRegistration | undefined;
+  readonly configured: ConfiguredGitHubApp | undefined;
   readonly limits: {
     readonly requiresSecretReveal: boolean;
     readonly fixedTokenUrlLimit?: number;

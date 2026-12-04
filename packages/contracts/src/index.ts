@@ -693,12 +693,17 @@ export type OAuthCredentialSource = OAuthCredentialSourceBase &
       }
   );
 
-/** The finite installation-token scope reviewed against the Namespace repository registry. */
-export interface GitHubAppInstallationScope {
+/** A configured repository may have only a name until GitHub verifies its ID during issuance. */
+export interface GitHubAppRepositorySelection {
   readonly appId: string;
   readonly installationId: string;
-  readonly repositories: readonly Readonly<{ repositoryId: string; repository: string }>[];
+  readonly repositories: readonly Readonly<{ repository: string; repositoryId?: string }>[];
   readonly permissions: Readonly<Record<string, string>>;
+}
+
+/** A published Source pins every repository ID. */
+export interface GitHubAppInstallationScope extends GitHubAppRepositorySelection {
+  readonly repositories: readonly Readonly<{ repositoryId: string; repository: string }>[];
 }
 
 export interface GitHubAppInstallationCredentialSource extends TokenServiceCredentialSource {
@@ -2089,6 +2094,9 @@ export type {
   TokenServiceSourceInstance,
   SourceLifecycleConfig,
   SourceRegistrationInput,
+  StaticSourceRegistrationInput,
+  OAuthSourceRegistrationInput,
+  GitHubAppSourceRegistrationInput,
   SourceUpdate,
   ResolvedCredential,
   CredentialRefreshStatus,

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 
 import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { admitGitHubAppSourceScope } from "../../apps/controller/src/connections/github-app-enrollment.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -75,6 +76,10 @@ async function rejectConfiguredEnrollment(
   clientId: string,
   githubInstallationId: string,
 ) {
+  const githubApp = {
+    registry: { ...github.registry, githubInstallationId },
+    repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
+  };
   const changed = new OpenShellTokenServiceDriver({
     driverId: owner.id,
     tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
@@ -83,10 +88,7 @@ async function rejectConfiguredEnrollment(
     state,
     resolveNamespace: async (namespace) => ({ ...namespace, name: workspace }),
     githubAppIssuerOptions: github.issuerOptions,
-    githubApp: {
-      registry: { ...github.registry, githubInstallationId },
-      repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
-    },
+    githubApp,
   });
   await assert.rejects(
     changed.createSource(
@@ -95,7 +97,8 @@ async function rejectConfiguredEnrollment(
         name: "Unapproved installation",
         type: "github-app-installation",
         credentialClientId: clientId,
-        repositoryRefs: ["selected"],
+        scope: admitGitHubAppSourceScope(githubApp, namespaceId, ["selected"]),
+        deployment: false,
       },
       t.signal,
     ),
@@ -191,17 +194,63 @@ async function enrollDiscoveredRepository(
   const retry = await inject("GET", repos);
   assert.equal(retry.statusCode, 200, retry.body);
   assert.deepEqual(retry.json().data.repositories[0], repositories[0]);
-  assert.equal(retry.json().data.version, allowed.json().data.version);
+  const approvedVersion: string = allowed.json().data.version;
+  assert.equal(retry.json().data.version, approvedVersion);
 
-  // The original approval must still authorize enrollment without another Save.
   const base = `/namespaces/${namespaceId}/credential-sources`;
-  const enrolled = await inject("POST", base, {
+  const source = {
     name: "Discovered GitHub repository",
     type: "github-app-installation",
     clientId: id,
     installationId: fixtureInstallationId,
     repositoryRefs: [fixtureRepositoryId],
-  });
+  };
+  async function setGrant(version: string, namespaces: typeof grant.namespaces): Promise<string> {
+    const saved = await inject("PUT", repos, {
+      version,
+      changes: [{ ...repositories[0], namespaces }],
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+    return saved.json().data.version;
+  }
+
+  // Let PostgreSQL commit the pending Source, then remove and restore the same
+  // grant before OCC enables independent OpenShell renewal. Only the policy
+  // version can distinguish the stale review from a new request.
+  let reapproved: string | undefined;
+  const { state, controller } = fixture;
+  const transact = state.transact.bind(state);
+  const duringRegistration = t.mock.method(
+    state,
+    "transact",
+    async (...args: Parameters<typeof transact>) => {
+      const result = await transact(...args);
+      const sources = await state.read((view) =>
+        view.credentialSources.listCredentialSources(namespaceId),
+      );
+      if (sources.some((entry) => entry.state === "registering" && entry.name === source.name)) {
+        duringRegistration.mock.restore();
+        const removed = await setGrant(approvedVersion, []);
+        reapproved = await setGrant(removed, grant.namespaces);
+      }
+      return result;
+    },
+  );
+  const beforeRace = issuer.issuesOfTokens.length;
+  const stale = await inject("POST", base, source);
+  assert.equal(stale.statusCode, 409, stale.body);
+  assert.ok(
+    reapproved && reapproved !== approvedVersion,
+    "the grant changed twice during enrollment",
+  );
+  for (const issue of issuer.issuesOfTokens.slice(beforeRace)) {
+    assert.deepEqual(issue.permissions, { metadata: "read" });
+  }
+  await controller.cleanupDeploymentSources();
+  assert.deepEqual(await client.listProviders(workspace, t.signal), []);
+
+  // A new request with the same selection can use the restored grant.
+  const enrolled = await inject("POST", base, source);
   assert.equal(enrolled.statusCode, 201, enrolled.body);
   const sourceId: string = enrolled.json().data.id;
   const { value } = await verifier.getProviderCredential(
@@ -215,7 +264,7 @@ async function enrollDiscoveredRepository(
   // An explicit denial blocks new Namespace grants. Clearing it does not
   // restore the old grant. OCC must still refuse manual Source rotation.
   const denied = await inject("PUT", repos, {
-    version: allowed.json().data.version,
+    version: reapproved,
     installationLimits: [{ ...repositories[0], access: "none" }],
   });
   assert.equal(denied.statusCode, 200, denied.body);
@@ -241,11 +290,7 @@ async function enrollDiscoveredRepository(
   const blocked = await inject("POST", base + "/" + sourceId + "/rotate");
   assert.equal(blocked.statusCode, 409, blocked.body);
   assert.equal(issuer.issuesOfTokens.length, issued);
-  const restored = await inject("PUT", repos, {
-    version: cleared.json().data.version,
-    changes: [{ ...repositories[0], ...grant }],
-  });
-  assert.equal(restored.statusCode, 200, restored.body);
+  await setGrant(cleared.json().data.version, grant.namespaces);
   assert.equal((await inject("DELETE", base + "/" + sourceId)).statusCode, 204);
 }
 
@@ -790,10 +835,10 @@ test(
       {
         type: "github-app-installation",
         credentialClientId: selected.clientId,
-        repositoryRefs: selected.repositoryRefs,
         namespaceId,
         name: "Abandoned deployment",
-        deploymentPermissions: { metadata: "read", contents: "read" },
+        scope: { ...manual.json().data.scope, permissions: { metadata: "read", contents: "read" } },
+        deployment: true,
       },
       t.signal,
     );

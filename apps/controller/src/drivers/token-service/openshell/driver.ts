@@ -22,6 +22,8 @@ import {
   type ResolvedCredential,
   type SourceLifecycleConfig,
   type SourceRefreshOperation,
+  type GitHubAppSourceRegistrationInput,
+  type OAuthSourceRegistrationInput,
   type SourceRegistrationInput,
   type SourceUpdate,
   type StoredCredentialSource,
@@ -47,7 +49,6 @@ import {
 } from "../codex-device-authorization.ts";
 import {
   lockGitHubEnrollment,
-  type GitHubAppEnrollment,
   type GitHubAppPolicy,
 } from "../../../connections/github-app-enrollment.ts";
 import {
@@ -86,8 +87,7 @@ export interface OpenShellTokenServiceOptions {
     source?: Readonly<OAuthCredentialSource>,
   ) => Promise<OAuthConnectionClient>;
   readonly credentialProxy?: Pick<CredentialProxyDriver, "notifyCredentialUpdated">;
-  readonly githubApp?: GitHubAppEnrollment;
-  readonly githubAppPolicy?: GitHubAppPolicy;
+  readonly githubApp?: GitHubAppPolicy;
   readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
 }
 
@@ -386,21 +386,21 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
 
   private async enrollGitHub(
     ref: CredentialSourceReference,
-    input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
+    input: GitHubAppSourceRegistrationInput,
     signal: AbortSignal,
   ) {
     // Commit ownership before enabling background minting. Interrupted registrations
     // are discoverable by the same cleanup sweep as abandoned deployment Sources.
     const source = await this.options.state.transact(async (tx) => {
       const namespace = await this.lockEnrollment(tx, input);
-      const client = await lockGitHubEnrollment(tx, input, !!this.options.githubAppPolicy);
+      const client = await lockGitHubEnrollment(tx, input, this.options.githubApp);
       const pending = await this.github.source(tx, ref, input);
       await this.registerSource(
         tx,
         namespace,
         {
           source: pending,
-          deployment: input.deploymentPermissions !== undefined,
+          deployment: input.deployment,
           refreshFor: (workspace) =>
             this.github.buildRefreshConfig(pending, client, workspace, signal),
         },
@@ -411,7 +411,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     try {
       return await this.options.state.transact(async (tx) => {
         const namespace = await lockReadyNamespace(tx, ref.namespaceId);
-        const client = await lockGitHubEnrollment(tx, input, !!this.options.githubAppPolicy);
+        const client = await lockGitHubEnrollment(tx, input, this.options.githubApp);
         const found = await tx.credentialSources.lockCredentialSource(ref.namespaceId, ref.id);
         const current = this.storedProvider(namespace, ref.id, found, "registering");
         await this.providers.configureRenewal(
@@ -446,7 +446,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
 
   private async enrollOAuth(
     ref: CredentialSourceReference,
-    input: Extract<SourceRegistrationInput, { type: "oauth2-refresh-token" }>,
+    input: OAuthSourceRegistrationInput,
     signal: AbortSignal,
   ) {
     const source = buildOAuthSource(input, ref, this.options.tokenServiceInstanceId, "registering");

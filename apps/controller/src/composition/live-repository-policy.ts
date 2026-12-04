@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 
-import type { GitHubAppEnrollment } from "../connections/github-app-enrollment.ts";
+import {
+  admitGitHubAppSourceScope,
+  type GitHubAppEnrollment,
+} from "../connections/github-app-enrollment.ts";
 import {
   effectiveGitHubGrant,
   type LiveRepositoryPolicy,
@@ -131,12 +134,13 @@ export function composeLiveRepositoryPolicy(
       { sessionDurationSeconds, live: true },
     );
     const { registry } = selected;
-    const ceiling = Object.freeze(limits);
-    const projection: LiveRepositoryPolicy = {
+    const enrollment = { registry, repositoryNetworkPolicyCeiling: Object.freeze(limits) };
+    return {
+      ...enrollment,
+      resolveScope: (refs) => admitGitHubAppSourceScope(enrollment, namespaceId, refs),
       policy: selected,
       version,
       options,
-      ceiling,
       prepare: (selection) => prepareOpenShellRepositorySource(registry, selection),
       projectCeiling: (selection) => openShellRepositorySourceCeiling(registry, selection),
       admit: (selection) =>
@@ -144,7 +148,6 @@ export function composeLiveRepositoryPolicy(
           ? admitStrandsBoxRepositoryCredentials(registry, selection)
           : admitOpenShellRepositoryCredentials(registry, selection),
     };
-    return { ...projection, registry, repositoryNetworkPolicyCeiling: ceiling };
   };
   return Object.freeze({
     repositoryOwner: owner,

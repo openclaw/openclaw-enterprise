@@ -201,7 +201,7 @@ async function clientConsoleFixture(
   bindGitHubApp(
     controller,
     owner,
-    github && enrollment.registry,
+    github && enrollment,
     github?.custody === "occ" ? github.issuer : undefined,
   );
   return fixture;

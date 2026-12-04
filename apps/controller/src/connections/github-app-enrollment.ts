@@ -2,7 +2,8 @@ import type {
   GitHubAppClient,
   GitHubAppInstallationCredentialSource,
   RepositoryNetworkPolicyCeiling,
-  SourceRegistrationInput,
+  GitHubAppRepositorySelection,
+  GitHubAppSourceRegistrationInput,
 } from "@openclaw-enterprise/contracts";
 import {
   type PlatformReadView,
@@ -17,31 +18,30 @@ import {
   resolveGitHubRepositorySourceScope,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
-import type { GitHubAppRepositorySelection } from "../drivers/repo/github/access/repository-grant.ts";
 
 export interface GitHubAppEnrollment {
   readonly registry: GitHubRepositoryRegistry;
   readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
 }
 
-export type GitHubAppPolicy = (
+type LoadGitHubAppPolicy = (
   view: PlatformReadView,
   namespaceId: string,
   clientId: string,
   installationId: string,
 ) => Promise<(GitHubAppEnrollment & { readonly version: string }) | undefined>;
 
-type EnrollmentInput = Extract<SourceRegistrationInput, { type: "github-app-installation" }>;
+export type GitHubAppPolicy = GitHubAppEnrollment | LoadGitHubAppPolicy;
 
 /** Hold the exact Client and reviewed policy through the write. The Namespace is already locked. */
 export async function lockGitHubEnrollment(
   tx: PlatformUnitOfWork,
-  input: EnrollmentInput,
-  live: boolean,
+  input: GitHubAppSourceRegistrationInput,
+  policy: GitHubAppPolicy | undefined,
 ): ReturnType<PlatformUnitOfWork["credentialClients"]["lock"]> {
   const client = await tx.credentialClients.lock(input.credentialClientId);
   if (
-    live &&
+    typeof policy === "function" &&
     (!input.policyVersion ||
       (await tx.credentialClients.lockGitHubPolicy()) !== input.policyVersion)
   ) {
@@ -52,72 +52,58 @@ export async function lockGitHubEnrollment(
   return client;
 }
 
-/** A live policy can deny access. Never fill a missing approval from startup configuration. */
-async function githubAppEnrollment(
+/** Read one approved account. A missing live grant cannot fall back to the file. */
+async function currentPolicy(
   view: PlatformReadView,
-  policy: GitHubAppEnrollment | GitHubAppPolicy | undefined,
-  {
-    namespaceId,
-    credentialClientId: clientId,
-    policyVersion,
-  }: {
-    readonly namespaceId: string;
-    readonly credentialClientId: string;
-    readonly policyVersion?: string;
-  },
-  installationId?: string,
+  policy: GitHubAppPolicy | undefined,
+  selection: GitHubAppSourceRegistrationInput | Readonly<GitHubAppInstallationCredentialSource>,
 ) {
-  let config: GitHubAppEnrollment | undefined;
   if (typeof policy === "function") {
-    const current = installationId
-      ? await policy(view, namespaceId, clientId, installationId)
-      : undefined;
-    if (policyVersion !== undefined && current?.version !== policyVersion) {
-      throw new ResourceStateConflictError(
-        "GitHub policy changed. Review the selected repositories.",
-      );
-    }
-    config = current;
-  } else {
-    config = policy;
+    return policy(
+      view,
+      selection.namespaceId,
+      selection.credentialClientId,
+      selection.scope.installationId,
+    );
   }
-  if (
-    !config ||
-    (installationId !== undefined && config.registry.githubInstallationId !== installationId)
-  ) {
-    throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
-  }
-  return config;
+  return policy && { ...policy, version: undefined };
 }
 
-/** Both issuers must mint within the current repository grants and network limits. */
+/** Check even direct issuer calls before minting. A caller cannot invent an ID
+ * to skip GitHub's owner lookup for a configured short name. */
 export async function approvedGitHubScope(
   view: PlatformReadView,
-  policy: GitHubAppEnrollment | GitHubAppPolicy | undefined,
-  input: EnrollmentInput,
+  policy: GitHubAppPolicy | undefined,
+  input: GitHubAppSourceRegistrationInput,
 ) {
-  if (typeof policy === "function" && !input.policyVersion) {
-    throw new ResourceStateConflictError("Review the selected repositories before enrollment.");
+  const current = await currentPolicy(view, policy, input);
+  if (!current || current.version !== input.policyVersion) {
+    throw new ResourceStateConflictError(
+      "GitHub policy changed. Review the selected repositories.",
+    );
   }
-  const config = await githubAppEnrollment(view, policy, input, input.installationId);
-  return qualifyGitHubAppSourceScopeWithCeiling(
-    admitGitHubAppSourceScope(input, config.registry),
-    config.repositoryNetworkPolicyCeiling,
+  return checkedGitHubScope(
+    current,
+    input.namespaceId,
+    input.scope,
+    (entry, requested) =>
+      entry.repository === requested.repository && entry.repositoryId === requested.repositoryId,
   );
 }
 
 /** A saved Source keeps its original scope. Reject it if today's grants no longer cover it. */
 export async function requireCurrentGitHubScope(
   view: PlatformReadView,
-  policy: GitHubAppEnrollment | GitHubAppPolicy | undefined,
+  policy: GitHubAppPolicy | undefined,
   source: Readonly<GitHubAppInstallationCredentialSource>,
   instanceId: string,
 ) {
-  const config = await githubAppEnrollment(view, policy, source, source.scope.installationId);
+  const current = await currentPolicy(view, policy, source);
   if (
+    !current ||
     source.tokenServiceInstanceId !== instanceId ||
     source.state !== "ready" ||
-    !isGitHubAppSourceScopeCurrent(source, config.registry, config.repositoryNetworkPolicyCeiling)
+    !isGitHubAppSourceScopeCurrent(source, current.registry, current.repositoryNetworkPolicyCeiling)
   ) {
     throw new ResourceStateConflictError("The GitHub App Source scope is no longer approved.");
   }
@@ -153,37 +139,26 @@ function withinPermissions(
 }
 
 export function admitGitHubAppSourceScope(
-  {
-    namespaceId,
-    repositoryRefs,
-    deploymentPermissions,
-  }: {
-    readonly namespaceId: string;
-    readonly repositoryRefs: readonly string[];
-    readonly deploymentPermissions?: Readonly<Record<string, string>>;
-  },
-  registry: GitHubRepositoryRegistry,
+  { registry, repositoryNetworkPolicyCeiling }: GitHubAppEnrollment,
+  namespaceId: string,
+  selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
 ): GitHubAppRepositorySelection {
+  let approved: ReturnType<typeof resolveGitHubRepositorySourceScope>;
   try {
-    const { repositories, permissions } = resolveGitHubRepositorySourceScope(
-      registry,
-      namespaceId,
-      repositoryRefs,
-    );
-    if (deploymentPermissions && !withinPermissions(deploymentPermissions, permissions)) {
-      throw new Error("Repository permissions exceed the registry.");
-    }
-    return {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
-      repositories,
-      permissions: deploymentPermissions ?? permissions,
-    };
+    approved = resolveGitHubRepositorySourceScope(registry, namespaceId, selection);
   } catch {
     throw new TokenServiceSourceInputError(
       "The GitHub App repository selection is unavailable in this Namespace.",
     );
   }
+  return qualifyGitHubAppSourceScopeWithCeiling(
+    {
+      appId: registry.appId,
+      installationId: registry.githubInstallationId,
+      ...approved,
+    },
+    repositoryNetworkPolicyCeiling,
+  );
 }
 
 export function qualifyGitHubAppSourceScopeWithCeiling(
@@ -214,24 +189,26 @@ export function qualifyGitHubAppSourceScopeWithCeiling(
   return { ...scope, repositories };
 }
 
-export function isGitHubAppRepositoriesWithinCeiling(
-  repositories: readonly Readonly<{ repository: string; repositoryId?: string }>[],
-  registry: GitHubRepositoryRegistry,
-  ceiling: RepositoryNetworkPolicyCeiling,
-): boolean {
-  return (
-    repositories.length > 0 &&
-    repositories.every((verified) => {
-      const configured = registry.repositories.find((entry) =>
-        matchesConfiguredGitHubRepository(entry, verified),
-      );
-      if (configured === undefined) {
-        return false;
-      }
-      const limit = repositoryNetworkLimitForSelection(ceiling, configured.repository, true);
-      return limit !== undefined && matchesConfiguredGitHubRepository(limit, verified);
-    })
-  );
+function checkedGitHubScope(
+  config: GitHubAppEnrollment,
+  namespaceId: string,
+  scope: GitHubAppRepositorySelection,
+  matchesRepository: typeof matchesConfiguredGitHubRepository,
+): GitHubAppRepositorySelection {
+  const approved = admitGitHubAppSourceScope(config, namespaceId, scope.repositories);
+  if (
+    approved.appId !== scope.appId ||
+    approved.installationId !== scope.installationId ||
+    !withinPermissions(scope.permissions, approved.permissions) ||
+    !scope.repositories.every((requested) =>
+      approved.repositories.some((entry) => matchesRepository(entry, requested)),
+    )
+  ) {
+    throw new TokenServiceSourceInputError(
+      "The GitHub App scope does not match the approved selection.",
+    );
+  }
+  return { ...approved, permissions: scope.permissions };
 }
 
 export function isGitHubAppSourceScopeCurrent(
@@ -239,24 +216,15 @@ export function isGitHubAppSourceScopeCurrent(
   registry: GitHubRepositoryRegistry,
   ceiling: RepositoryNetworkPolicyCeiling,
 ): boolean {
-  const repositoryRefs = scope.repositories.map(
-    (verified) =>
-      registry.repositories.find((entry) => matchesConfiguredGitHubRepository(entry, verified))
-        ?.repositoryRef,
-  );
-  if (!repositoryRefs.every((ref) => ref !== undefined)) {
-    return false;
-  }
-  if (!isGitHubAppRepositoriesWithinCeiling(scope.repositories, registry, ceiling)) {
-    return false;
-  }
   try {
-    const current = admitGitHubAppSourceScope({ namespaceId, repositoryRefs }, registry);
-    return (
-      current.appId === scope.appId &&
-      current.installationId === scope.installationId &&
-      withinPermissions(scope.permissions, current.permissions)
+    // Only a verified Source can supply the ID and owner of a configured short name.
+    checkedGitHubScope(
+      { registry, repositoryNetworkPolicyCeiling: ceiling },
+      namespaceId,
+      scope,
+      matchesConfiguredGitHubRepository,
     );
+    return true;
   } catch {
     return false;
   }

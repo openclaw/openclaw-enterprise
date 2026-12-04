@@ -70,10 +70,11 @@ authorized operators read all accessible Workspace Secrets on that Gateway.
 The setting cannot be limited to one key. OCC never enables it automatically.
 Existing Providers can renew tokens with it off.
 
-The Worker also checks membership before activation. If it signs locally,
-it needs the same operator authority for this check. Treat that as a separate
-operator decision. Never copy the API identity into the Worker automatically
-or skip verification when credentials are missing.
+The Worker checks membership again before activation. Give it a separate
+operator certificate at its configured TLS paths only if you accept that
+authority. Leave Worker access off by default. Without the certificate, block
+activation that requires this check. File-based Git and existing Provider
+renewal can continue.
 
 TokenService calls `RevealSecret` over the operator mutual TLS connection
 (`operatorTls`) for the Client’s registered Workspace Secret. It keeps the

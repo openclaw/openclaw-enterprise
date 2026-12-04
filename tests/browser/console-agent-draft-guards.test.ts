@@ -1274,6 +1274,10 @@ async function repositoryPolicyConsole(
     "console-model-owner",
     crypto.randomUUID(),
   );
+  const githubApp = repositoryRegistry && {
+    registry: repositoryRegistry,
+    repositoryNetworkPolicyCeiling: [...grants, limited],
+  };
   const tokenService = new OCCTokenServiceDriver(
     "console-model-owner",
     controller.installation.id,
@@ -1283,11 +1287,7 @@ async function repositoryPolicyConsole(
     undefined,
     undefined,
     issuer,
-    repositoryRegistry && {
-      registry: repositoryRegistry,
-      repositoryNetworkPolicyCeiling: [...grants, limited],
-    },
-    repositoryAdmission.live,
+    githubApp ?? repositoryAdmission.live,
   );
   controller.registerDriver(tokenService);
   controller.selectDriver("token_service", tokenService.id);
@@ -1295,9 +1295,9 @@ async function repositoryPolicyConsole(
     bindGitHubApp(
       controller,
       tokenService,
-      repositoryRegistry && githubInstallationId
-        ? { ...repositoryRegistry, githubInstallationId }
-        : repositoryRegistry,
+      githubApp && githubInstallationId
+        ? { ...githubApp, registry: { ...githubApp.registry, githubInstallationId } }
+        : githubApp,
       issuer,
     );
   configure();

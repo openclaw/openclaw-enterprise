@@ -254,7 +254,7 @@ export function createCredentialClientAdministration({
         if (input.installations || input.registrationId) {
           throw new ResourceStateConflictError("This Installation uses configured GitHub access.");
         }
-        const registration = app.registration;
+        const registration = app.configured?.registration;
         if (!registration) {
           throw new ResourceStateConflictError(
             "Configure the GitHub repository registry before registering an App.",

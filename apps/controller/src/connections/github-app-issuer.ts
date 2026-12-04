@@ -1,7 +1,10 @@
 import { constants, createPrivateKey, sign } from "node:crypto";
 import { Agent, request as sendRequest } from "undici";
 
-import type { CredentialClientSecretRegistration } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialClientSecretRegistration,
+  GitHubAppRepositorySelection,
+} from "@openclaw-enterprise/contracts";
 import { ResourceStateConflictError, ScopeViolationError } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { parseUnambiguousJson } from "../drivers/json-members.ts";
@@ -17,7 +20,6 @@ import {
   isGitHubRepositoryPermissions,
   parseGitHubNumericId,
   validateGitHubFiniteInstallationScope,
-  type GitHubAppRepositorySelection,
 } from "../drivers/repo/github/access/repository-grant.ts";
 import { isGitHubWireCredential } from "../drivers/repo/github/access/wire-credential.ts";
 

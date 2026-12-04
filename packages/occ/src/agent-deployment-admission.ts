@@ -1293,11 +1293,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }
     const sourceId = await dependencies.prepareGitHubAppSource(principalId, agent.namespaceId, {
       credentialClientId: access.githubAppClientId!,
-      appId: registration.appId,
-      installationId: registration.installationId,
+      scope: registration.scope,
       ...(live && { policyVersion: live.version }),
-      permissions: registration.permissions,
-      repositoryRefs: access.repositories.map(({ repositoryRef }) => repositoryRef),
       matches: (source) => registration.resolveGrants(source) !== undefined,
     });
     return { access, resolveGrants: registration.resolveGrants, sourceId, live };

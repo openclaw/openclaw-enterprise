@@ -6987,7 +6987,7 @@ export class ControllerWorker {
         bindings: repository.bindings,
         grants,
         ceiling:
-          live?.ceiling ??
+          live?.repositoryNetworkPolicyCeiling ??
           this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ??
           [],
         sandbox: this.sandbox,
