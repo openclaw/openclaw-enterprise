@@ -107,6 +107,7 @@ jobs:
           set -euo pipefail
           set +x
           umask 077
+          : "${MODEL:?}" "${OCC_TEST_LINEAR_TEAM_ID:?}" "${CODEX_PAT:?}"
           mkdir "$RUNNER_TEMP/oce-credentials"
           printf '%s' "$CODEX_PAT" > "$RUNNER_TEMP/oce-credentials/codex-pat"
           {
