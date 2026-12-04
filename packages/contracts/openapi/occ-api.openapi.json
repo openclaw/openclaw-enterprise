@@ -27154,6 +27154,7 @@
                                       "agent.turn.completed",
                                       "agent.message.received",
                                       "agent.message.sent",
+                                      "agent.message.saved",
                                       "agent.model_call.started",
                                       "agent.model_call.completed",
                                       "agent.model_attempt.started",
@@ -27450,7 +27451,9 @@
                                           "llm_output_hook",
                                           "message_received_hook",
                                           "message_sent_hook",
-                                          "after_tool_call_hook"
+                                          "after_tool_call_hook",
+                                          "committed_user_message",
+                                          "committed_assistant_reply"
                                         ]
                                       },
                                       "provider": {

@@ -453,6 +453,18 @@ const hookSchemas = [
     ...hookMessage,
     provenance: Type.Literal("message_received_hook"),
   }),
+  runtimeEvent("agent.message.received", {
+    ...turn,
+    messageId: reference,
+    provenance: Type.Literal("committed_user_message"),
+    coverage: Type.Literal("partial"),
+  }),
+  runtimeEvent("agent.message.saved", {
+    ...turn,
+    messageId: reference,
+    provenance: Type.Literal("committed_assistant_reply"),
+    coverage: Type.Literal("partial"),
+  }),
   runtimeEvent("agent.message.sent", {
     ...hookMessage,
     provenance: Type.Literal("message_sent_hook"),

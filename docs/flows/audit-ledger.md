@@ -123,6 +123,12 @@ produce an edit observation; an explicit `success: false` produces a failed
 send observation. Neither outcome establishes downstream delivery. Protected
 content uses the effective capture policy and separate encrypted delivery.
 
+`transcript-observations.mjs:createTranscriptCapture` observes linked committed
+user rows only with conversation access. It seals assistant candidates in a
+bounded volatile buffer and emits `agent.message.saved` only after the
+execution owner confirms success for the same run. It never reports a saved
+reply as channel delivery.
+
 ### 7. Tool and send owners preserve their actual authority
 
 `deploy/runtime/managed-mcp-policy/index.mjs:mode` checks managed-tool policy and any
@@ -159,6 +165,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 13:55: Trace committed user messages and saved assistant replies. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 8480427c)
 
 - 2026-12-04 13:46: Record unqualified tool output at call scope. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - b7f58ae8)
 

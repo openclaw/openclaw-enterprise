@@ -69,6 +69,7 @@ export const AGENT_AUDIT_ACTIONS = [
   "agent.turn.completed",
   "agent.message.received",
   "agent.message.sent",
+  "agent.message.saved",
   "agent.model_call.started",
   "agent.model_call.completed",
   "agent.model_attempt.started",

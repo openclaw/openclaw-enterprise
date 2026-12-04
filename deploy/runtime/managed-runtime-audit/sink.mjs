@@ -564,6 +564,16 @@ export function createAuditDelivery(destination, ca, token, directory) {
         process.emitWarning("Protected runtime audit content could not be observed.");
       }
     },
+    emitPrepared(event, prepared) {
+      try {
+        const body = encode(event);
+        queueEncoded(body);
+        if (!deferCapture(() => capture.submitHeld(JSON.parse(body), prepared)))
+          capture.discardHeld(prepared);
+      } catch {
+        capture.discardHeld(prepared);
+      }
+    },
     emitWithContent(event, items) {
       try {
         const body = encode(event);

@@ -193,8 +193,9 @@ disabled descriptors against authoritative policy. Mixed choices retain their
 indexes and carry a partial status; interrupted or unsupported output is unavailable.
 Deleted-Agent evidence is retained by default, with exact audit denies, new direct
 reader grants, independent deletion jobs, and refusal of pending-purge reads.
-Gateway tool hooks now attach sanitized arguments and uniquely attributable results
-to the original request and completed-attempt records. Their volatile content queues
+Gateway tool hooks attach sanitized arguments to the signed request and record
+unqualified results separately at call scope. Native attempt outcomes retain their
+original signed identity; a result hook does not identify an attempt. Their volatile content queues
 are encrypted, the SQLite spool contains metadata only, and delivery uses the private
 registered HTTPS endpoint. v6 projects those same records as generic activity while
 v5 remains unchanged. A synthetic public-hook workflow through real HTTPS and
@@ -205,6 +206,9 @@ OpenClaw and Codex; the hook payload is not a physical request or retry. Public
 channel receive/send hooks report content, available attachment details, explicit
 provenance and send success. Outbound turn correlation and dedicated OpenClaw worker
 conversation hooks remain unsupported unless upstream attribution is available.
+Newly linked committed user rows and matching saved assistant replies are distinct
+from model input and channel delivery. Verified Telegram edits and explicit send
+failures have separate actions. The [support table](../rfcs/0039-event-contract-ownership/runtime-audit-producers.md#supported-content-boundaries) records path-specific gaps.
 
 A paced synthetic workload at `24ef9706` used six observations per simulated Agent.
 For 100 Agents (600 events), measured table and index growth was 0.47 MiB with capture

@@ -5,6 +5,7 @@ import {
   observeModelHook,
 } from "../../deploy/runtime/managed-runtime-audit/hook-observations.mjs";
 import type { createAuditDelivery } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
+import { createTranscriptCapture } from "../../deploy/runtime/managed-runtime-audit/transcript-observations.mjs";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
 
@@ -53,6 +54,33 @@ export async function checkRuntimeHookContent(
     },
     { channelId: "fixture", sessionKey: "channel:fixture" },
   );
+  const transcriptRun = randomUUID();
+  const transcript = createTranscriptCapture(sink);
+  transcript.input(sessionId, transcriptRun, "user-committed", { content: "saved user marker" });
+  transcript.update({
+    target: { sessionId },
+    messageId: "intermediate",
+    runId: transcriptRun,
+    message: {
+      role: "assistant",
+      stopReason: "stop",
+      phase: "commentary",
+      content: "not a reply",
+      __openclaw: { runId: transcriptRun },
+    },
+  });
+  transcript.update({
+    target: { sessionId },
+    messageId: "reply-committed",
+    runId: transcriptRun,
+    message: {
+      role: "assistant",
+      stopReason: "stop",
+      content: "saved answer marker",
+      __openclaw: { runId: transcriptRun },
+    },
+  });
+  transcript.settle(sessionId, transcriptRun, "succeeded");
   observeChannelHook(
     sink,
     "sent",
@@ -87,11 +115,11 @@ export async function checkRuntimeHookContent(
       Number(
         (
           await fixture.pool.query(
-            "SELECT count(*) AS n FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.resource_id=$1 AND e.action IN ('agent.model_input.observed','agent.model_response.observed','agent.message.received','agent.message.sent','agent.channel_message.edited','agent.channel_message.failed')",
+            "SELECT count(*) AS n FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.resource_id=$1 AND e.action IN ('agent.model_input.observed','agent.model_response.observed','agent.message.received','agent.message.sent','agent.message.saved','agent.channel_message.edited','agent.channel_message.failed')",
             [agentId],
           )
         ).rows[0].n,
-      ) === 8,
+      ) === 10,
   );
   const page = await fixture.inject("GET", base + "?projectionVersion=6");
   assert.equal(page.statusCode, 200, page.body);
@@ -103,11 +131,12 @@ export async function checkRuntimeHookContent(
         "agent.model_response.observed",
         "agent.message.received",
         "agent.message.sent",
+        "agent.message.saved",
         "agent.channel_message.edited",
         "agent.channel_message.failed",
       ].includes(e.action),
     );
-  assert.equal(rows.length, 7);
+  assert.equal(rows.length, 9);
   assert.doesNotMatch(
     JSON.stringify(rows),
     /model input marker|model output marker|channel input marker|channel output marker|private\/image/u,
@@ -118,7 +147,11 @@ export async function checkRuntimeHookContent(
     ["agent.message.received", "message_input", "channel input marker"],
     ["agent.message.sent", "message_output", "channel output marker"],
   ] as const) {
-    const row = rows.find((e: { action: string }) => e.action === action);
+    const row = rows.find(
+      (e: { action: string; details: { channelId?: string } }) =>
+        e.action === action &&
+        (action !== "agent.message.received" || e.details.channelId === "fixture"),
+    );
     const d = row.content.find((item: { kind: string }) => item.kind === kind);
     assert.ok(d.ref);
     const read = await fixture.inject("GET", `${base}/${row.id}/content/${d.ref}`);
@@ -130,7 +163,10 @@ export async function checkRuntimeHookContent(
       assert.equal(row.details.attemptId, undefined);
     }
   }
-  const incoming = rows.find((e: { action: string }) => e.action === "agent.message.received");
+  const incoming = rows.find(
+    (e: { action: string; details: { channelId?: string } }) =>
+      e.action === "agent.message.received" && e.details.channelId === "fixture",
+  );
   const media = incoming.content.find((d: { kind: string }) => d.kind === "attachment_details");
   const readMedia = await fixture.inject("GET", `${base}/${incoming.id}/content/${media.ref}`);
   assert.equal(readMedia.statusCode, 200, readMedia.body);
@@ -157,4 +193,23 @@ export async function checkRuntimeHookContent(
   const readFailed = await fixture.inject("GET", `${base}/${failed.id}/content/${descriptor.ref}`);
   assert.equal(readFailed.statusCode, 200, readFailed.body);
   assert.equal(readFailed.json().data.content, "attempted output marker");
+  for (const [provenance, kind, marker, messageId] of [
+    ["committed_user_message", "message_input", "saved user marker", "user-committed"],
+    ["committed_assistant_reply", "message_output", "saved answer marker", "reply-committed"],
+  ]) {
+    const row = rows.find(
+      (e: { details: { provenance?: string } }) => e.details.provenance === provenance,
+    );
+    assert.ok(row);
+    assert.equal(row.details.turnId, transcriptRun);
+    assert.equal(row.details.messageId, messageId);
+    const d = row.content.find((item: { kind: string }) => item.kind === kind);
+    const read = await fixture.inject("GET", `${base}/${row.id}/content/${d.ref}`);
+    assert.equal(read.statusCode, 200, read.body);
+    assert.equal(read.json().data.content, marker);
+  }
+  assert.ok(
+    !rows.some((e: { details: { messageId?: string } }) => e.details.messageId === "intermediate"),
+  );
+  transcript.close();
 }

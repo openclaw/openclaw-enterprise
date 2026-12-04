@@ -11,6 +11,7 @@ import { registerManagedMcpAudit } from "./managed-mcp.ts";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
 import { createAuditSink } from "./sink.mjs";
 import { observeChannelHook, observeModelHook } from "./hook-observations.mjs";
+import { createTranscriptCapture } from "./transcript-observations.mjs";
 import {
   createToolAudit,
   registerCodexGuardianSubscription,
@@ -64,7 +65,7 @@ function inputRunId(message, source) {
   }
 }
 
-function recordInput({ inputs, sink }, { target, messageId, message }) {
+function recordInput({ inputs, sink, transcript }, { target, messageId, message }) {
   if (!target?.sessionId || !messageId || message?.role !== "user") {
     return;
   }
@@ -96,6 +97,9 @@ function recordInput({ inputs, sink }, { target, messageId, message }) {
     status = previous.status;
   }
   remember(inputs, key, { messageId, status }, maxTrackedTurns);
+  if (!previous && status === "linked") {
+    transcript?.input(target.sessionId, runId, messageId, message);
+  }
 }
 
 function trackActiveRun(activeRuns, runId, sessionId, isActive) {
@@ -124,7 +128,7 @@ function recordLifecycle({ sessionId, runId, ts, data }) {
   if (!started && (data.executionSettled !== true || isAgentLifecycleYieldedWaiting(data))) {
     return;
   }
-  const { turns, activeRuns, inputs, sink } = active;
+  const { turns, activeRuns, inputs, sink, transcript } = active;
   const key = JSON.stringify([sessionId, runId]);
   if (turns.get(key) === started) {
     return;
@@ -156,11 +160,13 @@ function recordLifecycle({ sessionId, runId, ts, data }) {
   }
   inputs.delete(key);
   const { reason } = resolveAgentRunLifecycleTerminalFacts({ phase: data.phase, data });
+  const outcome = terminalOutcomes[reason] ?? "unknown";
   sink.emit({
     action: "openclaw.runtime.turn.completed",
     ...identity,
-    outcome: terminalOutcomes[reason] ?? "unknown",
+    outcome,
   });
+  transcript?.settle(sessionId, runId, outcome);
 }
 
 function recordModel(
@@ -296,7 +302,12 @@ function createService(runtime, config) {
         sessionFor,
         workerRunsTools,
       );
-      const owner = { sink, turns, activeRuns, inputs, tools };
+      const transcript =
+        config?.plugins?.entries?.[id]?.hooks?.allowConversationAccess === true
+          ? createTranscriptCapture(sink)
+          : undefined;
+      if (transcript) setup.defer(transcript.close);
+      const owner = { sink, turns, activeRuns, inputs, tools, transcript };
       setup.defer(registerManagedMcpAudit(sink, sessionFor, getPluginRuntimeGatewayRequestScope));
       setup.defer(
         onInternalDiagnosticEvent(tools.observeDiagnostic, { include: toolDiagnosticTypes }),
@@ -307,6 +318,7 @@ function createService(runtime, config) {
       setup.defer(
         runtime.events.onSessionTranscriptUpdate((update) => {
           recordInput(owner, update);
+          transcript?.update(update);
           tools.observeTranscript(update);
           if (workerRunsTools) {
             recordDedicatedModel(sink.emit, update);

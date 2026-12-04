@@ -26,6 +26,26 @@ produces `agent.channel_message.failed`. Attachment observations contain details
 bytes, paths, or links. Dedicated OpenClaw worker hook coverage requires independent
 verification; do not infer it from Gateway hooks or saved assistant text.
 
+### Supported content boundaries
+
+| Path                                   | Observation and protected kind                                                                     | Limit                                                                                                                                                                                                   |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OCC HTTP chat                          | Existing admitted/completed record; `http_message_list` and observed relay output                  | HTTP submission and relay are not runtime start or delivery. Interrupted or unsupported output is unavailable.                                                                                          |
+| Gateway original user row              | `agent.message.received`; `message_input`, provenance `committed_user_message`                     | Only a newly linked committed user row with a verified run. Hidden, blocked, steering, internal, ambiguous, or unlinked inputs are excluded.                                                            |
+| Gateway saved assistant reply          | `agent.message.saved`; `message_output`, provenance `committed_assistant_reply`                    | Requires a matching committed assistant row and successful owner-settled turn. A saved reply is not a sent or delivered message.                                                                        |
+| Embedded OpenClaw and Codex App Server | `agent.model_input.observed` / `agent.model_response.observed`; `model_request` / `model_response` | Permitted public hooks, turn granularity, partial coverage. No physical request body, retry, or attempt ID is inferred.                                                                                 |
+| Gateway tools                          | Signed request arguments; `agent.tool_call.result_observed` output                                 | Result hook proves the call ID, not the native attempt. Approval, authorization, and signed attempt facts remain separate.                                                                              |
+| Supported channels                     | Receive and explicit send result; `message_input`, `message_output`, `attachment_details`          | Event provenance and supplied IDs only. Send success does not establish downstream delivery; outbound run IDs are often absent. Attachment bytes, paths, links, and unavailable filenames are excluded. |
+| Telegram edits                         | `agent.channel_message.edited`; `channel_message_edit`                                             | Only `edited_message` and `edited_channel_post` provider updates.                                                                                                                                       |
+| Explicit channel send failure          | `agent.channel_message.failed`; attempted `message_output`                                         | Only `message_sent.success === false`; unknown success is not failure.                                                                                                                                  |
+| Dedicated OpenClaw worker              | Existing model/attempt metadata and committed transcript observations where attributed             | Gateway conversation-hook forwarding and protected worker model payloads are not verified.                                                                                                              |
+| Other channel/provider operations      | None without an attributed supported signal                                                        | Acknowledgements, deletions, other edits, unobservable failures, physical retries, and downstream delivery remain unsupported.                                                                          |
+
+The content switch is checked by the receiver for every write. Conversation hooks
+also require the deployed plugin's conversation-access permission; enabling that
+permission for an existing revision requires redeployment. A policy change alone
+does not enable a hook that the deployed runtime cannot expose.
+
 An Installation administrator enables Control Plane audit once. Users deploy
 Agent revisions and send messages as usual. An authorized audit reader can
 find the session, turn, and model calls for each audited revision.
@@ -79,9 +99,8 @@ records retain headroom.
 
 For [HTTP chat](../0040-agent-chat-completions.md#iam-trusted-proxy-and-audit),
 OCC writes `openclaw.agents.chat.*` directly to the PostgreSQL audit log.
-OCC must save the [required admission records](index.md#3-reuse-state-and-postgresql)
-before forwarding the message, and stops the relay if it cannot verify access
-or the running revision. OCC never repeats a chat request to recover an event.
+OCC checks access and the running revision before forwarding, and queues the
+[admission observation](index.md#3-reuse-state-and-postgresql) independently. OCC never repeats a chat request to recover an event.
 
 The Gateway queues runtime events on the Agent's persistent Gateway volume
 and sends them to OCC in the background. The turn can start without
@@ -108,7 +127,7 @@ delivery. OCC accepts identical copies as one record and rejects a different
 record with the same ID. A missing turn result leaves the outcome unknown.
 
 Return runtime records through the Agent audit API. Keep the exact Agent grant
-check and save a disclosure record before returning each page. The payload
+check and queue a disclosure observation independently for each page. The payload
 contains event metadata. The parent RFC defines the separate work for
 protected prompt and response storage.
 
