@@ -21,11 +21,12 @@ Some channel providers deliver messages by calling a public HTTPS address.
 Microsoft Teams is the first one that OCE supports. This RFC adds an optional
 method, `enablePublicListener()`, to the Channel Driver contract. A Driver that
 needs a callback declares where its handler listens inside the Agent's Gateway
-and returns the Gateway configuration that the callback requires. Kubernetes Compute publishes one exact route for
-each Agent that enables such a provider, and contains no provider-specific
-callback code. The public listener, its hostname, certificate and peers come
-from the [Gateway routing domains RFC](https://github.com/openclaw/openclaw-enterprise/pull/8072).
-This RFC does not add a listener.
+and returns the Gateway configuration that the callback requires. Kubernetes
+Compute publishes one exact route for each Agent that enables such a provider,
+and contains no provider-specific callback code. The public listener, its
+hostname, certificate and peers come from the [Gateway routing domains
+RFC](https://github.com/openclaw/openclaw-enterprise/pull/8072). This RFC does
+not add a listener.
 
 ## Motivation
 
@@ -139,15 +140,14 @@ starts. The full-path rewrite means that every admitted request reaches the
 Gateway on the declared path, whatever the caller sent.
 
 That holds only while the declared handler owns the path. On the main port of
-the pinned Gateway, the native hooks handler runs before plugin routes. It claims its
-configured base path and every path under it, and authenticates with the hook
-token. Compute therefore refuses a Configuration with enabled native hooks
-whose base path is a declared callback path or a parent of it.
+the pinned Gateway, the native hooks handler runs before plugin routes. It
+claims its configured base path and every path under it, and authenticates with
+the hook token. Compute therefore refuses a Configuration with enabled native
+hooks whose base path is a declared callback path or a parent of it.
 
-The Driver's settings apply at each deployment. With Gateway managed mode
-off, a native administrator can edit the Gateway's writable configuration
-after deployment, as for Slack access settings. This RFC does not prevent that
-edit.
+The Driver's settings apply at each deployment. With Gateway managed mode off,
+a native administrator can edit the Gateway's writable configuration after
+deployment, as for Slack access settings. This RFC does not prevent that edit.
 
 The planned [access design](../../docs/design/access.md) lets the Ingress
 Gateway forward only requests that the OpenClaw Access Gateway admitted. That
@@ -207,8 +207,8 @@ adds no listener, Helm values, or Compute setting.
   Teams-only, and combined Agents on a real cluster.
 - **AC-4 — Configuration:** The deployed revision has the Driver's callback
   settings. A Configuration that the Driver refuses, or one with an overlapping
-  native hook path, is refused at save and at deployment. Verify through the Configuration API and
-  Kubernetes Compute integration tests.
+  native hook path, is refused at save and at deployment. Verify through the
+  Configuration API and Kubernetes Compute integration tests.
 - **AC-5 — Lifecycle:** Disabling the provider, stopping, or deleting the Agent
   removes the route. Verify with the real Compute worker on a cluster.
 
