@@ -32,6 +32,7 @@ export interface BackgroundAuditDeliveryOptions {
     event: AuditEvent,
     signal: AbortSignal,
     content?: readonly SealedAuditContent[],
+    replayRefs?: readonly (string | null)[],
   ) => Promise<void>;
   readonly report?: (health: AuditDeliveryHealth) => void;
   /** One terminal disposition per ordinary event; callbacks cannot affect delivery. */
@@ -60,6 +61,7 @@ interface PendingEvent {
   readonly event: AuditEvent;
   readonly bytes: number;
   readonly content?: readonly SealedAuditContent[];
+  readonly replayRefs?: readonly (string | null)[];
   attempts: number;
   uncertain: boolean;
   readonly gap?: Incident;
@@ -104,7 +106,23 @@ export class BackgroundAuditDelivery {
     }
   }
 
-  enqueue(event: AuditEvent, content?: readonly SealedAuditContent[]): void {
+  enqueue(
+    event: AuditEvent,
+    content?: readonly SealedAuditContent[],
+    replayRefs?: readonly (string | null)[],
+  ): void {
+    if (
+      replayRefs &&
+      (replayRefs.length !== event.content?.length ||
+        replayRefs.length > 16 ||
+        replayRefs.some(
+          (ref) => ref !== null && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(ref),
+        ))
+    ) {
+      this.failure("AUDIT_EVENT_INVALID", "lost", 1, event.id);
+      this.disposition(event, "lost");
+      return;
+    }
     if (content?.length) {
       let estimate = 0;
       let valid = content.length <= 16;
@@ -132,6 +150,9 @@ export class BackgroundAuditDelivery {
     try {
       const encodedEvent = JSON.stringify(event);
       bytes = Buffer.byteLength(encodedEvent);
+      if (replayRefs) {
+        bytes += Buffer.byteLength(JSON.stringify(replayRefs));
+      }
       copy = JSON.parse(encodedEvent) as AuditEvent;
       if (content?.length) {
         if (
@@ -189,6 +210,7 @@ export class BackgroundAuditDelivery {
       event: copy,
       bytes,
       ...(sealed ? { content: sealed } : {}),
+      ...(replayRefs ? { replayRefs: [...replayRefs] } : {}),
       attempts: 0,
       uncertain: false,
     });
@@ -342,7 +364,7 @@ export class BackgroundAuditDelivery {
     let delay = 0;
     try {
       item.attempts++;
-      await this.options.write(item.event, controller.signal, item.content);
+      await this.options.write(item.event, controller.signal, item.content, item.replayRefs);
       if (this.closed || this.pending[0] !== item) {
         return;
       }

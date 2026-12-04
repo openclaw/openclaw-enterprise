@@ -473,7 +473,39 @@ export function auditContentCipher(secret: string) {
   }
   const key = createHmac("sha256", secret).update("oce-audit-content-v1").digest();
   const keyId = createHmac("sha256", key).update("key-id").digest("hex").slice(0, 24);
+  const runtimeIdentity = (
+    scope: AuditContentScope,
+    kind: AuditContentKind,
+    version: string,
+    ordinal: number,
+    input: { value: unknown; available?: boolean; partial?: boolean; redacted?: boolean },
+  ) => {
+    const proof = JSON.stringify([
+      input.value,
+      input.available ?? null,
+      input.partial ?? false,
+      input.redacted ?? false,
+    ]);
+    if (Buffer.byteLength(proof) > 9 * 1024 * 1024) {
+      throw new RangeError("Runtime content proof is too large");
+    }
+    return createHmac("sha256", key)
+      .update(JSON.stringify(["runtime-content-ref-v2", scope, kind, version, ordinal]))
+      .update(proof)
+      .digest("hex");
+  };
+  const asReference = (identity: string) =>
+    `${identity.slice(0, 8)}-${identity.slice(8, 12)}-${identity.slice(12, 16)}-${identity.slice(16, 20)}-${identity.slice(20, 32)}`;
   return {
+    runtimeReference(
+      scope: AuditContentScope,
+      kind: AuditContentKind,
+      version: string,
+      ordinal: number,
+      input: { value: unknown; available?: boolean; partial?: boolean; redacted?: boolean },
+    ): string {
+      return asReference(runtimeIdentity(scope, kind, version, ordinal, input));
+    },
     protect(
       scope: AuditContentScope,
       kind: AuditContentKind,
@@ -481,6 +513,7 @@ export function auditContentCipher(secret: string) {
       policy: EffectiveCapturePolicy,
       now = new Date(),
       stableOrdinal?: number,
+      stableInput?: { value: unknown; available?: boolean; partial?: boolean; redacted?: boolean },
     ): ProtectedAuditContent {
       if (!policy.enabled) {
         return { descriptor: { kind, status: "disabled", capturePolicyVersion: policy.version } };
@@ -518,20 +551,8 @@ export function auditContentCipher(secret: string) {
         const identity =
           stableOrdinal === undefined
             ? undefined
-            : createHmac("sha256", key)
-                .update(
-                  JSON.stringify([
-                    "runtime-content-ref",
-                    scope,
-                    kind,
-                    policy.version,
-                    stableOrdinal,
-                  ]),
-                )
-                .digest("hex");
-        const ref = identity
-          ? `${identity.slice(0, 8)}-${identity.slice(8, 12)}-${identity.slice(12, 16)}-${identity.slice(16, 20)}-${identity.slice(20, 32)}`
-          : randomUUID();
+            : runtimeIdentity(scope, kind, policy.version, stableOrdinal, stableInput ?? { value });
+        const ref = identity ? asReference(identity) : randomUUID();
         const descriptor: AuditContentDescriptor = {
           kind,
           status:

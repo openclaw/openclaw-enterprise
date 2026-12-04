@@ -4,6 +4,7 @@ import {
   AuditEventFactory,
   AuditWriteFailure,
   BackgroundAuditDelivery,
+  auditContentCipher,
   effectiveCapturePolicy,
   redactAuditDetails,
   type BackgroundAuditDeliveryOptions,
@@ -2173,7 +2174,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         uncertainContentWrites.delete(event.id);
         options.auditDelivery?.onDisposition?.(event, outcome);
       },
-      write: async (event, signal, content) => {
+      write: async (event, signal, content, replayRefs) => {
         let client: PostgresClient;
         try {
           client = await checkoutAuditClient(this.auditPool, signal);
@@ -2236,6 +2237,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                 evidence,
                 content,
                 uncertainContentWrites.has(event.id),
+                replayRefs,
               )
             : 0;
           committing = true;
@@ -3366,15 +3368,30 @@ export class PostgresPlatformState implements PlatformStateStore {
       return false;
     }
     if (authorized.policy.version !== authorized.version) {
-      this.auditDelivery.recordContentLoss("AUDIT_CONTENT_POLICY_CHANGED", authorized.items.length);
-      this.auditDelivery.enqueue({
-        ...authorized.event,
-        content: authorized.items.map((item) => ({
-          kind: item.kind,
-          status: "unavailable" as const,
-          capturePolicyVersion: authorized.version,
-        })),
-      });
+      const cipher = auditContentCipher(secret);
+      const scope = {
+        installationId: authorized.event.installationId,
+        namespaceId: authorized.event.namespaceId!,
+        agentId: authorized.event.resource.id,
+        eventId: authorized.event.id,
+      };
+      const replayRefs = authorized.items.map((item, ordinal) =>
+        item.value === undefined || item.available === false
+          ? null
+          : cipher.runtimeReference(scope, item.kind, authorized.version, ordinal, item),
+      );
+      this.auditDelivery.enqueue(
+        {
+          ...authorized.event,
+          content: authorized.items.map((item) => ({
+            kind: item.kind,
+            status: "unavailable" as const,
+            capturePolicyVersion: authorized.version,
+          })),
+        },
+        undefined,
+        replayRefs,
+      );
     } else {
       this.captureObserver.observeWithPolicy(
         authorized.event,

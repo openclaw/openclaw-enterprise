@@ -336,6 +336,29 @@ export async function checkRuntimeProtectedContent(
       [outageCall],
     );
     assert.deepEqual(resultRow.rows, [{ original_status: "captured" }]);
+    // The first 202 may be lost after protected content has committed. A policy
+    // change before the same HTTPS envelope is reposted must not fabricate loss.
+    const beforeReplay = fixture.state.auditDelivery.health();
+    const disabled = await fixture.inject("PUT", "/installation/audit-capture-policy", {
+      enabled: false,
+      allowNamespaceOverride: false,
+      allowAuditDeletion: false,
+    });
+    assert.equal(disabled.statusCode, 200, disabled.body);
+    assert.equal(await post(envelope, token, "openclaw", "/internal/runtime-audit/content"), 202);
+    await waitUntil(
+      "the exact repost after disabling capture",
+      () => fixture.state.auditDelivery.health().queuedEvents === 0,
+    );
+    const afterReplay = fixture.state.auditDelivery.health();
+    assert.equal(afterReplay.lostContentItems, beforeReplay.lostContentItems);
+    assert.equal(afterReplay.lostEvents, beforeReplay.lostEvents);
+    assert.equal(afterReplay.unconfirmedEvents, beforeReplay.unconfirmedEvents);
+    const committed = await fixture.pool.query(
+      "SELECT d.original_status FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.details->>'toolCallId'=$1",
+      [replayCall],
+    );
+    assert.deepEqual(committed.rows, [{ original_status: "captured" }]);
   } finally {
     await lock.query("ROLLBACK").catch(() => {});
     if (outageTrigger) {

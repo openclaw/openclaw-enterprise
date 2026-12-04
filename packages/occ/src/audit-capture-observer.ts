@@ -252,6 +252,14 @@ export class AuditCaptureObserver {
         policy,
         stableRuntime ? new Date(event.occurredAt) : new Date(),
         stableRuntime ? ordinal : undefined,
+        stableRuntime
+          ? {
+              value,
+              ...(available !== undefined ? { available } : {}),
+              ...(partial !== undefined ? { partial } : {}),
+              ...(redacted !== undefined ? { redacted } : {}),
+            }
+          : undefined,
       );
       if (item.payload && partial && "ref" in item.descriptor && item.descriptor.ref) {
         const descriptor = {

@@ -91,7 +91,10 @@ unknown or expired policy as unavailable. The writer rechecks the effective
 policy version; a matching committed descriptor completes an exact replay even
 if the policy changed after the first commit. If a quota rejection committed but
 its acknowledgement was lost, the delivery retry reconciles the unavailable
-descriptor and reports that content loss once.
+descriptor and reports that content loss once. Runtime sidecars carry an opaque
+keyed reference bound to the exact input and ordinal. On a policy-version
+change, the writer checks a committed descriptor before inserting an unavailable
+disposition or recording loss; concurrent retries serialize at that descriptor.
 
 ### 4. Worker safety depends on work State
 
@@ -171,6 +174,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 14:20: Reconcile exact runtime HTTPS replay across a policy change. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 4e7f30e9)
 
 - 2026-12-04 14:12: Fence transcript generations, defer linked input, and project visible content only. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 414a3237)
 

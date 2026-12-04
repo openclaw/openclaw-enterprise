@@ -78,8 +78,16 @@ export async function appendProtectedAuditContent(
   event: AuditEvent,
   content: readonly SealedAuditContent[] = [],
   recoverCommittedLoss = false,
+  replayRefs?: readonly (string | null)[],
 ): Promise<number> {
   const descriptors = event.content ?? [];
+  if (
+    replayRefs &&
+    (replayRefs.length !== descriptors.length ||
+      descriptors.some((d) => d.status !== "unavailable"))
+  ) {
+    throw new ScopeViolationError("Runtime replay proof does not match unavailable descriptors.");
+  }
   if (!descriptors.length && !content.length) {
     return 0;
   }
@@ -171,6 +179,27 @@ export async function appendProtectedAuditContent(
               same_expiry: boolean | null;
             }
           | undefined;
+        if (replayRefs && row) {
+          const expected = replayRefs[ordinal];
+          const matchingCapture =
+            typeof expected === "string" &&
+            row.ref === expected &&
+            ["captured", "truncated", "redacted"].includes(row.original_status);
+          const matchingTerminal =
+            row.ref === null &&
+            (row.original_status === "unavailable" ||
+              (expected === null && row.original_status === "disabled"));
+          if (matchingCapture || matchingTerminal) {
+            if (recoverCommittedLoss && row.original_status === "unavailable") {
+              lost++;
+            }
+            await client.query("RELEASE SAVEPOINT audit_content_item");
+            continue;
+          }
+          throw new ResourceConflictError(
+            "The runtime replay does not match the committed content.",
+          );
+        }
         if (
           row?.ref === null &&
           ((original.status === "disabled" && row.original_status === "disabled") ||
@@ -202,6 +231,9 @@ export async function appendProtectedAuditContent(
         }
       }
       if (inserted.rowCount && staleDisabled) {
+        lost++;
+      }
+      if (inserted.rowCount && replayRefs) {
         lost++;
       }
       if (payload && ref) {
