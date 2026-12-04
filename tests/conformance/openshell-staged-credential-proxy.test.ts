@@ -4355,7 +4355,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     tokenServiceInstanceId,
     name: `Source ${id}`,
     type: "github-app-installation",
-    clientId,
+    credentialClientId: clientId,
     scope: {
       appId: registry.appId,
       installationId: registry.githubInstallationId,

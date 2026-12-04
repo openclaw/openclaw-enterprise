@@ -54,7 +54,6 @@
     "qa-matrix": "./test-suites/qa-matrix.json",
     "keycloak-oidc": "./test-suites/keycloak-oidc.json",
     "skipper-prepared-git-installed": "./test-suites/skipper-prepared-git-installed.json",
-    "egress-custody-installed": "./test-suites/egress-custody-installed.json",
     "channel-egress-upgrade": "./test-suites/channel-egress-upgrade.json"
   },
   "groups": {

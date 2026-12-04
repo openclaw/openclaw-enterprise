@@ -11,24 +11,25 @@ export async function loadedProxyInstallation(
   t: Parameters<typeof temporaryDirectory>[0],
   input: {
     id: string;
-    registry: { backendId: string };
     createOpenShellBackend: NonNullable<
       Parameters<typeof loadInstallationConfiguration>[0]["createOpenShellBackend"]
     >;
-  },
+  } & ({ registry: { backendId: string } } | { liveBackendId: string }),
 ) {
   const directory = await temporaryDirectory(t, "proxy-installation-");
   const registryPath = join(directory, "registry.json");
-  await writeFile(registryPath, JSON.stringify(input.registry), { mode: 0o644 });
+  if ("registry" in input) {
+    await writeFile(registryPath, JSON.stringify(input.registry), { mode: 0o644 });
+  }
   const base = createCredentialProxyInstallationConfiguration();
   const configuration = {
     ...base,
     backend: [
       { ...base.backend[0], drivers: { sandbox: input.id } },
       {
-        id: input.registry.backendId,
+        id: "registry" in input ? input.registry.backendId : input.liveBackendId,
         type: "github",
-        configuration: { registryPath },
+        configuration: "registry" in input ? { registryPath } : {},
         drivers: { repo: "repository-credentials" },
       },
     ],

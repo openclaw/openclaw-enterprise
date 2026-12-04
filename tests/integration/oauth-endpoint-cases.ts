@@ -73,10 +73,20 @@ export async function manualTokenUrls(t: TestContext) {
   });
   assert.equal(rotation.statusCode, 200, rotation.body);
   assert.deepEqual(rotation.json().data.allowedTokenUrls, allowed);
-  for (const source of [teamA, teamB, publicGrant]) {
+  for (const [source, client] of [
+    [teamA, confidential],
+    [teamB, confidential],
+    [publicGrant, publicClient],
+  ] as const) {
     const result = await f.renew(source);
     assert.equal(result.statusCode, 200, result.body);
+    const { consent } = result.json().data;
+    assert.equal(consent.oauthClientId, client.id);
+    assert.equal(consent.clientId, client.clientId);
   }
+  // The public Client has no secret, but its Source still needs the registration for renewal.
+  const inUse = await f.inject("DELETE", "/credential-clients/" + publicClient.id);
+  assert.equal(inUse.statusCode, 409, inUse.body);
   assert.deepEqual(issuer.discoveryRequests, []);
   assert.deepEqual(
     issuer.requests.map(({ url, authorization }) => [url, authorization]),

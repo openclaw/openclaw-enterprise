@@ -50,6 +50,7 @@ type ProjectionStatus = {
   expiresAt: string | undefined;
   requireOwner: () => undefined;
 };
+type ProjectionResult = ProjectionStatus | ProjectionFailure | "binding-changed";
 type VerifyProjection = (
   source: TokenServiceSourceInstance,
   projected: Projection,
@@ -393,7 +394,7 @@ async function createMaterial(
 }
 
 // Adapt the check to the Sandbox observer and Credential Proxy contracts.
-function requireProjectionStatus(check: ProjectionStatus | ProjectionFailure | "binding-changed") {
+function requireProjectionStatus(check: ProjectionResult) {
   if (check === "binding-changed") {
     refuse();
   }
@@ -552,7 +553,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     context: CredentialDeploymentContext,
     source: CredentialSourceReference,
     projected: Projection,
-  ): Promise<ProjectionStatus | ProjectionFailure | "binding-changed"> {
+  ): Promise<ProjectionResult> {
     const verify = this.verifyProjection;
     const auth = context.revision.harnessAuth;
     const modelSource = context.revision.credentialDeployment!.bindings.find(

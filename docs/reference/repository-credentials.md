@@ -1,19 +1,17 @@
 # Repository credentials
 
-OpenClaw Control Plane (OCC) saves HTTPS grants with the Agent revision. Each
-binding names a repository and an approved profile. See [setup](../guides/repository-credentials.md) and
-[credential delivery](../design/credential-proxy-architecture.md).
+OpenClaw Control Plane (OCC) freezes HTTPS grants on each Agent revision.
+See [setup](../guides/repository-credentials.md) and [credential delivery](../design/credential-proxy-architecture.md).
 
 ## Native OpenShell Git with TokenService
 
 Dedicated Codex and Dedicated OpenClaw (service mode) can share a short-lived
-installation token. The OpenShell Credential Proxy injects it only for each Agent's
-[approved operations](repository-credentials/access-levels.md). See
-[GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent).
+token. The Credential Proxy enforces [each Agent’s operations](repository-credentials/access-levels.md).
 
-With [OpenShell custody](credential-sources/openshell.md#github-app-custody),
-register the App Client in the Agent's Namespace. The Gateway handles
-[renewal](../guides/repository-credentials/openshell-git-renewal.md).
+Choose [Console management or a configured registry](backends.md#github-repository-credentials).
+For [Console-managed access](repository-credentials/access-levels.md#console-managed-access),
+OCC rechecks GitHub on deployment and reuse. With [OpenShell custody](credential-sources/openshell.md#github-app-custody),
+register in the Agent’s Namespace. The Gateway handles [renewal](../guides/repository-credentials/openshell-git-renewal.md).
 
 <a id="native-git-from-the-agent-to-github"></a>
 

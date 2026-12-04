@@ -218,6 +218,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubSourceLifecycle";
   }
   if (count === 113 && completedCount > 113) {
+    return "preGitHubDiscovery";
+  }
+  if (count === 114 && completedCount > 114) {
     return "preLegacyProxySourceRetirement";
   }
   if (count === completedCount) {
@@ -670,14 +673,12 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
-      const retiredEgress = manifest.entries.findIndex(
-        ({ tag }) => tag === "0084_revision_egress_installations",
-      );
       const retirement = manifest.entries.findIndex(({ tag }) =>
         tag.endsWith("_retire_legacy_proxy_sources"),
       );
-      // 0084 adds egress_installations.retired, the last field the verified guard needs.
-      if (retiredEgress >= 0 && installedCount > retiredEgress && installedCount <= retirement) {
+      // 0060 introduced the Proxy. The first supported history with it is 0062,
+      // which already has both the enrollment and prepared Git tables.
+      if (installedCount >= 62 && installedCount <= retirement) {
         const guard = migrations[retirement]?.sql[0];
         if (!guard) {
           refuse("the pending legacy Proxy retirement has no readiness guard");

@@ -523,6 +523,10 @@ controls:
   [linting guide](docs/testing/local.md#linting-and-formatting). Do not expand
   `eslint-suppressions.json` to admit new findings; prune entries as they are fixed.
 
+- For a TypeScript union with three or more alternatives, prefer a named type.
+  When the alternatives are object shapes, name each variant so the union reads
+  as a short list of cases. Reuse existing domain types and keep new names local
+  unless another module needs them.
 - Use `ts-pattern` for tagged unions and branches that would otherwise become
   nested ternaries. Prefer `match(value).with(...).exhaustive()` so every case
   is explicit and checked by TypeScript.

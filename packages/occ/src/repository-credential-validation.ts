@@ -81,12 +81,18 @@ function bindingArray(value: unknown, admitted: boolean): boolean {
 export function validRepositoryAccess(value: unknown): value is RepositoryAccess {
   const hasClient =
     value !== null && typeof value === "object" && Object.hasOwn(value, "githubAppClientId");
+  const live = hasClient && Object.hasOwn(value, "githubInstallationId");
+  const numericId = /^[1-9][0-9]{0,15}$/;
   if (
     !exactObject(value, [
       "defaultProfile",
       "repositories",
       ...(hasClient ? ["githubAppClientId"] : []),
+      ...(live ? ["githubInstallationId"] : []),
     ]) ||
+    (live &&
+      (typeof value.githubInstallationId !== "string" ||
+        !numericId.test(value.githubInstallationId))) ||
     !boundedToken(value.defaultProfile) ||
     isInstallationRepositoryProfile(value.defaultProfile) ||
     (hasClient &&
@@ -109,10 +115,17 @@ export function validRepositoryAccess(value: unknown): value is RepositoryAccess
       "repositoryRef",
       ...(hasProfile ? ["profile"] : []),
       ...(hasAccess ? ["access"] : []),
+      ...(live ? ["repository", "review"] : []),
     ];
     if (
       !exactObject(entry, keys) ||
       !boundedToken(entry.repositoryRef) ||
+      (live &&
+        (!numericId.test(entry.repositoryRef) ||
+          typeof entry.repository !== "string" ||
+          !/^[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/i.test(entry.repository) ||
+          typeof entry.review !== "string" ||
+          !/^[a-f0-9]{64}$/.test(entry.review))) ||
       (hasProfile && !boundedToken(entry.profile)) ||
       (hasClient
         ? !hasAccess ||
@@ -221,7 +234,7 @@ export function repositoryAccessAuthorizesStagedRevision(
   const repositoryCredentials = revision.repositoryCredentials;
   const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
   if (
-    !resolveBinding ||
+    (!resolveBinding && !access?.githubInstallationId) ||
     !access?.githubAppClientId ||
     access.repositories.length === 0 ||
     !repositoryBinding ||
@@ -234,7 +247,9 @@ export function repositoryAccessAuthorizesStagedRevision(
     source.namespaceId !== revision.namespaceId ||
     source.id !== repositoryBinding.sourceRef.id ||
     source.state !== "ready" ||
-    source.clientId !== access.githubAppClientId ||
+    source.credentialClientId !== access.githubAppClientId ||
+    (access.githubInstallationId !== undefined &&
+      source.scope.installationId !== access.githubInstallationId) ||
     revision.harnessAuth.method !== "credential_source" ||
     source.tokenServiceInstanceId !== revision.harnessAuth.tokenServiceInstanceId
   ) {
@@ -254,17 +269,25 @@ export function repositoryAccessAuthorizesStagedRevision(
         entry.repositoryRef === admitted.repositoryRef &&
         (entry.profile ?? access.defaultProfile) === admitted.profile,
     );
-    if (
-      (selection?.access !== "read" && selection?.access !== "write") ||
-      (selection.access === "write" && contents !== "write")
-    ) {
+    if (selection?.access !== "read" && selection?.access !== "write") {
       return false;
     }
-    const repository = resolveBinding({
-      namespaceId: revision.namespaceId,
-      binding: admitted,
-      source,
-    })?.toLowerCase();
+    // Withdrawal also runs after the assignment has gone. Match immutable identity
+    // against the saved selection without consulting a now-missing policy row.
+    const repository = access.githubInstallationId
+      ? source.scope.repositories
+          .find(
+            (entry) =>
+              entry.repositoryId === admitted.grant.repositoryId &&
+              entry.repositoryId === selection.repositoryRef &&
+              entry.repository.toLowerCase() === selection.repository?.toLowerCase(),
+          )
+          ?.repository.toLowerCase()
+      : resolveBinding?.({
+          namespaceId: revision.namespaceId,
+          binding: admitted,
+          source,
+        })?.toLowerCase();
     if (
       !repository ||
       authorized.has(repository) ||
@@ -281,7 +304,9 @@ export function repositoryAccessAuthorizesStagedRevision(
       if (allowed === undefined) {
         return false;
       }
-      return granted === "read" || allowed === "write";
+      // A broader draft never upgrades the running revision's token. Both the
+      // draft and the token must still cover what that revision actually uses.
+      return granted === "read" || (allowed === "write" && contents === "write");
     })
   );
 }

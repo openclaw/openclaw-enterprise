@@ -12,9 +12,16 @@ workflow for those tools before starting the cutover. Keep the inventory for
 the OpenShell operator. Existing OAuth grant or confidential Client custody
 also requires an approved transfer or confirmed reset; Stop does not resolve it.
 
-Stop affected Agents and settle work with the old release. On older databases,
-[upgrade preflight](../../flows/coordinated-production-upgrade.md#1-prepare-the-candidate)
-can pass with pending legacy Proxy work. The migration then refuses to proceed.
+Stop affected Agents and settle outstanding delivery on the installed release.
+This includes protected Git tokens that the issuer still needs to retire.
+[Upgrade preflight](../../flows/coordinated-production-upgrade.md#1-prepare-the-candidate)
+checks for unsettled legacy Proxy work before shutdown. The migration checks again.
+
+If OpenShell registered both the legacy Proxy and TokenService, stop all Agents
+on that registration, including those that used only TokenService. Removing
+the legacy settings changes the registration. Keep the Sandbox Driver ID and
+implementation for cleanup, then deploy new revisions after the upgrade.
+
 Complete, cancel, or let pending Codex device logins expire. Revoke older
 ServiceAccount-issued PATs through their original release before migration.
 

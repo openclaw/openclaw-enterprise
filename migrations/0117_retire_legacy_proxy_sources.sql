@@ -5,6 +5,12 @@ BEGIN
     WITH legacy AS (
       SELECT namespace_id, id FROM occ.credential_sources
       WHERE owner_capability = 'credential_proxy'
+    ), live_installations AS (
+      -- Preflight can run before 0084. That migration marks every existing
+      -- installation as not retired when it adds the column.
+      SELECT namespace_id, agent_id, revision_id, installation
+      FROM occ.egress_installations i
+      WHERE NOT coalesce((to_jsonb(i)->>'retired')::boolean, false)
     ), referenced_revisions AS (
       SELECT r.namespace_id, r.admitted_spec
       FROM occ.agent_revisions r
@@ -16,13 +22,32 @@ BEGIN
         WHERE (w.namespace_id, w.agent_id, w.revision_id) = (r.namespace_id, r.agent_id, r.id)
           AND w.state IN ('queued', 'claimed')
       ) OR EXISTS (
-        SELECT FROM occ.egress_installations i
+        SELECT FROM live_installations i
         WHERE (i.namespace_id, i.agent_id, i.revision_id) = (r.namespace_id, r.agent_id, r.id)
-          AND NOT i.retired
       )
     )
     -- The legacy Proxy can own a protected execution even without Sources or routes.
     SELECT 1 FROM referenced_revisions r WHERE r.admitted_spec ? 'egress_plan'
+    UNION ALL
+    -- Protected Git uses a synthetic family ID, independent of Credential Sources.
+    -- Stop can retire the Sandbox before the old issuer finishes retiring its token.
+    SELECT 1 FROM occ.prepared_github_families f
+    WHERE f.source->>'adoption' IN (
+      'credential_proxy_repository_git',
+      'credential_proxy_github_repository',
+      'credential_proxy_github_installation'
+    ) AND (f.enabled OR EXISTS (
+      SELECT FROM occ.prepared_github_attempts a
+      WHERE a.source_id = f.source_id
+        AND a.custody NOT IN ('revoked', 'expired', 'not_issued')
+        -- Match preparedAttemptSettled. Current custody requires the old owner.
+        -- Other attempts can outlive a lost response until both expiry bounds pass.
+        AND (a.custody = 'current' OR greatest(
+          -- Before 0063, the upgrade itself starts the conservative clock.
+          coalesce((to_jsonb(a)->>'started_at')::timestamptz, clock_timestamp()) + interval '72 minutes',
+          a.provider_expires_at + interval '1 minute'
+        ) > clock_timestamp())
+    ))
     UNION ALL
     SELECT 1 FROM legacy s WHERE
       EXISTS (
@@ -34,8 +59,8 @@ BEGIN
             jsonb_build_object('id', s.id))
         )
       ) OR EXISTS (
-        SELECT FROM occ.egress_installations i
-        WHERE i.namespace_id = s.namespace_id AND NOT i.retired
+        SELECT FROM live_installations i
+        WHERE i.namespace_id = s.namespace_id
           AND jsonb_path_exists(i.installation, '$.plan.routes[*].binding.source.source.id ? (@ == $id)',
             jsonb_build_object('id', s.id))
       ) OR EXISTS (
