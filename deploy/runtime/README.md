@@ -177,10 +177,11 @@ Docker uses this image for OpenClaw Gateways and Codex app-server containers.
 
 The Kubernetes runtime starts the Gateway through `/app/openclaw.mjs`.
 For dedicated Codex, this launcher declares the workspace remote before
-startup. Keep the Node compile cache disabled with `NODE_DISABLE_COMPILE_CACHE=1`,
-including for `gateway --help` in that environment. The standalone `openclaw`
-executable skips this declaration. Docker Gateways using shared local volumes
-retain local file access.
+startup. The image bakes a read-only compile cache at
+`/opt/openclaw-compile-cache`; dedicated Gateways require either that read-only
+root or `NODE_DISABLE_COMPILE_CACHE=1` (a writable `NODE_COMPILE_CACHE`
+triggers the launcher guard). Standalone `openclaw` skips this declaration.
+Docker Gateways with shared local volumes retain local access.
 
 `/app/openclaw.mjs` and `/app/dist` link into `/app/node_modules/openclaw`.
 Keep `/app/dist` intact for package-root dependency resolution. Each Kubernetes

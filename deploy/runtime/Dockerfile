@@ -557,6 +557,46 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /tmp/additional-download-clients.json \
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 
+# Pre-populate a portable, read-only V8 compile cache for the packaged OpenClaw
+# runtime under the exact namespace resolveOpenClawCompileCacheDirectory selects.
+# Keeping /opt/openclaw-compile-cache itself read-only without a root-level cache
+# leaf keeps module.getCompileCacheDir() undefined at Node boot (so the workspace
+# launcher never respawns through the stock launcher) while OpenClaw CLI
+# invocations hit the baked cache with zero bytes written to /tmp.
+RUN set -eu; \
+    cache_dir="$(node --input-type=module -e ' \
+      import { resolveOpenClawCompileCacheDirectory } from "/app/node_modules/openclaw/node-compile-cache.mjs"; \
+      const dir = resolveOpenClawCompileCacheDirectory({ \
+        installRoot: "/app/node_modules/openclaw", \
+        env: { NODE_COMPILE_CACHE: "/opt/openclaw-compile-cache" }, \
+        prewarm: true, \
+      }); \
+      if (!dir || !dir.startsWith("/opt/openclaw-compile-cache/openclaw/")) { \
+        throw new Error(`Unexpected OpenClaw compile cache directory: ${dir}`); \
+      } \
+      process.stdout.write(dir); \
+    ')"; \
+    warm_dir="$(mktemp -d)"; \
+    mkdir -p "$cache_dir" "$warm_dir/home" "$warm_dir/tmp" "$warm_dir/state" "$warm_dir/workspace"; \
+    printf '{"agents":{"defaults":{"workspace":"%s"},"entries":{"main":{}}},"gateway":{"mode":"local"}}\n' "$warm_dir/workspace" > "$warm_dir/openclaw.json"; \
+    chown -R node:node /opt/openclaw-compile-cache "$warm_dir"; \
+    su -s /bin/sh node -c ' \
+      set -eu; \
+      export HOME="$1/home" TMPDIR="$1/tmp" OPENCLAW_STATE_DIR="$1/state" OPENCLAW_CONFIG_PATH="$1/openclaw.json"; \
+      export NODE_COMPILE_CACHE="$2" NODE_COMPILE_CACHE_PORTABLE=1 OPENCLAW_NO_AUTO_UPDATE=1; \
+      node /app/openclaw.mjs setup --baseline --workspace "$1/workspace" >/dev/null; \
+      node /app/openclaw.mjs config validate --json >/dev/null; \
+      node /app/openclaw.mjs doctor --json >/dev/null; \
+      OPENCLAW_DISABLE_CLI_STARTUP_HELP_FAST_PATH=1 node /app/openclaw.mjs gateway --help >/dev/null; \
+      OPENCLAW_DISABLE_CLI_STARTUP_HELP_FAST_PATH=1 node /app/openclaw.mjs node --help >/dev/null \
+    ' sh "$warm_dir" "$cache_dir"; \
+    rm -rf "$warm_dir"; \
+    chown -R root:root /opt/openclaw-compile-cache; \
+    chmod -R a=rX /opt/openclaw-compile-cache; \
+    find /opt/openclaw-compile-cache -exec touch -h -d @0 {} +; \
+    test "$(find "$cache_dir" -type f | wc -l)" -gt 0; \
+    test "$(find /opt/openclaw-compile-cache -mindepth 1 -maxdepth 1 ! -name openclaw | wc -l)" -eq 0
+
 RUN --mount=type=bind,source=deploy/runtime/repository-credentials/github-repository-rest/SKILL.md,target=/tmp/github-repository-rest.md \
     --mount=type=bind,source=deploy/runtime/direct-credentials/SKILL.md,target=/tmp/direct-credentials.md \
     /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
@@ -574,6 +614,11 @@ RUN node -e 'const fs = require("node:fs"); const provenance = JSON.parse(fs.rea
 LABEL org.opencontainers.image.revision=${OCC_BUILD_REVISION}
 RUN node -e 'const fs = require("node:fs"); const revision = process.argv[1]; if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Invalid OCE build revision"); fs.writeFileSync("/opt/oce/runtime/build.json", JSON.stringify({commit: revision || null}));' "$OCC_BUILD_REVISION"
 
+# Export after all root RUN node steps so uid 0 never creates a root-owned
+# version/arch leaf under /opt/openclaw-compile-cache.
+ENV NODE_COMPILE_CACHE=/opt/openclaw-compile-cache \
+    NODE_COMPILE_CACHE_PORTABLE=1
+
 USER node
 RUN cd /usr/local/lib/oce && test ! -w . \
     && test -r openshell-worker.gitconfig && test ! -w openshell-worker.gitconfig \
@@ -583,7 +628,27 @@ RUN cd /usr/local/lib/oce && test ! -w . \
     && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \
     && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done \
     && cd /app/oce-plugins/oce-runtime-audit && test ! -w . \
-    && for file in openclaw.plugin.json package.json index.mjs sink.mjs tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done
+    && for file in openclaw.plugin.json package.json index.mjs sink.mjs tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done \
+    && test -r /opt/openclaw-compile-cache && test ! -w /opt/openclaw-compile-cache \
+    && test "$(find /opt/openclaw-compile-cache -mindepth 1 -maxdepth 1 ! -name openclaw | wc -l)" -eq 0 \
+    && node --input-type=module -e ' \
+      import { constants, enableCompileCache, getCompileCacheDir } from "node:module"; \
+      import { resolveOpenClawCompileCacheDirectory } from "/app/node_modules/openclaw/node-compile-cache.mjs"; \
+      if (getCompileCacheDir() !== undefined) { \
+        throw new Error(`Expected no active root compile cache at boot; got ${getCompileCacheDir()}`); \
+      } \
+      const dir = resolveOpenClawCompileCacheDirectory({ \
+        installRoot: "/app/node_modules/openclaw", \
+        prewarm: true, \
+      }); \
+      if (!dir || !dir.startsWith("/opt/openclaw-compile-cache/openclaw/")) { \
+        throw new Error(`Unexpected runtime compile cache directory: ${dir}`); \
+      } \
+      const result = enableCompileCache(dir); \
+      if (result.status !== constants.compileCacheStatus.ENABLED) { \
+        throw new Error(`Expected baked read-only compile cache to enable cleanly: ${JSON.stringify(result)}`); \
+      } \
+    '
 
 # Keep this last: a client change then rebuilds only this layer (see repository-client-build).
 COPY --from=repository-client-build /build/.build/runtime-client/ /

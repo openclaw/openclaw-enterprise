@@ -482,7 +482,10 @@ function storagePod(workload: Parameters<typeof podTemplate>[0]) {
     volumes: resourceRecords(pod.volumes, "volumes"),
     mounts: resourceRecords(container.volumeMounts, "volumeMounts"),
     cacheEnv: resourceRecords(container.env, "env").filter(
-      ({ name }) => name === "NODE_DISABLE_COMPILE_CACHE",
+      ({ name }) =>
+        name === "NODE_DISABLE_COMPILE_CACHE" ||
+        name === "NODE_COMPILE_CACHE" ||
+        name === "NODE_COMPILE_CACHE_PORTABLE",
     ),
   };
 }
@@ -576,7 +579,12 @@ export function checkGatewayAndHarnessStorage() {
     assert.equal(pod.terminationGracePeriodSeconds, 330);
     assert.deepEqual(
       cacheEnv,
-      embedded ? [] : [{ name: "NODE_DISABLE_COMPILE_CACHE", value: "1" }],
+      embedded
+        ? []
+        : [
+            { name: "NODE_COMPILE_CACHE", value: "/opt/openclaw-compile-cache" },
+            { name: "NODE_COMPILE_CACHE_PORTABLE", value: "1" },
+          ],
     );
     assert.deepEqual(pod.nodeSelector, embedded ? undefined : { "oce-role": "control-plane" });
     const privateVolumes = volumes.filter(({ name }) => name === gatewayState);
