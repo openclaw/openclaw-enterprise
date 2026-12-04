@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { uptime } from "node:os";
 import { join } from "node:path";
 import {
   createModelProviderFiles,
   writeModelProviderTrust,
 } from "../../../tests/helpers/runtime-model-provider.ts";
 import { postgresImage, registryImage, runtimeNodeBaseImage } from "../fixture-support-images.ts";
+import { repository } from "../container-release/metadata.ts";
 import { ensureImage } from "../image-pull.ts";
 import {
   openclawBuildArguments,
@@ -44,8 +46,24 @@ async function exportEnvironment(values: Record<string, unknown>) {
 // ---------------------------------------------------------------------------
 // images
 
-const nodeBaseImage =
+export const nodeBaseImage =
   "docker.io/library/node:24.22.1-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a";
+
+// Keep the six-minute copy, three-minute upload, one minute for the stamp/checks
+// and two minutes for step transitions and post-job cleanup inside the existing job.
+export function hasControllerTime(
+  deadline = process.env.OCC_CI_SMOKE_CONTROLLER_DEADLINE,
+  now = uptime(),
+) {
+  return (
+    !!deadline &&
+    /^[1-9][0-9]*$/.test(deadline) &&
+    Number.isSafeInteger(Number(deadline)) &&
+    Number.isFinite(now) &&
+    now >= 0 &&
+    Number(deadline) - now >= 12 * 60
+  );
+}
 
 function cacheSources(role: "controller" | "runtime") {
   // Restore only: main's cache is written by the warm workflow alone.
@@ -70,7 +88,7 @@ function cacheArguments(role: "controller" | "runtime") {
 // smoke run reinstalled both images' packages (finding 1273). It sets only
 // timestamps (image config, history, WORKDIR); the smoke reads none of them.
 // RUN steps do not see it: an `ARG SOURCE_DATE_EPOCH` would change their keys.
-const cacheEpoch = "0";
+export const cacheEpoch = "0";
 const cacheBuildArguments = ["--build-arg", `SOURCE_DATE_EPOCH=${cacheEpoch}`];
 
 // Local Setup selects images by registry digest, which the engine records when it
@@ -546,6 +564,7 @@ interface SmokeBakeInput {
   registryAddress: string;
   runtimeContext?: string | undefined;
   load: boolean;
+  retainController?: boolean;
   caches?: typeof cacheSources;
 }
 
@@ -579,22 +598,32 @@ export function smokeBakeDefinition({
   registryAddress,
   runtimeContext,
   load,
+  retainController = false,
   caches = cacheSources,
 }: SmokeBakeInput) {
-  const outputs = (tag: string) => [
+  const outputs = (tag: string, options = "") => [
     ...(load ? [`type=docker,name=${tag}`] : []),
-    `type=image,name=${registryAddress}${tag.slice(registry.length)},push=true,registry.insecure=true`,
+    `type=image,name=${registryAddress}${tag.slice(registry.length)},push=true,registry.insecure=true${options}`,
   ];
   const runtimeBase = runtimeContext ?? "target:smoke-runtime-base";
   const target: SmokeBakeTarget = {
     "smoke-controller": {
       context: root,
       target: "runtime",
-      args: { NODE_BASE_IMAGE: nodeBaseImage, SOURCE_DATE_EPOCH: cacheEpoch },
-      labels: { "org.opencontainers.image.revision": revision },
+      args: {
+        NODE_BASE_IMAGE: nodeBaseImage,
+        SOURCE_DATE_EPOCH: cacheEpoch,
+        ...(retainController ? { OCC_BUILD_REVISION: revision } : {}),
+      },
+      labels: {
+        "org.opencontainers.image.revision": revision,
+        ...(retainController
+          ? { "org.opencontainers.image.source": `https://github.com/${repository}` }
+          : {}),
+      },
       "cache-from": caches("controller"),
       pull: false,
-      output: outputs(controllerTag),
+      output: outputs(controllerTag, retainController ? ",oci-mediatypes=true" : ""),
     },
     ...(runtimeContext
       ? {}
@@ -688,6 +717,8 @@ async function bakeAndPushImages(
       ? `oci-layout://${runtimeArtifact.layoutDirectory}@${runtimeArtifact.platformManifestDigest}`
       : undefined,
     load,
+    retainController:
+      !load && process.env.OCC_CI_RETAIN_SMOKE_CONTROLLER === "true" && hasControllerTime(),
   });
   const targets = Object.keys(definition.target).filter((name) => name !== "smoke-runtime-base");
   const file = join(workDirectory, "images.bake.json");

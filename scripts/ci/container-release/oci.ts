@@ -14,6 +14,7 @@ import {
   isReleaseOce,
   match,
   platforms,
+  type Platform,
   shaPattern,
 } from "./metadata.ts";
 
@@ -87,22 +88,8 @@ export async function verifyPlatform(
   }
   match(expected.nodeBaseImage, /^\S+@sha256:[a-f0-9]{64}$/, "Expected a pinned Node base image.");
   assert.ok(isPlatform(platform), "Expected linux/amd64 or linux/arm64.");
-  const arch = platform === "linux/amd64" ? "amd64" : "arm64";
-  for (const dir of [layout, join(layout, "blobs"), join(layout, "blobs/sha256")]) {
-    assert.ok((await lstat(dir)).isDirectory(), "Expected an OCI layout directory.");
-  }
-  async function regularFile(path: string) {
-    const info = await lstat(path);
-    assert.ok(info.isFile() && info.nlink === 1, "Expected a regular OCI file without links.");
-    return info;
-  }
-  async function metadata(name: string): Promise<unknown> {
-    const path = join(layout, name);
-    await regularFile(path);
-    return JSON.parse(await readFile(path, "utf8"));
-  }
-  assert.equal(field(await metadata("oci-layout"), "imageLayoutVersion"), "1.0.0");
-  const receipt = await metadata(receiptName);
+  assert.ok((await lstat(layout)).isDirectory(), "Expected an OCI layout directory.");
+  const receipt = await readMetadata(layout, receiptName);
   for (const [key, value] of Object.entries(expected)) {
     assert.deepEqual(field(receipt, key), value, `Platform receipt ${key} mismatch.`);
   }
@@ -130,6 +117,29 @@ export async function verifyPlatform(
   if (expectedDigest !== undefined) {
     assert.equal(rootDigest, expectedDigest, "Selected build digest mismatch.");
   }
+  match(rootDigest, digestPattern);
+  return verifyOciImage(layout, platform, rootDigest);
+}
+
+async function regularFile(path: string) {
+  const info = await lstat(path);
+  assert.ok(info.isFile() && info.nlink === 1, "Expected a regular OCI file without links.");
+  return info;
+}
+
+async function readMetadata(layout: string, name: string): Promise<unknown> {
+  const path = join(layout, name);
+  await regularFile(path);
+  return JSON.parse(await readFile(path, "utf8"));
+}
+
+// A smoke export shares the image bytes and integrity checks, never a native release receipt.
+export async function verifyOciImage(layout: string, platform: Platform, rootDigest: string) {
+  const arch = platform === "linux/amd64" ? "amd64" : "arm64";
+  for (const dir of [layout, join(layout, "blobs"), join(layout, "blobs/sha256")]) {
+    assert.ok((await lstat(dir)).isDirectory(), "Expected an OCI layout directory.");
+  }
+  assert.equal(field(await readMetadata(layout, "oci-layout"), "imageLayoutVersion"), "1.0.0");
   const blobs = new Map<string, string>();
   async function verifyBlob(descriptor: unknown) {
     const digest = field(descriptor, "digest") ?? "";
@@ -158,7 +168,7 @@ export async function verifyPlatform(
       );
     }
   }
-  const root = await metadata("index.json");
+  const root = await readMetadata(layout, "index.json");
   const rootMediaType = field(root, "mediaType");
   if (rootMediaType !== undefined) {
     assert.equal(rootMediaType, "application/vnd.oci.image.index.v1+json");
@@ -196,14 +206,14 @@ export async function verifyPlatform(
   const configDescriptor = field(manifest, "config");
   assert.equal(field(configDescriptor, "mediaType"), "application/vnd.oci.image.config.v1+json");
   const configBlob = await verifyBlob(configDescriptor);
-  checkPlatform(await readBlob(configBlob.path));
+  const config = await readBlob(configBlob.path);
+  checkPlatform(config);
   const layers = field(manifest, "layers");
   assert.ok(Array.isArray(layers), "Expected OCI image layers.");
   const layerDescriptors: readonly unknown[] = layers;
   for (const layer of layerDescriptors) {
     await verifyBlob(layer);
   }
-  assert.ok(typeof rootDigest === "string");
   // Exporter annotations (including build time) must not affect the combined index.
   return {
     manifest: {
@@ -213,6 +223,7 @@ export async function verifyPlatform(
       platform: { os: "linux", architecture: arch },
     },
     configDigest: configBlob.digest,
+    configLabels: field(field(config, "config"), "Labels"),
     rootDigest,
     blobs,
   };

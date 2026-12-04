@@ -177,6 +177,7 @@
     {
       "path": "tests/integration/container-registry-real.test.ts",
       "expectedTests": [
+        "the retained smoke controller verifies after its registry is gone",
         "registry publication recovers interrupted image, chart and alias transfers from the original bytes"
       ]
     },

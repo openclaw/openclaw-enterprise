@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-03 16:35"
-last_updated_session: "authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4"
+updated: "2026-12-04 08:17"
+last_updated_session: "authoring-run/61047879-2270-41ed-a161-cb621980669b"
 ---
 
 # GitHub Actions testing flow
@@ -136,10 +136,10 @@ Only the native IAM barrier test gets its disposable migrated database and appli
 and Docker Model Runtime, and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
 Aggregates check producer and consumers.
 
-`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry before handoff
-and waits for parallel commands before reporting failure.
+`scripts/ci/first-agent-smoke/images.ts:buildImages` labels registries before handoff and
+settles parallel commands before reporting failure. See [main-push retention](../testing/ci/first-agent-smoke.md#reuse-the-controller-from-a-main-push).
 
-[run-ci-lane](../../.github/actions/run-ci-lane/action.yml) prepares, tests, cleans up and uploads sanitized results. Callers supply source, credentials, environment and timeout. Tests reserve five minutes.
+[run-ci-lane](../../.github/actions/run-ci-lane/action.yml) prepares, tests, cleans up and uploads sanitized results using caller-supplied source, credentials, environment and timeout. Tests reserve five minutes.
 
 PR merge-ref and main dependency caches exclude results and credential-bearing state. Protected jobs never promote PR artifacts.
 
@@ -298,6 +298,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 08:17: Retain controllers. (authoring-run/61047879-2270-41ed-a161-cb621980669b - 327ce796f7ba2302759f79bed8789ee3392217b2)
 
 - 2026-12-03 16:35: Trace registry handoff. (authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4 - f582e3f8509673237c7267dedd08c4c5b153ae2d)
 

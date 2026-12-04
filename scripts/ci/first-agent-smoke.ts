@@ -22,7 +22,12 @@ import { fileURLToPath } from "node:url";
 import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
 
 import { proveControlledChannelProxy } from "./first-agent-smoke/channel-proxy.ts";
-import { buildImages, writeReleaseSelection } from "./first-agent-smoke/images.ts";
+import { installedControllerDigest } from "./first-agent-smoke/controller-artifact.ts";
+import {
+  buildImages,
+  hasControllerTime,
+  writeReleaseSelection,
+} from "./first-agent-smoke/images.ts";
 import { createStepRecorder, log, workDirectory } from "./first-agent-smoke/process.ts";
 import {
   apiProcess,
@@ -167,6 +172,7 @@ async function smoke() {
       scryptSync(value, credentialSalt, 32).toString("hex"),
     ]),
   );
+  let selection: { stack: LocalSetup; reference: string | undefined } | undefined;
   let diagnosticStack: (LocalSetup & Partial<SmokeStack>) | undefined;
   // Run every audit check to completion so each appears in the timing report.
   async function settleAll(
@@ -189,6 +195,10 @@ async function smoke() {
   try {
     const installed = await smokeStep("local-setup", () => startLocalSetup(environment));
     diagnosticStack = installed;
+    // Hold the actual install input. All optional readbacks wait for the whole smoke to pass.
+    if (process.env.OCC_CI_RETAIN_SMOKE_CONTROLLER === "true") {
+      selection = { stack: installed, reference: images.OCC_DEVELOPMENT_CONTROLLER_IMAGE };
+    }
     const agents: SmokeAgent[] = [];
     const setup = Object.assign(installed, { agents });
     const namespaces = (await setup.api("GET", "/namespaces")) as { name: string; id: string }[];
@@ -394,6 +404,7 @@ async function smoke() {
     await diagnostics(diagnosticStack);
     throw error;
   }
+  return selection;
 }
 
 async function summarize() {
@@ -441,7 +452,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } else if (command === "images" || command === "prepared-git-images") {
       await buildImages(step, { preparedGit: command === "prepared-git-images" });
     } else if (command === "run") {
-      await smoke();
+      const selection = await smoke();
+      if (selection && process.env.GITHUB_OUTPUT && hasControllerTime()) {
+        try {
+          const digest = await installedControllerDigest(selection.stack, selection.reference);
+          await appendFile(process.env.GITHUB_OUTPUT, `controller-digest=${digest}\n`);
+        } catch {
+          log("Cannot verify or record the smoke controller digest. Skipping optional retention.");
+        }
+      }
     } else {
       throw new Error(
         "Usage: node scripts/ci/first-agent-smoke.ts images|prepared-git-images|run|release-selection <file>",
