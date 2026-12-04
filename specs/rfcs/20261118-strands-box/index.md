@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: freeqaz-openai
 ---
 
@@ -261,6 +261,15 @@ credentials.
      a fresh model reply on the same revision and conversation without restarting Box.
 
 ## Delivery and verification
+
+[#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191) implements the
+[managed stock launcher](../../../docs/reference/drivers/strands-box.md#use-a-managed-model-source)
+changes for static model Sources and Codex device login. The default receiver and
+the stock launcher's dedicated-key mode still need to move to managed delivery.
+
+The API and Worker checks use a controlled issuer and Kubernetes responses.
+On a running Box, verify substitution, refusal before an upstream request and
+use of a renewed token.
 
 | Build                                          | What passed                                                                                                                  |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |

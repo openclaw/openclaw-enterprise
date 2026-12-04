@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: stevenlee-oai
 ---
 
@@ -8,9 +8,10 @@ author: stevenlee-oai
 
 **RFC-20261126-credential-source-consolidation** · Created 2026-11-26 · Depends on [Gateway startup credentials](20261125-gateway-startup-credentials.md).
 
-The [Gateway amendment](../plans/20261126-credential-source-consolidation.md)
-covers OpenShell delivery and guided provisioning. The upstream channel proxy
-still uses Namespace Secrets. Its proposed migration below remains open.
+The [implementation plan](../plans/20261126-credential-source-consolidation.md)
+tracks Gateway delivery, the remaining callers and public Secret retirement.
+The [storage amendment](20261203-secret-driver-storage.md) updates the Secret
+Driver proposal below.
 
 ## Decision
 
