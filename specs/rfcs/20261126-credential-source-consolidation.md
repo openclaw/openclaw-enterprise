@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: stevenlee-oai
 ---
 
@@ -8,11 +8,11 @@ author: stevenlee-oai
 
 **RFC-20261126-credential-source-consolidation** · Created 2026-11-26 · Depends on [Gateway startup credentials](20261125-gateway-startup-credentials.md).
 
-The [Gateway amendment](../plans/20261126-credential-source-consolidation.md)
-covers OpenShell delivery and guided provisioning. The separate
-[Channel proxy amendment](#per-agent-channel-proxy-accounts) lets each Agent
-use its own account at an approved upstream proxy.
-The embedded amendment below extends startup delivery to a testing mode.
+The [implementation plan](../plans/20261126-credential-source-consolidation.md)
+tracks Gateway delivery, [Channel proxy accounts](#per-agent-channel-proxy-accounts),
+[Embedded delivery](#embedded-openclaw-delivery), remaining callers and public Secret retirement.
+The [storage amendment](20261203-secret-driver-storage.md) updates the Secret
+Driver proposal below.
 
 ## Decision
 
@@ -44,7 +44,7 @@ Public and private Secrets can both use Kubernetes Secrets as their physical sto
 | Slack bot/app, signing, user, relay credentials; other Gateway bindings | Explicit ready static Source in `Configuration.secretBindings`                        | Gateway where the Channel or setting is supported |
 | Slack preflight, directory, saved-ID hydration, Plugin approver lookup  | Authorized Source selected for the Channel operation                                  | OCC / Channel Driver                              |
 | Model authentication and guided provisioning                            | One model Source binding across supported providers and modes                         | Paired Credential Proxy or embedded Gateway       |
-| Upstream channel proxy Basic authorization value                        | Ready static Source selected per Agent                                              | Envoy's proxy credential slot                     |
+| Upstream channel proxy Basic authorization value                        | Ready static Source selected per Agent                                                | Envoy's proxy credential slot                     |
 | Legacy Secret-backed issuer inputs                                      | Complete [approved legacy Sender retirement](20261124-credential-design-1-0/index.md) | Retired                                           |
 
 Dedicated OpenAI credentials and Codex PATs already support Sources. Remaining model paths must use that same selection and authorization interface; provider-specific routes and headers belong to model and Proxy admission. Existing Plugin OAuth and repository delivery already use Sources.
