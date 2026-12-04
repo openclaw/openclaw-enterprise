@@ -63,12 +63,12 @@ function encode(event) {
     reviewerId: encodeReference(event.reviewerId),
     nativeApprovalId: encodeReference(event.nativeApprovalId),
     transcriptMessageId: encodeReference(event.transcriptMessageId),
-    messageId: generic ? genericReference(event.messageId) : canLink ? event.messageId : undefined,
+    messageId: generic ? encodeReference(event.messageId) : canLink ? event.messageId : undefined,
     ...(generic
       ? {
-          sessionId: genericReference(event.sessionId),
-          turnId: genericReference(event.turnId),
-          sessionKey: genericReference(event.sessionKey),
+          sessionId: encodeReference(event.sessionId),
+          turnId: encodeReference(event.turnId),
+          sessionKey: encodeReference(event.sessionKey),
           channelId: genericReference(event.channelId),
           providerUpdateKind: genericReference(event.providerUpdateKind),
           provider: genericReference(event.provider),
@@ -550,6 +550,9 @@ export function createAuditDelivery(destination, ca, token, directory) {
     deferCapture,
     prepareCapture(items) {
       return capture.prepareHeld(items);
+    },
+    discardCapture(prepared) {
+      capture.abandonHeld(prepared);
     },
     submitCapture(event, prepared) {
       try {

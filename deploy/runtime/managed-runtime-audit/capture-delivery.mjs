@@ -250,6 +250,12 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
       heldBytes -= item.value.length;
       gap(true);
     },
+    abandonHeld(handle) {
+      const item = held.get(handle?.id);
+      if (!item) return;
+      held.delete(handle.id);
+      heldBytes -= item.value.length;
+    },
     submit,
     observe(event, items) {
       submit(event, prepare(items));

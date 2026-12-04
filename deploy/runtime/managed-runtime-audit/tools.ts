@@ -42,6 +42,13 @@ type TrackedCall = {
   requestContentQueued?: boolean;
   completion?: RuntimeToolRow;
   pendingResult?: import("./tool-audit-types.ts").PreparedRuntimeCapture;
+  nativeAttemptIds?: Set<string>;
+  nativeCompletions?: Map<string, RuntimeToolRow>;
+  releasedNativeAttemptId?: string;
+  resultObserved?: boolean;
+  resultAmbiguous?: boolean;
+  resultScheduled?: boolean;
+  unavailableResults?: Set<string>;
 };
 
 type PendingApprovals = Map<string, Map<string, Approval>>;
@@ -331,18 +338,72 @@ export function createToolAudit(
       /* A missing observation cannot stop a tool. */
     }
   };
+  const unavailable = (call: TrackedCall, row: RuntimeToolRow) => {
+    const id = String(row.eventId ?? row.attemptId);
+    const seen = (call.unavailableResults ??= new Set());
+    if (seen.has(id)) return;
+    seen.add(id);
+    try {
+      sink.capture?.(row, [{ kind: "tool_result", available: false }]);
+    } catch {
+      /* Audit cannot stop a tool. */
+    }
+  };
+  const ambiguous = (call: TrackedCall) => {
+    call.resultAmbiguous = true;
+    if (call.pendingResult) {
+      try {
+        sink.discardCapture?.(call.pendingResult);
+      } catch {}
+      delete call.pendingResult;
+    }
+    for (const row of call.nativeCompletions?.values() ?? []) unavailable(call, row);
+    if (!call.native && call.completion) unavailable(call, call.completion);
+  };
+  const settle = (call: TrackedCall) => {
+    call.resultScheduled = false;
+    if (!call.resultObserved) return;
+    const ids = call.nativeAttemptIds;
+    if (
+      call.resultAmbiguous ||
+      call.attempts !== 1 ||
+      (call.native &&
+        (!ids ||
+          ids.size !== 1 ||
+          (call.releasedNativeAttemptId && !ids.has(call.releasedNativeAttemptId))))
+    ) {
+      ambiguous(call);
+      return;
+    }
+    const row = call.completion;
+    if (!row || (call.native && !ids?.has(String(row.attemptId))) || !call.pendingResult) return;
+    try {
+      sink.submitCapture?.(row, call.pendingResult);
+    } catch {
+      /* Audit cannot stop a tool. */
+    }
+    delete call.pendingResult;
+  };
+  const schedule = (call: TrackedCall) => {
+    if (call.resultScheduled) return;
+    call.resultScheduled = true;
+    if (sink.deferCapture) {
+      if (!sink.deferCapture(() => settle(call))) {
+        call.resultScheduled = false;
+        ambiguous(call);
+      }
+    } else queueMicrotask(() => settle(call));
+  };
   const completion = (call: TrackedCall, row: RuntimeToolRow) => {
     emit(row);
-    if (call.attempts === 1 && !call.completion) {
-      call.completion = row;
-      if (call.pendingResult) {
-        try {
-          sink.submitCapture?.(row, call.pendingResult);
-        } catch {
-          /* Audit cannot stop a tool. */
-        }
-        delete call.pendingResult;
-      }
+    if (call.native) {
+      const entries = (call.nativeCompletions ??= new Map());
+      if (entries.size < 64) entries.set(String(row.attemptId), row);
+    }
+    if (!call.completion) call.completion = row;
+    if (call.resultObserved) {
+      if (call.resultAmbiguous) unavailable(call, row);
+      else schedule(call);
     }
   };
   const { observeTranscript } = createToolContentLinks({ ...sink, emit });
@@ -644,6 +705,9 @@ export function createToolAudit(
     // A native attempt has its own start and end. The stock wrapper outcome
     // describes the whole call and must not complete this attempt a second time.
     call.native = true;
+    const ids = (call.nativeAttemptIds ??= new Set());
+    if (ids.size < 65) ids.add(attemptId);
+    if (ids.size > 1 && call.resultObserved) ambiguous(call);
     const row: RuntimeToolRow = {
       action: started
         ? "openclaw.runtime.tool_attempt.started"
@@ -779,6 +843,7 @@ export function createToolAudit(
         if (!recordNativeAttempt(attemptKey, call.identity.toolName, "released")) {
           return toolAdmissionRefused;
         }
+        if (nativeAttemptId !== undefined) call.releasedNativeAttemptId = nativeAttemptId;
       } else {
         call.attemptId = attemptId;
       }
@@ -805,7 +870,6 @@ export function createToolAudit(
       if (
         !call ||
         call.identity.toolName !== normalizedToolName(event?.toolName ?? "") ||
-        call.attempts !== 1 ||
         call.duplicateRefused
       )
         return;
@@ -816,12 +880,17 @@ export function createToolAudit(
             ? { error: event.error }
             : undefined;
       try {
+        call.resultObserved = true;
+        if (call.attempts !== 1 || (call.nativeAttemptIds?.size ?? 0) > 1) {
+          ambiguous(call);
+          return;
+        }
         const prepared = sink.prepareCapture?.([
           { kind: "tool_result", value, available: value !== undefined },
         ]);
         if (!prepared) return;
-        if (call.completion) sink.submitCapture?.(call.completion, prepared);
-        else call.pendingResult = prepared;
+        call.pendingResult = prepared;
+        schedule(call);
       } catch {
         /* Audit cannot stop a tool. */
       }

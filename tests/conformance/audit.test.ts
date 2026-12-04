@@ -1108,12 +1108,18 @@ test("an unqualified result cannot be assigned when a tool call has two native a
   const links: string[] = [];
   for (const timing of ["before", "after"]) {
     const completed: unknown[] = [];
+    const unavailable: unknown[] = [];
     const tracker = createToolAudit({
       source: "openclaw",
       revisionId: "rev_tool_retry",
       emit(row) {
         if (row.action === "openclaw.runtime.tool_attempt.completed") {
           completed.push(row.attemptId);
+        }
+      },
+      capture(row, items) {
+        if (items.some((item) => item.kind === "tool_result" && item.available === false)) {
+          unavailable.push(row.attemptId);
         }
       },
       prepareCapture(items) {
@@ -1159,6 +1165,12 @@ test("an unqualified result cannot be assigned when a tool call has two native a
       result();
     }
     assert.deepEqual(completed, [first, second]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+      unavailable,
+      [first, second],
+      "both attempts retain an honest unavailable descriptor",
+    );
   }
   assert.deepEqual(links, [], "a call-level result has no verified attempt identity");
 });

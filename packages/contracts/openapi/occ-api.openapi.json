@@ -27348,14 +27348,14 @@
                                       "approvalId": {
                                         "maxLength": 256,
                                         "minLength": 1,
-                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                         "type": "string"
                                       },
                                       "attemptCount": { "minimum": 0, "type": "integer" },
                                       "attemptId": {
                                         "maxLength": 256,
                                         "minLength": 1,
-                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                         "type": "string"
                                       },
                                       "auditAttemptId": {
@@ -27401,7 +27401,7 @@
                                       "messageId": {
                                         "maxLength": 256,
                                         "minLength": 1,
-                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                         "type": "string"
                                       },
                                       "model": {
@@ -27413,7 +27413,7 @@
                                       "modelCallId": {
                                         "maxLength": 256,
                                         "minLength": 1,
-                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                         "type": "string"
                                       },
                                       "observationUnit": {
@@ -27548,19 +27548,19 @@
                                       "sessionId": {
                                         "maxLength": 256,
                                         "minLength": 1,
-                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                         "type": "string"
                                       },
                                       "sessionKey": {
                                         "maxLength": 256,
                                         "minLength": 1,
-                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                         "type": "string"
                                       },
                                       "toolCallId": {
                                         "maxLength": 256,
                                         "minLength": 1,
-                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                         "type": "string"
                                       },
                                       "toolName": {
@@ -27570,7 +27570,7 @@
                                       "turnId": {
                                         "maxLength": 256,
                                         "minLength": 1,
-                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
                                         "type": "string"
                                       },
                                       "workId": {
