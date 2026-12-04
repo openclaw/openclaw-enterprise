@@ -515,7 +515,7 @@ async function enableSlack(
       stack,
       admission,
       "credential_source",
-      `xapp-1-smoke-${suffix}`,
+      `xapp-1-ASMOKE${suffix.toUpperCase()}-${suffix}`,
       `${suffix}-slack_app_token`,
     ),
     grantCredential(

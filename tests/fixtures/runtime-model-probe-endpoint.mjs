@@ -602,13 +602,17 @@ function slackRequest(request, response) {
       ok: true,
       team: "Smoke",
       team_id: "TSMOKE",
+      app_id: `ASMOKE${suffix}`,
       user: `smoke_${suffix}`,
       user_id: `USMOKE${suffix}`,
       bot_id: `BSMOKE${suffix}`,
       url: "https://smoke.slack.com/",
       is_enterprise_install: false,
     };
-  } else if (method === "apps.connections.open" && token.startsWith("xapp-1-smoke-")) {
+  } else if (
+    method === "apps.connections.open" &&
+    token === `xapp-1-ASMOKE${suffix}-${suffix.toLowerCase()}`
+  ) {
     result = { ok: true, url: `wss://wss-primary.slack.com/socket/${suffix}` };
   } else if (channelNonce && token === "xoxb-smoke-a" && method === "users.info") {
     result = {
