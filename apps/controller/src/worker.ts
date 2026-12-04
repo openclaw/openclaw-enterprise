@@ -799,9 +799,10 @@ async function raceWithAbortSignal<T>(
       reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
     signal.addEventListener("abort", onAbort, { once: true });
   });
-  const pending = operation();
-  void pending.catch(() => {});
+  void aborted.catch(() => {});
   try {
+    const pending = operation();
+    void pending.catch(() => {});
     const result = await Promise.race([pending, aborted]);
     signal.throwIfAborted();
     return result;
@@ -4165,7 +4166,7 @@ export class ControllerWorker {
         await this.lockClaimScope(unit, claim);
         requireClaimRenewal(await queue.heartbeat(claim));
         await settleWithdrawals(unit, claim);
-      }, this.queueOptions);
+      }, this.queueOptionsForWithdrawalSettlement(settleWithdrawals));
     }
     const gatewaySources = gatewaySourceIds(revision);
     if (revision.egressPlan !== undefined) {
@@ -7501,15 +7502,18 @@ export class ControllerWorker {
       this.credentialDeploymentProxy?.requiresRuntimeRetirementForWithdrawal === true &&
       resolved.cleanupFailedPreparation !== true
     ) {
-      const withdrawn = await this.state.transactWithQueue(async (unit, queue) => {
-        const continuing = await this.lockContinuingRevision(unit, queue, claim);
-        if (continuing === undefined) {
-          return undefined;
-        }
-        return (await this.activationBlockedByWithdrawal(unit, continuing.revision))
-          ? { retireWithoutRepository: continuing.revision.repositoryCredentials === undefined }
-          : undefined;
-      }, this.queueOptions);
+      const withdrawn = await this.state.transactWithQueue(
+        async (unit, queue) => {
+          const continuing = await this.lockContinuingRevision(unit, queue, claim);
+          if (continuing === undefined) {
+            return undefined;
+          }
+          return (await this.activationBlockedByWithdrawal(unit, continuing.revision))
+            ? { retireWithoutRepository: continuing.revision.repositoryCredentials === undefined }
+            : undefined;
+        },
+        { ...this.queueOptions, readCommitted: true },
+      );
       if (withdrawn !== undefined) {
         resolved = {
           outcome: "permanent",
@@ -8495,31 +8499,40 @@ export class ControllerWorker {
         (state) => state === "ready",
         () => false,
       ));
-    const continued = await this.state.transactWithQueue(async (unit, queue) => {
-      const continuing = await this.lockContinuingRevision(unit, queue, claim);
-      if (
-        continuing === undefined ||
-        (maintenance && this.revisionMaintenanceInterval(continuing.revision) === undefined) ||
-        // Owner decision 2026-10-28: a new Agent with no Git access fails; only an existing
-        // Agent keeps a version that has none.
-        (!gitReady &&
-          this.gatesRepositoryGitMaterial(claim, continuing.revision) &&
-          !(await this.activatedEarlierRevision(unit, queue, continuing.revision)))
-      ) {
-        return false;
-      }
-      if (!maintenance && (await this.activationBlockedByWithdrawal(unit, continuing.revision))) {
-        return {
-          kind: "withdrawn" as const,
-          retireWithoutRepository: continuing.revision.repositoryCredentials === undefined,
-        };
-      }
-      await queue.fail(claim, { code }, { continuingRevision: true });
-      if (maintenance) {
-        await this.enqueueMaintenance(queue, claim, continuing.revision);
-      }
-      return true;
-    }, this.queueOptions);
+    const checkStagedWithdrawal =
+      !maintenance &&
+      this.credentialDeploymentProxy?.requiresRuntimeRetirementForWithdrawal === true;
+    const continued = await this.state.transactWithQueue(
+      async (unit, queue) => {
+        const continuing = await this.lockContinuingRevision(unit, queue, claim);
+        if (
+          continuing === undefined ||
+          (maintenance && this.revisionMaintenanceInterval(continuing.revision) === undefined) ||
+          // Owner decision 2026-10-28: a new Agent with no Git access fails; only an existing
+          // Agent keeps a version that has none.
+          (!gitReady &&
+            this.gatesRepositoryGitMaterial(claim, continuing.revision) &&
+            !(await this.activatedEarlierRevision(unit, queue, continuing.revision)))
+        ) {
+          return false;
+        }
+        if (
+          checkStagedWithdrawal &&
+          (await this.activationBlockedByWithdrawal(unit, continuing.revision))
+        ) {
+          return {
+            kind: "withdrawn" as const,
+            retireWithoutRepository: continuing.revision.repositoryCredentials === undefined,
+          };
+        }
+        await queue.fail(claim, { code }, { continuingRevision: true });
+        if (maintenance) {
+          await this.enqueueMaintenance(queue, claim, continuing.revision);
+        }
+        return true;
+      },
+      checkStagedWithdrawal ? { ...this.queueOptions, readCommitted: true } : this.queueOptions,
+    );
     if (continued !== true) {
       return continued;
     }

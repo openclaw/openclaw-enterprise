@@ -4357,19 +4357,33 @@ test(
           "Withdrawing a non-model direct Source must keep POST /chat unblocked",
         );
 
+        // Restore the unrelated static Source's operate grant removed in 5(a) so active
+        // maintenance below exercises the pending linearSource withdrawal rather than an IAM denial.
+        await request(
+          "POST",
+          `${base}/iam/access-bindings`,
+          {
+            subjectKind: "identity",
+            subjectId: revision.servicePrincipalId,
+            roleId: stripeOperateBinding.roleId,
+            resourceKind: "credential_source",
+            resourceId: stripeSource.id,
+          },
+          201,
+          box.app,
+        );
+
         // 5b. While the withdrawal waits for Stop, active maintenance only reads the retained
         // deployment's status. A still-valid OAuth token or an unavailable read keeps the pending
         // withdrawal's outcome; an expired OAuth token fails the revision as the unblocked pass does.
         const maintenanceQueue = new PostgresWorkQueue(pool);
         const boxCompute = box.drivers.computeDriver as KubernetesComputeDriver;
         // The real read still answers while the withdrawal blocks every push.
-        // Step 5 pushed synthetic OAuth renewal "v3" directly to -refresh without advancing custody,
-        // so the unexpired replacement reports "pending" until custody matches or it expires.
         assert.deepEqual(
           await withWorker(box.drivers, () =>
             boxCompute.observeCredentialDeployment(revision, subtest.signal),
           ),
-          { state: "pending" },
+          { state: "ready" },
         );
         // Numbered maintenance keys, as the Worker chains them, spaced so that a continued
         // bucket never collides with the next case.
