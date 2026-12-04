@@ -34,7 +34,7 @@ import {
 } from "../helpers/postgres-sign-in-test-boundaries.ts";
 import { databaseUrl, requiresPostgres, testPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
-import { within } from "../helpers/wait-for.ts";
+import { waitFor, within } from "../helpers/wait-for.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
 
@@ -473,11 +473,10 @@ test(
         result: InjectedResponse,
         before: Awaited<ReturnType<typeof effects>>,
       ) => {
-        const after = await effects(admin.id);
         // The old-source witness must prove a committed session, not just a different status.
         if (result.statusCode === 200) {
           assert.deepEqual(
-            after,
+            await effects(admin.id),
             {
               sessions: before.sessions + 1,
               successes: before.successes + 1,
@@ -490,6 +489,10 @@ test(
         assertApiError(result, 401, "UNAUTHENTICATED");
         assert.equal(result.headers["set-cookie"], undefined, "no session or known-device cookie");
         assert.equal(record(parseAuthResponse("refused password", result)).data, undefined);
+        const after = await waitFor("the refused password sign-in audit entry", async () => {
+          const observed = await effects(admin.id);
+          return observed.denials > before.denials ? observed : undefined;
+        });
         assert.deepEqual(after, { ...before, denials: before.denials + 1 });
       };
       const retainSession = async (headers: Record<string, string>) => {
