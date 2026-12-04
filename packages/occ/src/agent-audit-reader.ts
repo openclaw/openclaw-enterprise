@@ -1,3 +1,4 @@
+import type { SealedAuditContent } from "@openclaw-enterprise/audit";
 import type { AuditEvent } from "@openclaw-enterprise/contracts";
 
 import type {
@@ -153,5 +154,34 @@ export function createAgentAuditReader({
     );
   }
 
-  return { listAgentAuditEvents, selectAgentAuditMessage };
+  async function readAgentAuditContent<T>(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    auditEventId: string,
+    ref: string,
+    holdSession: AuthorityFence,
+    open: (payload: SealedAuditContent) => T,
+    disclosure: (decision: AuthorizationSnapshot) => AuditEvent,
+  ) {
+    return withAgentAuditAuthority(
+      principalId,
+      namespaceId,
+      agentId,
+      holdSession,
+      "message",
+      async (state, unit, decision) => {
+        const payload = await state.findContent(unit, namespaceId, agentId, auditEventId, ref);
+        if (!payload) {
+          throw new ScopeViolationError(
+            "Protected audit content is unavailable in the requested scope.",
+          );
+        }
+        const result = open(payload);
+        return { result, disclosure: disclosure(decision) };
+      },
+    );
+  }
+
+  return { listAgentAuditEvents, selectAgentAuditMessage, readAgentAuditContent };
 }

@@ -4,15 +4,17 @@ import {
   AuditEventFactory,
   AuditWriteFailure,
   BackgroundAuditDelivery,
+  redactAuditDetails,
   type BackgroundAuditDeliveryOptions,
   type SealedAuditContent,
 } from "@openclaw-enterprise/audit";
 import { appendProtectedAuditContent } from "./postgres-audit-content.ts";
-import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
+import type { AuditContentKind, PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
   isCanonicalRepositoryNetworkPolicy,
   assertExecutionAdmission,
   projectRuntimeAgentAuditDetails,
+  projectGenericAgentAuditDetails,
   CONFIGURED_IAM_ID_PREFIXES,
   CONTROLLER_WORK_AUDIT_ACTIONS,
   isAgentAuditMessageLink,
@@ -2128,7 +2130,29 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   /** Metadata and sealed sidecars are bounded and delivered independently of work. */
   observeProtectedAudit(event: AuditEvent, content: readonly SealedAuditContent[]): void {
-    this.auditDelivery.enqueue(event, content);
+    const source = event.source ?? "occ";
+    const metadata = projectGenericAgentAuditDetails(
+      event.action,
+      source,
+      event.details ?? {},
+      event.content ?? [],
+    );
+    if ((event.schemaVersion !== undefined && event.schemaVersion !== 2) || !metadata) {
+      this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+      return;
+    }
+    // Only traverse the bounded metadata projection, then remove fields that no longer
+    // satisfy their typed contract after credential redaction.
+    const redacted = projectGenericAgentAuditDetails(
+      event.action,
+      source,
+      redactAuditDetails(metadata.details),
+      event.content ?? [],
+    );
+    this.auditDelivery.enqueue(
+      { ...event, schemaVersion: 2, source, details: redacted?.details ?? {} },
+      content,
+    );
   }
 
   setBootstrapNativeIAM(state: PersistedNativeIAMState): void {
@@ -3071,6 +3095,53 @@ export class PostgresPlatformState implements PlatformStateStore {
       selection.limit + 1,
     ]);
     return decodeQueryRows(result).map(projectAgentAuditRow);
+  }
+
+  async findAgentAuditContent(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    agentId: string,
+    auditEventId: string,
+    ref: string,
+  ): Promise<SealedAuditContent | undefined> {
+    const result = await this.queryInTransaction(
+      unit,
+      `SELECT d.kind,d.original_status,d.policy_version,d.ref,d.expires_at,p.key_id,p.media_type,p.sealed
+      FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id
+      JOIN occ.audit_content_payloads p ON p.ref=d.ref
+      WHERE d.namespace_id=$1 AND d.agent_id=$2 AND d.event_id=$3 AND d.ref=$4::uuid
+        AND e.namespace_id=$1 AND e.resource_kind='agent' AND e.resource_id=$2
+        AND p.installation_id=(SELECT id FROM occ.installation)
+        AND d.removed_at IS NULL AND d.expires_at > clock_timestamp()`,
+      [namespaceId, agentId, auditEventId, ref],
+    );
+    const row = result.rows[0] as
+      | {
+          kind: AuditContentKind;
+          original_status: "captured" | "truncated" | "redacted";
+          policy_version: string;
+          ref: string;
+          expires_at: Date;
+          key_id: string;
+          media_type: "text/plain" | "application/json";
+          sealed: Buffer;
+        }
+      | undefined;
+    if (!row) {
+      return undefined;
+    }
+    return {
+      descriptor: {
+        kind: row.kind,
+        status: row.original_status,
+        capturePolicyVersion: row.policy_version,
+        ref: row.ref,
+      },
+      keyId: row.key_id,
+      mediaType: row.media_type,
+      sealed: row.sealed.toString("base64"),
+      expiresAt: row.expires_at.toISOString(),
+    };
   }
 
   async findAgentAuditMessageLink(

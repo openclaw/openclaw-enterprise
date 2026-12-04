@@ -101,6 +101,7 @@
 - [`listRepositoryOptions`](../api.md#get-namespacesnamespaceidagentsrepositoryoptions): List approved repository choices for Agent creation in one Namespace.
 - [`discoverAgentConfigurations`](../api.md#get-namespacesnamespaceidagentsagentiddriverconfigurations): Discover authorized Agent Driver configuration contributions.
 - [`getAgent`](../api.md#get-namespacesnamespaceidagentsagentid): Get an exact Namespace-owned Agent.
+- [`getAgentAuditEventContent`](../api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidcontentref): Read protected content for one exact Agent audit event.
 - [`getAgentAuditEventMessage`](../api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage): Read the message or tool details linked to an Agent audit event.
 - [`getAgentAutomation`](../api.md#get-namespacesnamespaceidagentsagentidautomationsautomationid): Get a native cron automation.
 - [`getAgentCallerPermissions`](../api.md#get-namespacesnamespaceidagentsagentidpermissions): Report advisory primary IAM permissions on a readable Agent, not authorization for a later operation.

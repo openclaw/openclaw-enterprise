@@ -487,6 +487,28 @@ export class OpenClawController {
     );
   }
 
+  async readAgentAuditContent<T>(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    auditEventId: string,
+    ref: string,
+    holdSession: AuthorityFence,
+    open: (payload: import("@openclaw-enterprise/audit").SealedAuditContent) => T,
+    disclosure: (decision: DeployAgentAuthorization) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.readAgentAuditContent(
+      principalId,
+      namespaceId,
+      agentId,
+      auditEventId,
+      ref,
+      holdSession,
+      open,
+      disclosure,
+    );
+  }
+
   async selectAgentAuditMessage(
     principalId: string,
     namespaceId: string,

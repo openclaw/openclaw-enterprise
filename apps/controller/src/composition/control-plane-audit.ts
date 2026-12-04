@@ -71,6 +71,8 @@ export function postgresAgentAuditState(
       state.holdAgentAuditResource(unit, installationId, namespaceId, agentId),
     list: (unit, namespaceId, agentId, selection) =>
       state.listAgentAuditInTransaction(unit, namespaceId, agentId, selection),
+    findContent: (unit, namespaceId, agentId, auditEventId, ref) =>
+      state.findAgentAuditContent(unit, namespaceId, agentId, auditEventId, ref),
     findMessageLink: (unit, namespaceId, agentId, auditEventId) =>
       state.findAgentAuditMessageLink(unit, namespaceId, agentId, auditEventId),
   };

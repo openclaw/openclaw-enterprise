@@ -8,10 +8,11 @@ import {
   runtimeAuditPageEntry,
   RuntimeAuditReference,
 } from "../runtime-audit.ts";
+import { AGENT_AUDIT_ACTIONS, AuditContentDescriptorSchema } from "../audit-content.ts";
 import { AuditId, Meta, RequestId, RevisionId, Timestamp } from "./common.ts";
 
 export const AGENT_AUDIT_PAGE_LIMIT = 100;
-export const AGENT_AUDIT_PROJECTION_VERSION = 5;
+export const AGENT_AUDIT_PROJECTION_VERSION = 6;
 
 export const AGENT_HTTP_CHAT_AUDIT_ACTIONS = [
   "openclaw.agents.chat.admitted",
@@ -162,7 +163,102 @@ export function projectAgentLifecycleAuditDetails(
   return Check(AgentLifecycleAuditDetails, projected) ? projected : undefined;
 }
 
+const genericReference = Type.String({
+  minLength: 1,
+  maxLength: 256,
+  pattern: "^[A-Za-z0-9._:@/-]+$",
+});
+const genericFields = {
+  agentRevisionId: Type.Optional(RevisionId),
+  sessionId: Type.Optional(genericReference),
+  turnId: Type.Optional(genericReference),
+  messageId: Type.Optional(genericReference),
+  modelCallId: Type.Optional(genericReference),
+  attemptId: Type.Optional(genericReference),
+  toolCallId: Type.Optional(genericReference),
+  toolName: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$" })),
+  provider: Type.Optional(genericReference),
+  model: Type.Optional(genericReference),
+  observationUnit: Type.Optional(Type.Enum(["logical_call", "physical_request", "turn"])),
+  coverage: Type.Optional(Type.Enum(["complete", "partial", "unsupported", "unknown"])),
+  outcome: Type.Optional(Type.Enum(["succeeded", "failed", "cancelled", "blocked", "unknown"])),
+  reasonCode: Type.Optional(Type.String({ pattern: "^[A-Z][A-Z0-9_]{0,63}$" })),
+  requestedByActorId: Type.Optional(Type.String({ pattern: "^(prn|spn)_[a-f0-9-]{36}$" })),
+  deletedAt: Type.Optional(Timestamp),
+  auditDisposition: Type.Optional(Type.Enum(["keep", "delete_requested"])),
+  attemptCount: Type.Optional(Type.Integer({ minimum: 0 })),
+};
+const genericDetails = Type.Object(genericFields, { additionalProperties: false });
+const GenericAgentAuditEntry = Type.Object(
+  {
+    ...auditEntryFields,
+    event: Type.Literal("agent_activity"),
+    schemaVersion: Type.Literal(2),
+    source: Type.Enum(["occ", "openclaw", "codex", "openshell"]),
+    action: Type.Enum(AGENT_AUDIT_ACTIONS),
+    details: genericDetails,
+    content: Type.Array(AuditContentDescriptorSchema, { maxItems: 16 }),
+  },
+  { additionalProperties: false },
+);
+
+const genericProjection = Type.Object(
+  {
+    event: Type.Literal("agent_activity"),
+    schemaVersion: Type.Literal(2),
+    source: GenericAgentAuditEntry.properties.source,
+    action: GenericAgentAuditEntry.properties.action,
+    details: genericDetails,
+    content: GenericAgentAuditEntry.properties.content,
+  },
+  { additionalProperties: false },
+);
+
+/** Project only typed metadata. Protected content never enters this object. */
+export function projectGenericAgentAuditDetails(
+  action: unknown,
+  source: unknown,
+  details: unknown,
+  content: unknown,
+) {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) {
+    return undefined;
+  }
+  const projected: Record<string, unknown> = {};
+  for (const [key, schema] of Object.entries(genericFields)) {
+    const value = (details as Record<string, unknown>)[key];
+    if (value !== undefined && Check(schema, value)) {
+      projected[key] = value;
+    }
+  }
+  const result = {
+    event: "agent_activity",
+    schemaVersion: 2,
+    source,
+    action,
+    details: projected,
+    content,
+  };
+  return Check(genericProjection, result) ? result : undefined;
+}
+
+export const AgentAuditContentResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        descriptor: AuditContentDescriptorSchema,
+        mediaType: Type.Enum(["text/plain", "application/json"]),
+        content: Type.String({ maxLength: 8388608 }),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
 const AgentAuditEntry = Type.Union([
+  GenericAgentAuditEntry,
   ControlPlaneAgentAuditEntry,
   AgentLifecycleAuditEntry,
   AgentHttpChatAuditEntry,

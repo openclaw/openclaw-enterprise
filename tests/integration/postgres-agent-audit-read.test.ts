@@ -15,6 +15,7 @@ import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
+import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
@@ -555,6 +556,10 @@ test(
         assert.equal((await read()).statusCode, 403);
         assert.equal((await readTool()).statusCode, 403);
       },
+    );
+    await t.test(
+      "protected content uses exact current grants and survives an audit outage",
+      async () => checkProtectedReads(fixture, other, authSecret, verifiedMigrationUrl),
     );
   },
 );

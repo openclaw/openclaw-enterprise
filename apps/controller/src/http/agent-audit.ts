@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import type { AuditEventFactory } from "@openclaw-enterprise/audit";
+import { auditContentCipher, type AuditEventFactory } from "@openclaw-enterprise/audit";
 import {
   AGENT_AUDIT_PROJECTION_VERSION,
   type AgentAuditPage,
@@ -70,6 +70,51 @@ function reportFailure(input: AgentAuditRead, error: unknown): never {
   throw error;
 }
 
+export async function getAgentAuditEventContent(
+  input: AgentAuditRead,
+  auditEventId: string,
+  ref: string,
+  secret: string,
+) {
+  const { controller, auth, session, actorId, namespaceId, agentId, request, reply } = input;
+  reply.header("cache-control", "no-store");
+  const data = await auth.withSessionAuthority(session, () =>
+    controller.readAgentAuditContent(
+      actorId,
+      namespaceId,
+      agentId,
+      auditEventId,
+      ref,
+      (unit) => auth.holdSession(unit, session, request),
+      (payload) => {
+        try {
+          return {
+            descriptor: payload.descriptor,
+            mediaType: payload.mediaType,
+            content: auditContentCipher(secret).open(
+              {
+                installationId: controller.installation.id,
+                namespaceId,
+                agentId,
+                eventId: auditEventId,
+              },
+              payload,
+            ),
+          };
+        } catch {
+          throw failure(
+            503,
+            "DEPENDENCY_UNAVAILABLE",
+            "The protected audit content key is unavailable.",
+          );
+        }
+      },
+      (decision) => disclosure(input, decision, "audit.content.read", { auditEventId, ref }),
+    ),
+  );
+  reply.send({ data, meta: { requestId: request.id } });
+}
+
 export async function getAgentAuditEventMessage(
   input: AgentAuditRead,
   auditEventId: string,
@@ -117,7 +162,7 @@ export async function getAgentAuditEventMessage(
   }
 
   // Release the database locks during the Gateway call. Recheck the session,
-  // both grants and the active revision, and commit disclosure before sending text.
+  // both grants and the active revision, and stage disclosure before sending text.
   await select(record).catch((error: unknown) => reportFailure(input, error));
   reply.send({ data: { event, message }, meta: { requestId: request.id } });
 }

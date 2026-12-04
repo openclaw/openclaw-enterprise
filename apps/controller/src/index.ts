@@ -1,6 +1,10 @@
 import { AGENT_CHAT_BODY_LIMIT, relayAgentChat } from "./http/agent-chat.ts";
 import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
-import { createAgentAuditReader, getAgentAuditEventMessage } from "./http/agent-audit.ts";
+import {
+  createAgentAuditReader,
+  getAgentAuditEventContent,
+  getAgentAuditEventMessage,
+} from "./http/agent-audit.ts";
 import {
   registerOpenShellRuntimeAudit,
   type OpenShellRuntimeAuditOptions,
@@ -1725,6 +1729,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         operation.operationId === "bootstrapInstallation" ||
         operation.operationId === "listAgentAuditEvents" ||
         operation.operationId === "getAgentAuditEventMessage" ||
+        operation.operationId === "getAgentAuditEventContent" ||
         isAgentAutomationOperation(operation.operationId))
     ) {
       throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
@@ -2575,7 +2580,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
     if (
       operation.operationId === "listAgentAuditEvents" ||
-      operation.operationId === "getAgentAuditEventMessage"
+      operation.operationId === "getAgentAuditEventMessage" ||
+      operation.operationId === "getAgentAuditEventContent"
     ) {
       const admitted = admissions.get(request);
       if (admitted?.method !== "session") {
@@ -2596,6 +2602,14 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         request,
         reply,
       };
+      if (operation.operationId === "getAgentAuditEventContent") {
+        return getAgentAuditEventContent(
+          auditRead,
+          params.auditEventId!,
+          params.ref!,
+          options.agentAuditCursorSecret!,
+        );
+      }
       if (operation.operationId === "getAgentAuditEventMessage") {
         if (!options.gatewayRuntimeAuditWriter) {
           throw failure(501, "NOT_IMPLEMENTED", "Gateway runtime audit is disabled.");
@@ -3921,6 +3935,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         ...(operation.operationId === "bootstrapInstallation" ||
         operation.operationId === "listAgentAuditEvents" ||
         operation.operationId === "getAgentAuditEventMessage" ||
+        operation.operationId === "getAgentAuditEventContent" ||
         isAgentAutomationOperation(operation.operationId)
           ? { security: [{ sessionCookie: [] }] }
           : {}),

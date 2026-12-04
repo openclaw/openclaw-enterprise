@@ -194,7 +194,9 @@ exclude file bytes and access links, including inside bounded serialized content
 
 IAM owns exact-resource metadata, content and export permissions. Administrative
 or ordinary Agent access does not implicitly grant conversation access. Queue an observation of authorized disclosure; failure to save that observation
-must not deny the permitted read. This RFC does not broaden
+must not deny the permitted read. An opaque content reference must be resolved only
+under its exact Namespace, Agent and event scope, with current metadata and content
+grants checked before disclosure. Content responses must not be cached. This RFC does not broaden
 RFC-0013's administrative view or supersede its History/access restrictions.
 
 Every storing milestone must define basic retention, capacity, deletion and

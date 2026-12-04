@@ -1,3 +1,4 @@
+import type { SealedAuditContent } from "@openclaw-enterprise/audit";
 import type {
   AgentAuditEntry,
   AgentAuditMessageLink,
@@ -31,6 +32,13 @@ export interface AgentAuditState<Unit> {
     agentId: string,
     selection: AgentAuditSelection,
   ): Promise<readonly AgentAuditEntry[]>;
+  findContent(
+    unit: Unit,
+    namespaceId: string,
+    agentId: string,
+    auditEventId: string,
+    ref: string,
+  ): Promise<SealedAuditContent | undefined>;
   findMessageLink(
     unit: Unit,
     namespaceId: string,

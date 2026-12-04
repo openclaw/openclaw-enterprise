@@ -370,6 +370,7 @@ const linkedTurn = {
 
 export const parameterExamples = {
   auditEventId: linkedTurn.id,
+  ref: uuid,
   end: "2026-10-01T12:00:00.000Z",
   callbackId: "pna_exsFLTf_QoGvUipvvQ",
   automationId: "cron-example",
@@ -701,6 +702,16 @@ export const responseExamples = {
   },
   deployAgent: revision,
   getAgentRevision: revision,
+  getAgentAuditEventContent: {
+    descriptor: {
+      kind: "message_input",
+      status: "captured",
+      capturePolicyVersion: uuid,
+      ref: uuid,
+    },
+    mediaType: "text/plain",
+    content: "Summarize the release notes.",
+  },
   getAgentAuditEventMessage: {
     event: linkedTurn,
     message: { role: "user", text: "Summarize the release notes." },

@@ -170,8 +170,13 @@ review and workload evidence. No export service or customer infrastructure is re
 M4 progress: the backend has a bounded background writer, separately encrypted
 PostgreSQL payloads, policy version checks, shared metadata and descriptor capacity,
 and bounded expiry. The content filter normalizes bounded serialized JSON before
-removing attachment payloads and links. Policy endpoints, authorized retrieval,
-deleted-Agent access, and runtime capture remain required before enablement.
+removing attachment payloads and links. The versioned Agent reader preserves legacy
+entries and returns generic event metadata and content descriptors separately. An
+exact-event content endpoint checks both direct Agent audit grants at read time,
+returns `no-store`, and queues disclosure without gating the read. Real PostgreSQL
+tests lock the ledger during permitted and restricted reads and verify recovery.
+Policy endpoints, deleted-Agent access, and runtime capture remain required before
+enablement.
 
 A paced synthetic workload at `24ef9706` used six observations per simulated Agent.
 For 100 Agents (600 events), measured table and index growth was 0.47 MiB with capture

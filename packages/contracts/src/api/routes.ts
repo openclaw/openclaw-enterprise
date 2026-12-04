@@ -21,7 +21,12 @@ import {
   ModelProviderListResponse,
 } from "./model-providers.ts";
 import { Type } from "typebox";
-import { AgentAuditMessageResponse, AgentAuditQuery, AgentAuditResponse } from "./agent-audit.ts";
+import {
+  AgentAuditContentResponse,
+  AgentAuditMessageResponse,
+  AgentAuditQuery,
+  AgentAuditResponse,
+} from "./agent-audit.ts";
 import {
   AgentAutomationParams,
   CreateAgentAutomationBody,
@@ -2309,6 +2314,31 @@ export const occApiRoutes = [
       params: AgentParams,
       querystring: AgentAuditQuery,
       response: { 200: AgentAuditResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getAgentAuditEventContent",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/:agentId/audit-events/:auditEventId/content/:ref",
+    action: "audit.content.read",
+    iamAction: "read_audit_content",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read protected content for one exact Agent audit event",
+    tags: ["Agents"],
+    schema: {
+      params: Type.Object(
+        {
+          ...AgentParams.properties,
+          auditEventId: AuditId,
+          ref: Type.String({
+            pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          }),
+        },
+        { additionalProperties: false },
+      ),
+      querystring: EmptyQuery,
+      response: { 200: AgentAuditContentResponse, ...readErrors, 501: ErrorResponseRef },
     },
   },
   {
