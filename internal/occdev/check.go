@@ -25,7 +25,7 @@ func Check(ctx context.Context, opts Options) error {
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			if path, pathErr := stateDirectoryPath(stateSetting); pathErr == nil {
-				return fmt.Errorf("no recorded Kubernetes development state in %s (run occ dev up first): %w", path, err)
+				return fmt.Errorf("no recorded Kubernetes development state in %s (check the path and its parent before starting a new stack with occ dev up): %w", path, err)
 			}
 		}
 		return err
@@ -38,7 +38,7 @@ func Check(ctx context.Context, opts Options) error {
 	state, err := readState(directory)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("recorded Kubernetes development state in %s is incomplete; run occ dev down or inspect the directory: %w", directory, err)
+			return fmt.Errorf("recorded Kubernetes development state in %s is incomplete (check OCC_DEVELOPMENT_STATE_DIRECTORY and inspect the directory before retrying): %w", directory, err)
 		}
 		return err
 	}

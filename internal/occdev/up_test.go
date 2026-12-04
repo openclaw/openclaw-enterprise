@@ -185,7 +185,7 @@ func TestComposeKubernetesPreflightGatesNodeOnCodexVerificationMode(t *testing.T
 					t.Fatal(err)
 				}
 			}
-			for _, key := range []string{"OCC_DEVELOPMENT_SIGN_IN", "DOCKER_CONTEXT", "OCC_DEVELOPMENT_PROTECTED_EGRESS"} {
+			for _, key := range []string{"OCC_DEVELOPMENT_SIGN_IN", "DOCKER_CONTEXT", "OCC_DEVELOPMENT_PROTECTED_EGRESS", "OCC_DEVELOPMENT_CHANNEL_EGRESS"} {
 				t.Setenv(key, "")
 			}
 			for key, value := range map[string]string{

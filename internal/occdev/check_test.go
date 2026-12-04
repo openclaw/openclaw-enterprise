@@ -167,18 +167,22 @@ func TestCheckMissingRecordedStateGuidance(t *testing.T) {
 			t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "")
 			var out, errBuf bytes.Buffer
 			err := Check(context.Background(), Options{Repository: root, Out: &out, Err: &errBuf})
-			want := "no recorded Kubernetes development state in " + dir + " (run occ dev up first):"
-			if tc.incomplete {
-				want = "recorded Kubernetes development state in " + dir + " is incomplete; run occ dev down or inspect the directory:"
-			}
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("got %v, want substring %q", err, want)
-			}
-			if tc.incomplete && strings.Contains(err.Error(), "run occ dev up first") {
-				t.Fatalf("existing incomplete directory must not advise occ dev up: %v", err)
-			}
 			if !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("expected error to wrap fs.ErrNotExist, got %v", err)
+			}
+			message := err.Error()
+			if !strings.Contains(message, dir) {
+				t.Fatalf("expected error to identify state directory %q, got %v", dir, err)
+			}
+			if tc.incomplete {
+				if strings.Contains(message, "occ dev up") || strings.Contains(message, "occ dev down") {
+					t.Fatalf("neither command can recover incomplete state: %v", err)
+				}
+				if !strings.Contains(message, "OCC_DEVELOPMENT_STATE_DIRECTORY") {
+					t.Fatalf("expected guidance to check the selected state directory: %v", err)
+				}
+			} else if !strings.Contains(message, "occ dev up") {
+				t.Fatalf("missing state directory should advise startup: %v", err)
 			}
 			if out.Len() != 0 || errBuf.Len() != 0 {
 				t.Fatalf("unexpected output: out=%q err=%q", out.String(), errBuf.String())
