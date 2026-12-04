@@ -62,18 +62,22 @@ import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Current composition qualification; other owners and Compute transports require separate proof. */
+/** The selected TokenService must be able to read the bound value for Compute. */
 export function gatewayStartupSourceDelivery(
   drivers: InstallationRuntimeDrivers | undefined,
 ): (compute: ComputeDriver, owner: TokenServiceDriver) => boolean {
-  return (compute, owner) =>
-    drivers !== undefined &&
-    compute === drivers.computeDriver &&
-    compute instanceof KubernetesComputeDriver &&
-    owner instanceof OCCTokenServiceDriver &&
-    owner.id === drivers.installation.drivers.token_service?.id &&
-    drivers.installation.drivers.token_service?.implementation ===
-      OCCTokenServiceDriver.implementation;
+  return (compute, owner) => {
+    const selection = drivers?.installation.drivers.token_service;
+    return (
+      compute === drivers?.computeDriver &&
+      compute instanceof KubernetesComputeDriver &&
+      owner.id === selection?.id &&
+      owner.implementation === selection.implementation &&
+      (owner instanceof OCCTokenServiceDriver ||
+        (owner instanceof OpenShellTokenServiceDriver &&
+          drivers.openShellTokenServiceBackend?.client.hasOperatorTls === true))
+    );
+  };
 }
 
 /** The marker belongs to the selected Secret Driver's private store ownership. */
@@ -421,6 +425,10 @@ export async function installTokenServiceDriver(
             ({ consumer, sourceRef: bound }) =>
               consumer.kind === "credential_source" && bound.id === sourceRef.id,
           ) === true;
+        const pushedBinding = deployment?.bindings.find(
+          ({ sourceRef: bound }) =>
+            bound.namespaceId === sourceRef.namespaceId && bound.id === sourceRef.id,
+        );
         if (
           namespace?.status !== "ready" ||
           agent?.status !== "active" ||
@@ -435,7 +443,7 @@ export async function installTokenServiceDriver(
           deployment.bindings.some(
             ({ sourceRef: bound }) => bound.namespaceId !== sourceRef.namespaceId,
           ) ||
-          !deployment.bindings.some(({ sourceRef: bound }) => bound.id === sourceRef.id) ||
+          !pushedBinding ||
           source?.ownerCapability !== "token_service" ||
           source.state !== "ready" ||
           source.tokenServiceInstanceId !== instanceId ||
@@ -478,15 +486,15 @@ export async function installTokenServiceDriver(
           }
         }
         const iam = controller.selectedDriver("iam");
-        for (const { sourceRef: bound } of deployment.bindings) {
-          const decision = await iam.authorize({
-            principalId: agent.servicePrincipalId,
-            action: "operate",
-            resource: bound,
-          });
-          if (decision.driverId !== iam.id || !decision.allowed) {
-            return false;
-          }
+        // Recheck live operate only on the pushed Source; any pending withdrawal on this revision
+        // is already refused above.
+        const decision = await iam.authorize({
+          principalId: agent.servicePrincipalId,
+          action: "operate",
+          resource: pushedBinding.sourceRef,
+        });
+        if (decision.driverId !== iam.id || !decision.allowed) {
+          return false;
         }
         signal.throwIfAborted();
         return true;

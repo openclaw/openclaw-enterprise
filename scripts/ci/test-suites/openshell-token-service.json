@@ -23,6 +23,13 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-openshell-token-service-gateway.test.ts",
+      "expectedTests": [
+        "OpenShell Gateway bindings require operator access before deployment or provisioning",
+        "the Worker stages the bound OpenShell Source for the admitted Gateway revision"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-openshell-client-secrets.test.ts",
       "expectedTests": [
         "OpenShell preserves a Client's endpoint list and refuses a same-name replacement",
