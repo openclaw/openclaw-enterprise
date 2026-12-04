@@ -789,7 +789,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
             bindingRef: repositoryBinding.bindingRef,
             environment: repositoryBinding.projection.environment,
             placeholder: { kind: "runtime" },
-            githubRepositoryIds: { [repositoryGrants[0].repository]: "42" },
           },
         ]);
       },
@@ -1106,10 +1105,7 @@ async function verifyWorkerGitActivation(
     assert.ok(status !== null);
     return status;
   });
-  assert.deepEqual(
-    JSON.parse(readFileSync(join(environment.HOME, ".oce-github-repositories.json"), "utf8")),
-    { [repository]: "42" },
-  );
+  assert.equal(existsSync(join(environment.HOME, ".oce-github-repositories.json")), false);
   const activateEnvironment = {
     ...environment,
     [modelEnvironment]: `openshell:resolve:env:s${"b".repeat(64)}_${modelEnvironment}`,

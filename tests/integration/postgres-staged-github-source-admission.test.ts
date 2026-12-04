@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { join } from "node:path";
 import { Writable } from "node:stream";
@@ -51,6 +52,7 @@ import {
   isNativeStagedRepositoryRevision,
   type AgentRevision,
   type ComputeRevisionContext,
+  type CredentialProjection,
   type CredentialSource,
   type PrivateSecretStore,
 } from "../../packages/contracts/src/index.ts";
@@ -1169,7 +1171,7 @@ function openShellGitCase(mode: "configured" | "live") {
           githubRepositoryIds: { "wrong/repo": "3" },
         })),
       }));
-      const projected = new Map<string, unknown>();
+      const projected = new Map<string, readonly CredentialProjection[]>();
       t.mock.method(
         compute,
         "prepareRevision",
@@ -1186,11 +1188,7 @@ function openShellGitCase(mode: "configured" | "live") {
             },
             t.signal,
           );
-          projected.set(
-            candidate.id,
-            result.credentialProjections.find((p) => p.bindingRef === "repository")
-              ?.githubRepositoryIds,
-          );
+          projected.set(candidate.id, result.credentialProjections);
           return { namespaceId, agentId: candidate.agentId, revisionId: candidate.id, ready: true };
         },
       );
@@ -1217,10 +1215,8 @@ function openShellGitCase(mode: "configured" | "live") {
         }
       };
       await run(`agent_revision:${revisionId}:reconcile`);
-      assert.deepEqual(
-        projected.get(revisionId),
-        Object.fromEntries(repositories.map((r) => [r.repository.toLowerCase(), r.repositoryId])),
-      );
+      const projections = projected.get(revisionId);
+      assert.ok(projections);
       // Another serving Agent shares the installation but needs only the second repository.
       const surviving = repositories[1]!;
       const peer = await create({
@@ -1235,9 +1231,13 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.equal(other.statusCode, 202, other.body);
       const peerRevisionId: string = other.json().data.id;
       await run(`agent_revision:${peerRevisionId}:reconcile`);
-      assert.deepEqual(projected.get(peerRevisionId), {
-        [surviving.repository.toLowerCase()]: surviving.repositoryId,
-      });
+      assert.deepEqual(
+        projected.get(peerRevisionId)?.find((p) => p.bindingRef === "repository")
+          ?.githubRepositoryIds,
+        {
+          [surviving.repository.toLowerCase()]: surviving.repositoryId,
+        },
+      );
       const peerRevision = await state.read((view) =>
         view.revisions.findRevision(namespaceId, peerId, peerRevisionId),
       );
@@ -1277,11 +1277,56 @@ function openShellGitCase(mode: "configured" | "live") {
         resolveCredential: () => owner.resolveCredential(source, t.signal),
         signal: t.signal,
       });
-      const { target, modelDelivery, sandboxName } = await attachRecipient(
+      const { target, modelDelivery, sandboxName, placedRecipient } = await attachRecipient(
         revision,
         owner,
         source.tokenServiceInstanceId,
         provider.name,
+      );
+      // Run the admitted revision's actual preparation command in a disposable Harness home.
+      const home = await temporaryDirectory(t, "occ-read-home-");
+      await writeFile(
+        join(home, ".oce-staged-harness.json"),
+        JSON.stringify({ state: "idle", command: ["node"] }),
+      );
+      const exec = t.mock.method(
+        gatewayClient,
+        "execSandbox",
+        async ({ command, stdin }: Parameters<typeof gatewayClient.execSandbox>[0]) => {
+          assert.equal(command[0], "/usr/local/bin/node");
+          const { status } = spawnSync(process.execPath, command.slice(1), {
+            input: stdin,
+            env: { HOME: home },
+          });
+          assert.equal(status, 0);
+          return status;
+        },
+      );
+      assert.ok(sandbox.prepareStagedHarness);
+      await sandbox.prepareStagedHarness(
+        {
+          namespace: placedRecipient,
+          revision,
+          kubernetes: undefined,
+          signal: t.signal,
+          requirements: {
+            loginMode: revision.harnessAuth.method,
+            image: "fixture",
+            command: ["node"],
+            retainedDirectories: [],
+            environment: [],
+            files: [],
+            credentialAttachments: [],
+            labels: {},
+            workspaceMounts: [],
+          },
+        },
+        projections,
+      );
+      exec.mock.restore();
+      assert.deepEqual(
+        JSON.parse(await readFile(join(home, ".oce-github-repositories.json"), "utf8")),
+        Object.fromEntries(repositories.map((r) => [r.repository.toLowerCase(), r.repositoryId])),
       );
       target.serving = true;
       // Resume with the exact target retained by normal Kubernetes preparation.
