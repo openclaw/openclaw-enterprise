@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { machine } from "node:os";
 import { join, resolve } from "node:path";
@@ -289,12 +289,19 @@ async function createMinimalToolPath(
 }
 
 test("install.sh passes bash -n, is executable (0755), and wraps execution in main", async () => {
-  const info = await stat(installScriptPath);
+  const handle = await open(installScriptPath, "r");
+  let info;
+  let source;
+  try {
+    info = await handle.stat();
+    source = await handle.readFile({ encoding: "utf8" });
+  } finally {
+    await handle.close();
+  }
   assert.ok((info.mode & 0o111) !== 0, "install.sh must be executable");
   assert.equal(info.mode & 0o755, 0o755);
   assert.equal(info.mode & 0o002, 0, "install.sh must not be world-writable");
-  execFileSync("bash", ["-n", installScriptPath]);
-  const source = await readFile(installScriptPath, "utf8");
+  execFileSync("bash", ["-n"], { input: source });
   assert.match(source, /^#!\/usr\/bin\/env bash\nset -euo pipefail\n/);
   assert.match(source, /^main\(\) \{/m);
   assert.match(source.trimEnd(), /\nmain "\$@"$/);
