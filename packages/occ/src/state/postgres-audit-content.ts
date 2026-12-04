@@ -79,7 +79,7 @@ export async function appendProtectedAuditContent(
       );
       if (!inserted.rowCount) {
         const previous = await client.query(
-          `SELECT original_status, ref FROM occ.audit_content_descriptors WHERE event_id=$1 AND ordinal=$2
+          `SELECT original_status, ref, removed_at, expires_at = $7::timestamptz AS same_expiry FROM occ.audit_content_descriptors WHERE event_id=$1 AND ordinal=$2
            AND namespace_id=$3 AND agent_id=$4 AND kind=$5 AND policy_version=$6`,
           [
             event.id,
@@ -88,18 +88,37 @@ export async function appendProtectedAuditContent(
             event.resource.id,
             descriptor.kind,
             descriptor.capturePolicyVersion,
+            payload?.expiresAt ?? null,
           ],
         );
-        const row = previous.rows[0] as { original_status: string; ref: string | null } | undefined;
+        const row = previous.rows[0] as
+          | {
+              original_status: string;
+              ref: string | null;
+              removed_at: Date | null;
+              same_expiry: boolean | null;
+            }
+          | undefined;
         if (row?.original_status === "unavailable" && row.ref === null && payload) {
           lost++;
           await client.query("RELEASE SAVEPOINT audit_content_item");
           continue;
         }
-        if (!row || row.original_status !== descriptor.status || row.ref !== (ref ?? null)) {
+        if (
+          !row ||
+          row.original_status !== descriptor.status ||
+          row.ref !== (ref ?? null) ||
+          (payload && !row.same_expiry)
+        ) {
           throw new ResourceConflictError(
             "The content ordinal already identifies different evidence.",
           );
+        }
+        if (row.removed_at !== null) {
+          // Expiry/deletion is terminal. A retry of the original observation
+          // must neither restore content nor manufacture a new loss incident.
+          await client.query("RELEASE SAVEPOINT audit_content_item");
+          continue;
         }
       }
       if (payload && ref) {

@@ -181,6 +181,33 @@ function sanitize(
       state.redacted = true;
       return REDACTED;
     }
+    const prefix = value.slice(0, 64).trimStart();
+    if (prefix.startsWith("{") || prefix.startsWith("[") || prefix.startsWith('"')) {
+      const limit = Math.min(state.remaining, 1024 * 1024);
+      if (value.length > limit || Buffer.byteLength(value) > limit) {
+        state.redacted = true;
+        state.truncated = true;
+        return REDACTED;
+      }
+      try {
+        const parsed: unknown = JSON.parse(value);
+        const nestedPrefix = typeof parsed === "string" ? parsed.slice(0, 64).trimStart() : "";
+        if (
+          (typeof parsed === "object" && parsed !== null) ||
+          (typeof parsed === "string" &&
+            ["{", "[", '"'].some((start) => nestedPrefix.startsWith(start)))
+        ) {
+          return sanitize(parsed, false, state, depth + 1);
+        }
+      } catch {
+        // Text that advertises a serialized object but cannot be normalized
+        // cannot safely bypass the attachment filter.
+        if (prefix.startsWith("{") || prefix.startsWith("[")) {
+          state.redacted = true;
+          return REDACTED;
+        }
+      }
+    }
     return sanitizedText(value, state);
   }
   if (value === null || typeof value === "boolean" || typeof value === "number") {

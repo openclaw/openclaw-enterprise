@@ -31,6 +31,41 @@ CREATE TABLE occ.namespace_audit_capture_policy (
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 --> statement-breakpoint
+-- Policy mutations and payload inserts serialize on a policy-only advisory lock.
+-- The lock exists even before the first Namespace override row does; no business
+-- Namespace/Agent row is locked by the background writer.
+CREATE FUNCTION occ.lock_namespace_audit_capture_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, occ, pg_temp AS $$
+DECLARE v_installation text; v_namespace text;
+BEGIN
+  IF TG_OP = 'DELETE' THEN v_installation := OLD.installation_id; v_namespace := OLD.namespace_id;
+  ELSE v_installation := NEW.installation_id; v_namespace := NEW.namespace_id; END IF;
+  IF TG_OP = 'UPDATE' AND (NEW.installation_id <> OLD.installation_id OR NEW.namespace_id <> OLD.namespace_id) THEN
+    RAISE EXCEPTION 'audit policy scope is immutable' USING ERRCODE='P0001';
+  END IF;
+  PERFORM 1 FROM occ.installation_audit_capture_policy WHERE installation_id=v_installation FOR SHARE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('occ.audit-content-policy:' || v_installation || ':' || v_namespace, 0));
+  IF TG_OP='UPDATE' AND NEW.enabled IS DISTINCT FROM OLD.enabled AND NEW.version=OLD.version THEN
+    RAISE EXCEPTION 'audit policy change requires a new version' USING ERRCODE='P0001';
+  END IF;
+  IF TG_OP='DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
+END $$;
+--> statement-breakpoint
+CREATE TRIGGER namespace_audit_capture_policy_lock BEFORE INSERT OR UPDATE OR DELETE ON occ.namespace_audit_capture_policy
+  FOR EACH ROW EXECUTE FUNCTION occ.lock_namespace_audit_capture_policy();
+--> statement-breakpoint
+CREATE FUNCTION occ.require_installation_audit_capture_version() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF ROW(NEW.enabled,NEW.allow_namespace_override,NEW.allow_audit_deletion,NEW.content_retention_days,NEW.max_item_bytes,NEW.capacity_bytes)
+    IS DISTINCT FROM ROW(OLD.enabled,OLD.allow_namespace_override,OLD.allow_audit_deletion,OLD.content_retention_days,OLD.max_item_bytes,OLD.capacity_bytes)
+    AND NEW.version=OLD.version THEN RAISE EXCEPTION 'audit policy change requires a new version' USING ERRCODE='P0001'; END IF;
+  RETURN NEW;
+END $$;
+--> statement-breakpoint
+CREATE TRIGGER installation_audit_capture_version BEFORE UPDATE ON occ.installation_audit_capture_policy
+  FOR EACH ROW EXECUTE FUNCTION occ.require_installation_audit_capture_version();
+--> statement-breakpoint
 CREATE TABLE occ.audit_content_usage (
   installation_id text PRIMARY KEY REFERENCES occ.installation(id),
   used_bytes bigint NOT NULL DEFAULT 0 CHECK (used_bytes >= 0)
@@ -72,22 +107,29 @@ CREATE TABLE occ.audit_content_payloads (
 --> statement-breakpoint
 CREATE FUNCTION occ.audit_content_reserve_capacity() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, occ, pg_temp AS $$
-DECLARE v_capacity bigint; v_max_item integer; v_days integer; v_allow_override boolean; v_namespace text; v_agent text; v_expiry timestamptz; v_status text;
+DECLARE v_capacity bigint; v_max_item integer; v_days integer; v_allow_override boolean; v_namespace text; v_agent text; v_expiry timestamptz; v_status text; v_version text; v_descriptor_version text; v_override_version text; v_override_enabled boolean;
 BEGIN
-  SELECT policy.capacity_bytes, policy.max_item_bytes, policy.content_retention_days, policy.allow_namespace_override
-  INTO v_capacity, v_max_item, v_days, v_allow_override
+  SELECT policy.capacity_bytes, policy.max_item_bytes, policy.content_retention_days, policy.allow_namespace_override, policy.version::text
+  INTO v_capacity, v_max_item, v_days, v_allow_override, v_version
   FROM occ.installation_audit_capture_policy policy
   WHERE policy.installation_id = NEW.installation_id AND policy.enabled FOR SHARE;
   IF v_capacity IS NULL THEN RAISE EXCEPTION 'audit content capture disabled' USING ERRCODE = 'P0001'; END IF;
-  SELECT descriptor.namespace_id, descriptor.agent_id, descriptor.expires_at, descriptor.original_status
-  INTO v_namespace, v_agent, v_expiry, v_status
+  SELECT descriptor.namespace_id, descriptor.agent_id, descriptor.expires_at, descriptor.original_status, descriptor.policy_version
+  INTO v_namespace, v_agent, v_expiry, v_status, v_descriptor_version
   FROM occ.audit_content_descriptors descriptor JOIN occ.audit_events event ON event.id = descriptor.event_id
   WHERE descriptor.ref = NEW.ref AND descriptor.removed_at IS NULL
     AND event.namespace_id = descriptor.namespace_id AND event.resource_kind = 'agent' AND event.resource_id = descriptor.agent_id;
+  IF v_namespace IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('occ.audit-content-policy:' || NEW.installation_id || ':' || v_namespace, 0));
+    IF v_allow_override THEN
+      SELECT n.version::text,n.enabled INTO v_override_version,v_override_enabled FROM occ.namespace_audit_capture_policy n
+        WHERE n.installation_id=NEW.installation_id AND n.namespace_id=v_namespace;
+      IF v_override_version IS NOT NULL THEN v_version := v_version || '.' || v_override_version; END IF;
+    END IF;
+  END IF;
   IF v_namespace IS NULL OR v_status NOT IN ('captured','truncated','redacted') OR v_expiry <= clock_timestamp()
     OR v_expiry > clock_timestamp() + make_interval(days => v_days) OR octet_length(NEW.sealed) > v_max_item + 28
-    OR (v_allow_override AND EXISTS (SELECT 1 FROM occ.namespace_audit_capture_policy n
-      WHERE n.installation_id = NEW.installation_id AND n.namespace_id = v_namespace AND NOT n.enabled)) THEN
+    OR v_override_enabled IS FALSE OR v_descriptor_version IS DISTINCT FROM v_version THEN
     RAISE EXCEPTION 'audit content policy or scope mismatch' USING ERRCODE = 'P0001';
   END IF;
   INSERT INTO occ.audit_content_usage (installation_id, used_bytes) VALUES (NEW.installation_id, 0)
@@ -209,8 +251,8 @@ BEGIN
   DELETE FROM occ.audit_content_descriptors WHERE event_id = ANY(v_ids);
   PERFORM set_config('occ.audit_retention_delete', 'on', true);
   DELETE FROM occ.audit_events WHERE id = ANY(v_ids);
-  PERFORM set_config('occ.audit_retention_delete', 'off', true);
   GET DIAGNOSTICS v_count = ROW_COUNT;
+  PERFORM set_config('occ.audit_retention_delete', 'off', true);
   RETURN v_count;
 END $$;
 --> statement-breakpoint

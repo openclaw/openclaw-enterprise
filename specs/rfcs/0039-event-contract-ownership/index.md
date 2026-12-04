@@ -185,9 +185,12 @@ on process failure; do not imply complete coverage.
 One opt-in capture setting covers supported prompts, model responses, tool inputs
 and outputs, and channel messages together. Capture defaults off. Installation
 policy controls permitted Namespace overrides; record the effective policy version.
+State must serialize policy changes with content writes, including creation of an
+override, and reject queued content whose effective version is no longer current.
+A rejected payload leaves metadata with an unavailable content state.
 Store protected content separately from metadata. Credentials remain excluded,
 including from content and free-text metadata. Capture attachment details only;
-exclude file bytes and access links.
+exclude file bytes and access links, including inside bounded serialized content.
 
 IAM owns exact-resource metadata, content and export permissions. Administrative
 or ordinary Agent access does not implicitly grant conversation access. Queue an observation of authorized disclosure; failure to save that observation
@@ -222,14 +225,14 @@ assignments. The separate delivery plan must resolve each producer's exact
 schema, permissions, retention, limits and failure proof before enablement.
 Acceptance of M0 is not a claim that comprehensive audit exists.
 
-| Milestone | Remaining delivery and proof                                                                                                |
-| --------- | --------------------------------------------------------------------------------------------------------------------------- |
-| M1        | Complete covered API/worker audit and authorized retrieval; real PostgreSQL commit, denial, abort and failed-append cases.  |
-| M2        | Authenticated OpenClaw and Codex activity; real turns, retries, cancellation, restart and duplicate delivery.               |
-| M3        | Tool/enforcement evidence; allowed, denied, failed and uncertain effects with receipt correlation.                          |
-| M4        | Asynchronous delivery, generic Agent events, observed messages/channels, protected PostgreSQL content, separate permissions and lifecycle.                       |
-| M5        | Export and collection framework; outage recovery, retention, deletion, archive/restore and gap reporting.                   |
-| M6        | Provider adapters; authorized API collection, late records, interrupted pagination, revocation and verified reconciliation. |
+| Milestone | Remaining delivery and proof                                                                                                               |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| M1        | Complete covered API/worker audit and authorized retrieval; real PostgreSQL commit, denial, abort and failed-append cases.                 |
+| M2        | Authenticated OpenClaw and Codex activity; real turns, retries, cancellation, restart and duplicate delivery.                              |
+| M3        | Tool/enforcement evidence; allowed, denied, failed and uncertain effects with receipt correlation.                                         |
+| M4        | Asynchronous delivery, generic Agent events, observed messages/channels, protected PostgreSQL content, separate permissions and lifecycle. |
+| M5        | Export and collection framework; outage recovery, retention, deletion, archive/restore and gap reporting.                                  |
+| M6        | Provider adapters; authorized API collection, late records, interrupted pagination, revocation and verified reconciliation.                |
 
 Use the regular Agent workflow for proof: message → turn → policy decision →
 tool execution → result → reply. Missing runtime, provider or infrastructure

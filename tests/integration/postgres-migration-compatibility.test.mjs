@@ -7750,14 +7750,15 @@ test(
       await db.app.query("SELECT id FROM occ.agents WHERE namespace_id=$1", [namespace])
     ).rows[0].id;
     const event = `aud_${randomUUID()}`;
+    const policyVersion = randomUUID();
     await db.app.query(
       "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome) VALUES($1,now()-interval '3 days','runtime_activity','fixture','agent.message.received',$2,'agent',$3,'success')",
       [event, namespace, agent],
     );
     const addDescriptor = async (ordinal, ref, resource = agent) =>
       db.app.query(
-        "INSERT INTO occ.audit_content_descriptors(event_id,ordinal,namespace_id,agent_id,kind,original_status,policy_version,ref,expires_at) VALUES($1,$2,$3,$4,'message_input','captured','v1',$5,now()+interval '1 hour')",
-        [event, ordinal, namespace, resource, ref],
+        "INSERT INTO occ.audit_content_descriptors(event_id,ordinal,namespace_id,agent_id,kind,original_status,policy_version,ref,expires_at) VALUES($1,$2,$3,$4,'message_input','captured',$6,$5,now()+interval '1 hour')",
+        [event, ordinal, namespace, resource, ref, policyVersion],
       );
     const addPayload = async (ref, length = 32) =>
       db.app.query(
@@ -7776,7 +7777,7 @@ test(
     );
     await db.app.query(
       "INSERT INTO occ.installation_audit_capture_policy(installation_id,version,enabled,allow_namespace_override,allow_audit_deletion,content_retention_days,max_item_bytes,capacity_bytes,updated_by) VALUES($1,$2,true,true,false,1,32,64,'fixture')",
-      [installation, randomUUID()],
+      [installation, policyVersion],
     );
     await addPayload(first);
     await db.app.query(
@@ -7800,9 +7801,51 @@ test(
     const wrong = randomUUID();
     await addDescriptor(2, wrong, `agt_${randomUUID()}`);
     await assert.rejects(addPayload(wrong), { message: /scope mismatch/u });
+    await db.migrator.query("BEGIN");
+    let blocked;
+    try {
+      await db.migrator.query(
+        "INSERT INTO occ.namespace_audit_capture_policy(namespace_id,installation_id,version,enabled,updated_by) VALUES($1,$2,$3,false,'fixture')",
+        [namespace, installation, randomUUID()],
+      );
+      blocked = assert.rejects(addPayload(second), { message: /policy or scope mismatch/u });
+      let waiting = false;
+      for (let i = 0; i < 100 && !waiting; i++) {
+        waiting = (
+          await db.migrator.query(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())) AS waiting",
+          )
+        ).rows[0].waiting;
+        if (!waiting) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }
+      assert.equal(waiting, true, "the first override must serialize against the payload insert");
+      await db.migrator.query("COMMIT");
+      await blocked;
+    } catch (error) {
+      await db.migrator.query("ROLLBACK");
+      throw error;
+    }
     await db.app.query(
-      "INSERT INTO occ.namespace_audit_capture_policy(namespace_id,installation_id,version,enabled,updated_by) VALUES($1,$2,$3,false,'fixture')",
-      [namespace, installation, randomUUID()],
+      "UPDATE occ.namespace_audit_capture_policy SET enabled=true,version=$2 WHERE namespace_id=$1",
+      [namespace, randomUUID()],
+    );
+    await assert.rejects(addPayload(second), { message: /policy or scope mismatch/u });
+    await assert.rejects(
+      db.app.query(
+        "UPDATE occ.installation_audit_capture_policy SET allow_namespace_override=false WHERE installation_id=$1",
+        [installation],
+      ),
+      { message: /new version/u },
+    );
+    await db.app.query(
+      "UPDATE occ.installation_audit_capture_policy SET enabled=false,content_retention_days=NULL,max_item_bytes=NULL,capacity_bytes=NULL,version=$2 WHERE installation_id=$1",
+      [installation, randomUUID()],
+    );
+    await db.app.query(
+      "UPDATE occ.installation_audit_capture_policy SET enabled=true,content_retention_days=1,max_item_bytes=32,capacity_bytes=64,version=$2 WHERE installation_id=$1",
+      [installation, randomUUID()],
     );
     await assert.rejects(addPayload(second), { message: /policy or scope mismatch/u });
     const ordinary = `aud_${randomUUID()}`;
@@ -7824,6 +7867,12 @@ test(
       "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome) VALUES($1,now()-interval '2 days','mutation','fixture','ordinary.write','installation',$2,'success')",
       [ordinary, installation],
     );
+    for (let i = 0; i < 2; i++) {
+      await db.app.query(
+        "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome) VALUES($1,now()-interval '2 days','mutation','fixture','ordinary.write','installation',$2,'success')",
+        [`aud_${randomUUID()}`, installation],
+      );
+    }
     assert.equal(
       (await db.app.query("SELECT occ.expire_audit_metadata(1) AS count")).rows[0].count,
       0,
@@ -7834,9 +7883,9 @@ test(
       [installation, randomUUID()],
     );
     assert.equal(
-      (await db.app.query("SELECT occ.expire_audit_metadata(1) AS count")).rows[0].count,
-      1,
-      "the older event with unexpired content must be skipped",
+      (await db.app.query("SELECT occ.expire_audit_metadata(3) AS count")).rows[0].count,
+      3,
+      "the exact batch count excludes the older event with unexpired content",
     );
     assert.equal(
       (
@@ -7909,7 +7958,11 @@ test(
       await import("../../packages/occ/src/state/postgres-state.ts");
     const { auditContentCipher } = await import("../../packages/audit/src/index.ts");
     let state;
+    let replayState;
+    let staleState;
     context.after(async () => {
+      await staleState?.auditDelivery.close();
+      await replayState?.auditDelivery.close();
       await state?.close();
     });
     const fixture = await migrationHistoryFixture();
@@ -7938,29 +7991,30 @@ test(
       maxItemBytes: 128,
       capacityBytes: 160,
     };
-    const observe = (text) => {
+    const observe = (text, expiresAt) => {
       const id = `aud_${randomUUID()}`;
       const scope = { installationId, namespaceId, agentId, eventId: id };
       const protectedContent = cipher.protect(scope, "message_input", text, policy);
       assert.ok(protectedContent.payload);
-      state.observeProtectedAudit(
-        {
-          id,
-          installationId,
-          namespaceId,
-          occurredAt: new Date().toISOString(),
-          kind: "runtime_activity",
-          actorId: "fixture",
-          action: "agent.message.received",
-          resource: { kind: "agent", id: agentId, namespaceId },
-          outcome: "success",
-          content: [protectedContent.descriptor],
-        },
-        [protectedContent.payload],
-      );
-      return { id, scope, protectedContent };
+      if (expiresAt) {
+        protectedContent.payload.expiresAt = expiresAt;
+      }
+      const event = {
+        id,
+        installationId,
+        namespaceId,
+        occurredAt: new Date().toISOString(),
+        kind: "runtime_activity",
+        actorId: "fixture",
+        action: "agent.message.received",
+        resource: { kind: "agent", id: agentId, namespaceId },
+        outcome: "success",
+        content: [protectedContent.descriptor],
+      };
+      state.observeProtectedAudit(event, [protectedContent.payload]);
+      return { id, scope, protectedContent, event };
     };
-    const first = observe("protected prompt");
+    const first = observe("protected prompt", new Date(Date.now() + 1200).toISOString());
     const second = observe("x".repeat(128));
     await state.auditDelivery.close(2000);
     const records = (
@@ -7994,5 +8048,72 @@ test(
       )
     ).rows[0];
     assert.equal(gap.details.lostContentItemCount, 1);
+    const delay = Date.parse(first.protectedContent.payload.expiresAt) - Date.now() + 10;
+    if (delay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    assert.equal((await db.app.query("SELECT occ.expire_audit_content(100) AS n")).rows[0].n, 1);
+    replayState = new PostgresPlatformState(pool, { auditDelivery: { retryDelayMs: 5 } });
+    replayState.observeProtectedAudit(first.event, [first.protectedContent.payload]);
+    await replayState.auditDelivery.close(2000);
+    assert.equal(replayState.auditDelivery.health().lostContentItems, 0);
+    assert.equal(replayState.auditDelivery.health().lostEvents, 0);
+    assert.equal(
+      (
+        await db.app.query(
+          "SELECT count(*)::int AS n FROM occ.audit_content_payloads WHERE ref=$1",
+          [first.protectedContent.descriptor.ref],
+        )
+      ).rows[0].n,
+      0,
+    );
+    assert.equal(
+      Number(
+        (
+          await db.app.query(
+            "SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1",
+            [installationId],
+          )
+        ).rows[0].used_bytes,
+      ),
+      0,
+    );
+    assert.equal(
+      (
+        await db.app.query(
+          "SELECT removal_reason FROM occ.audit_content_descriptors WHERE ref=$1",
+          [first.protectedContent.descriptor.ref],
+        )
+      ).rows[0].removal_reason,
+      "expired",
+    );
+    await db.app.query(
+      "UPDATE occ.installation_audit_capture_policy SET version=$2 WHERE installation_id=$1",
+      [installationId, randomUUID()],
+    );
+    const staleId = `aud_${randomUUID()}`;
+    const staleContent = cipher.protect(
+      { installationId, namespaceId, agentId, eventId: staleId },
+      "message_input",
+      "must not be saved",
+      policy,
+    );
+    assert.ok(staleContent.payload);
+    staleState = new PostgresPlatformState(pool, { auditDelivery: { retryDelayMs: 5 } });
+    staleState.observeProtectedAudit(
+      { ...first.event, id: staleId, content: [staleContent.descriptor] },
+      [staleContent.payload],
+    );
+    await staleState.auditDelivery.close(2000);
+    const stale = (
+      await db.app.query(
+        "SELECT e.id,d.original_status,d.ref FROM occ.audit_events e JOIN occ.audit_content_descriptors d ON d.event_id=e.id WHERE e.id=$1",
+        [staleId],
+      )
+    ).rows[0];
+    assert.equal(stale.original_status, "unavailable");
+    assert.equal(stale.ref, null);
+    assert.equal(staleState.auditDelivery.health().lostContentItems, 1);
+    assert.equal(staleState.auditDelivery.health().lostEvents, 0);
   },
 );

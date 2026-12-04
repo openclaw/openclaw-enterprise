@@ -167,6 +167,20 @@ for new evidence. Keep existing Installation defaults. The frontend ships separa
 Exact size, quota, retention, and installation-default proposals remain pending
 review and workload evidence. No export service or customer infrastructure is required.
 
+M4 progress: the backend has a bounded background writer, separately encrypted
+PostgreSQL payloads, policy version checks, shared metadata and descriptor capacity,
+and bounded expiry. The content filter normalizes bounded serialized JSON before
+removing attachment payloads and links. Policy endpoints, authorized retrieval,
+deleted-Agent access, and runtime capture remain required before enablement.
+
+A paced synthetic workload at `24ef9706` used six observations per simulated Agent.
+For 100 Agents (600 events), measured table and index growth was 0.47 MiB with capture
+off and 4.43 MiB with capture on. For 1,000 Agents (6,000 events), it was 4.38 MiB
+off and 43.03 MiB on, including 30.43 MiB of encrypted text. All expected rows arrived,
+the usage counter matched, and concurrent authenticated Installation reads succeeded.
+These were individual local runs with synthetic Agent IDs and a paced queue; they do
+not establish live runtime coverage, production performance, or quota defaults.
+
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
@@ -180,12 +194,3 @@ review and workload evidence. No export service or customer infrastructure is re
 - 2026-11-20 12:08: Adapt Milestone 3 to the Gateway plugin in #6397. (authoring-run/fb9d5c95-634f-48b0-b530-57f4e4070cf4 - fdfeb68f18ed3c13a1d6264c1873eedca50ba3a6)
 - 2026-11-19 13:59: Add Milestone 3 delivery and verification. (authoring-run/b27b9b49-3582-4508-b240-99f8b49e047d - 0a07df5f47c4f46422e79d3bf1a7127e6c20cc9a)
 - 2026-11-18 17:36: Refocus the draft on control-plane audit. (authoring-run/612e8009-6fb8-4bb3-8bca-d93dd03873a9 - cea7d46c6956c59ba9604a710022159930eb5aa4)
-
-M4 contract progress: the backend defines protected content descriptors and a single opt-in Installation policy with explicit retention and capacity bounds. Storage, independent content authorization, lifecycle enforcement, and producer coverage remain required before enablement.
-
-The protected-content primitive bounds input processing, strips attachment payloads
-and links recursively, and rejects unsupported retention timestamps. PostgreSQL
-has opt-in policy, separately encrypted payload storage, aggregate metadata and
-descriptor capacity, and bounded expiry primitives. The writer, policy endpoints,
-retrieval authorization, and runtime producers remain unfinished; capture cannot
-be enabled yet.

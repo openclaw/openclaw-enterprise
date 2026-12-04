@@ -936,7 +936,7 @@
       "when": 1787000000119,
       "tag": "0119_protected_audit_content",
       "breakpoints": true,
-      "sha256": "7652e5f4db53e588f79d559326af47463879b1abd9e57b4518da7bfbc848d853"
+      "sha256": "cd4c4778c0f8774f2635a472f9152fbd284ab2c7992415ca5b1d71289703c1b8"
     }
   ],
   "initialSchemaStates": {
@@ -950,8 +950,18 @@
     "ownerOnly": {
       "owner": "occ_migrator",
       "privileges": [
-        ["occ_migrator", "occ_migrator", "CREATE", false],
-        ["occ_migrator", "occ_migrator", "USAGE", false]
+        [
+          "occ_migrator",
+          "occ_migrator",
+          "CREATE",
+          false
+        ],
+        [
+          "occ_migrator",
+          "occ_migrator",
+          "USAGE",
+          false
+        ]
       ],
       "objects": 0,
       "defaultPrivileges": 0,
@@ -1353,18 +1363,18 @@
       "a6a769d17b9c68276924c072e59d3734a5133c726037004cd4ef6a011644643b",
       "bb2de0d118c680ab463695a543cca2d520028cf319be76700b5755f5544b5507"
     ],
-    "00f90d36df5ac8e20502d50c92b869c1bf2e510af38561d2c828d37ec91e3d7e": [
-      "03539e7f97b3eac3b344e7689a680a4d8c2f1de3123b383435ab7a0907acaa28",
-      "21cc58b51cfa8d17377a17edc5d3c3c8c4ab557317a55496dbd6e7ef14373a65",
-      "370187a44ef563145774559f59d864f72931d1ac08f7d35967adc05eda54d90e",
-      "4362cf5d07f1fffc20820579b274bd5e0618d5c9b344bba5ab5d7697021d273b",
-      "4d8ea4dfda855bad074545286de9abd720b04e612572145f75d06bd8e8ed902d",
-      "a2f290ef59803581406eba933041d2a3acedb21da80dbaa2035a8f556b3c1e3c",
-      "f935626dcdb2eac26cf625b9ba9ee77228ab867cc42d72cd20dbb0f22706e7df"
+    "8db2232d5cc0630f43560cf575c2c1f0b59280a3d8b6fd69d4535015da3d31c1": [
+      "10e6ee761484c3f8f9e1c0f0226d3134ac07ef1b94b651a413458d3af56f9d40",
+      "2a199c46bf0b08dc405daff178afc6e217c51567faa95189a198813466458a3b",
+      "8438c368fae3aa2132b0612e471f0f1d4da1d30d46ce5e5846e84d78d16b739e",
+      "a7492a311324968348ff4acc4a0412e34d7e699aeb5491f20e7d94f80e74a7a2",
+      "ae8b060332e2eef529237d735201af37af2e31b1567b9eda860e0b6efcb93f28",
+      "bd2c9fcd6a5c0271b065f08820bf8ebf97324aea19323fc1d3cae7f056ea2ffe",
+      "fe56996e9843eee3718bba07de30f065c00aa1c96876a2af8888b73bdd978d1f"
     ]
   },
   "catalogs": {
-    "completed": "00f90d36df5ac8e20502d50c92b869c1bf2e510af38561d2c828d37ec91e3d7e",
+    "completed": "8db2232d5cc0630f43560cf575c2c1f0b59280a3d8b6fd69d4535015da3d31c1",
     "empty": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "prePresetsMain": "7fe2e7ccc13ce974d03137b5117752ff03e7c001d2916d50c300ddbdf826207a",
     "main": "bd490d16dd23ec1ea722bb370155e9454fb52187bd2b16cd8a0fe277e3e41bde",

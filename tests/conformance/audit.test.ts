@@ -2569,7 +2569,7 @@ test("nested attachments expose details only across message, model, and tool con
       },
     ],
   };
-  for (const kind of ["message_input", "model_request", "tool_result"] as const) {
+  for (const kind of ["message_input", "model_request", "tool_arguments", "tool_result"] as const) {
     const result = cipher.protect(scope, kind, value, policy);
     assert.equal(result.descriptor.status, "redacted");
     assert.ok(result.payload);
@@ -2586,7 +2586,27 @@ test("nested attachments expose details only across message, model, and tool con
     ]) {
       assert.equal(opened.includes(forbidden), false, forbidden);
     }
+    const serialized = cipher.protect(scope, kind, JSON.stringify(value), policy);
+    assert.ok(serialized.payload);
+    assert.deepEqual(JSON.parse(cipher.open(scope, serialized.payload)), JSON.parse(opened));
+    const doubleEncoded = cipher.protect(
+      scope,
+      kind,
+      JSON.stringify(JSON.stringify(value)),
+      policy,
+    );
+    assert.ok(doubleEncoded.payload);
+    assert.deepEqual(JSON.parse(cipher.open(scope, doubleEncoded.payload)), JSON.parse(opened));
   }
+  const oversized = cipher.protect(
+    scope,
+    "tool_arguments",
+    '{"attachments":[{"data":"' + "x".repeat(5000) + '"}]}',
+    policy,
+  );
+  assert.equal(oversized.descriptor.status, "truncated");
+  assert.ok(oversized.payload);
+  assert.equal(cipher.open(scope, oversized.payload).includes("xxxxx"), false);
 });
 
 test("retention respects supported ISO timestamps and oversized inputs are bounded before traversal", () => {
