@@ -66,6 +66,7 @@ import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
 } from "../integration/sandbox-driver-installation-fixture.ts";
+import { fullyInView, prepareDismissTap, responseTo } from "./console-action-helpers.ts";
 import {
   apiRequests,
   asksBeforeUnload,
@@ -75,6 +76,7 @@ import {
   login,
   nativeValues,
   newPage,
+  nextFrames,
   nonAuthWriteRequests,
   operateDeniedSecretOption,
   pathRequests,
@@ -1144,6 +1146,53 @@ test("Credential Sources lists and creates public metadata; an exact create deni
   await loadingForm.waitFor({ state: "detached" });
   assert.equal(pathRequests(requests, "POST", base).length, 0);
 
+  await t.test("Source Cancel keeps its touch point while templates load", async (t) => {
+    const { page: phone } = await newPage(t, fixture, {
+      browser,
+      context: { viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true },
+    });
+    await login(phone, fixture, `/console/secrets?namespace=${namespace.id}`);
+    const requests = apiRequests(phone, fixture.origin);
+    await phone.route("**/*", (route) =>
+      route.request().method() === "GET" ? route.fallback() : route.abort(),
+    );
+    const held = await holdRequests(t, phone, templatesUrl, {
+      method: "GET",
+      afterServer: true,
+      once: true,
+    });
+    const opener = phone.getByRole("button", { name: "Create Credential Source", exact: true });
+    await opener.tap();
+    const dialog = phone.getByRole("dialog", { name: "Create Credential Source", exact: true });
+    const heading = dialog.getByRole("heading", { name: "Create Credential Source", exact: true });
+    const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+    await dialog
+      .getByText("Checking Source creation access and available templates…", {
+        exact: true,
+      })
+      .waitFor();
+    assert.equal((await held.requested)?.status(), 200);
+
+    assert.equal(await hasFocus(heading), true);
+    await phone.keyboard.press("Tab");
+    assert.equal(await hasFocus(cancel), true);
+    const tapCancel = await prepareDismissTap(dialog, cancel, "Cancel");
+
+    const loaded = responseTo(phone, "GET", templatesUrl);
+    held.release();
+    assert.equal((await loaded).status(), 200);
+    await dialog.getByLabel("Preset or Connection Template", { exact: true }).waitFor();
+    await nextFrames(phone);
+    assert.equal(await hasFocus(cancel), true, "loading templates keeps keyboard focus on Cancel");
+    await tapCancel();
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await hasFocus(opener), true, "Cancel returns focus to the opener");
+    assert.ok(
+      requests.every((request) => request.method === "GET"),
+      "cancellation is read-only",
+    );
+  });
+
   const fill = async (name: string, choice = "model:openai") => {
     const form = await open();
     const selector = form.getByLabel("Preset or Connection Template", {
@@ -1273,7 +1322,10 @@ test("Credential Sources lists and creates public metadata; an exact create deni
   await page.getByRole("row", { name: /Created before inventory denial/ }).waitFor();
 
   const deniedForm = await fill("Denied model");
+  await page.setViewportSize({ width: 320, height: 400 });
+  await deniedForm.getByRole("heading", { level: 2 }).scrollIntoViewIfNeeded();
   revokeAdministratorGrant(fixture, ["create", "credential_source"]);
+  const previousWrites = pathRequests(requests, "POST", base).length;
   const refused = page.waitForResponse(
     (answer) => answer.url() === fixture.origin + base && answer.request().method() === "POST",
   );
@@ -1281,8 +1333,13 @@ test("Credential Sources lists and creates public metadata; an exact create deni
   const denial = await refused;
   assert.equal(denial.status(), 403);
   const message = checked(ErrorResponse, await denial.json()).error.message;
-  await deniedForm.getByText(message, { exact: true }).waitFor();
+  assert.equal(
+    await fullyInView(deniedForm.getByText(message, { exact: true })),
+    true,
+    "Source create denial must be visible in the dialog panel",
+  );
   assert.equal(await deniedForm.getByLabel("Credential value", { exact: true }).inputValue(), "");
+  assert.equal(pathRequests(requests, "POST", base).length, previousWrites + 1);
   const inventory = await fixture.request("GET", base);
   assert.deepEqual(
     (inventory.data as { id: string }[]).map(({ id }) => id).sort(),
@@ -1304,6 +1361,18 @@ test("Credential Sources lists and creates public metadata; an exact create deni
 });
 
 test("Credentials creates an OAuth Template Source only after eligible-client consent returns through the real callback", async (t) => {
+  const scopes = [
+    "messages.read",
+    "attachments.read",
+    "calendars.read",
+    "contacts.read",
+    "conversations.read",
+    "events.read",
+    "groups.read",
+    "history.read",
+    "labels.read",
+    "notifications.read",
+  ];
   const issuer = await controlledOAuthIssuer(t);
   issuer.setTokenHandler(async ({ parameters }) => {
     assert.equal(parameters.get("grant_type"), "authorization_code");
@@ -1312,7 +1381,7 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
       refresh_token: "synthetic-refresh-token",
       token_type: "Bearer",
       expires_in: 3600,
-      scope: "messages.read",
+      scope: scopes.join(" "),
     });
   });
   const secrets = createTestSecretDriver({ id: "console-oauth-source-secret" });
@@ -1337,7 +1406,7 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
       issuer: issuer.issuer,
       authorizationUrl: issuer.authorizationUrl,
       tokenUrl: issuer.tokenUrl,
-      scopes: ["messages.read"],
+      scopes,
       destinations: [{ host: "api.support.test", port: 443, path: "/messages/**" }],
     },
   });
@@ -1395,14 +1464,15 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   const connectionsPath = `/namespaces/${namespace.id}/connections`;
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/secrets?namespace=${namespace.id}`);
+  const desktop = present(page.viewportSize());
+  await page.setViewportSize({ width: 320, height: 400 });
   await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
   const dialog = page.getByRole("dialog", {
     name: "Create Credential Source",
     exact: true,
   });
-  await dialog
-    .getByLabel("Preset or Connection Template", { exact: true })
-    .selectOption(`template:${templateId}`);
+  const choice = dialog.getByLabel("Preset or Connection Template", { exact: true });
+  await choice.selectOption(`template:${templateId}`);
   const clients = dialog.getByLabel("Credential Client", { exact: true });
   await clients.waitFor();
   assert.deepEqual(await clients.locator("option").allTextContents(), [
@@ -1412,21 +1482,93 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   assert.equal(await dialog.getByLabel("Source name", { exact: true }).count(), 0);
   assert.equal(await dialog.getByLabel("Credential value", { exact: true }).count(), 0);
   await clients.selectOption(clientId);
+
+  // Review the heading before activating the footer. A locator click could scroll the form.
+  const submit = dialog.getByRole("button", { name: "Continue to sign in", exact: true });
+  await waitForEnabled(submit);
+  await dialog.evaluate(async (node) => {
+    await Promise.all(node.getAnimations().map((animation) => animation.finished));
+  });
+  const pane = dialog.locator(".dialog-content");
+  const paneBox = await pane.boundingBox();
+  assert.ok(paneBox);
+  await page.mouse.move(paneBox.x + paneBox.width / 2, paneBox.y + paneBox.height / 2);
+  await page.mouse.wheel(0, -4000);
+  await page.waitForFunction((node) => node.scrollTop <= 1, await pane.elementHandle());
+  assert.equal(await fullyInView(dialog.getByRole("heading", { level: 2 })), true);
+  assert.equal(await fullyInView(submit), true);
+  const submitBox = await submit.boundingBox();
+  assert.ok(submitBox);
+  const point = { x: submitBox.x + submitBox.width / 2, y: submitBox.y + submitBox.height / 2 };
+  assert.equal(
+    await submit.evaluate(
+      (button, { x, y }) => button.contains(globalThis.document.elementFromPoint(x, y)),
+      point,
+    ),
+    true,
+  );
   // Client discovery does not grant Source creation: the real consent start must enforce create
   // on the exact Namespace before opening an external authorization flow or storing a Source.
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  const scopeFields = dialog.locator("fieldset");
+  const scopeState = () =>
+    scopeFields.locator("input").evaluateAll((inputs) =>
+      inputs.map((input) => ({
+        checked: input.matches(":checked"),
+        disabled: input.matches(":disabled"),
+      })),
+    );
+  const scopesWereDisabled = await scopeFields.evaluate((node) => node.matches(":disabled"));
+  const originalScopes = await scopeState();
   const restoreCreate = revokeAdministratorGrant(fixture, ["create", "credential_source"]);
+  const heldDenial = await holdRequests(t, page, fixture.origin + connectionsPath, {
+    method: "POST",
+    afterServer: true,
+    once: true,
+  });
   const refused = page.waitForResponse(
     (response) =>
       response.url() === fixture.origin + connectionsPath && response.request().method() === "POST",
   );
-  await dialog.getByRole("button", { name: "Continue to sign in", exact: true }).click();
+  await page.mouse.click(point.x, point.y);
+  assert.equal((await heldDenial.requested)?.status(), 403);
+  assert.equal(await choice.isDisabled(), true);
+  assert.equal(await clients.isDisabled(), true);
+  assert.equal(await scopeFields.evaluate((node) => node.matches(":disabled")), true);
+  assert.equal(await scopeFields.locator("input:enabled").count(), 0);
+  assert.equal(await submit.isDisabled(), true);
+  const writesWhileHeld = nonAuthWriteRequests(requests);
+  for (let step = 0; step < 2 && !(await hasFocus(cancel)); step++) {
+    await page.keyboard.press("Tab");
+  }
+  assert.equal(await hasFocus(cancel), true, "Tab reaches Cancel while consent is pending");
+  heldDenial.release();
   const denial = await refused;
   assert.equal(denial.status(), 403);
   const message = checked(ErrorResponse, await denial.json()).error.message;
-  await dialog.getByText(message, { exact: true }).waitFor();
+  const deniedMessage = dialog.getByText(message, { exact: true });
+  await deniedMessage.waitFor();
   assert.deepEqual((await fixture.request("GET", sourcePath)).data, []);
   assert.equal(issuer.requests.length, 0);
+  assert.equal(await choice.isEnabled(), true);
+  assert.equal(await choice.inputValue(), `template:${templateId}`);
+  assert.equal(await clients.isEnabled(), true);
+  assert.equal(await clients.inputValue(), clientId);
+  assert.equal(await scopeFields.evaluate((node) => node.matches(":disabled")), scopesWereDisabled);
+  assert.deepEqual(await scopeState(), originalScopes);
+  await nextFrames(page);
+  assert.equal(await hasFocus(cancel), true, "Consent denial preserves focus on Cancel");
+  assert.equal(await fullyInView(cancel), true);
+  assert.deepEqual(nonAuthWriteRequests(requests), writesWhileHeld, "No extra write on settlement");
+  assert.equal(pathRequests(requests, "POST", connectionsPath).length, 1);
+  assert.equal(pathRequests(requests, "POST", sourcePath).length, 0);
+  assert.equal(
+    await fullyInView(deniedMessage),
+    true,
+    "OAuth consent denial must be fully visible after submitting from the dialog heading",
+  );
   restoreCreate();
+  await page.setViewportSize(desktop);
 
   // Even a provider error must identify the expected issuer when it includes iss.
   await page.context().route(
@@ -1507,10 +1649,12 @@ test("a lost successful Source create reply blocks another create until Refresh 
   const { fixture } = await modelSourceFixture(t);
   const namespace = await readyNamespace(fixture, "Unknown Source create");
   const base = `/namespaces/${namespace.id}/credential-sources`;
-  const { page } = await newPage(t, fixture, { browser });
+  const { page } = await newPage(t, fixture, { browser, context: { hasTouch: true } });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
   await page.getByRole("link", { name: "Credentials", exact: true }).click();
+  const desktop = present(page.viewportSize());
+  await page.setViewportSize({ width: 320, height: 400 });
   const held = await holdRequests(t, page, fixture.origin + base, {
     method: "POST",
     afterServer: true,
@@ -1529,13 +1673,24 @@ test("a lost successful Source create reply blocks another create until Refresh 
   await form
     .getByLabel("Credential value", { exact: true })
     .fill("synthetic-source-uncertain-value");
-  await form.getByRole("button", { name: "Create Source", exact: true }).click();
+  // Review the name after entering the value, then submit from the fixed footer.
+  await form.getByRole("heading", { level: 2 }).scrollIntoViewIfNeeded();
+  await form.getByRole("button", { name: "Create Source", exact: true }).tap();
   assert.equal((await held.requested)?.status(), 201);
+  const pendingInView = await fullyInView(form.getByText("Creating Source…", { exact: true }));
+  assert.equal(await form.getByLabel("Credential value", { exact: true }).inputValue(), "");
   // A pending Source write must keep the Credentials page guarded against navigation.
   await page.goBack();
   await page.waitForURL(new RegExp(`/console/secrets\\?namespace=${namespace.id}`));
+  // Check settlement from the top even when the preceding progress message was in view.
+  await form.getByRole("heading", { level: 2 }).scrollIntoViewIfNeeded();
   held.release();
-  await form.getByText(/outcome is unknown/i).waitFor();
+  const recoveryInView = await fullyInView(form.getByText(/outcome is unknown/i));
+  assert.deepEqual(
+    { pendingInView, recoveryInView },
+    { pendingInView: true, recoveryInView: true },
+    "Source write progress and lost-reply recovery must be visible in the dialog panel",
+  );
   assert.equal(await form.getByLabel("Credential value", { exact: true }).inputValue(), "");
   assert.equal(
     await form.getByRole("button", { name: "Create Source", exact: true }).isDisabled(),
@@ -1544,6 +1699,7 @@ test("a lost successful Source create reply blocks another create until Refresh 
   await form.getByLabel("Credential value", { exact: true }).fill("synthetic-source-retry-value");
   await form.locator("form").evaluate((node: HTMLFormElement) => node.requestSubmit());
   await form.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.setViewportSize(desktop);
   const create = page.getByRole("button", {
     name: "Create Credential Source",
     exact: true,

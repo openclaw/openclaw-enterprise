@@ -418,7 +418,7 @@ export function renderCredentialSources(context: Context) {
       return;
     }
     const current = element("dialog", {
-      className: "dialog dialog--framed secret-dialog",
+      className: "dialog dialog--framed secret-dialog dialog--anchored-footer source-create-dialog",
       "aria-labelledby": "source-dialog-title",
     });
     dialog = current;
@@ -430,16 +430,13 @@ export function renderCredentialSources(context: Context) {
     const body = element("div", { className: "dialog-body" });
     const cancel = button("Cancel", closeDialog);
     const actions = element("div", { className: "dialog-actions" }, cancel);
-    current.append(
-      element(
-        "header",
-        { className: "dialog-header" },
-        element("p", {}, `${context.namespace?.name ?? context.namespaceId} / Credentials`),
-        heading,
-      ),
-      body,
-      actions,
+    const header = element(
+      "header",
+      { className: "dialog-header" },
+      element("p", {}, `${context.namespace?.name ?? context.namespaceId} / Credentials`),
+      heading,
     );
+    current.append(element("div", { className: "dialog-content" }, header, body), actions);
     current.addEventListener("cancel", (event) => {
       event.preventDefault();
       closeDialog();
@@ -593,6 +590,10 @@ export function renderCredentialSources(context: Context) {
     );
     const details = element("div", { className: "stack" });
     const result = element("div", { role: "status" });
+    const showResult = (content: HTMLElement) => {
+      result.replaceChildren(content);
+      result.scrollIntoView({ block: "nearest" });
+    };
     const form = element(
       "form",
       { id: "credential-source-form", novalidate: "" },
@@ -795,11 +796,17 @@ export function renderCredentialSources(context: Context) {
         return;
       }
       const active = new AbortController();
+      const oauthClientId = client.value;
+      const controls = [choice, client, ...details.querySelectorAll("fieldset")].filter(
+        (control) => !control.disabled,
+      );
       consentAttempt = active;
       pending = true;
-      choice.disabled = true;
       submit.disabled = true;
-      result.replaceChildren(element("p", {}, "Opening sign-in…"));
+      for (const control of controls) {
+        control.disabled = true;
+      }
+      showResult(element("p", {}, "Opening sign-in…"));
       try {
         const response = await authorizeInNewTab(
           () =>
@@ -808,13 +815,13 @@ export function renderCredentialSources(context: Context) {
               signal: active.signal,
               body: {
                 connectionTemplateId: template.id,
-                oauthClientId: client!.value,
+                oauthClientId,
                 ...(selectedScopes === undefined ? {} : { selectedScopes }),
               },
             }) as Promise<ConsentStart>,
           active.signal,
           () =>
-            result.replaceChildren(
+            showResult(
               element(
                 "p",
                 {},
@@ -826,7 +833,7 @@ export function renderCredentialSources(context: Context) {
           return;
         }
         if (response.outcome === "failed") {
-          result.replaceChildren(
+          showResult(
             statusBlock(
               "danger",
               "Sign-in did not finish",
@@ -848,7 +855,7 @@ export function renderCredentialSources(context: Context) {
           if (failure.status === 401) {
             context.onExpired();
           } else {
-            result.replaceChildren(
+            showResult(
               statusBlock(
                 "danger",
                 "Sign-in did not finish",
@@ -865,7 +872,9 @@ export function renderCredentialSources(context: Context) {
       } finally {
         consentAttempt = null;
         pending = false;
-        choice.disabled = false;
+        for (const control of controls) {
+          control.disabled = false;
+        }
         updateSubmit();
         if (active.signal.aborted) {
           closeDialog();
@@ -892,7 +901,7 @@ export function renderCredentialSources(context: Context) {
       choice.disabled = true;
       value.disabled = true;
       reveal.disabled = true;
-      result.replaceChildren(element("p", {}, "Creating Source…"));
+      showResult(element("p", {}, "Creating Source…"));
       let created = false;
       try {
         const request = context.request(path, {
@@ -935,9 +944,7 @@ export function renderCredentialSources(context: Context) {
         if (failure.status === 401) {
           context.onExpired();
         } else if (current.open && context.isCurrent()) {
-          result.replaceChildren(
-            statusBlock("danger", "Source not confirmed", createFailure(cause)),
-          );
+          showResult(statusBlock("danger", "Source not confirmed", createFailure(cause)));
           const outcomeUnknown = ![400, 403, 404, 429, 501].includes(failure.status ?? 0);
           const denied = failure.status === 403;
           submissionBlocked = outcomeUnknown || denied;

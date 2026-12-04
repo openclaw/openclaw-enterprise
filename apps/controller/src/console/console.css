@@ -3912,6 +3912,15 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   background: var(--color-surface-2);
   border-radius: var(--radius-sm);
 }
+.secret-consumers li + li {
+  margin-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-2);
+}
+.secret-consumers a + .resource-id {
+  display: block;
+  margin-top: var(--space-1);
+}
 .secret-value-field {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -3938,6 +3947,70 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .secret-dialog h4 {
   margin-bottom: var(--space-1);
+}
+/* Keep dismissal stationary when the content and footer fit. The dialog itself can
+   scroll when its viewport cap leaves too little room for both. */
+.dialog--anchored-footer[open] {
+  display: flex;
+  flex-direction: column;
+}
+.dialog--anchored-footer > .dialog-content {
+  min-height: 6rem;
+  overflow: auto;
+  scroll-padding-block: var(--space-2);
+}
+.dialog--anchored-footer > .dialog-actions {
+  flex: none;
+  align-items: end;
+  justify-content: space-between;
+}
+/* Keep the Secret name and actions in view while the consumer list scrolls. A long Namespace
+   or Secret name can scroll within the header without crowding out the list. */
+.secret-detail-dialog > .dialog-content {
+  display: flex;
+  flex-direction: column;
+  min-height: var(--space-10);
+}
+.secret-detail-dialog .dialog-header {
+  flex: none;
+  max-height: calc(
+    (100dvh - var(--visual-viewport-top, 0px) - var(--visual-viewport-bottom, 0px)) * 0.3
+  );
+  overflow: auto;
+  scroll-padding-block: var(--space-1);
+}
+.secret-detail-summary {
+  display: grid;
+  gap: var(--space-3);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+.secret-detail-summary p {
+  margin: 0;
+}
+.secret-detail-actions {
+  display: flex;
+  justify-content: space-between;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3) clamp(var(--space-4), 4vw, var(--space-6));
+  border-bottom: 1px solid var(--color-border);
+}
+.dialog--anchored-footer.source-create-dialog {
+  height: 52rem;
+}
+.source-create-dialog > .dialog-content {
+  flex: 1;
+}
+@media (width > 760px) {
+  .secret-detail-dialog {
+    --dialog-bottom: max(var(--space-4), calc(50% - 15rem));
+    top: var(--space-4);
+    bottom: var(--dialog-bottom);
+    max-height: calc(100% - var(--dialog-bottom) - var(--space-4));
+    margin: auto auto 0;
+  }
 }
 @keyframes dialog-open {
   from {
@@ -4036,6 +4109,28 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding-block: var(--space-4);
   border-top: 1px solid var(--color-border);
   background: var(--color-surface-2);
+}
+/* The reader may zoom a tall phone until only a few lines fit between the header and actions. */
+.secret-detail-dialog .dialog-body {
+  min-height: var(--space-10);
+  overflow: auto;
+  scroll-padding-block: var(--space-2);
+}
+@media (max-height: 480px) {
+  :is(.secret-detail-dialog, .secret-editor-dialog) :is(.dialog-header, .dialog-body),
+  :is(.secret-detail-dialog, .secret-editor-dialog) > .dialog-actions,
+  .secret-detail-dialog .secret-detail-actions {
+    padding-block: var(--space-2);
+  }
+}
+/* When the header and actions would crowd out the details, scroll all three together. */
+@media (max-height: 280px) {
+  .secret-detail-dialog > .dialog-content {
+    display: block;
+  }
+  .secret-detail-dialog .dialog-header {
+    max-height: none;
+  }
 }
 @media (max-width: 760px) {
   .agent-card {

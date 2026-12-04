@@ -34,6 +34,22 @@ JavaScript at that URL. Run `pnpm typecheck` to check the browser code.
   dismissal first in `.dialog-actions`. The `button()` helper defaults to
   `type="button"`. To submit, use a `type="submit"` button associated with the
   form and handle the form’s `submit` event so Enter and clicking take the same path.
+  If loading can move the dismissal button, use `.dialog--anchored-footer`.
+  Keep `.dialog-actions` outside the scrolling `.dialog-content`. In Secret
+  Create and Replace value forms, keep Close and submit in view while the
+  heading and fields scroll. Keep feedback accessible when it requires action.
+  In a Secret inspector, keep the name and actions visible while the details
+  scroll. Make Replace value prominent and keep Delete Secret separate, with
+  less emphasis when it is unavailable. Put the Secret ID on its own line in
+  the details, followed by explanations, consumer links with their IDs, and
+  restricted references. Keep Close at the bottom left while details load.
+  Start keyboard focus on the name, followed by the actions, readable links,
+  and Close. Close and Escape restore focus to the opener. Preserve refusals
+  and unavailable reasons, including when the reader must scroll to reach them.
+  In extremely short windows, let the header, actions, and details scroll
+  together above Close.
+  On desktop, reserve a dialog height or set its bottom inset so dismissal stays
+  in place, as in `.source-create-dialog` and `.secret-detail-dialog`.
 - **Feedback.** `statusBlock(tone, label, body)` uses `info`, `success`, `warning`,
   or `danger`. Say what happened and what the person can do next. Before reporting
   success or granting access that depends on a write, verify that the response identifies
