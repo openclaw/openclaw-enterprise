@@ -1,6 +1,6 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-03"
+updated: "2026-12-04"
 last_updated_session: "authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649"
 ---
 
@@ -82,6 +82,13 @@ worker compositions use a separate one-connection pool for audit writes.
 apply to the writer, never to permission for the originating action. A process
 crash can lose in-memory events; health counts only losses the process observed.
 
+`packages/occ/src/audit-capture-observer.ts:AuditCaptureObserver` refreshes
+bounded Installation and Namespace snapshots in the background. It separately
+refreshes recently used Namespaces outside the startup prefix, and treats an
+unknown or expired policy as unavailable. The writer rechecks the effective
+policy version; a matching committed descriptor completes an exact replay even
+if the policy changed after the first commit.
+
 ### 4. Worker safety depends on work State
 
 `packages/occ/src/state/postgres-work-queue.ts:PostgresWorkQueue` commits claims,
@@ -143,6 +150,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 13:34: Trace bounded policy snapshots and committed descriptor replay. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 2c6107fa)
 
 - 2026-12-04: Preserve the distinction between Repository broker receipts and retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb)
 

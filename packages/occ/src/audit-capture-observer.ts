@@ -22,6 +22,10 @@ export interface CaptureStartupSnapshot {
   readonly installation: VersionedPolicy<InstallationAuditCapturePolicy>;
   readonly namespaces: readonly { readonly id: string; readonly policy: EffectiveCapturePolicy }[];
   readonly completeOverrides: boolean;
+  readonly recentNamespaces?: readonly {
+    readonly id: string;
+    readonly policy: EffectiveCapturePolicy;
+  }[];
 }
 interface Snapshot {
   readonly policy: EffectiveCapturePolicy;
@@ -35,6 +39,8 @@ export class AuditCaptureObserver {
   private installation: VersionedPolicy<InstallationAuditCapturePolicy> | undefined;
   private installationRefreshedAt = 0;
   private readonly snapshots = new Map<string, Snapshot>();
+  private readonly recent = new Map<string, Snapshot>();
+  private readonly recentlyUsed = new Map<string, true>();
   private readonly refreshing = new Map<string, AbortController>();
   private closed = false;
   private generation = 0;
@@ -51,6 +57,7 @@ export class AuditCaptureObserver {
     readonly startup: (
       installationId: string,
       signal: AbortSignal,
+      recentNamespaceIds: readonly string[],
     ) => Promise<CaptureStartupSnapshot>;
     readonly deliver: (event: AuditEvent, content: readonly SealedAuditContent[]) => void;
     readonly loss: (reason: string) => void;
@@ -84,14 +91,21 @@ export class AuditCaptureObserver {
     this.prewarming = true;
     const generation = this.generation;
     try {
-      const loaded = await this.options.startup(installationId, AbortSignal.timeout(250));
+      const loaded = await this.options.startup(installationId, AbortSignal.timeout(250), [
+        ...this.recentlyUsed.keys(),
+      ]);
       if (this.closed || generation !== this.generation) {
         return;
       }
       this.rememberInstallation(loaded.installation);
       this.snapshots.clear();
       for (const namespace of loaded.namespaces.slice(0, 1024)) {
-        this.save(namespace.id, namespace.policy);
+        this.snapshots.set(namespace.id, { policy: namespace.policy, refreshedAt: Date.now() });
+      }
+      for (const namespace of loaded.recentNamespaces ?? []) {
+        if (this.recentlyUsed.has(namespace.id)) {
+          this.recent.set(namespace.id, { policy: namespace.policy, refreshedAt: Date.now() });
+        }
       }
       this.completeOverrides = loaded.completeOverrides;
     } catch {
@@ -103,6 +117,7 @@ export class AuditCaptureObserver {
   rememberInstallation(record: VersionedPolicy<InstallationAuditCapturePolicy>): void {
     if (this.installation?.version !== record.version) {
       this.snapshots.clear();
+      this.recent.clear();
       for (const abort of this.refreshing.values()) {
         abort.abort();
       }
@@ -120,8 +135,9 @@ export class AuditCaptureObserver {
     this.save(namespaceId, policy);
   }
   private current(namespaceId: string): EffectiveCapturePolicy | undefined {
+    this.touch(namespaceId);
     const now = Date.now();
-    const snapshot = this.snapshots.get(namespaceId);
+    const snapshot = this.recent.get(namespaceId) ?? this.snapshots.get(namespaceId);
     if (snapshot) {
       return now - snapshot.refreshedAt <= MAX_AGE_MS ? snapshot.policy : undefined;
     }
@@ -129,9 +145,7 @@ export class AuditCaptureObserver {
     if (
       installation &&
       now - this.installationRefreshedAt <= MAX_AGE_MS &&
-      (!installation.policy.enabled ||
-        !installation.policy.allowNamespaceOverride ||
-        this.completeOverrides)
+      (!installation.policy.allowNamespaceOverride || this.completeOverrides)
     ) {
       return effectiveCapturePolicy(installation);
     }
@@ -142,10 +156,17 @@ export class AuditCaptureObserver {
     return policy?.enabled ? policy.maxItemBytes : undefined;
   }
   private save(namespaceId: string, policy: EffectiveCapturePolicy): void {
-    if (this.snapshots.size >= 1024 && !this.snapshots.has(namespaceId)) {
-      this.snapshots.delete(this.snapshots.keys().next().value!);
+    this.touch(namespaceId);
+    this.recent.set(namespaceId, { policy, refreshedAt: Date.now() });
+  }
+  private touch(namespaceId: string): void {
+    this.recentlyUsed.delete(namespaceId);
+    this.recentlyUsed.set(namespaceId, true);
+    if (this.recentlyUsed.size > 256) {
+      const oldest = this.recentlyUsed.keys().next().value!;
+      this.recentlyUsed.delete(oldest);
+      this.recent.delete(oldest);
     }
-    this.snapshots.set(namespaceId, { policy, refreshedAt: Date.now() });
   }
   private warm(installationId: string, namespaceId: string): void {
     if (this.closed || this.refreshing.has(namespaceId) || this.refreshing.size >= 32) {

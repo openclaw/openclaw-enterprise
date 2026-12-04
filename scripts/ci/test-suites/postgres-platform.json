@@ -353,7 +353,8 @@
         "an audit outage permits exact-grant evidence reads and denies a signed-in caller without that grant",
         "a lost checked-out audit connection leaves the API serving permitted requests",
         "PostgreSQL audit shutdown expires a blocked writer without waiting for the ledger lock",
-        "protected writes reserve capacity once across lost replies, competing writers and concurrent expiry"
+        "protected writes reserve capacity once across lost replies, competing writers and concurrent expiry",
+        "policy changes after a lost COMMIT reply preserve the original disabled descriptor"
       ]
     },
     {

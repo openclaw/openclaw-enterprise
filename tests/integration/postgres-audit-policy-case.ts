@@ -252,4 +252,43 @@ export async function checkAuditCapturePolicy(
         )
       ).rows[0]?.original_status === "unavailable",
   );
+  await state.captureObserver.start(controller.installation.id);
+  try {
+    const before = state.auditDelivery.health().lostContentItems;
+    const disabledId = `aud_${randomUUID()}`;
+    state.captureObserver.observe(
+      {
+        id: disabledId,
+        schemaVersion: 2,
+        source: "occ",
+        installationId: controller.installation.id,
+        namespaceId,
+        occurredAt: new Date().toISOString(),
+        kind: "runtime_activity",
+        actorId: principal.id,
+        action: "agent.message.received",
+        resource: { kind: "agent", id: target.agent.id, namespaceId },
+        outcome: "success",
+      },
+      [{ kind: "message_input", value: "not captured" }],
+      secret,
+    );
+    await waitUntil(
+      "disabled capture with a retained Namespace override",
+      async () =>
+        (
+          await pool.query(
+            "SELECT original_status FROM occ.audit_content_descriptors WHERE event_id=$1",
+            [disabledId],
+          )
+        ).rows[0]?.original_status === "disabled",
+    );
+    assert.equal(
+      state.auditDelivery.health().lostContentItems,
+      before,
+      "disabled capture must not manufacture a gap",
+    );
+  } finally {
+    state.captureObserver.stop();
+  }
 }

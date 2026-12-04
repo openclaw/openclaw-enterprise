@@ -83,6 +83,88 @@ test("HTTP capture does not present a text choice alone as a complete mixed-choi
   );
 });
 
+test("recent Namespaces outside a 1024-override prefix remain warm across sparse traffic", async (t) => {
+  const installation = {
+    version: "install",
+    policy: {
+      enabled: true,
+      allowNamespaceOverride: true,
+      allowAuditDeletion: false,
+      contentRetentionDays: 1,
+      maxItemBytes: 1024,
+      capacityBytes: 8192,
+    } as const,
+  };
+  const inherited = {
+    version: "install",
+    enabled: true,
+    contentRetentionDays: 1,
+    maxItemBytes: 1024,
+    capacityBytes: 8192,
+  };
+  const outside = { ...inherited, version: "install.override-1025" };
+  const prefix = Array.from({ length: 1024 }, (_, i) => ({
+    id: `prefix-${i}`,
+    policy: { ...inherited, version: `install.override-${i}` },
+  }));
+  const seen: AuditEvent[] = [];
+  const recentRequests: string[][] = [];
+  const observer = new AuditCaptureObserver({
+    load: async (_i: string, id: string) => (id === "outside" ? outside : inherited),
+    startup: async (_i: string, _signal: AbortSignal, ids: readonly string[]) => {
+      recentRequests.push([...ids]);
+      return {
+        installation,
+        namespaces: prefix,
+        completeOverrides: false,
+        recentNamespaces: ids.map((id) => ({ id, policy: id === "outside" ? outside : inherited })),
+      };
+    },
+    deliver: (event: AuditEvent) => seen.push(event),
+    loss: () => {},
+    failure: () => {},
+  });
+  t.after(() => observer.close());
+  await observer.start("ins_test");
+  const observe = (id: string) =>
+    observer.observe(
+      {
+        id: `aud_${randomUUID()}`,
+        actorId: "unresolved",
+        installationId: "ins_test",
+        namespaceId: id,
+        occurredAt: new Date().toISOString(),
+        kind: "runtime_activity",
+        action: "agent.message.received",
+        resource: { kind: "agent", id: "agt_test", namespaceId: id },
+        outcome: "success",
+      },
+      [{ kind: "message_input", value: "hello" }],
+      "s".repeat(32),
+    );
+  observe("outside");
+  observe("inheriting");
+  await setImmediate();
+  observe("outside");
+  observe("inheriting");
+  assert.deepEqual(
+    seen.slice(-2).map((e) => e.content?.[0]?.status),
+    ["captured", "captured"],
+  );
+  await waitUntil(
+    "periodic refresh includes recent Namespaces",
+    () => recentRequests.some((ids) => ids.includes("outside") && ids.includes("inheriting")),
+    { timeoutMs: 2500 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 3100));
+  observe("outside");
+  observe("inheriting");
+  assert.deepEqual(
+    seen.slice(-2).map((e) => e.content?.[0]?.status),
+    ["captured", "captured"],
+  );
+});
+
 // Real Fastify, authentication and native IAM admission. No runtime completion is simulated.
 test("HTTP chat authenticates and authorizes the exact Agent before reporting unavailable revisions", async (t) => {
   const f = await createConsoleAppFixture(t);

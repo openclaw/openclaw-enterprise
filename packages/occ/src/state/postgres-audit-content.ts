@@ -115,9 +115,6 @@ export async function appendProtectedAuditContent(
           capturePolicyVersion: original.capturePolicyVersion,
         }
       : original;
-    if (staleDisabled) {
-      lost++;
-    }
     const ref = reference(descriptor);
     const payload = ref ? payloads.get(ref) : undefined;
     if (
@@ -173,8 +170,13 @@ export async function appendProtectedAuditContent(
               same_expiry: boolean | null;
             }
           | undefined;
-        if (row?.original_status === "unavailable" && row.ref === null && payload) {
-          lost++;
+        if (
+          row?.ref === null &&
+          ((original.status === "disabled" && row.original_status === "disabled") ||
+            (row.original_status === "unavailable" && (payload || staleDisabled)))
+        ) {
+          // A committed disposition is authoritative on an exact delivery retry,
+          // even if policy changed after the first COMMIT acknowledgement was lost.
           await client.query("RELEASE SAVEPOINT audit_content_item");
           continue;
         }
@@ -194,6 +196,9 @@ export async function appendProtectedAuditContent(
           await client.query("RELEASE SAVEPOINT audit_content_item");
           continue;
         }
+      }
+      if (inserted.rowCount && staleDisabled) {
+        lost++;
       }
       if (payload && ref) {
         const sealed = Buffer.from(payload.sealed, "base64");
