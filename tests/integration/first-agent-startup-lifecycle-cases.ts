@@ -665,6 +665,74 @@ export function registerFirstAgentLockAndRecordCases({
     },
   );
 
+  test("first-Agent explains an invalid saved credential reference without changing the run", async (t) => {
+    const requests: string[] = [];
+    const reads: Record<string, unknown> = {
+      "/installation": { id: "ins_test" },
+      "/namespaces": [{ id: "ns_test", name: "default" }],
+      "/namespaces/ns_test": { id: "ns_test", status: "ready" },
+    };
+    const { directory, engineLog, env } = await k3dFixture(t, "none", (request, response) => {
+      const url = request.url ?? "";
+      requests.push(`${request.method} ${url}`);
+      const data = reads[url];
+      response.writeHead(data === undefined ? 400 : 200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify(data === undefined ? { error: { code: "INVALID_REQUEST" } } : { data }),
+      );
+    });
+    const name = "state-contract-test";
+    const recordPath = join(
+      directory,
+      `first-agent-${createHash("sha256").update(name).digest("hex").slice(0, 32)}.json`,
+    );
+
+    for (const [harness, id, ...args] of [
+      ["codex", "sec_abcd", "--prompt", "hello"],
+      ["codex", "sec_abcd", "--replace-key"],
+      ["codex", "placeholder/../fixture-private-marker"],
+      ["openclaw", "", "--replace-key"],
+    ] as const) {
+      const source = harness === "openclaw";
+      const saved = `${JSON.stringify({
+        version: 3,
+        authMethod: "api_key",
+        name,
+        namespaceId: "ns_test",
+        model: "gpt-test",
+        harness,
+        sandboxDriver: "none",
+        controlUi: false,
+        ...(source
+          ? { credentialSourceName: "fixture-secret-name", credentialSourceId: id }
+          : { secretName: "fixture-secret-name", secretId: id }),
+      })}\n`;
+      await writeFile(recordPath, saved, { mode: 0o600 });
+
+      const output = await runFirstAgentAsync(env, "--harness", harness, ...args);
+      assert.match(
+        output,
+        source ? /invalid saved Credential Source reference/ : /invalid saved Secret reference/,
+      );
+      assert.match(output, /Keep the record.*occ namespace list/);
+      assert.match(
+        output,
+        source
+          ? /occ --namespace <namespace-id> credential-source list/
+          : /occ --namespace <namespace-id> secret list/,
+      );
+      assert.doesNotMatch(output, /sec_abcd|fixture-private-marker|fixture-secret-name/);
+      assert.deepEqual(requests.splice(0), [
+        "GET /installation",
+        "GET /namespaces",
+        "GET /namespaces/ns_test",
+      ]);
+      assert.equal(await readFile(recordPath, "utf8"), saved);
+      await assert.rejects(lstat(`${recordPath}.lock`), { code: "ENOENT" });
+      await assert.rejects(lstat(engineLog), { code: "ENOENT" });
+    }
+  });
+
   test("first-Agent refuses an unrecognized saved record without calling it old", async (t) => {
     const { directory, engineLog, env } = await k3dFixture(t);
     const recordPath = join(

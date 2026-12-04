@@ -11,7 +11,12 @@ import { isDeepStrictEqual } from "node:util";
 
 import { defaultAgentModel } from "../apps/controller/src/console/agents/starter-model.mts";
 import { deriveNativeAdminHost } from "../apps/controller/src/gateway/native-admin-host.ts";
-import { isName, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
+import {
+  CREDENTIAL_SOURCE_ID_PATTERN,
+  isName,
+  isSecretId,
+  NAME_RULE,
+} from "../packages/contracts/src/api/plain-text.ts";
 import { createFirstAgentApi, type FirstAgentApi } from "./first-agent-api.ts";
 import { findFirstAgentSecret } from "./first-agent-database.ts";
 import { collectFirstAgentDiagnostics } from "./first-agent-diagnostics.ts";
@@ -1119,6 +1124,19 @@ async function main(options: Options) {
       (process.env.OPENAI_API_KEY || process.env.OPENAI_API_KEY_FILE)
     ) {
       throw new Error("Select only one model authentication method.");
+    }
+    const savedId = usesSource ? record.credentialSourceId : record.secretId;
+    if (savedId !== undefined) {
+      const valid = usesSource
+        ? typeof savedId === "string" && new RegExp(CREDENTIAL_SOURCE_ID_PATTERN, "u").test(savedId)
+        : isSecretId(savedId);
+      if (!valid) {
+        const kind = usesSource ? "Credential Source" : "Secret";
+        const command = usesSource ? "credential-source" : "secret";
+        throw new Error(
+          `The local first-Agent record has an invalid saved ${kind} reference. Keep the record. Ask the Local Setup operator to find the default Namespace ID with occ namespace list, then check the recorded ${kind} name with occ --namespace <namespace-id> ${command} list. A new Agent name starts a separate run.`,
+        );
+      }
     }
     // A repeat turn on an existing revision does not need the provisioning controller.
     if (!record.agentId || options.replaceKey) {
