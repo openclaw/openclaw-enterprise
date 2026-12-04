@@ -13,6 +13,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import type { PlatformOperation, PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
 import {
   adminEmail,
@@ -180,10 +181,19 @@ export async function persistNamespaceLifecycle(context: TestContext): Promise<v
   assert.equal(created.data.status, "provisioning");
   const namespaceId = created.data.id;
 
-  const ledger = await state.transact((unit) => unit.audit.list());
-  const creation = ledger.find(
-    (event) => event.action === "openclaw.namespaces.create" && event.resource.id === namespaceId,
-  );
+  const { ledger, creation } = await waitFor("Namespace creation and request records", async () => {
+    const ledger = await state.transact((unit) => unit.audit.list());
+    const creation = ledger.find(
+      (event) => event.action === "openclaw.namespaces.create" && event.resource.id === namespaceId,
+    );
+    if (!creation?.requestId) {
+      return undefined;
+    }
+    const requests = ledger.filter(
+      (event) => event.kind === "api_request" && event.requestId === creation.requestId,
+    );
+    return requests.length >= 2 ? { ledger, creation } : undefined;
+  });
   assert.ok(creation?.requestId);
   assert.deepEqual(
     ledger

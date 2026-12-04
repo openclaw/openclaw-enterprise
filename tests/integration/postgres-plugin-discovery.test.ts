@@ -31,6 +31,7 @@ import {
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import { deferred } from "../helpers/deferred.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
@@ -781,13 +782,16 @@ test(
       });
     const denied = await memberPatch(body);
     assert.equal(denied.statusCode, 403, denied.body);
-    const deniedAudit = await pool.query(
-      `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+    const deniedAudit = await waitFor("denied plugin update audit", async () => {
+      const observed = await pool.query(
+        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
        AND action='openclaw.agents.update' AND kind='authorization_denial'
        AND details->'__occAuditMetadata'->>'requestId'=$4`,
-      [namespaceId, agentId, subjectId, denied.json().meta.requestId],
-    );
+        [namespaceId, agentId, subjectId, denied.json().meta.requestId],
+      );
+      return observed.rows.length >= 1 ? observed : undefined;
+    });
     assert.deepEqual(deniedAudit.rows, [
       {
         authorization: {
