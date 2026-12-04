@@ -284,3 +284,12 @@ export class AuditEventFactory {
 
 export { AuditWriteFailure, BackgroundAuditDelivery } from "./background-delivery.ts";
 export type { AuditDeliveryHealth, BackgroundAuditDeliveryOptions } from "./background-delivery.ts";
+
+export { auditContentCipher, effectiveCapturePolicy } from "./protected-content.ts";
+export type {
+  AuditContentScope,
+  EffectiveCapturePolicy,
+  ProtectedAuditContent,
+  SealedAuditContent,
+  VersionedPolicy,
+} from "./protected-content.ts";

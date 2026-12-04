@@ -19,6 +19,8 @@ import {
   AuditEventFactory,
   AuditWriteFailure,
   BackgroundAuditDelivery,
+  auditContentCipher,
+  effectiveCapturePolicy,
   InMemoryAuditSink,
   createRuntimeAuditReplaySigner,
   normalizeRuntimeToolName,
@@ -2366,4 +2368,84 @@ test("protected audit content descriptors and opt-in policy require explicit, co
     Check(AuditContentDescriptorSchema, { ...descriptor, status: "disabled", ref: randomUUID() }),
     false,
   );
+});
+
+test("protected content stays off by default, respects the Installation ceiling, and seals credential-filtered content to its exact scope", () => {
+  const cipher = auditContentCipher("test-only-secret-for-protected-audit-content-12345");
+  const scope = {
+    installationId: "ins_a",
+    namespaceId: "ns_a",
+    agentId: "agt_a",
+    eventId: "aud_a",
+  };
+  const off = effectiveCapturePolicy();
+  assert.deepEqual(cipher.protect(scope, "message_input", "private prompt", off), {
+    descriptor: { kind: "message_input", status: "disabled", capturePolicyVersion: "off" },
+  });
+  const installation = {
+    version: "install-1",
+    policy: {
+      enabled: true as const,
+      allowNamespaceOverride: true,
+      allowAuditDeletion: false,
+      contentRetentionDays: 3,
+      maxItemBytes: 1024,
+      capacityBytes: 4096,
+    },
+  };
+  assert.equal(
+    effectiveCapturePolicy(installation, { version: "ns-1", policy: { enabled: false } }).enabled,
+    false,
+  );
+  assert.equal(
+    effectiveCapturePolicy(
+      {
+        version: "off-1",
+        policy: { enabled: false, allowNamespaceOverride: true, allowAuditDeletion: false },
+      },
+      { version: "ns-1", policy: { enabled: true } },
+    ).enabled,
+    false,
+  );
+  const policy = effectiveCapturePolicy(installation);
+  const protectedResult = cipher.protect(
+    scope,
+    "tool_result",
+    { output: "hello", authorization: "Bearer abcdefghijklmnop", password: "test-secret" },
+    policy,
+    new Date("2026-01-01T00:00:00Z"),
+  );
+  assert.equal(protectedResult.descriptor.status, "redacted");
+  assert.ok(protectedResult.payload);
+  assert.equal(JSON.stringify(protectedResult).includes("test-secret"), false);
+  assert.equal(protectedResult.payload.expiresAt, "2026-01-04T00:00:00.000Z");
+  assert.deepEqual(JSON.parse(cipher.open(scope, protectedResult.payload)), {
+    output: "hello",
+    authorization: "[REDACTED]",
+    password: "[REDACTED]",
+  });
+  assert.throws(() => cipher.open({ ...scope, agentId: "agt_other" }, protectedResult.payload!), {
+    message: /authenticate data/,
+  });
+  const attachment = cipher.protect(
+    scope,
+    "attachment_details",
+    {
+      filename: "document.pdf",
+      size: 10,
+      downloadUrl: "https://secret.example/token",
+      bytes: "binary",
+    },
+    policy,
+  );
+  assert.ok(attachment.payload);
+  assert.deepEqual(JSON.parse(cipher.open(scope, attachment.payload)), {
+    filename: "document.pdf",
+    size: 10,
+  });
+  const tiny = { ...policy, maxItemBytes: 5 };
+  const truncated = cipher.protect(scope, "message_output", "hi 🌻 there", tiny);
+  assert.equal(truncated.descriptor.status, "truncated");
+  assert.ok(truncated.payload);
+  assert.equal(cipher.open(scope, truncated.payload), "hi ");
 });
