@@ -171,25 +171,25 @@ confirms Pod and credential removal before settling withdrawal.
 
 ### Token renewal after release
 
-TokenService saves the replacement before the Proxy writes the refresh Secret.
-The Worker checks custody before and after reading it. Version, value and effective
-expiry must match. The local issuer checks the clock before serving the token.
+TokenService saves replacements before the Proxy updates the refresh Secret.
+Worker custody checks bracket the read and compare version, value and expiry.
+The local issuer checks expiry before use. Pending delivery or concurrent rotation
+allows retry next pass. Pending defers DNS refresh, retains the revision and
+grants no access. Persistent mismatches fail. Stop and withdrawal are unchanged.
 
 Before writing `-refresh`, [`assertRenewalAuthorized`](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
-runs `renewalAuthorizer` (bound in
-[`apps/controller/src/composition/token-service.ts:installTokenServiceDriver`](../../apps/controller/src/composition/token-service.ts)).
-It verifies driver selection, active revision state, binding snapshots, Git routes, and
-revision-wide pending credential or finite repository withdrawal guards (removal,
-retirement, or expiry cleanup). Live IAM `credential_source:operate` authorization is
-checked only for the pushed Source, so losing `operate` permission on an unrelated bound
-Source does not block another Source's renewal while no revision-wide withdrawal is pending.
+runs `renewalAuthorizer` ([`installTokenServiceDriver`](../../apps/controller/src/composition/token-service.ts)),
+verifying driver selection, active revision state, binding snapshots, Git routes, and
+revision-wide pending credential or finite repository withdrawals. Live IAM
+`credential_source:operate` is checked only for the pushed Source, so losing `operate`
+on an unrelated Source does not block another Source's renewal without a pending withdrawal.
 
-If delivery was pending or the version changed during the read, the Worker retries
-a stale version on the next pass. Pending delays DNS refresh without retiring the
-revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
-
-If an OAuth renewal does not reach the Pod, the projection stays `pending`
-until the Pod's token expires, then fails with `CREDENTIAL_SOURCE_VERSION_CHANGED`.
+For OAuth, a matching entry can report `ready`. The daemon still checks expiry
+on use. If the versions differ, an unexpired entry stays `pending`. For an expired
+entry, the Proxy reads the Secret once more. A different, unexpired entry for
+that Source stays `pending` until the next check verifies it against custody.
+Otherwise the Proxy reports `CREDENTIAL_SOURCE_VERSION_CHANGED`. An absent first
+Secret can be pending. An existing Secret without `tokens.json` fails.
 
 After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
 reads `-refresh` on each rotating token lookup. Git and draft requests share
