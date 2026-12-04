@@ -1236,6 +1236,7 @@ async function assertSavedRuntime(
   revisionId: string,
   turnId: string,
   expected: readonly [kind: AuditContentKind, marker: string, eventIdOrAction: string][],
+  toolCallId?: string,
 ) {
   const selects = (event: { id: string; action: string }, key: string) =>
     event.id === key || event.action === key;
@@ -1245,7 +1246,12 @@ async function assertSavedRuntime(
       const page = await reader.readAudit(undefined, undefined, 6);
       const records = page.events
         .filter((e) => e.event === "agent_activity")
-        .filter((e) => e.details.agentRevisionId === revisionId && e.details.turnId === turnId);
+        .filter(
+          (e) =>
+            e.details.agentRevisionId === revisionId &&
+            e.details.turnId === turnId &&
+            (!toolCallId || e.details.toolCallId === toolCallId),
+        );
       const state = records.map((e) => ({
         action: e.action,
         source: e.source,
@@ -1276,6 +1282,14 @@ async function assertSavedRuntime(
         if (kind === "model_request" || kind === "model_response") {
           assert.equal(event.details.observationUnit, "turn");
           assert.equal(event.details.attemptId, undefined, "a turn hook invented a model attempt");
+        }
+        if (kind === "tool_result") {
+          assert.equal(event.details.provenance, "after_tool_call_hook");
+          assert.equal(
+            event.details.attemptId,
+            undefined,
+            "a call-only hook invented a tool attempt",
+          );
         }
         const saved = await reader.readContent(event.id, item.ref);
         assert.deepEqual(wireField(saved, "descriptor"), item);
@@ -1684,10 +1698,16 @@ export async function proveEmbeddedFileToolAudit(
             e.details.toolCallId === link.details.toolCallId,
         );
         assert.ok(request && result);
-        await assertSavedRuntime(reader, revisionId, link.details.turnId, [
-          ["tool_arguments", file, request.id],
-          ["tool_result", marker, result.id],
-        ]);
+        await assertSavedRuntime(
+          reader,
+          revisionId,
+          link.details.turnId,
+          [
+            ["tool_arguments", file, request.id],
+            ["tool_result", marker, "agent.tool_call.result_observed"],
+          ],
+          link.details.toolCallId,
+        );
         log(`${agent.label}: saved tool arguments and result matched the ${scenario} read`);
       }
       const content = await readMessage(link.id);
