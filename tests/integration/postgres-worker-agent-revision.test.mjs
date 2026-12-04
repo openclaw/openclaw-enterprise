@@ -447,6 +447,7 @@ revisionTest(
     const secondActive = await fixture.activePointer(normal);
     assert.equal(secondActive.rows[0].active_revision_id, second.id);
 
+    await fixture.waitForAudit();
     const denial = await fixture.observerPool.query(
       `SELECT kind, action, resource_id, outcome
        FROM occ.audit_events
@@ -1085,6 +1086,7 @@ for (const scenario of [
   revisionTest(scenario.name, async (fixture) => {
     const [{ candidate }] = await runRuntimeFailureCases(fixture, [scenario]);
     if (scenario.label === "rejected-runtime") {
+      await fixture.waitForAudit();
       const evidence = await fixture.observerPool.query(
         `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
          WHERE resource_id = $1 AND details->>'reasonCode' IN
@@ -1678,6 +1680,7 @@ test(
     );
     const active = await fixture.currentAgent(owner);
     assert.equal(active.activeRevisionId, undefined);
+    await fixture.waitForAudit();
     const evidence = await fixture.observerPool.query(
       `SELECT details->>'reasonCode' AS code FROM occ.audit_events
        WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
@@ -1731,6 +1734,7 @@ test(
       },
     });
     await fixture.work(candidate, "failed_permanent");
+    await fixture.waitForAudit();
     const failure = await fixture.observerPool.query(
       `SELECT details->>'reasonCode' AS code FROM occ.audit_events
        WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
