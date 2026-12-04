@@ -305,7 +305,7 @@ button[aria-busy="true"] {
   outline: var(--focus-ring);
   outline-offset: var(--focus-offset);
 }
-:where(button:focus-visible) {
+:where(button:focus-visible, .plugin-detail input[type="search"]:focus-visible) {
   scroll-margin-block: var(--space-1);
 }
 /* Keep the focus ring in view when a pending version link is revealed at the viewport edge. */
@@ -4632,6 +4632,26 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 /* A hint below one selector should not push its neighbors down. */
 .plugin-controls:has(.hint) > .plugin-control {
   align-self: start;
+}
+.plugin-reviewer-summary {
+  flex: 0 0 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.plugin-reviewer-summary dt {
+  color: var(--color-text-muted);
+  font-size: var(--text-md);
+}
+.plugin-reviewer-summary dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-2);
+  margin: 0;
+}
+.plugin-reviewer-summary button {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
 }
 .plugin-toggle {
   display: flex;
