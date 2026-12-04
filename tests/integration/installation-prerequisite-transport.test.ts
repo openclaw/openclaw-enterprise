@@ -1069,6 +1069,10 @@ if [ "$1" = "--region" ]; then
 fi
 # A direct AWS credential process must inherit the caller's kubectl preferences.
 [ "$KUBERC" = "$TEST_EXPECTED_KUBERC" ] || exit 10
+if [ "$1" = ec2 ] && [ "$TEST_CHANGED_INTERFACES" = yes ]; then
+  printf '%s\n' '{"NetworkInterfaces":[{"PrivateIpAddresses":[{"PrivateIpAddress":"10.0.0.99"}]}]}'
+  exit 0
+fi
 case "$1" in
 ${cases.join("\n")}
 *) exit 1;;
@@ -1120,7 +1124,7 @@ esac
           );
           assert.equal(httpsRequests.length + httpRequests.length, 0);
 
-          await eksTest.test("EKS inventory keeps its opt-in and exact read scope", async () => {
+          await eksTest.test("EKS inventory keeps its opt-in and exact read scope", async (it) => {
             const args = [
               "--inventory-eks",
               clusterArn,
@@ -1213,7 +1217,10 @@ esac
                 args,
               },
               {
-                kubeconfig: awsConfig({ ...execTunnel, "certificate-authority": client.certPath }),
+                kubeconfig: awsConfig({
+                  ...execTunnel,
+                  "certificate-authority": client.certPath,
+                }),
                 args,
               },
             ];
@@ -1296,10 +1303,55 @@ esac
 
               assertAuthenticatedReads();
               await stat(pluginMarker);
+              return accepted.stdout;
             }
             try {
               apiSlicesReply = { status: 200, body };
-              await expectCompleteInventory(optedIn, args);
+              const captured = await expectCompleteInventory(optedIn, args);
+              await it.test(
+                "diagnosis rechecks both address sets from the saved inventory",
+                async () => {
+                  const saved = join(directory, "eks-inventory.json");
+                  const originalPlan = await readFile(plan);
+                  const diagnoseArgs = [...diagnosticArgs, "--eks-inventory", saved];
+                  await writeFile(saved, captured);
+                  await writeFile(
+                    plan,
+                    JSON.stringify({ ...planInput, apiCidrs: undefined, eks: { clusterArn } }),
+                  );
+                  try {
+                    const matched = await observations(awsConfig(), 1, optedIn, diagnoseArgs);
+                    for (const id of [
+                      "eks-cluster-identity",
+                      "api-addresses",
+                      "webhook-addresses",
+                    ]) {
+                      assert.equal(matched.get(id)?.status, "passed", id);
+                    }
+                    assertAuthenticatedReads();
+                    // Keep the file unchanged while the API endpoints and EKS interfaces move.
+                    const newSlice = {
+                      metadata: sliceMetadata("new"),
+                      addressType: "IPv4",
+                      endpoints: [{ addresses: ["10.0.0.98"] }],
+                    };
+                    apiSlicesReply = { status: 200, body: { ...body, items: [newSlice] } };
+                    const drift = await observations(
+                      awsConfig(),
+                      1,
+                      { ...optedIn, TEST_CHANGED_INTERFACES: "yes" },
+                      diagnoseArgs,
+                    );
+                    for (const id of ["api-addresses", "webhook-addresses"]) {
+                      assert.equal(drift.get(id)?.status, "failed", id);
+                    }
+                    assertAuthenticatedReads();
+                  } finally {
+                    apiSlicesReply = { status: 200, body };
+                    await writeFile(plan, originalPlan);
+                  }
+                },
+              );
 
               // Direct AWS calls retain the caller's environment. Kubectl must
               // enforce the allowlist when invoking AWS as a credential plugin.
@@ -1344,7 +1396,10 @@ esac
                   endpoints: [{ addresses: ["10.0.0.99"] }],
                 },
               ]) {
-                apiSlicesReply = { status: 200, body: { ...body, items: [...body.items, extra] } };
+                apiSlicesReply = {
+                  status: 200,
+                  body: { ...body, items: [...body.items, extra] },
+                };
                 await expectInventoryFailure(/EndpointSlice inventory is incomplete/u);
               }
               apiSlicesReply = { status: 200, body };

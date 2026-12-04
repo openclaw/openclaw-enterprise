@@ -85,13 +85,15 @@ exist. You need AWS CLI access to call `sts get-caller-identity`,
 identity needs to read the `default/kubernetes` Service and list its EndpointSlices.
 
 Address collection pins the verified server and CA in a private kubeconfig.
-Set `TMPDIR` to an existing private directory. Supply the
+Set `RUN_DIR` to an existing private directory. Save each collection to a new
+file so that a failed refresh cannot overwrite a reviewed inventory. Supply the
 [approved policy](#keep-the-credential-plugin-policy-in-force).
 
 ```bash
-KUBERC=/secure/occ/operator-policy.json TMPDIR=/secure/occ/prerequisite-run \
+KUBERC=/secure/occ/operator-policy.json TMPDIR="$RUN_DIR" \
   node scripts/diagnose-kubernetes-prerequisites.ts --require-kuberc \
-  --inventory-eks "$EKS_CLUSTER_ARN" --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT"
+  --inventory-eks "$EKS_CLUSTER_ARN" --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
+  > "$RUN_DIR/eks-addresses.json"
 ```
 
 Inventory requires a policy or an explicit opt-out, even for static credentials.
@@ -187,11 +189,27 @@ addresses. AWS CLI must already have authorized credentials:
 }
 ```
 
-Use this object as the value of the plan's `eks` field. Compare the authenticated
+Use this object as the value of the plan's `eks` field if you enter the addresses
+in the plan. Compare the authenticated
 account and the cluster named by the ARN with your intended target. Use the
 [reviewed EKS address inventory](eks-openshell-setup.md#refresh-api-network-policies-after-the-node-groups-join)
 for webhook ingress. The adapter reads STS caller identity, EKS cluster details,
 and EC2 network interfaces filtered by VPC, cluster security group and cluster description.
+
+To reuse the saved inventory across namespaces, first review both address lists
+against your policies. Keep the intended `context` and `eks.clusterArn` in each
+plan, omit `apiCidrs` and `eks.webhookCidrs`, and run:
+
+```bash
+KUBERC=/secure/occ/operator-policy.json TMPDIR="$RUN_DIR" \
+  node scripts/diagnose-kubernetes-prerequisites.ts --require-kuberc \
+  --config "$RUN_DIR/prerequisites.json" --eks-inventory "$RUN_DIR/eks-addresses.json"
+```
+
+The command rejects a different context or cluster ARN before contacting AWS
+or Kubernetes. It reads the current addresses and compares them with the file.
+The timestamp records when you collected the inventory. It does not prove that
+the addresses are current or that your policies use them.
 
 Select the exact EKS HTTPS endpoint or a tunnel at `127.0.0.1` or `[::1]`
 with an explicit port from 1 through 65535 and the EKS hostname in
