@@ -1,4 +1,3 @@
-export const managedCredentialEnvironment = "OPENCLAW_MANAGED_CREDENTIAL_ENV";
 export const managedCredentialAliasesEnvironment = "OCE_STAGED_PLUGIN_CREDENTIAL_ALIASES";
 
 // The adapter owns placeholder syntax; shared worker bootstrap consumes this helper.
@@ -26,8 +25,7 @@ function isManagedPluginPlaceholder(environment, value, kind) {
   } else {
     return false;
   }
-  return match !== null && (match[1] === environment ||
-    (Object.hasOwn(managedPluginCredentialAliases, environment) &&
-      managedPluginCredentialAliases[environment] === match[1]));
+  const expected = managedPluginCredentialAliases[environment] ?? (kind === "mcp" ? environment : undefined);
+  return match !== null && match[1] === expected;
 }
 `;

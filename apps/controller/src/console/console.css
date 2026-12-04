@@ -3769,22 +3769,26 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .credential-source-catalog .oauth-catalog-table:has(.resource-row-actions) thead th:last-child {
   width: 20rem;
 }
-.connection-template-catalog .oauth-catalog-table thead th:nth-last-child(2) {
-  width: 6rem;
-}
 /* Leave room for Rotate and Delete together, including their focus outlines. */
 .credential-client-catalog .oauth-catalog-table thead th:last-child {
   width: 11rem;
 }
-.connection-template-catalog .oauth-catalog-table thead th:last-child {
-  width: 9rem;
+.connection-template-catalog .oauth-catalog-table {
+  table-layout: auto;
+}
+.connection-template-catalog .oauth-catalog-table thead th {
+  white-space: nowrap;
+}
+/* Size Version and Actions to their contents so long issuers can use the remaining space. */
+.connection-template-catalog .oauth-catalog-table thead th:is(:last-child, :nth-last-child(2)) {
+  width: 1%;
 }
 .oauth-catalog-table .resource-row-actions {
   width: max-content;
   margin-inline-start: auto;
   align-items: center;
 }
-:is(.credential-source-catalog, .credential-client-catalog)
+:is(.credential-source-catalog, .credential-client-catalog, .connection-template-catalog)
   .oauth-catalog-table
   .resource-row-actions {
   width: auto;
@@ -3792,6 +3796,16 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   justify-content: flex-end;
 }
 
+@container oauth-catalog (min-width: 60rem) {
+  .connection-template-catalog .oauth-catalog-table .resource-row-actions {
+    flex-wrap: nowrap;
+  }
+}
+@container oauth-catalog (46rem < width < 60rem) {
+  .connection-template-catalog .oauth-catalog-table :is(th, td) {
+    padding-inline: var(--space-2);
+  }
+}
 @container oauth-catalog (max-width: 46rem) {
   .oauth-catalog-table,
   .oauth-catalog-table tbody {
@@ -3821,6 +3835,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   .oauth-catalog-table td:last-child {
     grid-area: 1 / 2;
     width: auto;
+  }
+  .connection-template-catalog .oauth-catalog-table td:last-child {
+    grid-area: auto / 1 / auto / -1;
   }
   .oauth-catalog-table td[data-label] {
     grid-column: 1 / -1;

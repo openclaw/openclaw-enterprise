@@ -1,7 +1,6 @@
 // Shared Installation value validation. File loading, environment access and
 // Driver binding remain in their owning composition modules.
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
-import { isAbsolute } from "node:path";
 import type { KubernetesGatewayRoutingOptions } from "../drivers/compute/kubernetes/index.ts";
 
 export type ConfigurationRecord = Readonly<Record<string, unknown>>;
@@ -27,17 +26,6 @@ export function nonempty(value: unknown, path: string): string {
     throw new Error(`${path} must be a nonempty string.`);
   }
   return value;
-}
-
-export interface TlsListenerConfiguration {
-  readonly host: string;
-  readonly port: number;
-  readonly certificatePath: string;
-  readonly privateKeyPath: string;
-  readonly issuerPublicKeyPath: string;
-  readonly issuer: string;
-  readonly audience: string;
-  readonly keyId: string;
 }
 
 /** A dotted Installation setting as the JSON Pointer that startup diagnostics carry. */
@@ -77,98 +65,6 @@ export class InstallationFieldError extends Error {
     super(bounded.map((detail) => detail.message).join(" "));
     this.details = bounded;
   }
-}
-
-const tlsListenerFiles = ["certificatePath", "privateKeyPath", "issuerPublicKeyPath"];
-const tlsListenerFields = [
-  "host",
-  "port",
-  ...tlsListenerFiles,
-  "issuer",
-  "audience",
-  "keyId",
-] as const;
-
-/**
- * Validate one TLS and issuer listener block. Each fault names its own field and never echoes a value,
- * so startup logs and the chart's upgrade check say which key to fix (finding 2216).
- */
-export function tlsListenerConfiguration(
-  input: unknown,
-  mode: "development" | "production",
-  path: string,
-): TlsListenerConfiguration {
-  const pointer = (field?: string) =>
-    settingPointer(field === undefined ? path : `${path}.${field}`);
-  const value = asRecord(input);
-  if (!value) {
-    throw new InstallationFieldError([
-      {
-        path: pointer(),
-        code: input === undefined ? "REQUIRED" : "INVALID_TYPE",
-        message: `${path} must be one object.`,
-      },
-    ]);
-  }
-  const details: InstallationFieldDetail[] = [];
-  // The block's own pointer: an operator's key may be long, contain control characters or
-  // look like a credential, and the log filter would drop a detail that echoed it.
-  if (Object.keys(value).some((key) => !(tlsListenerFields as readonly string[]).includes(key))) {
-    details.push({
-      path: pointer(),
-      code: "UNKNOWN_FIELD",
-      message: `${path} supports only ${tlsListenerFields.join(", ")}.`,
-    });
-  }
-  for (const field of tlsListenerFields) {
-    const entry = value[field];
-    if (field === "port") {
-      if (
-        entry === undefined ||
-        !Number.isSafeInteger(entry) ||
-        Number(entry) < 1 ||
-        Number(entry) > 65535
-      ) {
-        details.push({
-          path: pointer(field),
-          code:
-            entry === undefined
-              ? "REQUIRED"
-              : Number.isSafeInteger(entry)
-                ? "INVALID_RANGE"
-                : "INVALID_TYPE",
-          message: `${path}.port must be an integer TCP port from 1 to 65535.`,
-        });
-      }
-    } else if (typeof entry !== "string" || !entry) {
-      details.push({
-        path: pointer(field),
-        code: entry === undefined ? "REQUIRED" : entry === "" ? "INVALID_VALUE" : "INVALID_TYPE",
-        message: `${path}.${field} must be a nonempty string.`,
-      });
-    } else if (tlsListenerFiles.includes(field) && !isAbsolute(entry)) {
-      details.push({
-        path: pointer(field),
-        code: "INVALID_FORMAT",
-        message: `${path}.${field} must be an absolute mounted-file path.`,
-      });
-    } else if (
-      field === "host" &&
-      mode === "development" &&
-      !["127.0.0.1", "::1"].includes(entry)
-    ) {
-      details.push({
-        path: pointer(field),
-        code: "INVALID_VALUE",
-        message: `${path}.host must be 127.0.0.1 or ::1 in development, a loopback listener.`,
-      });
-    }
-  }
-  const [first, ...rest] = details;
-  if (first) {
-    throw new InstallationFieldError([first, ...rest]);
-  }
-  return value as unknown as TlsListenerConfiguration;
 }
 
 /**
