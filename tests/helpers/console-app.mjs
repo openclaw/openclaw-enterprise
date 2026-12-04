@@ -541,7 +541,6 @@ export async function createConsoleAppFixture(t, options = {}) {
             ? []
             : [sandboxNamespaceLifecycleBinding(appOptions.computeDriver, options.sandboxDriver)]),
         ...(authorizeWith === undefined ? {} : { authorize: authorizeWith(iamDriver) }),
-        preparedTokens: options.preparedTokens,
         modelCredentialSourcePresets: options.modelCredentialSourcePresets,
         ...(options.modelCredentialPreset === undefined
           ? {}
@@ -550,6 +549,8 @@ export async function createConsoleAppFixture(t, options = {}) {
           ? {}
           : { supportsCredentialDeployment: options.supportsCredentialDeployment }),
         sandboxNetworkPolicyCeiling: options.sandboxNetworkPolicyCeiling,
+        repositoryCredentialAdmission: options.repositoryCredentialAdmission,
+        supportsStagedRepositoryRecipient: options.supportsStagedRepositoryRecipient,
         ...(options.prepareStagedRepositorySource === undefined
           ? {}
           : { prepareStagedRepositorySource: options.prepareStagedRepositorySource }),

@@ -32,7 +32,7 @@ storage and projection methods and optionally supports transient server-side use
 | `resolve(secret)`                         | Check live ownership and return only the reference safe to use for projection. Never return the value or substitute another object. |
 | `compareAndSwap(secret, expected, value)` | Optional. Replace the value only if it matches the expected value. Return false on mismatch.                                        |
 | `withValue(secret, use)`                  | Optional. Verify ownership, pass the current value to the trusted callback, and return its result.                                  |
-| `readCredentialInput(input)`              | Optional. Required for protected static sources. Read the authoritative value and its version from the owned Secret.                |
+| `readCredentialInput(input)`              | Optional. Read the current value and version from the owned Secret. OCC has no runtime caller for this method.                      |
 
 The current `SecretBackendRef` contains `namespaceName`, `name`, `key`, and
 `uid`; these are internal metadata, never caller-selected locations. The public
@@ -110,15 +110,6 @@ Hosted Codex Plugin discovery uses a ready TokenService account Source.
 Curated catalogs can support discovery without a credential. See
 [Plugin discovery](plugin.md#selection-and-catalogs).
 
-To admit a protected static source, OCC checks the caller's `operate` grant on
-the exact Secret and uses the selected provider to validate the value returned
-by `readCredentialInput`. For a protected request, OCC checks the Agent
-ServicePrincipal's `operate` grant on the Credential Source. Before calling
-the Secret Driver, OCC verifies the stored Driver ID and checks that the
-selected provider is still current. The sender needs separate authorization
-from OCC before it can dispatch the request. See the
-[protected request flow](../../flows/credential-source-egress.md).
-
 During deployment admission, the API asks `resolve` to verify that the current
 backend identity still matches OCC's record. The Agent revision pins the Driver ID
 and normalized binding, not the backend locator or secret bytes. The worker
@@ -130,8 +121,7 @@ model API keys go only to the Harness that executes the model.
 ## Limits
 
 - No public value reads, version history, rollback, credential issuance, or general
-  per-access broker. Workload delivery uses environment projection. Protected
-  static requests keep credential material out of the workload.
+  per-access broker. Workload delivery uses environment projection.
 - Updating a Secret does not restart workloads. Redeploy only intended running
   consumers through OCE to refresh projections for the Agent revision.
 - Kubernetes is the only selectable implementation. Arbitrary installed Secret

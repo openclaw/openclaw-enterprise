@@ -104,7 +104,7 @@ async function createDirectSourceFixture(
           implementation: "openshell",
           backend: {
             id: "openshell",
-            drivers: { sandbox: "direct-sandbox", credential_gateway: "direct-credentials" },
+            drivers: { sandbox: "direct-sandbox" },
             client: new OpenShellGateway(
               { serviceName: "openshell-gateway" },
               { gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()) },
@@ -173,8 +173,8 @@ async function createDirectSourceFixture(
         {
           capabilities: {
             sandbox: sandboxDriver,
-            credential_proxy_delivery: {
-              capability: "credential_proxy_delivery" as const,
+            credential_proxy: {
+              capability: "credential_proxy" as const,
               id: sandboxDriver.id,
               implementation: sandboxDriver.implementation,
               async deployProxy() {
@@ -250,7 +250,7 @@ async function createDirectSourceFixture(
   await installDeviceTokenService(fixture.controller, state, secretDriver);
 
   if (sandboxOwner) {
-    fixture.controller.installDriver(sandboxOwner, ["sandbox", "credential_proxy_delivery"]);
+    fixture.controller.installDriver(sandboxOwner, ["sandbox", "credential_proxy"]);
   }
 
   async function createStaticTemplate(displayName: string, host: string, path = "/v1/**") {

@@ -434,7 +434,8 @@ packages:
   assert.equal(await readlink(join(root, launcher.path)), "../codex/bin.js");
   assert.equal(launcher.link, "../codex/bin.js");
 
-  const provenance: unknown = JSON.parse(await readFile(provenancePath, "utf8"));
+  const provenanceBytes = await readFile(provenancePath);
+  const provenance: unknown = JSON.parse(provenanceBytes.toString("utf8"));
   assertRecord(provenance);
   assertRecord(provenance.codex);
   const patches = provenance.patches;
@@ -454,8 +455,12 @@ packages:
   );
   assert.notEqual(unselected.status, 0);
   assert.match(unselected.stderr, /Runtime inventory requires the download client selection path/);
-  const unchangedProvenance: unknown = JSON.parse(await readFile(provenancePath, "utf8"));
-  assert.deepEqual(unchangedProvenance, provenance);
+  assert.deepEqual(
+    await readFile(join(output, "contents.json")),
+    contents,
+    "contents.json changed",
+  );
+  assert.deepEqual(await readFile(provenancePath), provenanceBytes, "provenance.json changed");
   assert.equal(Object.hasOwn(provenance, "codexPatchSha256"), false);
   assert.equal(Object.hasOwn(provenance, "codexVersion"), false);
   // Provenance must name every patch the image build applies, in order, so images with and

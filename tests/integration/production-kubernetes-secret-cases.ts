@@ -204,14 +204,6 @@ export function registerDatabaseCaCases({
     "database CA mounts stay distinct from active production volume mounts",
     tooling,
     async () => {
-      const authorityValues = {
-        "egressAuthority.enabled": "true",
-        "egressAuthority.tlsSecretName": "authority-server-tls",
-        "egressAuthority.issuerSecretName": "gateway-jwt-keys",
-        "egressAuthority.clients[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name":
-          "openshell-system",
-        "egressAuthority.clients[0].podSelector.matchLabels.app": "openshell-gateway",
-      };
       const optionalFeatures = {
         ...repositoryCredentialValues,
         ...gatewayRoutingValues,
@@ -222,7 +214,6 @@ export function registerDatabaseCaCases({
         {},
         optionalFeatures,
         {
-          ...authorityValues,
           "backend.openshell.clientSecretName": "dedicated-openshell-admin",
           "backend.openshell.operatorSecretName": "dedicated-openshell-operator",
         },
@@ -278,8 +269,6 @@ export function registerDatabaseCaCases({
       for (const mountPath of [
         "/etc/openclaw/openshell",
         "/etc/openclaw/openshell-operator",
-        "/etc/openclaw/egress/tls",
-        "/etc/openclaw/egress/issuer",
         "/etc/openclaw/execution",
         "/etc/openclaw/repository-registry",
         "/etc/openclaw/repository-ca",

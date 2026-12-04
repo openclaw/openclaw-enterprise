@@ -40,7 +40,7 @@ import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell
 import {
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
-} from "../drivers/token-service/github-app-source.ts";
+} from "../connections/github-app-enrollment.ts";
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
 export const supportsOpenShellCredentialDeployment: NonNullable<
@@ -206,6 +206,10 @@ export function prepareOpenShellRepositorySource(
           (rule) => rule.repository === repository.repository && rule.createPullRequests,
         ),
     );
+    if (publish && selected.permissions.pull_requests !== "write") {
+      // Do not request PR Write for the entire token when only a subset permits it.
+      return undefined;
+    }
     const permissions = {
       metadata: "read",
       contents: write ? "write" : "read",

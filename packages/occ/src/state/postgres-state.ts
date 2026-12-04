@@ -128,6 +128,7 @@ import {
   PostgresCommitOutcomeUnknownError,
   ResourceConflictError,
   ResourceStateConflictError,
+  LegacyRepositoryPolicyResetNotReadyError,
   SECRET_NAME_CONFLICT,
   SERVICE_ACCOUNT_NAME_CONFLICT,
   ScopeViolationError,
@@ -142,7 +143,7 @@ import type { IAMPolicyRepository } from "@openclaw-enterprise/contracts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
 import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
-import type { PlatformOperation } from "../ports/platform-operations.ts";
+import type { AgentOperation, PlatformOperation } from "../ports/platform-operations.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type {
   PlatformStateStore,
@@ -1290,6 +1291,9 @@ function databaseError(error: unknown): Error {
   }
   if (code === "23514" && constraint === "held_authentication_session_is_current") {
     return new CallerStateDeniedError("The assigning session is no longer current.");
+  }
+  if (code === "23514" && constraint === "legacy_repository_policy_reset_not_ready") {
+    return new LegacyRepositoryPolicyResetNotReadyError();
   }
   if (code === "23514" && constraint === "repository_session_admission_not_withdrawn") {
     return new RepositorySessionWithdrawnError();
@@ -6780,12 +6784,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           let agentId: string | undefined;
           let revisionId: string | undefined;
           let namespaceTarget: "ready" | "deleted" | undefined;
-          let agentTarget:
-            | "stopped"
-            | "deleted"
-            | "sandbox_policy"
-            | typeof CREDENTIAL_WITHDRAWAL_TARGET
-            | undefined;
+          let agentTarget: AgentOperation["target"];
           if (operation.kind === "namespace") {
             if (namespaceId !== operation.resourceId) {
               throw new ScopeViolationError("Namespace work does not match its exact owner.");

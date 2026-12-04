@@ -79,7 +79,7 @@ function edit(directory: string) {
   });
 }
 
-test("quickstart configuration script explicitly selects the supplied artifact rule and the real Sandbox admits only that subset", async (t) => {
+test("quickstart retains the native Codex artifact network rule without permitting uninspected Git", async (t) => {
   const directory = await temporaryDirectory(t, "oce-quickstart-policy-");
   const file = join(directory, "installation.yaml");
   const input = installation(example.networkPolicies);
@@ -101,10 +101,10 @@ test("quickstart configuration script explicitly selects the supplied artifact r
     backend,
     stagedRepositoryPolicy: true,
   });
-  const admitted = driver.admitProtectedCodexArtifactPolicy(1);
-  assert.deepEqual(admitted.declaredRuleNames, ["codex-plugin-artifacts"]);
-  assert.deepEqual(Object.keys(admitted.snapshot.defaults), ["codex-plugin-artifacts"]);
-  assert.deepEqual(admitted.snapshot.additions, []);
+  const admitted = driver.admitNetworkPolicy([], 1);
+  assert.ok(Object.hasOwn(admitted.defaults, "codex-plugin-artifacts"));
+  assert.equal(Object.hasOwn(admitted.defaults, "source-control"), false);
+  assert.deepEqual(admitted.additions, []);
 
   // PAT deployments clip Installation package access to the active plugin consumer.
   const allDefaults = driver.admitNetworkPolicy([], 1).defaults;
