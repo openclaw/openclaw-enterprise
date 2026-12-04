@@ -21,6 +21,7 @@ import {
   AgentRevisionReadResponse,
   AgentRevisionResponse,
   ConfigurationResponse,
+  CredentialSourceResponse,
   IAMRoleResponse,
   NamespaceResponse,
   SecretResponse,
@@ -154,10 +155,32 @@ export async function runProvisioningApiCase(
   },
 ) {
   let handoffWorkerStop: Promise<void> | undefined;
+  // OCC TokenService custody is installation-owned and stays outside tenant placement.
+  const installationSecretNamespace = `oce-provisioning-secrets-${hash(randomUUID())}`;
+  let sourceRetired = true;
+  context.after(async () => {
+    if (!sourceRetired) {
+      throw new Error(
+        `Provisioning Source cleanup did not settle; preserve private store Namespace ${installationSecretNamespace} and reset the disposable test database before reuse.`,
+      );
+    }
+    await deleteNamespaces(installationSecretNamespace);
+  });
+  await kubectl("create", "namespace", installationSecretNamespace);
+  await kubectl(
+    "create",
+    "rolebinding",
+    "openclaw-controller",
+    "--namespace",
+    installationSecretNamespace,
+    `--clusterrole=${controller.tenantRole}`,
+    `--serviceaccount=${platformNamespace}:${controller.account}`,
+  );
   const fixture = await createProvisioningApiFixture(
     context,
     driver,
     controller.authentication,
+    installationSecretNamespace,
     (event) => {
       if (event.code === "PROVISIONING_DEPLOYMENT_PENDING" && handoffWorkerStop === undefined) {
         handoffWorkerStop = fixture.stopWorker();
@@ -228,14 +251,16 @@ export async function runProvisioningApiCase(
     },
   );
 
-  const slackBotSecret = await fixture.requestChecked(
-    SecretResponse,
+  sourceRetired = false;
+  const slackBotSource = await fixture.requestChecked(
+    CredentialSourceResponse,
     201,
     "POST",
-    `${namespacePath}/secrets`,
+    `${namespacePath}/credential-sources`,
     {
       name: `Provisioning Slack bot token ${randomUUID().slice(0, 8)}`,
-      value: `xoxb-${randomUUID()}`,
+      type: "static",
+      secret: `xoxb-${randomUUID()}`,
     },
   );
 
@@ -257,7 +282,7 @@ export async function runProvisioningApiCase(
   };
   const requestedBody = provisioningRequestBody({
     modelSecretRef: modelSecret.data.ref,
-    slackBotSecretRef: slackBotSecret.data.ref,
+    slackBotSourceRef: slackBotSource.data.ref,
     authMethod: "codex_pat",
     gatewayAuth,
   });
@@ -406,6 +431,10 @@ export async function runProvisioningApiCase(
   assert.equal(exactRevision.data.compute.id, driver.id);
   assert.equal(exactRevision.data.compute.implementation, driver.implementation);
   assert.deepEqual(
+    exactRevision.data.secretBindings?.SLACK_BOT_TOKEN?.source,
+    slackBotSource.data.ref,
+  );
+  assert.deepEqual(
     asRecord(asRecord(exactRevision.data.configuration)?.gateway)?.auth,
     gatewayAuth,
   );
@@ -432,8 +461,8 @@ export async function runProvisioningApiCase(
   );
   assert.equal(
     provisionedSecrets.length,
-    2,
-    "Console-saved Secrets must be stored through the real Kubernetes Secret Driver",
+    1,
+    "only the direct Harness Secret belongs to the tenant Namespace Secret inventory",
   );
   const transportName = `transport-${hash(provisioned.agentId)}`;
   const passwordName = `gateway-password-${hash(provisioned.agentId)}`;
@@ -862,4 +891,16 @@ export async function runProvisioningApiCase(
   await waitFor("configured Gateway state claim cleanup", async () =>
     (await missing("persistentvolumeclaim", provisionedClaimName, placement)) ? true : undefined,
   );
+  // Release the Source before teardown removes this fixture's private TokenService store.
+  const configurationDeletion = await fixture.request(
+    "DELETE",
+    `${namespacePath}/configurations/${provisioned.configurationId}`,
+  );
+  assert.equal(configurationDeletion.status, 204, JSON.stringify(configurationDeletion.body));
+  const sourceDeletion = await fixture.request(
+    "DELETE",
+    `${namespacePath}/credential-sources/${slackBotSource.data.id}`,
+  );
+  assert.equal(sourceDeletion.status, 204, JSON.stringify(sourceDeletion.body));
+  sourceRetired = true;
 }

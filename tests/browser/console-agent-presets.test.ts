@@ -2154,6 +2154,65 @@ test("Harness switches preserve unrestricted and explicit native plugin allowlis
   }
 });
 
+test("switching from Dedicated Codex to Embedded OpenClaw lets an operator remove an unfinished Gateway credential binding", async (t) => {
+  const { fixture, namespace } = await presetNamespace(t, "Gateway binding recovery");
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await waitForCreateFormReads(page);
+  const harness = page.getByLabel("Harness", { exact: true });
+  await harness.selectOption("codex");
+  assert.equal(await page.getByLabel("Execution mode", { exact: true }).inputValue(), "dedicated");
+
+  await openCreateTab(page, "configuration");
+  const name = page.getByLabel("Environment variable", { exact: true });
+  await name.fill("GW_RECOVERY_TOKEN");
+  await page.getByRole("button", { name: "Add binding", exact: true }).click();
+  const picker = page.getByLabel("Credential Source for GW_RECOVERY_TOKEN", { exact: true });
+  await picker.selectOption("new");
+  const sourceName = page.getByLabel("Credential Source for GW_RECOVERY_TOKEN Source name", {
+    exact: true,
+  });
+  await sourceName.fill("Unsubmitted Gateway credential");
+  const value = page.getByLabel("Credential Source for GW_RECOVERY_TOKEN value", { exact: true });
+  assert.equal(await value.getAttribute("type"), "password");
+  await value.fill("dummy-unsubmitted-value");
+  await name.fill("OPENAI_API_KEY");
+  await page.getByRole("button", { name: "Add binding", exact: true }).click();
+  assert.equal(await name.evaluate((input: HTMLInputElement) => input.checkValidity()), false);
+
+  // Without a Sandbox, OpenClaw uses Embedded. A hidden invalid name must stop participating in
+  // form validation, while the unfinished row stays removable and cannot enroll a Source.
+  await openCreateTab(page, "basics");
+  await harness.selectOption("openclaw");
+  assert.equal(await page.getByLabel("Execution mode", { exact: true }).inputValue(), "embedded");
+  await openCreateTab(page, "configuration");
+  assert.equal(await name.isDisabled(), true);
+  assert.equal(await name.evaluate((input: HTMLInputElement) => input.willValidate), false);
+  assert.equal(await sourceName.isDisabled(), true);
+  assert.equal(await value.isDisabled(), true);
+  assert.equal(
+    await page.getByRole("button", { name: "Create credential", exact: true }).isDisabled(),
+    true,
+  );
+  const remove = page.getByRole("button", {
+    name: "Remove GW_RECOVERY_TOKEN binding",
+    exact: true,
+  });
+  assert.equal(await remove.isEnabled(), true);
+  await remove.click();
+  assert.equal(await picker.count(), 0);
+  assert.equal(
+    await page.getByRole("button", { name: "Create Agent", exact: true }).isEnabled(),
+    true,
+  );
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
+  assert.equal(agentPostRequests(requests, namespace.id).length, 0);
+});
+
 test("Default Codex policy survives Harness switches, explicit edits and restored drafts", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Codex policy round-trip");
   const { page } = await newPage(t, fixture);
@@ -2430,17 +2489,31 @@ test("Partial Presets without a model policy retain the default Codex harness", 
 });
 
 test("Presets render variables into independent Agent drafts and keep partial-save retries fixed", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+  const secretDriver = createTestSecretDriver({ id: "preset-configuration-source-storage" });
+  let state: PlatformStateStore | undefined;
+  const fixture = await createBaseConsoleAppFixture(t, {
+    defaultPresets: [defaultCodexPreset],
+    secretDriver,
+    wrapState(current: PlatformStateStore) {
+      state = current;
+      return current;
+    },
+  });
   await fixture.bootstrap();
+  assert.ok(state);
+  await installDeviceTokenService(fixture.controller, state, secretDriver);
   const pluginDriver = new CodexPluginDriver();
   fixture.controller.registerDriver(pluginDriver);
   fixture.controller.selectDriver("plugin", pluginDriver.id);
   const namespace = await fixture.createNamespace("Preset authoring", { ready: true });
-  const secret = await fixture.createSecret(
-    namespace.id,
-    "Preset channel token",
-    "test-channel-token",
-  );
+  const source = fixture.fixtureResponse(
+    await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+      body: { name: "Preset Gateway token", type: "static", secret: "test-channel-token" },
+    }),
+    201,
+    CredentialSourceResponse,
+    "create Preset Configuration Source",
+  ).data;
   const modelSecret = await fixture.createSecret(
     namespace.id,
     "Preset model key",
@@ -2459,7 +2532,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
       toolDefaults: { approval: "none" },
     },
   };
-  const secretBindings = { CHANNEL_TOKEN: { source: secret.ref, delivery: { type: "env" } } };
+  const secretBindings = { CHANNEL_TOKEN: { source: source.ref, delivery: { type: "env" } } };
   const preset = await createPreset(fixture, namespace.id, {
     name: "Reusable Agent",
     template: {
@@ -2510,7 +2583,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
   await apply.click();
   await page
     .getByText(
-      'Rendered Preset contains invalid Agent fields or Secret bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
+      'Rendered Preset contains invalid Agent fields or credential bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
     )
     .waitFor();
   assert.equal(await page.getByText("From Preset · Reusable Agent").count(), 0);
@@ -4653,7 +4726,7 @@ test("invalid Preset application retains chooser edits and the applied form", as
   await page.getByRole("button", { name: "Use Preset", exact: true }).click();
   await page
     .getByText(
-      'Rendered Preset contains invalid Agent fields or Secret bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
+      'Rendered Preset contains invalid Agent fields or credential bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
     )
     .waitFor();
   await reopenCreateAgent(page);

@@ -1779,7 +1779,6 @@ revisionTest(
         ...fixture.compute,
         async prepareRevision(revision, dispatch) {
           assert.deepEqual(dispatch.harnessAuth, { method: "runtime" });
-          assert.deepEqual(dispatch.secretEnvironment, []);
           prepared.push(revision.id);
           return fixture.compute.prepareRevision(revision, dispatch);
         },

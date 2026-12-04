@@ -274,6 +274,7 @@ function callsAfter(requests: readonly KubernetesSdkRequest[], mark: number) {
 export function registerKubernetesOwnershipRoutingCases(): void {
   test("owned reads preserve missing resources and reject mismatched workload identity", async (t) => {
     let observed: typeof ownedDeployment | undefined;
+    const gatewaySecret = `${tenantPath}/secrets/gateway-secrets-${agentSuffix}-${revisionSuffix}`;
     const absentArtifacts = new Map([
       [`${tenantPath}/configmaps/harness-trust-${agentSuffix}-rev-${revisionSuffix}`, "configmaps"],
       [`${tenantPath}/configmaps/${gatewayName}-rev-${revisionSuffix}`, "configmaps"],
@@ -283,7 +284,7 @@ export function registerKubernetesOwnershipRoutingCases(): void {
       ],
       [`${tenantPath}/secrets/browser-delegation-${agentSuffix}-${revisionSuffix}`, "secrets"],
       [`${tenantPath}/secrets/harness-secrets-${agentSuffix}-${revisionSuffix}`, "secrets"],
-      [`${tenantPath}/secrets/gateway-secrets-${agentSuffix}-${revisionSuffix}`, "secrets"],
+      [gatewaySecret, "secrets"],
     ]);
     const api = await startKubernetesSdkApi(t, {
       name: "ownership-workload",
@@ -332,6 +333,8 @@ export function registerKubernetesOwnershipRoutingCases(): void {
       ["GET", `${deploymentsPath}/${gatewayName}`],
       ["GET", `${tenantPath}/pods`],
       ...Array.from(absentArtifacts.keys(), (path) => ["GET", path]),
+      // Retirement confirms that no finalizer still holds the staged credentials.
+      ["GET", gatewaySecret],
     ];
 
     await driver.retireRevision(revision);

@@ -70,7 +70,6 @@ import { createAgentStop } from "./stop.mjs";
 import { gatewaySafetyControls } from "./gateway-safety.mjs";
 import {
   AGENT_DEPLOY_DENIED,
-  ASK_INSTALLATION_ADMINISTRATOR,
   askAdministratorTo,
   askForGrant,
   CONFIGURATION_UPDATE_DENIED,
@@ -137,26 +136,26 @@ import {
   type AccessNeed,
 } from "./list.mjs";
 import {
-  type CarriedChannelSecrets,
-  type OutstandingSecretGrants,
+  type CarriedChannelSources,
   type SecretGrantProblem,
   grantProblemFor,
   grantWarning,
   harnessGrantSubject,
-  createChannelSecretsPanel,
+  createChannelCredentialsPanel,
   createSlackCredentialBindingFields,
   slackCredentialBindingKeys,
   slackSourceForBinding,
-  CHANNEL_SECRETS_CONFIGURATION_READ_ONLY,
+  CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
   CHECKING_CREDENTIAL_ACCESS,
   channelBindingsToReplace,
   channelReplaceHint,
   channelReplaceRefusal,
   channelDisableRefusal,
-  channelSecretsOperateReadOnly,
+  channelCredentialsOperateReadOnly,
   hasRequiredChannelCredentials,
   channelCredentialBlockReason,
 } from "./credentials.mjs";
+import { createConfigurationCredentialBindings } from "./configuration-credentials.mjs";
 import {
   credentialOperateGrants,
   ensureCredentialOperateBinding,
@@ -183,11 +182,7 @@ import {
   credentialFixAccess,
   credentialRejectedAsk,
 } from "./deployment-recovery.mjs";
-import {
-  sameNamespaceSecretHref,
-  secretMetadata,
-  secretSourceForBinding,
-} from "./secret-picker.mjs";
+import { sameNamespaceSecretHref, secretMetadata } from "./secret-picker.mjs";
 
 type ForegroundAgentRecheck = AgentRecheck & { isCurrent(): boolean };
 export type AgentRecheckHandler = (recheck: ForegroundAgentRecheck) => void | Promise<void>;
@@ -240,7 +235,7 @@ type AgentMetadataOnly = Extract<AgentRead, { configurationReadError: unknown }>
 type PageAgent =
   | (Agent & { configurationReadError?: never })
   | (AgentMetadataOnly & Partial<Record<Exclude<keyof Agent, keyof AgentMetadataOnly>, never>>);
-type Credentials = ReturnType<typeof createChannelSecretsPanel>;
+type Credentials = ReturnType<typeof createChannelCredentialsPanel>;
 type SaveState = "idle" | "saving" | "uncertain";
 type VersionControl = HTMLButtonElement | HTMLSelectElement;
 
@@ -287,7 +282,7 @@ interface DraftDetails {
   values: OpenClawConfigurationDocument;
   executionMode: Agent["executionMode"];
   credentials: Credentials | null;
-  channelSecretsNote: string;
+  channelSourcesNote: string;
   managedMode: { value: Text; action: HTMLButtonElement | null; control: HTMLElement | null };
   networkProxy: {
     value: Text;
@@ -600,8 +595,8 @@ const STORED_RULE_STEPS: Readonly<Record<StoredConfigurationRule, string>> = {
   pluginPolicyList: "Fix the plugin allow or deny list",
 };
 const CONFIGURATION_READ_ONLY = CONFIGURATION_UPDATE_DENIED;
-// Saving a Configuration also needs Secret operate on every Secret it binds (finding 2437).
-const CONFIGURATION_SECRETS_READ_ONLY = `Saving this Configuration needs Secret operate on each Secret it binds, which your access does not include. ${askForGrant("Secret operate on each of them")}`;
+// Configuration saves authorize the exact Sources submitted with the binding map.
+const CONFIGURATION_SOURCES_READ_ONLY = `Saving this Configuration needs Credential Source operate on each bound Source, which your access does not include. ${askForGrant("Credential Source operate on each of them")}`;
 // A save's reread or its PATCH found a newer Configuration generation than the page's.
 const CONFIGURATION_CHANGED =
   "The saved Configuration changed while you were editing. Reload this draft before saving.";
@@ -935,13 +930,11 @@ export async function renderAgentDetail(
   });
   // A caller who may neither update the Agent nor its Configuration reads the draft; the page
   // says so instead of addressing an editor (finding 2421). An unknown answer keeps the editor.
-  // Each Configuration save also needs Secret operate on every Secret it binds, so a caller
-  // without it reads the Configuration too (finding 2437).
+  // Each Configuration save also needs exact Source operate on its submitted bindings.
   const configurationReadOnly = () =>
     callerPermissions?.configurationUpdate === false ||
     callerPermissions?.configurationSecretsOperate === false;
   let viewedSnapshot: Snapshot | null = null;
-  let configurationDeniedSecretNames: readonly string[] = [];
   let agentDeniedSecretNames: readonly string[] = [];
   let agentNamesGeneration = 0;
   let refreshDeniedSecretNames: (() => void) | undefined;
@@ -985,28 +978,15 @@ export async function renderAgentDetail(
     if (callerPermissions?.configurationUpdate === false) {
       return CONFIGURATION_READ_ONLY;
     }
-    const names = configurationDeniedSecretNames;
-    const listed =
-      names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
     const sourceIds = deniedConfigurationSourceIds();
-    if (sourceIds.length) {
-      const requirements = [
-        `Credential Source operate on ${sourceIds.join(", ")}`,
-        ...(names.length ? [`Secret operate on ${listed}`] : []),
-      ];
-      return `Saving this Configuration needs ${requirements.join(" and ")}, which your access does not include. ${askAdministratorTo("grant it")}`;
-    }
-    return names.length
-      ? `Saving this Configuration needs Secret operate on ${listed}, which your access does not include. ${askAdministratorTo("grant it")}`
-      : CONFIGURATION_SECRETS_READ_ONLY;
+    return sourceIds.length
+      ? `Saving this Configuration needs Credential Source operate on ${sourceIds.join(", ")}, which your access does not include. ${askAdministratorTo("grant it")}`
+      : CONFIGURATION_SOURCES_READ_ONLY;
   };
-  // Channel saves submit the Secret bindings, and a save is checked only on the Secrets it
-  // submits. Lacking operate only on Secrets bound to the Slack token names, which channel saves
-  // replace, leaves Channels and channel Secrets editable: a save must replace each of them
-  // (finding 2444). The Configuration editor submits no bindings, so it keeps the rule above.
+  // Channel saves can replace denied Source bindings; every retained Source still needs operate.
   const channelBindingsReplace = () => channelBindingsToReplace(callerPermissions);
-  const credentialBindingsReplace = (values: Record<string, unknown>, bindings?: SecretBindings) =>
-    channelBindingsToReplace(callerPermissions, values, bindings);
+  const credentialBindingsReplace = (values: Record<string, unknown>) =>
+    channelBindingsToReplace(callerPermissions, values);
   const channelsReadOnly = () => configurationReadOnly() && channelBindingsReplace() === null;
   const channelsAccessUnconfirmed = () =>
     selected === "draft" &&
@@ -1021,16 +1001,16 @@ export async function renderAgentDetail(
     }
     return callerPermissions?.configurationUpdate === false
       ? CONFIGURATION_READ_ONLY
-      : channelSecretsOperateReadOnly(
+      : channelCredentialsOperateReadOnly(
           callerPermissions?.configurationSecretsOperateDeniedBindings,
-          CONFIGURATION_SECRETS_READ_ONLY,
+          CONFIGURATION_SOURCES_READ_ONLY,
           viewedBindings(),
         );
   }
   // Agent-side saves (plugins, authentication source, repository access) would be refused: the
   // answer denies Agent update or a grant each Agent update also checks (finding 2441).
   const agentReadOnly = () => agentSaveDenial(callerPermissions, agent) !== undefined;
-  // Channel saves that replace a bound Secret keep the draft changeable (finding 2444).
+  // Channel saves that replace a denied Source keep the draft changeable.
   const draftReadOnly = () => agentReadOnly() && channelsReadOnly();
   // Draft views that follow Configuration update. Nothing waits for an answer: a view drawn
   // before the first answer, or before a reread that changes the bit, is redrawn when it lands.
@@ -1187,25 +1167,9 @@ export async function renderAgentDetail(
   let activeCredentials: Credentials | null = null;
   // Immutable revisions cached by ID so active-deployment credentials never read mutable draft state.
   const activeRevisionsById = new Map<string, AgentRevisionRead>();
-  // Channel Secret choices that Reload draft carries into the rebuilt panel (finding 1512). The
+  // Channel Source choices that Reload draft carries into the rebuilt panel (finding 1512). The
   // draft store keeps them too, for the page a failed reread reloads (finding 1525).
-  let carriedChannelSecrets: CarriedChannelSecrets | null = null;
-  // Saved Slack Secrets whose Agent grant was refused or left unconfirmed. Rebuilt panels and
-  // later visits in this session keep warning and offer Retry Secret access (finding 1920).
-  let outstandingChannelGrants =
-    (context.drafts.get("channelSecretGrants") as OutstandingSecretGrants | undefined) ?? null;
-  // The newest channel Secrets panel: an older one's late grant check no longer speaks for the page.
-  let channelPanelCount = 0;
-  function setOutstandingChannelGrants(grants: OutstandingSecretGrants | null) {
-    outstandingChannelGrants = grants;
-    if (grants) {
-      context.drafts.track("channelSecretGrants", () => outstandingChannelGrants ?? undefined);
-      // Saved state: nothing a reload or tab close would lose.
-      context.drafts.unsavedWhen("channelSecretGrants", () => false);
-    } else {
-      context.drafts.forget("channelSecretGrants");
-    }
-  }
+  let carriedChannelSources: CarriedChannelSources | null = null;
   // Keep the review requirement through draft tab changes and reloads. Never put
   // grants in the URL. A reload must read them again with current permissions.
   const reviewRequested = url.searchParams.has("reviewRepositories");
@@ -4264,43 +4228,35 @@ export async function renderAgentDetail(
     const runtimeAuth = agent.harnessAuth?.method === "runtime";
     // The carried choices apply once, to the panel built from the reread.
     const carriedSecrets =
-      carriedChannelSecrets ??
-      (context.drafts.get("channelSecrets") as CarriedChannelSecrets | undefined) ??
+      carriedChannelSources ??
+      (context.drafts.get("channelCredentialSources") as CarriedChannelSources | undefined) ??
       null;
-    carriedChannelSecrets = null;
-    context.drafts.forget("channelSecrets");
-    const panelNumber = ++channelPanelCount;
+    carriedChannelSources = null;
+    context.drafts.forget("channelCredentialSources");
     const credentials = !runtimeAuth
-      ? createChannelSecretsPanel({
-          context: { ...context, secretsOperateDenied },
+      ? createChannelCredentialsPanel({
+          context,
           path,
           agent,
           configuration: snapshot,
           values,
           revisionsLoaded: revisionResult.status === "fulfilled",
           carried: carriedSecrets,
-          outstandingGrants: outstandingChannelGrants,
-          onOutstandingGrants: setOutstandingChannelGrants,
-          // Only an Installation administrator may read the IAM policy that shows a grant.
-          checkGrants: context.installationAdmin === true,
-          canGrant: context.installationAdmin !== false,
           sourceDiscoveryActive: selectedTab === "credentials",
-          // Binding Secrets saves the Configuration (finding 2432).
-          readOnly: () =>
-            configurationReadOnly() &&
-            credentialBindingsReplace(values, snapshot.secretBindings) === null,
+          // Source bindings save the Configuration.
+          readOnly: () => configurationReadOnly() && credentialBindingsReplace(values) === null,
           readOnlyReason: () =>
             callerPermissions?.configurationUpdate === false
-              ? CHANNEL_SECRETS_CONFIGURATION_READ_ONLY
-              : channelSecretsOperateReadOnly(
-                  callerPermissions?.configurationSecretsOperateDeniedBindings,
+              ? CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY
+              : channelCredentialsOperateReadOnly(
+                  callerPermissions?.configurationSecretsOperateDeniedBindings?.filter(
+                    (key) => !slackCredentialBindingKeys(values).includes(key),
+                  ),
                   undefined,
                   snapshot.secretBindings,
                 ),
-          bindingsToReplace: () => credentialBindingsReplace(values, snapshot.secretBindings),
-          bindingRefusal: (secrets) => refusedSecretBinding("configuration", secrets),
+          bindingsToReplace: () => credentialBindingsReplace(values),
           onReadDenied: context.onProtectedReadDenied,
-          isCurrent: () => panelNumber === channelPanelCount,
           onChange() {
             updateNavigationControls();
             updateDeployControls();
@@ -4319,25 +4275,25 @@ export async function renderAgentDetail(
             void readDeploySecretsDenied();
           },
           onReload: (carried = null) => {
-            carriedChannelSecrets = carried;
+            carriedChannelSources = carried;
             if (carried) {
-              context.drafts.track("channelSecrets", () => carried);
+              context.drafts.track("channelCredentialSources", () => carried);
               // Saved Secrets the reloaded draft references: nothing a reload would lose.
-              context.drafts.unsavedWhen("channelSecrets", () => false);
+              context.drafts.unsavedWhen("channelCredentialSources", () => false);
             } else {
-              context.drafts.forget("channelSecrets");
+              context.drafts.forget("channelCredentialSources");
             }
             return reloadDraftInPlace(context, {
               saved: "Draft reloaded.",
-              focus: ["Save channel Secrets", "Retry Secret access"],
+              focus: ["Save channel credentials"],
             });
           },
         })
       : null;
-    // Operator-managed credentials build no channel Secrets panel to say so (finding 1525).
-    const channelSecretsNote =
+    // Operator-managed credentials build no channel credentials panel to say so (finding 1525).
+    const channelSourcesNote =
       runtimeAuth && carriedSecrets
-        ? "Your channel Secret choices were not reapplied: this Agent now uses operator-managed credentials."
+        ? "Your channel Credential Source choices were not reapplied: this Agent now uses operator-managed credentials."
         : "";
     activeCredentials = credentials;
     // An Installation administrator's Credentials tab reads whether the Agent may use its harness
@@ -4377,13 +4333,8 @@ export async function renderAgentDetail(
           return missing;
         });
     }
-    // Deployment needs Secret operate on each Secret the draft binds: its Configuration's Secret
-    // bindings and a Secret authentication source. The Secret operate answer names the bound ones
-    // this caller may read but not operate, so Deploy says so before a click the API would
-    // refuse. An unknown or unreported answer names none and leaves Deploy to the API (finding
-    // 2546). The answer also counts the bound Secrets the caller may neither read nor operate,
-    // without their IDs: Deploy says so too, never naming them (finding D756). A Secret the caller
-    // may operate but not read holds nothing: the deployment checks only operate.
+    // The separate direct Harness Secret path keeps its own operate answer; Configuration Sources
+    // use the binding-denial answer above and never require Source read for a known binding.
     let deploySecretsDenied: DeploySecretsDenied = { names: [], unreadable: 0 };
     function deployCredentialOperateReason(denied: DeploySecretsDenied) {
       const sourceIds = deniedConfigurationSourceIds();
@@ -4397,51 +4348,25 @@ export async function renderAgentDetail(
         .join(" ");
     }
     let deploySecretsRead = 0;
-    async function boundSecretsDenied({ fresh = false } = {}): Promise<
-      DeploySecretsDenied & { configurationNames: readonly string[] }
-    > {
-      const bound = new Map<string, unknown>();
-      for (const binding of Object.values(snapshot.secretBindings ?? {})) {
-        const source = secretSourceForBinding(binding);
-        if (source) {
-          bound.set(source.id, source);
-        }
-      }
-      const configurationIds = new Set(bound.keys());
+    async function boundSecretsDenied({ fresh = false } = {}): Promise<DeploySecretsDenied> {
       const harness = harnessCredentialGrantTarget(agent.harnessAuth, namespaceId, executionMode);
-      if (harness?.kind === "secret") {
-        bound.set(harness.id, harness);
-      }
-      if (bound.size === 0) {
-        return { names: [], unreadable: 0, configurationNames: [] };
+      if (harness?.kind !== "secret") {
+        return { names: [], unreadable: 0 };
       }
       const denied = await secretsOperateDenied({ fresh });
       const unreadable = secretsOperateAnswer.unreadable();
-      // The answer lists only Secrets this caller may read, so each one's name reads too.
-      // Reuse these authorized reads for the Configuration hint, excluding Harness-only Secrets.
-      const configurationNames: string[] = [];
-      const names = await Promise.all(
-        [...bound]
-          .filter(([id]) => denied?.has(id))
-          .map(async ([id, source]) => {
-            const href = sameNamespaceSecretHref(source, namespaceId);
-            let name = id;
-            try {
-              name = href ? (secretMetadata(await request(href), namespaceId)?.name ?? id) : id;
-            } catch {
-              // Keep the same authorized identifier fallback as the Deploy note.
-            }
-            if (configurationIds.has(id)) {
-              configurationNames.push(name);
-            }
-            return name;
-          }),
-      );
-      return {
-        names: names.sort((left, right) => left.localeCompare(right)),
-        unreadable: unreadable ?? 0,
-        configurationNames: configurationNames.sort((left, right) => left.localeCompare(right)),
-      };
+      const names: string[] = [];
+      if (denied?.has(harness.id)) {
+        const href = sameNamespaceSecretHref(harness, namespaceId);
+        let name = harness.id;
+        try {
+          name = href ? (secretMetadata(await request(href), namespaceId)?.name ?? name) : name;
+        } catch {
+          // Keep the admitted identifier if the summary is no longer readable.
+        }
+        names.push(name);
+      }
+      return { names, unreadable: unreadable ?? 0 };
     }
     function readDeploySecretsDenied(options?: { fresh?: boolean }) {
       const read = ++deploySecretsRead;
@@ -4455,7 +4380,6 @@ export async function renderAgentDetail(
             context.isCurrent()
           ) {
             deploySecretsDenied = denied;
-            configurationDeniedSecretNames = denied.configurationNames;
             agentDeniedSecretNames = denied.names;
             redrawConfigurationAccessViews();
             updateDeployControls();
@@ -4755,7 +4679,7 @@ export async function renderAgentDetail(
           (Boolean(agent.harnessAuth) &&
             !authenticationPending &&
             !harnessGrantMissing &&
-            (credentials?.canDeploy() || credentials?.checkingGrants()) === true);
+            credentials?.canDeploy() === true);
         setupCredentials.disabled = deployPending || Boolean(draftEditorNavigationBlock);
       }
       const secretReason = deployCredentialOperateReason(deploySecretsDenied);
@@ -5071,7 +4995,7 @@ export async function renderAgentDetail(
                 ? "Saving…"
                 : authenticationSaveState === "uncertain"
                   ? "Reload this draft"
-                  : credentials?.checkingGrants()
+                  : harnessGrantChecking
                     ? CHECKING_CREDENTIAL_ACCESS_STEP
                     : "Finish in Credentials",
       );
@@ -5247,7 +5171,7 @@ export async function renderAgentDetail(
             !hasRequiredChannelCredentials(freshConfig.values, freshConfig)
           ) {
             deployFeedback.textContent =
-              "Channel Secret bindings changed. Refresh this Agent before deploying.";
+              "Channel credential bindings changed. Refresh this Agent before deploying.";
             return;
           }
           // A grant read that landed during these rereads can show a bound Secret the Agent may
@@ -5553,7 +5477,7 @@ export async function renderAgentDetail(
       draft: true,
       executionMode,
       credentials,
-      channelSecretsNote,
+      channelSourcesNote,
       managedMode,
       networkProxy,
       setAuthenticationPending(pending) {
@@ -5694,11 +5618,6 @@ export async function renderAgentDetail(
       }
       return;
     }
-    // Slack Secret grants this session could not verify block Deploy only until a reload, as
-    // Reload authentication source clears the harness path's (finding 2263).
-    if (outstandingChannelGrants?.problem === "unverified") {
-      setOutstandingChannelGrants(null);
-    }
     if (fresh) {
       await refreshDraftInPlace({ agent: fresh, ...options });
     } else {
@@ -5723,21 +5642,16 @@ export async function renderAgentDetail(
   // Configuration save; update, Configuration read and the bound sources for an Agent save.
   // Otherwise the save's usual refusal names every grant it needs: so it does when the permission
   // read fails, or when the Secret read fails before any answer (a failed reread keeps the last).
-  async function refusedSecretBinding(
-    save: "configuration" | "agent",
-    secrets: readonly Pick<SecretMetadata, "id" | "name">[],
-  ) {
+  async function refusedSecretBinding(secrets: readonly Pick<SecretMetadata, "id" | "name">[]) {
     secretsOperateAnswer.reset();
     const [permissions, denied] = await Promise.all([
       readPermissions().catch(() => null),
       secretsOperateDenied(),
     ]);
     const ownGrants =
-      save === "configuration"
-        ? permissions?.configurationUpdate === true
-        : permissions?.update === true &&
-          permissions.configurationRead === true &&
-          permissions.agentSourcesOperate === true;
+      permissions?.update === true &&
+      permissions.configurationRead === true &&
+      permissions.agentSourcesOperate === true;
     const names = secrets.filter((secret) => denied?.has(secret.id)).map((secret) => secret.name);
     return ownGrants && names.length ? secretOperateRefusal(names) : undefined;
   }
@@ -5747,7 +5661,6 @@ export async function renderAgentDetail(
     // existing authorized Secret reads; an older metadata completion cannot restore them.
     ++agentNamesGeneration;
     agentDeniedSecretNames = [];
-    configurationDeniedSecretNames = [];
     if (!deleting) {
       redrawConfigurationAccessViews();
     }
@@ -6475,8 +6388,6 @@ export async function renderAgentDetail(
       // Bound Slack token Secrets this caller may not operate, which a save must replace.
       const channelReplace = draft ? channelBindingsReplace() : null;
       const readOnlyReason = draft ? channelsReadOnlyReason() : undefined;
-      // Whether the last save left a Secret grant outstanding, for its saved notice.
-      let channelGrantOutstanding = false;
       const channels = renderChannels({
         values,
         executionMode,
@@ -6520,8 +6431,6 @@ export async function renderAgentDetail(
           secretBindings: snapshot.secretBindings,
           isCurrent: context.isCurrent,
           onExpired: context.onExpired,
-          secretsCreateAllowed: context.secretsCreateAllowed,
-          secretsOperateDenied,
           credentialsHref: context.pageUrl(
             `agents/${agent.id}?revision=draft&tab=credentials`,
             namespaceId,
@@ -6531,7 +6440,7 @@ export async function renderAgentDetail(
           if (!draft) {
             throw new Error("This version is read-only. Open the draft to edit its channels.");
           }
-          // A save that keeps a bound Secret this caller may not operate would answer 403.
+          // A save that keeps a denied Source would answer 403.
           const refusal = channelReplaceRefusal(
             channelBindingsReplace(),
             snapshot.secretBindings,
@@ -6540,7 +6449,6 @@ export async function renderAgentDetail(
           if (refusal) {
             throw new Error(refusal);
           }
-          channelGrantOutstanding = false;
           let mutationStarted = false;
           let configurationSaved = false;
           try {
@@ -6570,82 +6478,6 @@ export async function renderAgentDetail(
             await saveConfigurationEdit(freshConfig, updatedValues, options.secretBindings);
             configurationSaved = true;
             details = null;
-            const ungranted = (options.changedSecrets ?? []).map((secret) => secret.ref);
-            if (ungranted.length && context.installationAdmin === false) {
-              // This session is known not to administer the Installation, so it sends no grant
-              // the API would refuse and audit. Credentials says nothing verified the Agent's
-              // access and names who grants it, as the harness path does (findings 2109, 2263).
-              const kept = (outstandingChannelGrants?.secrets ?? []).filter(
-                (secret) => !ungranted.some((next) => next.id === secret.id),
-              );
-              // A grant an earlier request left refused or unconfirmed keeps its problem and Retry.
-              setOutstandingChannelGrants({
-                secrets: [...kept, ...ungranted],
-                problem: kept.length
-                  ? (outstandingChannelGrants?.problem ?? "unverified")
-                  : "unverified",
-              });
-              channelGrantOutstanding = true;
-              if (context.isCurrent()) {
-                data.setDraftEditorState({ saving: false, outcomeUnknown: false });
-                context.drafts.forget("channels");
-              }
-              return;
-            }
-            try {
-              while (ungranted.length) {
-                if (!context.isCurrent()) {
-                  return;
-                }
-                await ensureCredentialOperateBinding(context, freshAgent, ungranted[0]!);
-                ungranted.shift();
-              }
-            } catch (cause) {
-              const { status, requestId } = requestFailure(cause);
-              const problem = grantProblemFor(status);
-              if (problem) {
-                // A refused grant is a known outcome, not an unknown one: the Configuration
-                // saved, and its Secrets wait in Credentials for Retry Secret access, which names
-                // who can grant them. Only a lost answer, a timeout or a 5xx is unknown (finding
-                // 1920).
-                const kept = (outstandingChannelGrants?.secrets ?? []).filter(
-                  (secret) => !ungranted.some((next) => next.id === secret.id),
-                );
-                setOutstandingChannelGrants({
-                  secrets: [...kept, ...ungranted],
-                  problem,
-                });
-                channelGrantOutstanding = true;
-                if (context.isCurrent()) {
-                  data.setDraftEditorState({ saving: false, outcomeUnknown: false });
-                  context.drafts.forget("channels");
-                }
-                return;
-              }
-              // Keep the failed grant's status and Request ID: the notice names the ID for the
-              // Installation administrator, and a 401 still ends the session below.
-              throw Object.assign(
-                new Error(
-                  `Configuration saved, but Secret access grants could not be confirmed. Reload the draft, inspect saved bindings in Agent Credentials, then ${ASK_INSTALLATION_ADMINISTRATOR} to grant this Agent access to the saved Secret.`,
-                  { cause },
-                ),
-                {
-                  outcomeUnknown: true,
-                  ...(status === undefined ? {} : { status }),
-                  ...(requestId === undefined ? {} : { requestId }),
-                },
-              );
-            }
-            const granted = new Set(options.changedSecrets?.map((secret) => secret.id));
-            const still = outstandingChannelGrants?.secrets.filter(({ id }) => !granted.has(id));
-            if (
-              outstandingChannelGrants &&
-              still?.length !== outstandingChannelGrants.secrets.length
-            ) {
-              setOutstandingChannelGrants(
-                still?.length ? { ...outstandingChannelGrants, secrets: still } : null,
-              );
-            }
             if (context.isCurrent()) {
               data.setDraftEditorState({ saving: false, outcomeUnknown: false });
               context.drafts.forget("channels");
@@ -6655,18 +6487,11 @@ export async function renderAgentDetail(
               throw error;
             }
             if (!configurationSaved) {
-              // A refused write names the chosen Secrets the caller may not operate, when a fresh
-              // answer says so (finding 2453).
-              const sourceBound = Object.values(
-                options.secretBindings ?? snapshot.secretBindings ?? {},
-              ).some(({ source }) => source.kind === "credential_source");
-              let named: string | undefined;
-              if (mutationStarted && requestFailure(error).status === 403) {
-                named = sourceBound
+              const named =
+                mutationStarted && requestFailure(error).status === 403
                   ? (namedDenial(error) ??
-                    "Saving this Configuration needs Configuration update and operate on every bound credential.")
-                  : await refusedSecretBinding("configuration", options.changedSecrets ?? []);
-              }
+                    "Saving this Configuration needs Configuration update and operate on every bound Credential Source.")
+                  : undefined;
               if (!context.isCurrent()) {
                 throw error;
               }
@@ -6708,10 +6533,9 @@ export async function renderAgentDetail(
         },
         savedNotice,
         // The section calls these once its dialog has closed; both rebuild the tab in place.
-        // A grant left outstanding is not a finished save: the tab's warning says what remains.
         onSaved: (focus) =>
           refreshDraftInPlace({
-            saved: channelGrantOutstanding ? "Configuration saved." : "Channels saved.",
+            saved: "Channels saved.",
             focus,
           }),
         // The section forgets its editor draft first unless a save conflict carried it.
@@ -6721,19 +6545,7 @@ export async function renderAgentDetail(
       showDraftEditorNavigationBlock = () => {
         navigationFeedback.textContent = draftEditorNavigationBlock;
       };
-      // Saved Slack Secrets the Agent cannot use yet; Credentials retries the grant (finding 1920).
-      const grantWarning = data.draft ? data.credentials?.grantWarning() : "";
-      content.append(
-        ...(grantWarning
-          ? [
-              statusBlock("warning", null, grantWarning, [
-                versionLink("Open Credentials", "draft", "credentials"),
-              ]),
-            ]
-          : []),
-        channels,
-        navigationFeedback,
-      );
+      content.append(channels, navigationFeedback);
       // An answer that lands after this view changes whether it is read-only (finding 2421).
       if (draft) {
         const shownReplace = JSON.stringify(channelReplace);
@@ -6751,7 +6563,7 @@ export async function renderAgentDetail(
         });
       }
     } else if (selectedTab === "credentials" && draft) {
-      const { credentials, channelSecretsNote } = data;
+      const { credentials, channelSourcesNote } = data;
       const retained = context.drafts.get("authentication") as AuthenticationDraft | undefined;
       const baseline = retained?.baseline ?? {
         configurationId: agent.configurationId,
@@ -6868,7 +6680,7 @@ export async function renderAgentDetail(
           applyUpdateDenial(agentSaveReason());
         }
       });
-      // A newer answer updates the form in place: the channel Secrets panel below it keeps its
+      // A newer answer updates the form in place: the channel credentials panel below it keeps its
       // state and focus (finding 2470).
       followConfigurationAccess(() => {
         if (context.isCurrent() && form.isConnected) {
@@ -7221,7 +7033,7 @@ export async function renderAgentDetail(
             const named =
               namedSource ??
               (mutationStarted && requestFailure(error).status === 403 && chosen
-                ? await refusedSecretBinding("agent", [chosen])
+                ? await refusedSecretBinding([chosen])
                 : undefined);
             if (!context.isCurrent()) {
               return;
@@ -7637,13 +7449,13 @@ export async function renderAgentDetail(
       }
       if (credentials?.section) {
         content.append(credentials.section);
-      } else if (channelSecretsNote) {
+      } else if (channelSourcesNote) {
         content.append(
           element(
             "section",
             { className: "agent-card channel-secrets" },
-            element("h2", {}, "Channel Secrets"),
-            element("p", { className: "hint", role: "status" }, channelSecretsNote),
+            element("h2", {}, "Channel credentials"),
+            element("p", { className: "hint", role: "status" }, channelSourcesNote),
           ),
         );
       }
@@ -8368,6 +8180,7 @@ export async function renderAgentDetail(
       stagedSecretBindings = structuredClone(initialSecretBindings);
       editing = false;
       editor.value = initialText;
+      gatewayCredentialBindings.reset();
       editorError.clear();
       feedback.textContent = "";
       setStatusTone(feedback, null);
@@ -8460,12 +8273,33 @@ export async function renderAgentDetail(
     let bindingFields: HTMLFieldSetElement | undefined;
     let bindingSignature = "";
     let bindingGeneration = 0;
+    let previousSlackKeys = new Set(slackCredentialBindingKeys(values));
+    const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
+      bindings: () => stagedSecretBindings,
+      excludedKeys: () => slackCredentialBindingKeys(parseEditor()),
+      available: () =>
+        data.executionMode === "dedicated" &&
+        configuredHarnessId(parseEditor() ?? values) !== undefined,
+      disabled: () => pending || outcomeUnknown || reloadRequired || configurationReadOnly(),
+      allowUnavailableBinding: (key, binding) => sameValue(binding, initialSecretBindings[key]),
+      onChange(key, binding) {
+        const next = { ...stagedSecretBindings };
+        if (binding) {
+          next[key] = binding;
+        } else {
+          delete next[key];
+        }
+        stagedSecretBindings = next;
+        feedbackLocked = false;
+      },
+      onStateChange: () => updateState(),
+    });
     function refreshBindingFields() {
       const nextValues = parseEditor();
       const keys = slackCredentialBindingKeys(nextValues);
       if (nextValues !== undefined) {
         const retainedBindings = { ...stagedSecretBindings };
-        for (const key of Object.keys(retainedBindings)) {
+        for (const key of previousSlackKeys) {
           if (
             !keys.includes(key) &&
             !sameValue(retainedBindings[key], initialSecretBindings[key])
@@ -8479,8 +8313,9 @@ export async function renderAgentDetail(
           }
         }
         stagedSecretBindings = retainedBindings;
+        previousSlackKeys = new Set(keys);
       }
-      const pickerKeys = slackCredentialBindingKeys(nextValues, stagedSecretBindings);
+      const pickerKeys = slackCredentialBindingKeys(nextValues);
       const excluded = pickerKeys.filter(
         (key) =>
           slackSourceForBinding(initialSecretBindings[key], namespaceId) &&
@@ -8517,7 +8352,7 @@ export async function renderAgentDetail(
     }
 
     function missingEditedBindings() {
-      return slackCredentialBindingKeys(parseEditor(), stagedSecretBindings).filter(
+      return slackCredentialBindingKeys(parseEditor()).filter(
         (key) => !slackSourceForBinding(stagedSecretBindings[key], namespaceId),
       );
     }
@@ -8538,10 +8373,11 @@ export async function renderAgentDetail(
     }
     data.networkProxy.refreshConfigurationSave = updateSaveAvailability;
     function updateState() {
-      const dirty = editing && currentDirty();
+      gatewayCredentialBindings.refresh();
+      const dirty = editing && (currentDirty() || !gatewayCredentialBindings.valid());
       setDraftEditorState({
         dirty,
-        saving: pending,
+        saving: pending || gatewayCredentialBindings.pending(),
         outcomeUnknown,
         reloadRequired,
       });
@@ -8552,6 +8388,7 @@ export async function renderAgentDetail(
         !outcomeUnknown &&
         !reloadRequired &&
         !configurationReadOnly() &&
+        gatewayCredentialBindings.valid() &&
         missingBindings.length === 0;
       updateSaveAvailability();
       if (bindingFields) {
@@ -8563,7 +8400,8 @@ export async function renderAgentDetail(
       if (save.getAttribute("aria-busy") !== String(pending)) {
         save.setAttribute("aria-busy", String(pending));
       }
-      cancel.disabled = pending || outcomeUnknown || reloadRequired;
+      cancel.disabled =
+        pending || gatewayCredentialBindings.pending() || outcomeUnknown || reloadRequired;
       edit.disabled = pending || outcomeUnknown;
       enableGatewayPassword.disabled = pending || outcomeUnknown || reloadRequired;
       editor.readOnly = pending || outcomeUnknown || reloadRequired;
@@ -8642,6 +8480,7 @@ export async function renderAgentDetail(
       if (
         networkProxyNavigationBlock ||
         pending ||
+        !gatewayCredentialBindings.valid() ||
         outcomeUnknown ||
         configurationReadOnly() ||
         !currentDirty() ||
@@ -8858,6 +8697,7 @@ export async function renderAgentDetail(
           ),
         ),
         bindingFieldsHost,
+        gatewayCredentialBindings.section,
         proxySaveReason,
         element(
           "div",

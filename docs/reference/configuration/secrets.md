@@ -26,13 +26,10 @@ For example, native Slack configuration consumes `SLACK_BOT_TOKEN` with
 `{ "source": "env", "provider": "default", "id": "SLACK_BOT_TOKEN" }`.
 Supply model authentication through [Agent harnessAuth](../agents.md#harness-authentication). A Gateway binding is separate and never creates a Harness or Credential Proxy binding.
 
-Each binding contains `source.kind: "secret" | "credential_source"`, the source
-`namespaceId` and `id`, and optional `delivery.type: "env"`.
-Omitting `delivery` normalizes to `{ "type": "env" }`; no other delivery mode is
-implemented. Binding names must be valid environment variable names and cannot
-use reserved process-control prefixes such as `OPENCLAW_`, `CODEX_`, `OCC_`,
-`KUBERNETES_`, `OPENAI_`, `PATH`, `HOME`, or proxy variables. Model
-authentication destinations are reserved for `harnessAuth`.
+Set `source.kind` to `"credential_source"` and supply the Source's
+`namespaceId` and `id`. The only delivery mode is `env`, which is the default.
+Use a valid environment variable name. OCC reserves process settings such
+as `PATH`, `HOME`, proxy variables and platform and model prefixes.
 
 The caller needs `operate` on the exact Source when saving or assigning the Configuration. Deployment checks exact Source `operate` for both the deployer and the Agent service principal. OCC-managed transactional Native IAM can create a missing Agent grant. With other IAM policies, the Agent must already have access. See [Credential Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
@@ -40,28 +37,14 @@ Explicit selection can reuse a Source already used by a model preset, Connection
 
 Kubernetes Compute stages Source values in a Secret for each Agent revision. A replacement Pod for that running revision reuses the staged value; a managed redeploy reads the current Source. Revocation prevents a later managed start but does not erase the running Gateway's environment. See [Gateway startup credentials](../drivers/kubernetes-compute/gateway-credentials.md) for cleanup and access.
 
-OCC rejects cross-Namespace references and missing or foreign backend objects
-even if IAM would otherwise allow the operation. When a Configuration write or Agent
-provisioning submits bindings, a reserved or invalid destination or a Secret
-reference to another Namespace fails with `400 INVALID_REQUEST` and a message
-naming the rule; so does an Agent `harnessAuth` source in another Namespace. A
-reference to a Secret or Source the Namespace does not hold fails with `404`. Creating or updating a
-Configuration whose resulting document contains bindings requires the normal
-Configuration mutation permission and `operate` on every selected Secret or Source,
-including retained bindings when PATCH omits `secretBindings`. Creating or
-updating an Agent assignment to a bound Configuration requires the normal Agent
-mutation permission and `operate` on each exact Secret or Source. For Namespace Secrets, each check also requires
-the selected SecretDriver to own the Secret: after the Installation selects
-another SecretDriver, a write that keeps an old binding, and every create,
-update, or deployment of an Agent assigned to that Configuration, fails with `503` and a
-message naming the fix. Update the Configuration with replacement
-`secretBindings`, or assign the Agent another Configuration. Namespace membership,
-Configuration access, Agent access, or possession of a ref does not grant
-consumption. Deployment stores normalized references and the selected
-SecretDriver identity, or selected TokenService instance for Source bindings, in the AgentRevision; it does not store backend
-locators or value bytes. Secret storage CRUD, update/restart semantics,
-Kubernetes Secret RBAC, no-leakage rules, and troubleshooting are owned by the
-[Kubernetes Secret Driver](../drivers/kubernetes-secret.md).
+A PATCH that omits `secretBindings` retains the map and rechecks access to each
+Source. Submit the full replacement map to change bindings, or `{}` to clear
+them. Cross-Namespace references and reserved names fail with `400`. A missing
+Source in the same Namespace fails with `404` after authorization.
+
+The revision records the normalized references and selected TokenService
+instance. To replace an old Namespace Secret binding, create a Source and
+select it explicitly. OCC does not import the old value.
 
 ## Secret boundaries
 
@@ -113,16 +96,10 @@ environment SecretRef. The other slots refuse a `$NAME` value.
 A stored document that predates one of these rules still reads, so its
 operator can replace it.
 
-OpenClaw owns SecretRef syntax, provider configuration, and validation. OCC,
-ConfigurationDriver, and Kubernetes Compute preserve native `env`, `file`, and
-`exec` SecretRefs as unresolved JSON. The selected SecretDriver only stores OCC
-Secret values and resolves approved env delivery metadata for the owning
-gateway. Dedicated OpenClaw or Codex can use a supported
-[managed model Source](../credential-sources.md#implementation-status) in
-`harnessAuth`. TokenService holds the credential and Credential Proxy delivers
-it for authorized model requests. Configuration `secretBindings`, including
-Channel credentials, use their own delivery path. A general Secret Broker, Secret
-value history, and automatic Namespace Secret rotation remain unimplemented.
+OpenClaw owns SecretRef syntax and validation. OCC preserves native `env`,
+`file`, and `exec` references as JSON. Only an explicit Configuration binding
+asks Compute to supply an environment variable. See
+[model authentication](../agents.md#harness-authentication) for Harness credentials.
 
 ### Native channel configuration
 

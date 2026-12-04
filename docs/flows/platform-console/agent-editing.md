@@ -14,7 +14,7 @@ Related flows: [parent](../platform-console.md),
 ## Entry Points
 
 - `apps/controller/src/console/agents/detail.mts:renderAgentDetail` loads Agent detail and actions.
-- `apps/controller/src/console/agents/credentials.mts:createChannelSecretsPanel` saves channel Secret bindings.
+- `apps/controller/src/console/agents/credentials.mts:createChannelCredentialsPanel` saves channel Source bindings.
 - `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` admits first deployment after setup.
 - Actions require exact-resource permission.
 
@@ -97,7 +97,7 @@ changes replace **View deployment**; otherwise focus stays.
 `agents/deployment-recovery.mts` places failure recovery above the summary;
 `deployment-failure-steps.ts` classifies `deploy-again`, `logs` or `change`.
 Denied log/version reads hide Logs for this sign-in. **Open Configuration draft** requires
-Configuration `update`, bound Secret `operate`, and no known read denial.
+Configuration `update`, exact bound Source `operate`, and no known read denial.
 Read-only **Open draft** and **Deploy again** (`deploy-again`) require `deploy` and readable
 Configuration; the latter focuses **Deploy new version**. Credential recovery
 requires Agent saves. Hidden/unlisted current versions suppress recovery; viewed
@@ -144,8 +144,7 @@ Write refusals list required grants without guessing which failed. Preflight ref
 read access, Workspace saves Agent `operate`. Without Agent `update`, Configuration `read` or
 bound-source grants (the note names `operate` and Harness ServiceAccount `read`), the Console summarizes
 plugins and repositories, drops retained plugin edits, disables authentication and skips denied reads.
-Configuration and channel edits require Configuration `update` and bound Secret `operate`.
-Channels can replace bindings if all denied Secrets have Slack token names.
+Configuration and channel edits require Configuration `update` and exact Source `operate`.
 Read-only drafts say so and omit the checklist without `deploy`.
 
 **Plugins** (`agents/plugin-fields.mts:createPluginFields`) reports access failures
@@ -180,7 +179,7 @@ before retrying an uncertain POST. Browser reads are separate from admission.
 excluding passwords. Namespace and Agent keys isolate drafts; session expiry,
 user change, logout, exit, and reload clear them. Nothing enters browser storage
 or URLs. Configuration, authentication, and channel baselines prevent stale saves;
-channel snapshots include controls and staged Secret metadata. Reload draft reapplies
+channel snapshots include controls and staged Source references. Reload draft reapplies
 only the reader's edits, naming overlaps and skipped choices. Save and Cancel
 clear captures; pending saves retain recovery guards.
 
@@ -204,15 +203,11 @@ Editing returns once the required grants are confirmed.
 
 `agents/detail.mts:renderConfigurationTab` reads draft Harness authentication
 from the Agent, or admitted authentication and channel `secretBindings` from the
-version. `agents/secret-picker.mjs:renderSecretReference` checks the source Namespace.
-Without Installation administrator access, it reads the readable Namespace's
-Secret list once per Agent view before exact metadata reads. Omitted Secrets show as unavailable
-without audited exact-read denials (2619). Successful reads show names and IDs.
-Names link to metadata and consumers at `/console/secrets?secret=<id>`.
-Secret fields link listed Secrets. Unlisted Secrets show the same unavailable text (D757).
-Absent, loading, and unavailable states stay distinct. Failures retain IDs.
-Stale responses are ignored. Current 401s expire the session. Summaries need neither
-collection permission nor Secret values.
+version. Configuration bindings render Source references without retrieving credential values.
+For direct Harness Secrets, `agents/secret-picker.mjs:renderSecretReference` checks the Namespace
+and readable Secret list before exact metadata reads. Names link to Secret metadata and consumers;
+unlisted references show unavailable without an exact read. Loading and unavailable states stay
+distinct, failures retain IDs, stale responses are ignored, and current 401s expire the session.
 
 `apps/controller/src/console/channels/slack.mts:appendFields` separates channel
 senders from DMs. Wildcard, empty, or omitted channel `users` selects **Allow
@@ -269,7 +264,7 @@ prior saved-binding success and identify the failed read, without names or ident
 No write or grant starts on denied preflight. Transient reads and PATCH refusals keep their
 contextual recovery. Lifecycle polling remains separately owned.
 
-Deployment also authorizes the caller's Secret `operate` on each bound Secret. When the
+Deployment also authorizes the caller's Secret `operate` on a direct Harness Secret. When the
 Agent's `permissions/secrets` answer lists one, Deploy is disabled with a note naming it; a
 generic deploy `403` rereads the answer and names them in its alert. A caller with Agent
 `deploy` but neither update gets an answer only on the Secrets the draft binds.
@@ -285,7 +280,7 @@ Before the first version, Agent `read`/`operate` plus `deploy` authorize Compute
 to check ownership/workloads and create missing whole Secrets, preserving matching
 groups. Bytes enter neither Configuration nor audit.
 Failure admits no version; retry rechecks status. Missing credentials after an
-earlier version require operator investigation. Model/channel Secrets stay separate.
+earlier version require operator investigation. Model and channel credentials stay separate.
 
 ### 6. Read and replace live workspace files
 
@@ -314,8 +309,8 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 - A denied Secret list requires collection `read`; a missing menu entry may lack
   exact Secret `read`.
-- After a partial save, inspect Configuration, Secret metadata, and Agent IAM
-  bindings before retrying; storage and binding do not prove runtime delivery.
+- After a partial save, inspect Configuration bindings, credential metadata, and Agent IAM
+  before retrying; storage and binding do not prove runtime delivery.
 - After a plugin edit, compare saved `Agent.plugins` with the version's plugin
   snapshot; an Agent update installs or activates no plugin until a deployment.
 - [Console failures](../../reference/console.md#failures-and-logout) covers session,

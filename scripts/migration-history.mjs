@@ -8,7 +8,7 @@ import {
   readManifest,
   receiptsMatchEntries,
   refuse,
-  requireLegacyProxyRetirementReady,
+  requireMigrationReady,
   requireReceiptsMatchEntries,
 } from "./migration-history-preflight.ts";
 
@@ -228,6 +228,9 @@ function catalogAtMigrationCount(count, completedCount) {
   }
   if (count === 116 && completedCount > 116) {
     return "preEmbeddedModelCredentialSources";
+  }
+  if (count === 117 && completedCount > 117) {
+    return "preConfigurationCredentialSources";
   }
   if (count === completedCount) {
     return "completed";
@@ -719,9 +722,31 @@ export async function migrateWithHistory(
         if (!guard) {
           refuse("the pending legacy Proxy retirement has no readiness guard");
         }
-        await requireLegacyProxyRetirementReady(client, guard);
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING",
+          message:
+            "Legacy Proxy retirement requires settlement. " +
+            "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade.",
+        });
       }
       await checkMigration0118(client, installedCount, migrations.length);
+      const bindings = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_configuration_credential_sources"),
+      );
+      if (installedCount > 0 && installedCount <= bindings) {
+        // Skip the migration's exclusive lock. Writers stay live during preflight.
+        const guard = migrations[bindings]?.sql[1];
+        if (!guard) {
+          refuse("the pending Configuration binding migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
+          message:
+            "Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. " +
+            "Back up any data you need. Delete an Agent only if a retained revision contains an old binding. " +
+            "Deletion permanently removes its workspace and version history.",
+        });
+      }
     }
     if (!checkOnly) {
       if (history === "completed") {

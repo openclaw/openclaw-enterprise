@@ -20,7 +20,7 @@ import type { createFixtureFetch } from "../preview-rules.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
 import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
-import { previewChannelProxyCredential } from "./credential-sources.mts";
+import { previewChannelProxyCredential, previewTemplateSource } from "./credential-sources.mts";
 import {
   calendarPlugin,
   pluginCapabilities,
@@ -1064,6 +1064,83 @@ export function createAgentDetailScenarios({
           "Visit Plugins, then Channels, then Configuration. Edit and save a setting, then use browser Back while the save is in progress. Configuration stays open to show the result.",
           "After “Configuration saved.”, use Back once to return to Channels. Forward returns to Configuration without saving again.",
         ],
+      },
+      configurationGatewayCredentialBinding: {
+        group: "Pages/Agent detail",
+        name: "Edit Gateway Configuration credential binding",
+        path: draft,
+        harnessId: "openclaw",
+        initialCredentialSources: [previewTemplateSource],
+        actions: [
+          click("Edit Configuration"),
+          {
+            selector: "#configuration-credential-name",
+            value: "WEB_FETCH_TOKEN",
+          },
+          click("Add binding"),
+          {
+            selector: "#configuration-credential-WEB_FETCH_TOKEN",
+            focus: true,
+          },
+          {
+            selector: "#configuration-credential-WEB_FETCH_TOKEN",
+            value: previewTemplateSource.id,
+          },
+        ],
+        description:
+          "Stage a static Source for the dedicated Gateway and save Configuration. The simulated PATCH saves only its Source reference; deployment and credential delivery remain separate.",
+        steps: ["Select Save Configuration, reopen the editor, and inspect the saved binding."],
+      },
+      configurationGatewaySourceLoading: {
+        group: "Pages/Agent detail",
+        name: "Gateway Source list loading",
+        path: draft,
+        harnessId: "openclaw",
+        initialCredentialSources: [previewTemplateSource],
+        rules: [{ suffix: "/credential-sources", method: "GET", delayMs: 8000 }],
+        actions: [
+          click("Edit Configuration"),
+          {
+            selector: "#configuration-credential-name",
+            value: "WEB_FETCH_TOKEN",
+          },
+          click("Add binding"),
+          {
+            selector: "#configuration-credential-WEB_FETCH_TOKEN",
+            focus: true,
+          },
+        ],
+        description:
+          "Source discovery is loading. The staged binding cannot be saved until a Source is selected; enrollment remains a separate operation.",
+      },
+      configurationGatewaySourceDiscoveryDenied: {
+        group: "Pages/Agent detail",
+        name: "Gateway Source list refused",
+        path: draft,
+        harnessId: "openclaw",
+        rules: [
+          {
+            suffix: "/credential-sources",
+            method: "GET",
+            status: 403,
+            code: "FORBIDDEN",
+            message: "Credential Source discovery is unavailable to this session.",
+          },
+        ],
+        actions: [
+          click("Edit Configuration"),
+          {
+            selector: "#configuration-credential-name",
+            value: "WEB_FETCH_TOKEN",
+          },
+          click("Add binding"),
+          {
+            selector: "#configuration-credential-WEB_FETCH_TOKEN",
+            focus: true,
+          },
+        ],
+        description:
+          "A simulated Namespace or Source-list refusal keeps the binding unsaved and explains the error. Exact Source read denial normally filters the real list rather than returning this 403.",
       },
       configurationSaveRefused: {
         group: "Pages/Agent detail",
@@ -4129,11 +4206,11 @@ export function createAgentDetailScenarios({
             status: 503,
             code: "DEPENDENCY_UNAVAILABLE",
             message:
-              "The selected Secret Driver does not own a Secret the Configuration binds. Bind only Secrets stored through the selected driver: update the Configuration's secretBindings, or assign the Agent another Configuration.",
+              "The selected Secret Driver does not own the Harness authentication Secret. Bind a Secret stored through the selected driver: set harnessAuth to another Secret, or create a new Secret with the key and bind that.",
           },
         ],
         description:
-          "The Controller refuses this deployment because the Configuration binds a Secret from a different Secret Driver.",
+          "The Controller refuses this deployment because the selected Secret Driver does not own the direct Harness authentication Secret.",
         steps: [
           "Focus Deploy new version and press Enter. Focus moves to “Deploying…” while the request is pending.",
           "Read the refusal. Focus returns to Deploy new version, enabled and described by that message. No second request is sent.",

@@ -29,6 +29,7 @@ import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import {
   AgentResponse,
   ConfigurationResponse,
+  CredentialSourceResponse,
   InstallationResponse,
   NamespaceResponse,
   SecretResponse,
@@ -38,6 +39,7 @@ import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
+import { installDeviceTokenService } from "./device-token-service.ts";
 import { createTestSecretDriver } from "./secret-driver.ts";
 import { createTestKubernetesComputeDriver } from "./kubernetes-compute.ts";
 import { reservePort } from "./available-port.ts";
@@ -836,6 +838,8 @@ export async function createConsoleAppFixture(t, options = {}) {
     return fixtureResponse(agent, 200, AgentResponse, "update Agent").data;
   }
 
+  /** @type {ReturnType<typeof installDeviceTokenService> | undefined} */
+  let tokenService;
   const { deployAgent, activateRevision, seedActiveAgentRevision } = createConsoleFixtureRevisions(
     request,
     fixtureResponse,
@@ -844,6 +848,27 @@ export async function createConsoleAppFixture(t, options = {}) {
       return platformState;
     },
   );
+
+  /**
+   * @param {string} namespaceId
+   * @param {string} name
+   * @param {string} value
+   */
+  async function createStaticSource(namespaceId, name, value) {
+    assert.ok(controller && secretDriver);
+    tokenService ??= installDeviceTokenService(
+      controller,
+      platformState,
+      secretDriver,
+      "console-tokens",
+    );
+    await tokenService;
+    const response = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
+      body: { name, type: "static", secret: value },
+    });
+    return fixtureResponse(response, 201, CredentialSourceResponse, "create Credential Source")
+      .data;
+  }
 
   /**
    * @param {string} namespaceId
@@ -904,6 +929,7 @@ export async function createConsoleAppFixture(t, options = {}) {
     activateRevision,
     seedActiveAgentRevision,
     createSecret,
+    createStaticSource,
     createAccountWithPolicy,
     createNamespaceMember,
     registerCleanupBeforeAppClose,

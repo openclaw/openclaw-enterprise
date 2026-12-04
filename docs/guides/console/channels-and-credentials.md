@@ -104,8 +104,8 @@ warning. If a grant request is refused or its outcome is lost, the console says
 so and offers **Retry credential access**.
 The retry checks the saved binding and does not resave it. If the
 binding changed, or the save outcome is unknown, use **Reload authentication source** first.
-Deploying needs Secret `operate` on each Secret the draft binds. When your access
-does not include it, **Deploy new version** is disabled and names those Secrets.
+Deploying needs exact `operate` on each referenced Source and any direct Harness Secret.
+A denied Harness Secret disables **Deploy new version** and names the readable Secret.
 A bound Secret you cannot read is not named: the button is disabled and asks for
 Secret `read` and `operate` on it. The Secret field says its name is unavailable.
 Other deployment authorization failures remain visible beside **Deploy new version**;
@@ -131,6 +131,10 @@ Limits:
 - [Withdrawal](../../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent) covers the active version. It also covers earlier versions that may still run with the Source and later versions already admitted with it. Check for **Revoked** to confirm withdrawal. To keep the Source out of future deployments, remove it from the draft and save.
 - The status does not update by itself; select **Refresh status**. If the Agent no longer serves that revision, the row shows **Not deployed**.
 - A request already sent cannot be recalled. To stop a leaked credential, also revoke it at the provider. See [withdrawal](../../reference/credential-sources/withdrawal.md).
+
+### Gateway Configuration credential bindings
+
+For a dedicated Kubernetes Gateway, open **Configuration** on Create Agent or **Edit Configuration** on the Agent draft. Under **Gateway credential bindings**, enter the environment variable used by `${NAME}` in Configuration JSON, select **Add binding**, then select a ready static Credential Source or create one. Save the draft or Configuration. Saving needs exact Source `operate`; discovery needs Source `read`. OCC checks the selected owner and supported delivery at admission. The Gateway receives the usable credential directly, outside Connection Template request restrictions. Deploy a new version after updating the Source. Renewable Sources are not supported here.
 
 ### Channel credentials
 

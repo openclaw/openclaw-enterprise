@@ -297,19 +297,6 @@ export class SecretBackendMissingError extends SecretBackendUnavailableError {}
 export abstract class SecretDriverOwnershipError extends DependencyUnavailableError {}
 
 /**
- * A Configuration Secret binding the selected Secret Driver cannot serve. Only a Configuration
- * write can replace the binding, so the fixed message says so.
- */
-export class SecretBindingDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own a Secret the Configuration binds. Bind only Secrets stored through the selected driver: update the Configuration's secretBindings, or assign the Agent another Configuration.",
-    );
-    this.name = "SecretBindingDriverError";
-  }
-}
-
-/**
  * An Agent's requested or bound Harness authentication Secret the selected Secret Driver cannot
  * serve. The Agent's `harnessAuth` must name another Secret.
  */
@@ -934,7 +921,6 @@ export class ConfigurationGenerationConflictError extends ResourceStateConflictE
 
 const SECRET_CONSUMER_LABELS = [
   ["agents", "Agent", "Agents"],
-  ["configurations", "Configuration", "Configurations"],
   ["credentialSources", "credential source", "credential sources"],
   [
     "provisioningRequests",

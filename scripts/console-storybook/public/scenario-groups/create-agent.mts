@@ -1625,6 +1625,50 @@ export const createAgentProvisioningScenarios = {
       "Create the Agent and inspect its draft. Open Configuration and confirm Dedicated execution and the OpenClaw Harness.",
     ],
   },
+  createGatewayConfigurationCredentialBinding: {
+    group: "Pages/Create Agent",
+    name: "Gateway Configuration credential binding",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    initialCredentialSources: [previewTemplateSource],
+    actions: [
+      ...managedOpenclawForm,
+      tab("configuration"),
+      { selector: "#configuration-credential-name", value: "WEB_FETCH_TOKEN" },
+      click("Add binding"),
+      { selector: "#configuration-credential-WEB_FETCH_TOKEN", focus: true },
+      {
+        selector: "#configuration-credential-WEB_FETCH_TOKEN",
+        value: previewTemplateSource.id,
+      },
+    ],
+    description:
+      "Stage a ready static Source for a dedicated OpenClaw Gateway environment binding. The Gateway receives the usable credential directly; a Source update requires a new deployment. This preview simulates the Source inventory and draft save.",
+    steps: [
+      "Apply Slack settings on Channels. Return to Configuration and check that WEB_FETCH_TOKEN still has the selected Source.",
+      "Reference ${WEB_FETCH_TOKEN} in Configuration JSON, then save the Agent draft. The binding stores only the Source reference.",
+      "Choose Remove WEB_FETCH_TOKEN binding to remove this staged binding without affecting other Configuration settings or Sources.",
+    ],
+  },
+  createGatewayBindingUnsupportedTopology: {
+    group: "Pages/Create Agent",
+    name: "Gateway binding on unsupported topology",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    actions: [
+      ...dedicatedOpenclawForm,
+      tab("configuration"),
+      { selector: "#configuration-credential-name", value: "WEB_FETCH_TOKEN" },
+      click("Add binding"),
+      { selector: "#configuration-credential-WEB_FETCH_TOKEN", value: "new" },
+      tab("basics"),
+      { selector: "#execution-mode", value: "embedded" },
+      tab("configuration"),
+    ],
+    description:
+      "Switching to Embedded disables Gateway credential enrollment and blocks the unsupported staged binding, while Remove remains available. No Source is created in this simulated state.",
+    steps: ["Select Remove WEB_FETCH_TOKEN binding to discard the staged row."],
+  },
   createDedicatedCodexCredentialSource: {
     group: "Pages/Create Agent",
     name: "Codex with model Credential Source",

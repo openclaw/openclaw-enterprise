@@ -77,11 +77,19 @@ export function registerTopologyLaunchCases(): void {
 
     const secretBindings: SecretBindings = {
       SLACK_APP_TOKEN: {
-        source: { ...modelSecret, id: "sec_00000000-0000-4000-8000-000000000003" },
+        source: {
+          kind: "credential_source",
+          namespaceId: modelSecret.namespaceId,
+          id: "cs_00000000-0000-4000-8000-000000000003",
+        },
         delivery: { type: "env" },
       },
       SLACK_BOT_TOKEN: {
-        source: { ...modelSecret, id: "sec_00000000-0000-4000-8000-000000000004" },
+        source: {
+          kind: "credential_source",
+          namespaceId: modelSecret.namespaceId,
+          id: "cs_00000000-0000-4000-8000-000000000004",
+        },
         delivery: { type: "env" },
       },
     };

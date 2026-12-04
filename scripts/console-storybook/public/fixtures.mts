@@ -89,7 +89,6 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     secretCallerPermissions?: { update?: boolean; delete?: boolean };
     secretConsumers?: {
       agents: readonly string[];
-      configurations: readonly string[];
       credentialSources: readonly string[];
       provisioningRequests: readonly string[];
       unreadable: number;
@@ -1651,7 +1650,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             consumers: structuredClone(
               scenario.secretConsumers ?? {
                 agents: [],
-                configurations: [],
                 credentialSources: [],
                 provisioningRequests: [],
                 unreadable: 0,
@@ -1672,12 +1670,9 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             consumers &&
             (consumers.unreadable ||
               consumers.truncated ||
-              [
-                consumers.agents,
-                consumers.configurations,
-                consumers.credentialSources,
-                consumers.provisioningRequests,
-              ].some((ids) => ids.length))
+              [consumers.agents, consumers.credentialSources, consumers.provisioningRequests].some(
+                (ids) => ids.length,
+              ))
           ) {
             return response(undefined, 409, "RESOURCE_CONFLICT");
           }

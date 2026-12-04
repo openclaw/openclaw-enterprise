@@ -5,7 +5,6 @@ import type { Page, Route } from "playwright";
 import type {
   Agent,
   Namespace,
-  SecretMetadata,
   SecretBinding,
   SecretBindings,
   OpenClawConfigurationDocument,
@@ -51,18 +50,6 @@ function assertAgent(value: unknown): asserts value is DraftAgent & Record<strin
   assert.ok(typeof value.id === "string");
   assert.ok(typeof value.namespaceId === "string");
   assert.ok(typeof value.configurationId === "string");
-}
-
-function assertSecret(value: unknown): asserts value is SecretMetadata {
-  assertRecord(value);
-  assert.ok(typeof value.id === "string");
-  assert.ok(typeof value.name === "string");
-  assert.ok(typeof value.namespaceId === "string");
-  const ref = value.ref;
-  assertRecord(ref);
-  assert.equal(ref.kind, "secret");
-  assert.ok(typeof ref.id === "string");
-  assert.ok(typeof ref.namespaceId === "string");
 }
 
 // Every test opens its own context in one Chromium per file.
@@ -158,13 +145,11 @@ async function failMethod(
 // Every case builds its own Console and browser context, so cases run a few at a time.
 describe("Agent channels", { concurrency: 3 }, () => {
   test("Channel drawer saves channel edits without exposing credential values or dropping unrelated draft state", async (t) => {
-    const secretValue = "super-secret-channel-value";
     const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
       t,
       "Channel state",
     );
-    const secret: unknown = await fixture.createSecret(namespace.id, "OpenAI API key", secretValue);
-    assertSecret(secret);
+    const external = await enroll("External API token", "synthetic");
     const app = await enroll("Slack app token", "xapp");
     const bot = await enroll("Slack bot token", "xoxb");
     const slackAppSource = app.source;
@@ -173,7 +158,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
     const slackBotMaterial = bot.secret;
     const secretBindings: SecretBindings = {
       EXTERNAL_API_TOKEN: {
-        source: secret.ref,
+        source: external.source.ref,
         delivery: { type: "env" },
       },
       SLACK_APP_TOKEN: {
@@ -224,7 +209,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
 
     await openDraft(page, fixture, agent, "Channel Agent");
     await page.getByRole("tab", { name: "Channels" }).click();
-    for (const value of [secretValue, slackAppMaterial, slackBotMaterial]) {
+    for (const value of [external.secret, slackAppMaterial, slackBotMaterial]) {
       await expectNoText(page, value);
     }
 
@@ -272,7 +257,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
 
     await page.getByRole("button", { name: "Save configuration" }).click();
     await page.getByText(/Configuration .*generation 2/).waitFor();
-    for (const value of [secretValue, slackAppMaterial, slackBotMaterial]) {
+    for (const value of [external.secret, slackAppMaterial, slackBotMaterial]) {
       await expectNoText(page, value);
     }
     assert.equal(await page.getByRole("button", { name: /Microsoft Teams/ }).count(), 0);
