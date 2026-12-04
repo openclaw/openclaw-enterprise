@@ -50,9 +50,9 @@ export function usesModelSource(harness: unknown, sandboxDriver: unknown): boole
 
 // Reject an unrecognized record before enrollment can change the saved Agent.
 export function reuseFirstAgentRecord<T>(existing: T, selection: RecordSelection): T {
-  const saved = fields(existing);
+  const saved = optionalFields(existing);
   if (
-    saved.version !== 3 ||
+    saved?.version !== 3 ||
     saved.authMethod === undefined ||
     (usesModelSource(saved.harness, saved.sandboxDriver) &&
       typeof saved.credentialSourceName !== "string")
