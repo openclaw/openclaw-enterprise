@@ -1,6 +1,7 @@
 // Keep only the immutable controller selected by the completed smoke, outside its secret-bearing work directory.
 import assert from "node:assert/strict";
-import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -156,9 +157,17 @@ async function controllerArtifact(layout: string, retain: boolean) {
   if (retain) {
     await writeFile(file, `${JSON.stringify(receipt, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   } else {
-    const info = await lstat(file);
+    assert.ok(
+      constants.O_NOFOLLOW && constants.O_NONBLOCK,
+      "Verify the smoke receipt on a host that supports O_NOFOLLOW and O_NONBLOCK, such as Linux",
+    );
+    await using handle = await open(
+      file,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    const info = await handle.stat();
     assert.ok(info.isFile() && info.nlink === 1, "Expected a regular smoke receipt without links");
-    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), receipt, "Smoke receipt mismatch");
+    assert.deepEqual(JSON.parse(await handle.readFile("utf8")), receipt, "Smoke receipt mismatch");
   }
   return receipt;
 }
