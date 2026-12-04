@@ -1142,7 +1142,11 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   const drain = requestAuditSink === undefined ? undefined : requestAuditDrain(app);
   const chatDrain = agentChatDrain(app);
   if (options.gatewayRuntimeAuditWriter !== undefined) {
-    registerGatewayRuntimeAudit(app, options.gatewayRuntimeAuditWriter);
+    registerGatewayRuntimeAudit(
+      app,
+      options.gatewayRuntimeAuditWriter,
+      options.agentAuditCursorSecret,
+    );
   }
   if (options.openShellRuntimeAudit !== undefined) {
     registerOpenShellRuntimeAudit(app, options.openShellRuntimeAudit);

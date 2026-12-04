@@ -290,6 +290,9 @@ const actionSpecificFields: Record<string, readonly string[]> = {
     "agent.approval.requested",
     "agent.approval.resolved",
     "agent.tool_attempt.authorized",
+    "agent.tool_call.requested",
+    "agent.tool_attempt.started",
+    "agent.tool_attempt.completed",
   ],
 };
 const genericDetails = Type.Object(genericFields, { additionalProperties: false });
@@ -389,7 +392,10 @@ const AgentAuditEntry = Type.Union([
   ControlPlaneAgentAuditEntry,
   AgentLifecycleAuditEntry,
   AgentHttpChatAuditEntry,
-  runtimeAuditPageEntry(auditEntryFields),
+  runtimeAuditPageEntry({
+    ...auditEntryFields,
+    content: Type.Optional(Type.Array(AuditContentDescriptorSchema, { maxItems: 16 })),
+  }),
 ]);
 
 const AgentAuditPage = Type.Object(

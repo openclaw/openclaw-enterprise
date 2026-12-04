@@ -39,6 +39,9 @@ type TrackedCall = {
   attemptId?: string;
   duplicateRefused?: boolean;
   toolPolicyDenyRecorded?: boolean;
+  requestContentQueued?: boolean;
+  completion?: RuntimeToolRow;
+  pendingResult?: import("./tool-audit-types.ts").PreparedRuntimeCapture;
 };
 
 type PendingApprovals = Map<string, Map<string, Approval>>;
@@ -326,6 +329,20 @@ export function createToolAudit(
       sink.emit(row);
     } catch {
       /* A missing observation cannot stop a tool. */
+    }
+  };
+  const completion = (call: TrackedCall, row: RuntimeToolRow) => {
+    emit(row);
+    if (call.attempts === 1 && !call.completion) {
+      call.completion = row;
+      if (call.pendingResult) {
+        try {
+          sink.submitCapture?.(row, call.pendingResult);
+        } catch {
+          /* Audit cannot stop a tool. */
+        }
+        delete call.pendingResult;
+      }
     }
   };
   const { observeTranscript } = createToolContentLinks({ ...sink, emit });
@@ -627,7 +644,7 @@ export function createToolAudit(
     // A native attempt has its own start and end. The stock wrapper outcome
     // describes the whole call and must not complete this attempt a second time.
     call.native = true;
-    emit({
+    const row: RuntimeToolRow = {
       action: started
         ? "openclaw.runtime.tool_attempt.started"
         : "openclaw.runtime.tool_attempt.completed",
@@ -647,7 +664,9 @@ export function createToolAudit(
       occurredAt,
       attemptId,
       ...(started ? {} : { outcome: data.outcome }),
-    });
+    };
+    if (started) emit(row);
+    else completion(call, row);
   }
 
   // The runtime exposes verified human identities only through this private
@@ -682,7 +701,9 @@ export function createToolAudit(
     observeNativeTool,
     observeApprovalDecision,
     async beforeToolCall(
-      event: { toolName?: string; toolCallId?: string; attemptId?: string } | undefined,
+      event:
+        | { toolName?: string; toolCallId?: string; attemptId?: string; params?: unknown }
+        | undefined,
       context: { sessionId?: string; runId?: string; abortSignal?: AbortSignal } | undefined,
     ) {
       if (typeof event?.toolName === "string" && isManagedMcpTool(event.toolName)) {
@@ -740,12 +761,69 @@ export function createToolAudit(
         emit(call.request);
         call.requestAcknowledged = true;
       }
+      if (!call.requestContentQueued) {
+        call.requestContentQueued = true;
+        try {
+          sink.capture?.(call.request, [
+            {
+              kind: "tool_arguments",
+              value: event?.params,
+              available: event?.params !== undefined,
+            },
+          ]);
+        } catch {
+          /* Audit cannot stop a tool. */
+        }
+      }
       if (attemptKey) {
         if (!recordNativeAttempt(attemptKey, call.identity.toolName, "released")) {
           return toolAdmissionRefused;
         }
       } else {
         call.attemptId = attemptId;
+      }
+    },
+    afterToolCall(
+      event:
+        | {
+            toolName?: string;
+            toolCallId?: string;
+            runId?: string;
+            result?: unknown;
+            error?: string;
+          }
+        | undefined,
+      context: { sessionId?: string; runId?: string; toolCallId?: string } | undefined,
+    ) {
+      const scope = scopeFor(
+        context?.sessionId,
+        event?.runId ?? context?.runId,
+        event?.toolCallId ?? context?.toolCallId,
+      );
+      if (!isCallScope(scope)) return;
+      const call = calls.get(keyFor(scope));
+      if (
+        !call ||
+        call.identity.toolName !== normalizedToolName(event?.toolName ?? "") ||
+        call.attempts !== 1 ||
+        call.duplicateRefused
+      )
+        return;
+      const value =
+        event?.result !== undefined
+          ? event.result
+          : event?.error !== undefined
+            ? { error: event.error }
+            : undefined;
+      try {
+        const prepared = sink.prepareCapture?.([
+          { kind: "tool_result", value, available: value !== undefined },
+        ]);
+        if (!prepared) return;
+        if (call.completion) sink.submitCapture?.(call.completion, prepared);
+        else call.pendingResult = prepared;
+      } catch {
+        /* Audit cannot stop a tool. */
       }
     },
     observeAgentEvent({ sessionId, runId, stream, data, ts }: AgentToolEvent) {
@@ -821,7 +899,7 @@ export function createToolAudit(
         sink.source === "openclaw" && call.identity.toolName === "exec" && outcome === "succeeded"
           ? "unknown"
           : outcome;
-      emit({
+      completion(call, {
         action: "openclaw.runtime.tool_attempt.completed",
         eventId: stableId(
           "tool_attempt.completed",

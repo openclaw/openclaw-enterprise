@@ -1,0 +1,277 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import type { TestContext } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import pg from "pg";
+
+import { runtimeAuditReplayVerifier } from "../../packages/audit/src/index.ts";
+import { createAuditDelivery } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
+import { createToolAudit } from "../../deploy/runtime/managed-runtime-audit/tools.ts";
+import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { waitUntil } from "../helpers/wait-for.ts";
+import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
+
+type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
+
+/** Synthetic public hook observations through the real runtime HTTPS and PostgreSQL paths. */
+export async function checkRuntimeProtectedContent(
+  t: TestContext,
+  fixture: Fixture,
+  migrationUrl: string,
+) {
+  const { namespace, agent, revision } = await fixture.deployAgent("Runtime protected tool");
+  const policy = await fixture.inject("PUT", "/installation/audit-capture-policy", {
+    enabled: true,
+    allowNamespaceOverride: false,
+    allowAuditDeletion: false,
+    contentRetentionDays: 1,
+    maxItemBytes: 4096,
+    capacityBytes: 1048576,
+  });
+  assert.equal(policy.statusCode, 200, policy.body);
+  const { ca, endpoint, post } = await startListener(t, fixture.app);
+  const { grant, token } = credential(revision);
+  await fixture.state.registerGatewayRuntimeGrant(grant, {
+    endpoint,
+    replayVerifier: runtimeAuditReplayVerifier(token),
+  });
+  assert.equal(
+    await post({}, "invalid", "openclaw", "/internal/runtime-audit/capture-policy"),
+    401,
+  );
+  const directory = await mkdtemp(join(tmpdir(), "oce-runtime-capture-"));
+  const sink = createAuditDelivery(
+    { url: endpoint, source: "openclaw", revisionId: revision.id },
+    ca,
+    token,
+    directory,
+  );
+  const lock = new pg.Client({ connectionString: migrationUrl });
+  await lock.connect();
+  try {
+    await waitUntil(
+      "the runtime's policy refresh",
+      async () => sink.captureStatus()?.enabled === true,
+    );
+    await lock.query("BEGIN");
+    await lock.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+    const sessionId = randomUUID();
+    const runId = randomUUID();
+    const toolCallId = randomUUID();
+    const attemptId = randomUUID();
+    const tracker = createToolAudit(sink);
+    const context = { sessionId, runId };
+    assert.equal(
+      await tracker.beforeToolCall(
+        {
+          toolName: "read",
+          toolCallId,
+          params: { path: "/tmp/fixture", password: "credential-must-not-travel" },
+        },
+        context,
+      ),
+      undefined,
+    );
+    tracker.observeNativeTool({
+      sessionId,
+      runId,
+      stream: "exec_audit",
+      ts: Date.now(),
+      data: { phase: "attempt_started", name: "read", toolCallId, attemptId },
+    });
+    tracker.afterToolCall(
+      {
+        toolName: "read",
+        toolCallId,
+        runId,
+        result: {
+          text: "runtime marker",
+          attachment: {
+            filename: "safe.txt",
+            bytes: "attachment-must-not-travel",
+            url: "https://example.test/private",
+          },
+        },
+      },
+      context,
+    );
+    tracker.observeNativeTool({
+      sessionId,
+      runId,
+      stream: "exec_audit",
+      ts: Date.now(),
+      data: {
+        phase: "attempt_completed",
+        name: "read",
+        toolCallId,
+        attemptId,
+        outcome: "succeeded",
+      },
+    });
+    await waitUntil("the runtime metadata spool", async () => {
+      const db = new DatabaseSync(join(directory, "observations.sqlite"), { readOnly: true });
+      try {
+        return Number(db.prepare("SELECT count(*) AS n FROM observations").get()?.n) > 0;
+      } finally {
+        db.close();
+      }
+    });
+    const disk = new DatabaseSync(join(directory, "observations.sqlite"), { readOnly: true });
+    try {
+      const rows = JSON.stringify(disk.prepare("SELECT body FROM observations").all());
+      assert.ok(
+        !rows.includes("runtime marker") &&
+          !rows.includes("credential-must-not-travel") &&
+          !rows.includes("attachment-must-not-travel"),
+      );
+    } finally {
+      disk.close();
+    }
+    await lock.query("COMMIT");
+    await waitUntil(
+      "the request and completion sidecars",
+      async () =>
+        Number(
+          (
+            await fixture.pool.query(
+              "SELECT count(*) AS n FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.resource_id=$1 AND e.details->>'toolCallId'=$2 AND d.kind IN ('tool_arguments','tool_result')",
+              [agent.id, toolCallId],
+            )
+          ).rows[0].n,
+        ) === 2,
+    );
+    const iam = `/namespaces/${namespace.id}/iam`;
+    for (const action of ["read_audit", "read_audit_content"]) {
+      const role = await fixture.inject("POST", `${iam}/roles`, {
+        permissions: [{ action, resourceKind: "agent" }],
+      });
+      assert.equal(role.statusCode, 201, role.body);
+      const binding = await fixture.inject("POST", `${iam}/access-bindings`, {
+        subjectKind: "identity",
+        subjectId: fixture.principal.id,
+        roleId: role.json().data.id,
+        resourceKind: "agent",
+        resourceId: agent.id,
+      });
+      assert.equal(binding.statusCode, 201, binding.body);
+    }
+    const base = `/namespaces/${namespace.id}/agents/${agent.id}/audit-events`;
+    const v5 = await fixture.inject("GET", base);
+    const v6 = await fixture.inject("GET", base + "?projectionVersion=6");
+    assert.equal(v5.statusCode, 200, v5.body);
+    assert.equal(v6.statusCode, 200, v6.body);
+    const events = v6
+      .json()
+      .data.events.filter(
+        (e: { details?: { toolCallId?: string } }) => e.details?.toolCallId === toolCallId,
+      );
+    const request = events.find(
+      (e: { action: string }) => e.action === "agent.tool_call.requested",
+    );
+    const completed = events.find(
+      (e: { action: string }) => e.action === "agent.tool_attempt.completed",
+    );
+    assert.ok(request && completed);
+    assert.ok(
+      v5
+        .json()
+        .data.events.some(
+          (e: { id: string; action: string }) =>
+            e.id === request.id &&
+            e.action === "openclaw.runtime.tool_call.requested" &&
+            !("content" in e),
+        ),
+    );
+    assert.equal(request.content[0].kind, "tool_arguments");
+    assert.equal(completed.content[0].kind, "tool_result");
+    const output = await fixture.inject(
+      "GET",
+      `${base}/${completed.id}/content/${completed.content[0].ref}`,
+    );
+    assert.equal(output.statusCode, 200, output.body);
+    assert.match(output.json().data.content, /runtime marker/u);
+    assert.doesNotMatch(
+      output.json().data.content,
+      /attachment-must-not-travel|https:\/\/example/u,
+    );
+    // A lost HTTPS acknowledgement may deliver the same observation to another
+    // controller. The protected sidecar must retain its identity and ciphertext.
+    const replayCall = randomUUID();
+    const event = {
+      action: "openclaw.runtime.tool_call.requested",
+      eventId: randomUUID(),
+      occurredAt: new Date().toISOString(),
+      sessionId,
+      turnId: runId,
+      toolCallId: replayCall,
+      toolName: "read",
+      observedBy: "gateway_hook",
+    };
+    const envelope = {
+      event,
+      policyVersion: sink.captureStatus().version,
+      items: [{ kind: "tool_arguments", value: { path: "/tmp/replay" } }],
+    };
+    const health = fixture.state.auditDelivery.health();
+    assert.equal(await post(envelope, token, "openclaw", "/internal/runtime-audit/content"), 202);
+    await waitUntil(
+      "the original protected write",
+      async () =>
+        Number(
+          (
+            await fixture.pool.query(
+              "SELECT count(*) AS n FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.details->>'toolCallId'=$1",
+              [replayCall],
+            )
+          ).rows[0].n,
+        ) === 1,
+    );
+    assert.equal(await post(envelope, token, "openclaw", "/internal/runtime-audit/content"), 202);
+    await waitUntil(
+      "the retry delivery",
+      async () => fixture.state.auditDelivery.health().queuedEvents === 0,
+    );
+    assert.equal(
+      Number(
+        (
+          await fixture.pool.query(
+            "SELECT count(*) AS n FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.details->>'toolCallId'=$1",
+            [replayCall],
+          )
+        ).rows[0].n,
+      ),
+      1,
+    );
+    assert.equal(fixture.state.auditDelivery.health().lostEvents, health.lostEvents);
+    assert.equal(fixture.state.auditDelivery.health().unconfirmedEvents, health.unconfirmedEvents);
+    assert.equal(fixture.state.auditDelivery.health().lostContentItems, health.lostContentItems);
+    const unknownCall = randomUUID();
+    const unknown = {
+      event: { ...event, eventId: randomUUID(), toolCallId: unknownCall },
+      policyVersion: "unknown",
+      items: [{ kind: "tool_arguments", available: false }],
+    };
+    assert.equal(await post(unknown, token, "openclaw", "/internal/runtime-audit/content"), 202);
+    await waitUntil("unavailable policy content to retain its descriptor", async () => {
+      const row = (
+        await fixture.pool.query(
+          "SELECT d.original_status FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.details->>'toolCallId'=$1",
+          [unknownCall],
+        )
+      ).rows[0];
+      return row?.original_status === "unavailable";
+    });
+    assert.equal(
+      fixture.state.auditDelivery.health().lostContentItems,
+      health.lostContentItems + 1,
+    );
+  } finally {
+    await lock.query("ROLLBACK").catch(() => {});
+    await lock.end();
+    await sink.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}

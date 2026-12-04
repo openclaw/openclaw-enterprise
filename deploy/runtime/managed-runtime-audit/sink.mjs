@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
 import { createRuntimeAuditReplaySigner, runtimeAuditReplayVerifier } from "./runtime-replay.ts";
+import { createRuntimeCaptureDelivery } from "./capture-delivery.mjs";
 
 const auditPath = "/internal/runtime-audit";
 const defaultPaths = {
@@ -239,6 +240,24 @@ export function createAuditDelivery(destination, ca, token, directory) {
   };
   const db = openQueue(undefined, directory);
   const agent = new Agent({ ca, keepAlive: true });
+  const capture = createRuntimeCaptureDelivery(endpoint, headers, agent);
+  let captureTasks = 0;
+  function deferCapture(work) {
+    if (closing || captureTasks >= 64) {
+      return false;
+    }
+    captureTasks++;
+    setImmediate(() => {
+      try {
+        if (!closing) work();
+      } catch {
+        process.emitWarning("Protected runtime audit content could not be observed.");
+      } finally {
+        captureTasks--;
+      }
+    }).unref();
+    return true;
+  }
   const enqueue = db.prepare(`
     INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature)
     SELECT ?, ?, ?, ?, ?, ?, ?
@@ -433,6 +452,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
   function finishClose() {
     closed = true;
     shutdown.abort();
+    capture.close();
     try {
       agent.destroy();
     } finally {
@@ -444,47 +464,90 @@ export function createAuditDelivery(destination, ca, token, directory) {
   const poll = setInterval(() => startDrain(), retryMs);
   poll.unref();
   startDrain();
+  function queueEncoded(body) {
+    if (closing) {
+      return;
+    }
+    try {
+      if (Buffer.byteLength(body) > maxEventBytes) {
+        throw new Error("Runtime audit observation exceeds the queue limit.");
+      }
+      const { verifier, signature } = signReplay({
+        revisionId,
+        source,
+        endpoint: endpoint.href,
+        body,
+      });
+      if (
+        enqueue.run(
+          scope,
+          revisionId,
+          source,
+          endpoint.href,
+          body,
+          verifier,
+          signature,
+          totalCapacity,
+          scope,
+          scopeCapacity,
+        ).changes === 1
+      ) {
+        startDrain();
+        return;
+      }
+    } catch {
+      // A storage error must not interrupt the turn that produced the observation.
+    }
+    process.emitWarning(
+      "The Gateway could not queue a runtime audit event. The record is missing.",
+    );
+  }
   return {
     source,
     revisionId,
+    captureStatus() {
+      return capture.status();
+    },
     emit(event) {
-      if (closing) {
-        return;
+      try {
+        queueEncoded(encode(event));
+      } catch {
+        process.emitWarning(
+          "The Gateway could not queue a runtime audit event. The record is missing.",
+        );
       }
+    },
+    capture(event, items) {
       try {
         const body = encode(event);
-        if (Buffer.byteLength(body) > maxEventBytes) {
-          throw new Error("Runtime audit observation exceeds the queue limit.");
-        }
-        const { verifier, signature } = signReplay({
-          revisionId,
-          source,
-          endpoint: endpoint.href,
-          body,
-        });
-        if (
-          enqueue.run(
-            scope,
-            revisionId,
-            source,
-            endpoint.href,
-            body,
-            verifier,
-            signature,
-            totalCapacity,
-            scope,
-            scopeCapacity,
-          ).changes === 1
-        ) {
-          startDrain();
-          return;
-        }
+        const held = capture.prepareHeld(items);
+        if (held && !deferCapture(() => capture.submitHeld(JSON.parse(body), held)))
+          capture.discardHeld(held);
       } catch {
-        // A storage error must not interrupt the turn that produced the observation.
+        capture.reportDrop();
       }
-      process.emitWarning(
-        "The Gateway could not queue a runtime audit event. The record is missing.",
-      );
+    },
+    deferCapture,
+    prepareCapture(items) {
+      return capture.prepareHeld(items);
+    },
+    submitCapture(event, prepared) {
+      try {
+        capture.submitHeld(JSON.parse(encode(event)), prepared);
+      } catch {
+        process.emitWarning("Protected runtime audit content could not be observed.");
+      }
+    },
+    emitWithContent(event, items) {
+      try {
+        const body = encode(event);
+        queueEncoded(body);
+        const held = capture.prepareHeld(items);
+        if (held && !deferCapture(() => capture.submitHeld(JSON.parse(body), held)))
+          capture.discardHeld(held);
+      } catch {
+        capture.reportDrop();
+      }
     },
     close() {
       if (closePromise) {

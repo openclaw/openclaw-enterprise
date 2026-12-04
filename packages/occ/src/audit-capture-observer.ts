@@ -16,6 +16,7 @@ export interface CaptureItem {
   readonly value: unknown;
   readonly available?: boolean;
   readonly partial?: boolean;
+  readonly redacted?: boolean;
 }
 export interface CaptureStartupSnapshot {
   readonly installation: VersionedPolicy<InstallationAuditCapturePolicy>;
@@ -191,8 +192,25 @@ export class AuditCaptureObserver {
     if (!policy) {
       this.warm(event.installationId, namespaceId);
     }
+    this.observeWithPolicy(event, items, secret, policy);
+  }
+
+  /** Runtime ingestion validates the exact policy independently of the cache. */
+  observeWithPolicy(
+    event: AuditEvent,
+    items: readonly CaptureItem[],
+    secret: string,
+    policy: EffectiveCapturePolicy | undefined,
+    stableRuntime = false,
+  ): void {
+    const namespaceId = event.namespaceId;
+    if (!namespaceId || event.resource.kind !== "agent" || items.length > 16) {
+      this.options.loss("AUDIT_CONTENT_INVALID");
+      this.options.deliver(event, []);
+      return;
+    }
     const content: SealedAuditContent[] = [];
-    const descriptors = items.map(({ kind, value, available, partial }) => {
+    const descriptors = items.map(({ kind, value, available, partial, redacted }, ordinal) => {
       if (!policy) {
         this.options.loss("AUDIT_CONTENT_POLICY_UNAVAILABLE");
         return { kind, status: "unavailable" as const, capturePolicyVersion: "unknown" };
@@ -211,6 +229,8 @@ export class AuditCaptureObserver {
         kind,
         value,
         policy,
+        stableRuntime ? new Date(event.occurredAt) : new Date(),
+        stableRuntime ? ordinal : undefined,
       );
       if (item.payload && partial && "ref" in item.descriptor && item.descriptor.ref) {
         const descriptor = {
@@ -221,6 +241,16 @@ export class AuditCaptureObserver {
         };
         content.push({ ...item.payload, descriptor });
         this.options.loss("AUDIT_CONTENT_PARTIAL");
+        return descriptor;
+      }
+      if (
+        item.payload &&
+        redacted &&
+        item.descriptor.status === "captured" &&
+        "ref" in item.descriptor
+      ) {
+        const descriptor = { ...item.descriptor, status: "redacted" as const };
+        content.push({ ...item.payload, descriptor });
         return descriptor;
       }
       if (item.payload) {

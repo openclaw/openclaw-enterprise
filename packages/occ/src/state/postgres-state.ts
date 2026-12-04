@@ -9,7 +9,7 @@ import {
   type BackgroundAuditDeliveryOptions,
   type SealedAuditContent,
 } from "@openclaw-enterprise/audit";
-import { AuditCaptureObserver } from "../audit-capture-observer.ts";
+import { AuditCaptureObserver, type CaptureItem } from "../audit-capture-observer.ts";
 import { appendProtectedAuditContent } from "./postgres-audit-content.ts";
 import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
 import type { AuditContentKind, PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
@@ -2273,6 +2273,12 @@ export class PostgresPlatformState implements PlatformStateStore {
       failure: (reason) => this.auditDelivery.recordFailure(reason),
       deliver: (event, content) => {
         if (
+          event.kind === "runtime_activity" &&
+          (event.source === "openclaw" || event.source === "codex") &&
+          projectRuntimeAgentAuditDetails(event.action, event.details)
+        ) {
+          this.auditDelivery.enqueue(event, content);
+        } else if (
           event.action === "openclaw.agents.chat.admitted" ||
           event.action === "openclaw.agents.chat.completed" ||
           event.action === "openclaw.agents.chat.failed" ||
@@ -3226,14 +3232,18 @@ export class PostgresPlatformState implements PlatformStateStore {
     );
   }
 
-  async appendGatewayRuntimeAudit(
+  private async withGatewayRuntimeAuditGrant<T>(
     tokenDigest: string,
-    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
-  ): Promise<boolean> {
+    work: (
+      unit: PlatformUnitOfWork,
+      installationId: string,
+      grant: GatewayRuntimeAuditGrant,
+    ) => Promise<T>,
+  ): Promise<T | undefined> {
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
       if (!(await this.lockGatewayRuntimeAuditAgent(unit, tokenDigest))) {
-        return false;
+        return undefined;
       }
       // Hold the credential through COMMIT. A revoked credential must not authorize a later append.
       const result = await this.queryInTransaction(
@@ -3251,11 +3261,99 @@ export class PostgresPlatformState implements PlatformStateStore {
       );
       const row = decodeQueryRows(result)[0];
       if (row === undefined) {
-        return false;
+        return undefined;
       }
-      await this.appendRuntimeAuditEvidence(unit, row, build);
-      return true;
+      const installation = await unit.installations.getInstallation();
+      if (!installation) {
+        throw new ScopeViolationError("A runtime audit event requires an Installation.");
+      }
+      return work(unit, installation.id, {
+        namespaceId: text(row, "namespace_id"),
+        agentId: text(row, "agent_id"),
+        agentRevisionId: text(row, "revision_id"),
+        runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
+      });
     });
+  }
+
+  async appendGatewayRuntimeAudit(
+    tokenDigest: string,
+    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
+  ): Promise<boolean> {
+    return (
+      (await this.withGatewayRuntimeAuditGrant(tokenDigest, async (unit, installationId, grant) => {
+        await this.appendRuntimeAuditRowInTransaction(unit, build(installationId, grant));
+        return true;
+      })) === true
+    );
+  }
+
+  async gatewayRuntimeCapturePolicy(tokenDigest: string, source: string | undefined) {
+    return this.withGatewayRuntimeAuditGrant(tokenDigest, async (unit, installationId, grant) => {
+      if (source !== grant.runtimeSource) {return undefined;}
+      const policy = this.auditPolicy(unit);
+      const installation = await policy.installation(installationId);
+      const namespace = installation.policy.allowNamespaceOverride
+        ? await policy.namespace(installationId, grant.namespaceId)
+        : undefined;
+      return effectiveCapturePolicy(installation, namespace);
+    });
+  }
+
+  async reportGatewayRuntimeCaptureGap(
+    tokenDigest: string,
+    validate: (grant: GatewayRuntimeAuditGrant) => number,
+  ): Promise<boolean> {
+    const count = await this.withGatewayRuntimeAuditGrant(
+      tokenDigest,
+      async (_unit, _installationId, grant) => validate(grant),
+    );
+    if (count === undefined) {return false;}
+    this.auditDelivery.recordContentLoss("RUNTIME_CONTENT_DELIVERY_GAP", count);
+    return true;
+  }
+
+  async appendGatewayRuntimeCapture(
+    tokenDigest: string,
+    secret: string,
+    build: (
+      installationId: string,
+      grant: GatewayRuntimeAuditGrant,
+    ) => { event: AuditEvent; version: string; items: readonly CaptureItem[] },
+  ): Promise<boolean> {
+    const authorized = await this.withGatewayRuntimeAuditGrant(
+      tokenDigest,
+      async (unit, installationId, grant) => {
+        const observation = build(installationId, grant);
+        const selected = this.auditPolicy(unit);
+        const installation = await selected.installation(installationId);
+        const namespace = installation.policy.allowNamespaceOverride
+          ? await selected.namespace(installationId, grant.namespaceId)
+          : undefined;
+        return { ...observation, policy: effectiveCapturePolicy(installation, namespace) };
+      },
+    );
+    if (!authorized) {return false;}
+    if (authorized.policy.version !== authorized.version) {
+      this.auditDelivery.recordContentLoss("AUDIT_CONTENT_POLICY_CHANGED", authorized.items.length);
+      this.auditDelivery.enqueue({
+        ...authorized.event,
+        content: authorized.items.map((item) => ({
+          kind: item.kind,
+          status: "unavailable" as const,
+          capturePolicyVersion: authorized.version,
+        })),
+      });
+    } else {
+      this.captureObserver.observeWithPolicy(
+        authorized.event,
+        authorized.items,
+        secret,
+        authorized.policy,
+        true,
+      );
+    }
+    return true;
   }
 
   async appendGatewayRuntimeAuditReplay(

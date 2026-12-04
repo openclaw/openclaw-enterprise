@@ -43,6 +43,17 @@ export type ToolAuditSink = {
   source: string;
   revisionId?: string;
   emit(row: RuntimeToolRow): void;
+  capture?(row: RuntimeToolRow, items: readonly RuntimeCaptureItem[]): void;
+  prepareCapture?(items: readonly RuntimeCaptureItem[]): PreparedRuntimeCapture | undefined;
+  submitCapture?(row: RuntimeToolRow, prepared: PreparedRuntimeCapture): void;
+  deferCapture?(work: () => void): void;
 };
+
+export type RuntimeCaptureItem = {
+  kind: "tool_arguments" | "tool_result";
+  value?: unknown;
+  available?: boolean;
+};
+export type PreparedRuntimeCapture = { id: string };
 
 export type ToolContentSink = Pick<ToolAuditSink, "source" | "revisionId" | "emit">;

@@ -21,6 +21,7 @@ import { checkAuditCapturePolicy } from "./postgres-audit-policy-case.ts";
 import { checkProtectedHttpChat } from "./postgres-protected-http-chat-case.ts";
 import { checkDeletedAgentAudit } from "./postgres-deleted-agent-audit-case.ts";
 import { checkPurgeFairness } from "./postgres-audit-purge-fairness-case.ts";
+import { checkRuntimeProtectedContent } from "./postgres-runtime-protected-content-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
@@ -565,6 +566,10 @@ test(
     await t.test(
       "capture policy stays off until explicitly bounded and respects current authority",
       async () => checkAuditCapturePolicy(fixture, other, authSecret, verifiedMigrationUrl),
+    );
+    await t.test(
+      "runtime tool hooks deliver protected same-event content without blocking execution",
+      async (child) => checkRuntimeProtectedContent(child, fixture, verifiedMigrationUrl),
     );
     await t.test(
       "protected content uses exact current grants and survives an audit outage",

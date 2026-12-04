@@ -387,6 +387,7 @@ export default {
       active?.sink.source === "codex" ? active.tools : undefined,
     );
     api.on("before_tool_call", (event, context) => active?.tools.beforeToolCall(event, context));
+    api.on("after_tool_call", (event, context) => active?.tools.afterToolCall(event, context));
     api.on("session_end", ({ sessionId, reason }) => {
       if (typeof sessionId === "string" && sessionId.length > 0 && reason === "deleted") {
         active?.sink.emit({ action: "openclaw.runtime.session.ended", sessionId });

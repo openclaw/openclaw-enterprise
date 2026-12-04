@@ -742,6 +742,12 @@ async function runtimeAuditSinkFixture(
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        if (request.url === "/internal/runtime-audit/capture-policy") {
+          response
+            .writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ version: "off", enabled: false }));
+          return;
+        }
         const reply = respond(request.url, body);
         if (typeof reply === "number") {
           response.writeHead(reply).end();

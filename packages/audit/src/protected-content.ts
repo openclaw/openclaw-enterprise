@@ -341,6 +341,37 @@ function cappedUtf8(value: string, maxBytes: number): { text: string; truncated:
   return { text: bytes.subarray(0, end).toString("utf8"), truncated: true };
 }
 
+/** Bound and remove credentials and media payloads before any runtime-to-controller transport. */
+export function prepareRuntimeAuditContent(
+  kind: AuditContentKind,
+  value: unknown,
+  maxBytes: number,
+): { value: unknown; redacted: boolean; partial: boolean; bytes: number } | undefined {
+  if (
+    value === undefined ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 1 ||
+    maxBytes > 8_388_608
+  )
+    {return undefined;}
+  try {
+    const state: SanitizeState = {
+      remaining: maxBytes,
+      nodes: 0,
+      redacted: false,
+      truncated: false,
+      seen: new WeakSet(),
+    };
+    const safe = sanitize(value, kind === "attachment_details", state, 0);
+    const serialized = JSON.stringify(safe);
+    const bytes = Buffer.byteLength(serialized);
+    if (bytes > maxBytes + 2) {return undefined;}
+    return { value: safe, redacted: state.redacted, partial: state.truncated, bytes };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Only ciphertext may leave this call for a delivery queue or database writer. */
 export function auditContentCipher(secret: string) {
   if (Buffer.byteLength(secret) < 32) {
@@ -355,6 +386,7 @@ export function auditContentCipher(secret: string) {
       value: unknown,
       policy: EffectiveCapturePolicy,
       now = new Date(),
+      stableOrdinal?: number,
     ): ProtectedAuditContent {
       if (!policy.enabled) {
         return { descriptor: { kind, status: "disabled", capturePolicyVersion: policy.version } };
@@ -386,7 +418,26 @@ export function auditContentCipher(secret: string) {
         const json = typeof safe !== "string";
         const text = json ? JSON.stringify(safe) : safe;
         const bounded = cappedUtf8(text, max);
-        const ref = randomUUID();
+        // Gateway retries may reach another controller after an acknowledgement is lost.
+        // Bind the reference to the exact observation and ordinal, and the nonce to both
+        // that reference and the plaintext. Different plaintext can never reuse a nonce.
+        const identity =
+          stableOrdinal === undefined
+            ? undefined
+            : createHmac("sha256", key)
+                .update(
+                  JSON.stringify([
+                    "runtime-content-ref",
+                    scope,
+                    kind,
+                    policy.version,
+                    stableOrdinal,
+                  ]),
+                )
+                .digest("hex");
+        const ref = identity
+          ? `${identity.slice(0, 8)}-${identity.slice(8, 12)}-${identity.slice(12, 16)}-${identity.slice(16, 20)}-${identity.slice(20, 32)}`
+          : randomUUID();
         const descriptor: AuditContentDescriptor = {
           kind,
           status:
@@ -398,7 +449,15 @@ export function auditContentCipher(secret: string) {
           capturePolicyVersion: policy.version,
           ref,
         };
-        const nonce = randomBytes(12);
+        const nonce = identity
+          ? createHmac("sha256", key)
+              .update("runtime-content-nonce")
+              .update(identity)
+              .update(json ? "json" : "text")
+              .update(bounded.text)
+              .digest()
+              .subarray(0, 12)
+          : randomBytes(12);
         const cipher = createCipheriv("aes-256-gcm", key, nonce);
         cipher.setAAD(aad(scope, ref, kind, policy.version));
         const encrypted = Buffer.concat([cipher.update(bounded.text, "utf8"), cipher.final()]);

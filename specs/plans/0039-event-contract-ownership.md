@@ -191,7 +191,15 @@ A bounded startup lookup and periodic refresh keep sparse and long-running relay
 warm. Expired or unknown policy is unavailable, and background delivery rechecks
 disabled descriptors against authoritative policy. Mixed choices retain their
 indexes and carry a partial status; interrupted or unsupported output is unavailable.
-Deleted-Agent access and runtime capture remain required before enablement.
+Deleted-Agent evidence is retained by default, with exact audit denies, new direct
+reader grants, independent deletion jobs, and refusal of pending-purge reads.
+Gateway tool hooks now attach sanitized arguments and uniquely attributable results
+to the original request and completed-attempt records. Their volatile content queues
+are encrypted, the SQLite spool contains metadata only, and delivery uses the private
+registered HTTPS endpoint. v6 projects those same records as generic activity while
+v5 remains unchanged. A synthetic public-hook workflow through real HTTPS and
+PostgreSQL proves the outage, scope, filtering, and replay path; installed runtime
+proof and model/channel producers remain required before enablement.
 
 A paced synthetic workload at `24ef9706` used six observations per simulated Agent.
 For 100 Agents (600 events), measured table and index growth was 0.47 MiB with capture

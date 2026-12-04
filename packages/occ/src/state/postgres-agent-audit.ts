@@ -9,6 +9,7 @@ import {
   projectAgentLifecycleAuditDetails,
   projectRuntimeAgentAuditDetails,
   type AgentAuditEntry,
+  type AuditContentDescriptor,
 } from "@openclaw-enterprise/contracts";
 
 import { PersistedStateInvalidError } from "../errors.ts";
@@ -109,7 +110,7 @@ export const SELECT_AGENT_AUDIT = `
   SELECT ${publicColumns},
          details->'__occAuditMetadata'->>'schemaVersion' AS "schemaVersion",
          details->'__occAuditMetadata'->>'source' AS "source",
-         CASE WHEN $8::integer=6 AND (action IN (${genericActionSql}) OR action IN (${httpChatActionSql})) THEN (
+         CASE WHEN $8::integer=6 AND (action IN (${genericActionSql}) OR action IN (${httpChatActionSql}) OR action IN (${runtimeActionSql})) THEN (
            SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
              'kind', d.kind, 'capturePolicyVersion', d.policy_version,
              'status', CASE WHEN d.removal_reason = 'deleted' THEN 'unavailable'
@@ -285,7 +286,30 @@ export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEn
     if (runtime === undefined) {
       throw new PersistedStateInvalidError("Persisted runtime audit event is invalid.");
     }
-    return { ...common, ...runtime };
+    if (
+      Array.isArray(row.content) &&
+      row.content.length &&
+      (row.action === "openclaw.runtime.tool_call.requested" ||
+        row.action === "openclaw.runtime.tool_attempt.completed")
+    ) {
+      const action = row.action.replace("openclaw.runtime.", "agent.");
+      const generic = projectGenericAgentAuditDetails(
+        action,
+        row.source ?? runtime.details.runtimeSource,
+        runtime.details,
+        row.content,
+      );
+      if (!generic)
+        {throw new PersistedStateInvalidError("Persisted protected runtime audit event is invalid.");}
+      return { ...common, ...generic };
+    }
+    return {
+      ...common,
+      ...runtime,
+      ...(Array.isArray(row.content) && row.content.length
+        ? { content: row.content as AuditContentDescriptor[] }
+        : {}),
+    };
   }
   if (row.agentLifecycle === true) {
     const lifecycle = projectAgentLifecycleAuditDetails(
