@@ -24887,6 +24887,7 @@
                                       "openclaw.runtime.policy.decided",
                                       "openclaw.runtime.approval.requested",
                                       "openclaw.runtime.approval.resolved",
+                                      "agent.tool_attempt.authorized",
                                       "openclaw.runtime.tool_attempt.admitted",
                                       "openclaw.runtime.tool_attempt.started",
                                       "openclaw.runtime.tool_attempt.completed"
@@ -25931,6 +25932,87 @@
                                           "approvalId",
                                           "reviewerType",
                                           "decision"
+                                        ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "approvalId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "attemptId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": {
+                                            "const": "managed_mcp",
+                                            "type": "string"
+                                          },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "attemptId"
                                         ],
                                         "then": {
                                           "not": { "required": ["messageId"], "type": "object" },
