@@ -55,7 +55,7 @@ for (const harness of ["codex", "openclaw"] as const) {
       assert.ok(revision);
       assert.match(
         revision.compute.admission ?? "",
-        /^http-chat:v1:model-provider:v1:[a-f0-9]{64}:/,
+        /^http-chat:v1:tool-delivery:v1:off:model-provider:v1:[a-f0-9]{64}:/,
       );
       assert.deepEqual(revision.harness.overrides, {});
       assert.deepEqual(revision.harness.configuration, {
