@@ -60,6 +60,10 @@
       ]
     },
     {
+      "path": "tests/integration/runtime-image-config-schema.test.ts",
+      "expectedTests": ["runtime image prints the committed Agent configuration schema"]
+    },
+    {
       "path": "tests/integration/runtime-image-managed-files.test.ts",
       "expectedTests": [
         "runtime image initializes the Harness workspace without replacing owner edits",

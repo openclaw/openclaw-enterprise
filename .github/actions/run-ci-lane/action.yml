@@ -582,6 +582,18 @@ runs:
         overwrite: true
         if-no-files-found: ignore
         retention-days: 3
+    - name: Upload regenerated configuration schema
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # The runtime image printed another Agent configuration schema than the
+      # committed file; the author commits this one. Passing runs write nothing.
+      if: failure() && inputs.lane == 'images-runtime-startup'
+      continue-on-error: true
+      with:
+        name: config-schema-${{ inputs.artifact-prefix }}-${{ inputs.lane }}
+        path: ${{ runner.temp }}/config-schema/openclaw-config-schema.json
+        overwrite: true
+        if-no-files-found: ignore
+        retention-days: 7
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       id: aggregate-results
       if: always()

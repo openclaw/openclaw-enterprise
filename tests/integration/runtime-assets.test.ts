@@ -492,9 +492,9 @@ packages:
   );
 });
 
-test("the committed OpenClaw configuration schema describes the pinned commit and carried patches", async () => {
+test("the committed OpenClaw configuration schema describes the pinned commit", async () => {
   // The API serves deploy/runtime/openclaw-config-schema.json as the pinned runtime's schema. A
-  // new pin or patch needs `pnpm config-schema:generate`; `pnpm config-schema:check` runs this
-  // same comparison.
+  // new pin needs `pnpm config-schema:generate`; `pnpm config-schema:check` runs this same
+  // comparison. runtime-image-config-schema.test.ts compares the file's content with an image.
   assert.deepEqual(await runtimeConfigSchemaStaleness(), []);
 });

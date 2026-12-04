@@ -1,5 +1,5 @@
 // Regenerates deploy/runtime/openclaw-config-schema.json from a built OpenClaw runtime image, or
-// checks that the committed file still describes the source this checkout builds:
+// checks that the committed file still describes the commit this checkout builds:
 //
 //   node scripts/generate-runtime-config-schema.ts --image <reference>
 //   node scripts/generate-runtime-config-schema.ts --check
@@ -9,10 +9,10 @@
 // `buildConfigSchemaCore()`, the function behind the Gateway `config.schema` method, imported
 // from the OpenClaw build inside the image.
 //
-// A carried patch can change the schema as the pinned commit can, so the file records both: the
-// commit and the SHA-256 of each patch from the image's /opt/oce/runtime/provenance.json. The
-// check compares them with deploy/runtime/openclaw-source.json and the patch files. It needs no
-// image.
+// The file records the OpenClaw commit it describes. The check compares that commit with
+// deploy/runtime/openclaw-source.json and needs no image, so it finds a new pin. A carried patch
+// can change the schema too. tests/integration/runtime-image-config-schema.test.ts finds that: it
+// compares the whole file with what the runtime image of the checkout prints.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
@@ -27,7 +27,8 @@ interface SourceIdentity {
 }
 
 const runtimeDirectory = new URL("../deploy/runtime/", import.meta.url);
-const schemaFile = new URL("openclaw-config-schema.json", runtimeDirectory);
+/** The committed schema file. */
+export const runtimeConfigSchemaFile = new URL("openclaw-config-schema.json", runtimeDirectory);
 const REGENERATE =
   "Build the runtime image from this checkout, then run `pnpm config-schema:generate --image <reference>`.";
 
@@ -68,7 +69,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function inImage(image: string, command: readonly string[], input?: string): unknown {
   const [entrypoint, ...args] = command;
   const output = execFileSync(
-    "docker",
+    process.env.OCC_DOCKER_BIN ?? "docker",
     [
       "run",
       "--rm",
@@ -118,19 +119,22 @@ function differences(recorded: SourceIdentity, checkout: SourceIdentity, subject
 }
 
 /**
- * Why the committed schema file no longer describes the runtime source this checkout builds; empty
- * when it does.
+ * Why the committed schema file no longer describes the OpenClaw commit this checkout builds;
+ * empty when it does.
  */
 export async function runtimeConfigSchemaStaleness(): Promise<string[]> {
-  const { openclaw } = JSON.parse(await readFile(schemaFile, "utf8")) as { openclaw: unknown };
-  if (!isObject(openclaw) || typeof openclaw.commit !== "string" || !isObject(openclaw.patches)) {
-    return ["deploy/runtime/openclaw-config-schema.json does not record its OpenClaw source."];
+  const { openclaw } = JSON.parse(await readFile(runtimeConfigSchemaFile, "utf8")) as {
+    openclaw: unknown;
+  };
+  if (!isObject(openclaw) || typeof openclaw.commit !== "string") {
+    return ["deploy/runtime/openclaw-config-schema.json does not record its OpenClaw commit."];
   }
-  return differences(
-    openclaw as unknown as SourceIdentity,
-    await checkoutIdentity(),
-    "deploy/runtime/openclaw-config-schema.json",
-  );
+  const { commit } = await readOpenclawSource();
+  return openclaw.commit === commit
+    ? []
+    : [
+        `deploy/runtime/openclaw-config-schema.json describes OpenClaw ${openclaw.commit}, but deploy/runtime/openclaw-source.json pins ${commit}.`,
+      ];
 }
 
 // One entry per line down to `depth` levels of objects, so a regeneration diff names the settings
@@ -146,7 +150,11 @@ function lines(value: unknown, depth: number, indent: string): string {
   return `{\n${entries.join(",\n")}\n${indent}}`;
 }
 
-async function generate(image: string): Promise<void> {
+/**
+ * The text of the schema file as `image` prints it. The image must be built from this checkout:
+ * its recorded commit and patches are compared with the pin and the patch files.
+ */
+export async function renderRuntimeConfigSchema(image: string): Promise<string> {
   const provenance = inImage(image, ["cat", "/opt/oce/runtime/provenance.json"]);
   if (
     !isObject(provenance) ||
@@ -155,11 +163,11 @@ async function generate(image: string): Promise<void> {
   ) {
     throw new Error(`Image ${image} has no OCE runtime provenance.`);
   }
-  const openclaw = {
-    commit: provenance.commit,
-    patches: provenance.patches,
-  } as SourceIdentity;
-  const mismatches = differences(openclaw, await checkoutIdentity(), `Image ${image}`);
+  const mismatches = differences(
+    provenance as unknown as SourceIdentity,
+    await checkoutIdentity(),
+    `Image ${image}`,
+  );
   if (mismatches.length > 0) {
     throw new Error(`${mismatches.join("\n")}\n${REGENERATE}`);
   }
@@ -168,18 +176,19 @@ async function generate(image: string): Promise<void> {
   if (!isObject(schema) || !isObject(uiHints) || Object.keys(uiHints).length === 0) {
     throw new Error(`Image ${image} printed no configuration schema or no UI hints.`);
   }
-  await writeFile(
-    schemaFile,
-    [
-      "{",
-      `  "openclaw": ${lines(openclaw, 2, "  ")},`,
-      `  "schema": ${lines(schema, 2, "  ")},`,
-      `  "uiHints": ${lines(uiHints, 1, "  ")}`,
-      "}",
-      "",
-    ].join("\n"),
-  );
-  console.log(`Wrote deploy/runtime/openclaw-config-schema.json for OpenClaw ${openclaw.commit}.`);
+  return [
+    "{",
+    `  "openclaw": ${lines({ commit: provenance.commit }, 1, "  ")},`,
+    `  "schema": ${lines(schema, 2, "  ")},`,
+    `  "uiHints": ${lines(uiHints, 1, "  ")}`,
+    "}",
+    "",
+  ].join("\n");
+}
+
+async function generate(image: string): Promise<void> {
+  await writeFile(runtimeConfigSchemaFile, await renderRuntimeConfigSchema(image));
+  console.log(`Wrote deploy/runtime/openclaw-config-schema.json from ${image}.`);
 }
 
 async function main(args: readonly string[]): Promise<void> {

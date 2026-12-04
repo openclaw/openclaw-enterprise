@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
 updated: "2026-12-03"
-last_updated_session: "authoring-run/6c2894f0-967f-4b21-b69f-86f8c2886e18"
+last_updated_session: "authoring-run/1ca058da-246c-4c25-90cc-158877e41e0f"
 ---
 
 # How OCC serves the Agent configuration schema
@@ -34,7 +34,9 @@ owns the create. OCC does not use the schema to check a saved Configuration.
 graph TD
   Image["Runtime image built from the checkout"] -->|Provenance differs| Refuse["Generator stops; no file written"]
   Image -->|Provenance matches the checkout| File["Generator writes openclaw-config-schema.json"]
-  File --> Check["config-schema:check compares the recorded commit and patches"]
+  File --> Check["config-schema:check compares the recorded commit with the pin"]
+  File --> Compare["CI image lane compares the file with its runtime image"]
+  Compare -->|Differs| Artifact["Lane fails and keeps the regenerated file"]
   File --> Controller["Controller image copies the file"]
   Request["GET configuration-schema"] --> Authorize["OCC checks namespace:read"]
   Authorize -->|Denied| Forbidden["403 FORBIDDEN"]
@@ -65,17 +67,25 @@ The generator then runs two commands in the image without network access.
 the plugins and channels in the image. A short module imports the image's
 `buildConfigSchemaCore()` and prints its `uiHints`, because the schema command
 omits them. The generator writes `deploy/runtime/openclaw-config-schema.json`
-with three members: `openclaw` (commit and patch digests), `schema`, and
-`uiHints`. It writes one line for each top-level setting and each hint path.
+with three members: `openclaw` (the commit), `schema`, and `uiHints`. It writes
+one line for each top-level setting and each hint path.
 
 ### 2. Detect a stale file
 
 `scripts/generate-runtime-config-schema.ts:runtimeConfigSchemaStaleness`
 
-`pnpm config-schema:check` compares the `openclaw` member with the checkout and
-needs no image. `tests/integration/runtime-assets.test.ts` runs the same
-comparison, and `tests/integration/console-api.test.ts` compares the served
-commit with the pin. A changed pin or patch without a new file fails these checks.
+`pnpm config-schema:check` compares the recorded commit with the pin and needs
+no image. `tests/integration/runtime-assets.test.ts` runs the same comparison,
+and `tests/integration/console-api.test.ts` compares the served commit with the
+pin. A changed pin without a new file fails these checks.
+
+A carried patch can change the schema without a new pin.
+`tests/integration/runtime-image-config-schema.test.ts` finds that. It runs in
+CI's Image Runtime Startup lane with the runtime image that CI builds from the
+checkout, and compares the whole file with what that image prints. On a
+difference it names the changed settings and writes the regenerated file, which
+the lane keeps as its `config-schema` artifact. The author commits that file
+and does not build an image.
 
 ### 3. Package and load the file
 
@@ -163,8 +173,12 @@ JSON view.
 ## Debugging and Verification
 
 - `pnpm config-schema:check` exits with a message that names the differing
-  commit or patch. Rebuild the runtime image from the checkout, then run
+  commit. Rebuild the runtime image from the checkout, then run
   `pnpm config-schema:generate --image <reference>`.
+- `OCC_TEST_RUNTIME_IMAGE=<reference> node --test tests/integration/runtime-image-config-schema.test.ts`
+  compares the committed file with an image. Without the variable the test is
+  skipped. In CI, a failure has the regenerated file in the `config-schema`
+  artifact of the lane.
 - `node --test --test-name-pattern="Agent configuration schema" tests/integration/console-api.test.ts`
   reads the route through the controller with Native IAM. It proves the
   permission and the response contract. It does not prove that a deployed
@@ -198,6 +212,7 @@ JSON view.
 
 ## Changelog
 
+- 2026-12-03 19:53: Record the commit only; compare the file with the runtime image in CI (authoring-run/1ca058da-246c-4c25-90cc-158877e41e0f - bb1c79d5bc50f74be5ce80e73f980b47d6479d8a)
 - 2026-12-03 16:22: Move the schema read to the Settings module and add the views on Create Agent (authoring-run/6c2894f0-967f-4b21-b69f-86f8c2886e18 - b6f05aa71a5d16fd12c3f14fb99c95dd40e474c8)
 - 2026-11-20 16:23: Add the Console's schema read and the generated Settings view (authoring-run/64076689-4466-41c5-ace1-d4fca27ac058 - 3e88211d689e866a808ce92c43ae3636a4ff9d57)
 - 2026-11-20 14:18: Document schema generation, the staleness check, and the read route added with this change (authoring-run/5e465a02-4a1b-46a6-bc69-dca7d7862318 - 5bf2ae7fd703197701f311098d734a10ed4ab593)
