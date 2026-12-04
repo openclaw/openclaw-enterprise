@@ -216,6 +216,7 @@ export async function bootstrapInstallation({
 }) {
   let bootstrapAttempt;
   let pool;
+  let state;
   let logging;
   let logger = createOccLogger({
     component: "occ-bootstrap",
@@ -234,7 +235,11 @@ export async function bootstrapInstallation({
     });
     const config = bootstrapConfiguration(mode, environment);
     pool = await createPostgresPool(config.databaseUrl);
-    const state = new PostgresPlatformState(pool);
+    state = new PostgresPlatformState(pool, {
+      auditDelivery: {
+        report: (health) => emitOccLogEvent(logger, { event: "audit.delivery_health", ...health }),
+      },
+    });
     if (expectedInstallationId !== undefined) {
       await verifyExistingAdministrator(state, expectedInstallationId, config.adminEmail);
       const event = {
@@ -381,6 +386,7 @@ export async function bootstrapInstallation({
     status = 1;
     onFailure(status);
   } finally {
+    await state?.auditDelivery.close(1_000);
     await pool?.end();
   }
   return status;
