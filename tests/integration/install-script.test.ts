@@ -7,6 +7,7 @@ import { machine } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -57,12 +58,14 @@ function runBash(
   scriptPath: string,
   args: string[],
   env: NodeJS.ProcessEnv = {},
+  cwd = repoRoot,
 ): Promise<CommandResult> {
   return new Promise((resolveRun) => {
     execFile(
       bashPath,
       [scriptPath, ...args],
       {
+        cwd,
         env: {
           PATH: process.env.PATH ?? "/usr/bin:/bin",
           HOME: process.env.HOME ?? "/tmp",
@@ -126,12 +129,19 @@ async function createHelmArchive(
 async function createSyntheticArtifacts(
   workDir: string,
   platform: Platform,
-  options: { version?: string; occSupportsOpen?: boolean; helmSymlink?: boolean } = {},
+  options: {
+    version?: string;
+    occSupportsOpen?: boolean;
+    helmSymlink?: boolean;
+    occBytes?: Buffer;
+  } = {},
 ): Promise<SyntheticArtifacts> {
   const version = options.version ?? "v0.1.0";
   const helpLine = options.occSupportsOpen ? "  --open    Open browser\n" : "";
-  const occBytes = Buffer.from(
-    `#!/bin/sh
+  const occBytes =
+    options.occBytes ??
+    Buffer.from(
+      `#!/bin/sh
 if [ "$1" = "dev" ] && [ "$2" = "up" ] && [ "$3" = "--help" ]; then
   printf 'Usage: occ dev up [flags]\\n${helpLine}'
   exit 0
@@ -141,7 +151,7 @@ if [ -n "\${OCC_LOG_FILE:-}" ]; then
 fi
 printf 'occ-ran:%s\\n' "$*"
 `,
-  );
+    );
   const kubectlBytes = Buffer.from(
     `#!/bin/sh
 if [ "$1" = "version" ]; then
@@ -288,7 +298,7 @@ async function createMinimalToolPath(
   return shimDir;
 }
 
-test("install.sh passes bash -n, is executable (0755), and wraps execution in main", async () => {
+test("install.sh passes bash -n, is executable, and wraps execution in main", async () => {
   const handle = await open(installScriptPath, "r");
   let info;
   let source;
@@ -298,8 +308,8 @@ test("install.sh passes bash -n, is executable (0755), and wraps execution in ma
   } finally {
     await handle.close();
   }
-  assert.ok((info.mode & 0o111) !== 0, "install.sh must be executable");
-  assert.equal(info.mode & 0o755, 0o755);
+  // Git records executability. A private checkout can legitimately mask group and other access.
+  assert.equal(info.mode & 0o500, 0o500, "the owner must be able to read and run install.sh");
   assert.equal(info.mode & 0o002, 0, "install.sh must not be world-writable");
   execFileSync("bash", ["-n"], { input: source });
   assert.match(source, /^#!\/usr\/bin\/env bash\nset -euo pipefail\n/);
@@ -420,7 +430,7 @@ test("end-to-end download verifies checksums for explicit version and latest red
     explicit.stdout.includes(`  export PATH=${binExplicit}:"$PATH"\n`),
     `expected escaped PATH hint in stdout:\n${explicit.stdout}`,
   );
-  assert.match(explicit.stdout, /^Next step: occ dev up$/m);
+  assert.match(explicit.stdout, /trusted OpenClaw Enterprise source checkout for v0\.1\.0/);
   assert.deepEqual((await readdir(binExplicit)).sort(), ["helm", "k3d", "kubectl", "occ"]);
   assert.deepEqual(await readFile(join(binExplicit, "occ")), artifacts.occBytes);
   assert.deepEqual(await readFile(join(binExplicit, "kubectl")), artifacts.kubectlBytes);
@@ -748,7 +758,12 @@ test("security validations reject invalid URLs, versions, bin-dirs, flags, and p
     "http://127.0.0.1:80.evil.com/releases",
     "http://127.0.0.1:8080/releases?x=1",
     "http://127.0.0.1:8080/releases#frag",
-    "https://user:topsecret@example.com/releases",
+    syntheticCredentialUrl({
+      username: "user",
+      password: "topsecret",
+      host: "example.com",
+      pathname: "/releases",
+    }),
     "https://github.com\\@evil.example/releases",
     "https://example.com/releases?query=1",
     "https://example.com/releases#fragment",
@@ -865,7 +880,48 @@ test("security validations reject invalid URLs, versions, bin-dirs, flags, and p
   assert.match(noGzip.stderr, /Missing required command: gzip/);
 });
 
-test("start behavior handles --no-start, container engine detection, podman shim, and --open", async (t) => {
+test("installing occ works anywhere, but startup needs a source checkout", async (t) => {
+  const platform = currentPlatform();
+  if (!platform) {
+    t.skip("unsupported test host platform");
+    return;
+  }
+  const dir = await temporaryDirectory(t, "install-script-checkout-");
+  const binary = join(dir, "occ");
+  execFileSync("go", ["build", "-o", binary, "./cmd/occ"], { cwd: repoRoot });
+  const artifacts = await createSyntheticArtifacts(dir, platform, {
+    occBytes: await readFile(binary),
+  });
+  const { origin } = await startFixtureServer(t, standardRoutes(artifacts, platform));
+  const engineLog = join(dir, "engine.log");
+  const env = {
+    ...mirrorEnv(origin),
+    PATH: await createMinimalToolPath(dir, { docker: '#!/bin/sh\n: > "$ENGINE_LOG_FILE"\n' }),
+    ENGINE_LOG_FILE: engineLog,
+    // Stop the real CLI after checkout discovery, before it can provision anything.
+    OCC_DEVELOPMENT_COMPUTE_DRIVER: "invalid",
+  };
+  const bin = join(dir, "bin");
+  const args = ["--bin-dir", bin, "--skip-tools", "--no-open"];
+
+  // The root stays outside the checkout even when TMPDIR is inside it.
+  const outside = await runBash(installScriptPath, args, env, "/");
+  assert.equal(outside.code, 1, outside.stderr);
+  assert.match(outside.stderr, /Installation succeeded, but startup requires/);
+  assert.match(outside.stderr, /trusted OpenClaw Enterprise source checkout for v0\.1\.0/);
+  assert.equal(sha256(await readFile(join(bin, "occ"))), artifacts.occSha);
+
+  const installOnly = await runBash(installScriptPath, [...args, "--no-start"], env, "/");
+  assert.equal(installOnly.code, 0, installOnly.stderr);
+  assert.match(installOnly.stdout, /trusted OpenClaw Enterprise source checkout/);
+  await assert.rejects(stat(engineLog), { code: "ENOENT" });
+
+  const inside = await runBash(installScriptPath, args, env, join(repoRoot, "tests"));
+  assert.equal(inside.code, 1, inside.stderr);
+  assert.match(inside.stderr, /OCC_DEVELOPMENT_COMPUTE_DRIVER must be docker or kubernetes/);
+});
+
+test("startup detects the engine and passes --open only when supported", async (t) => {
   const platform = currentPlatform();
   if (!platform) {
     t.skip("unsupported test host platform");
@@ -881,20 +937,8 @@ test("start behavior handles --no-start, container engine detection, podman shim
     standardRoutes(withoutOpen, platform),
   );
 
-  // --no-start skips container engine check and never runs occ dev up.
-  const noEnginePath = await createMinimalToolPath(join(dir, "no-engine"));
-  const noStartLog = join(dir, "no-start.log");
-  const noStartBin = join(dir, "bin-no-start");
-  const noStart = await runBash(
-    installScriptPath,
-    ["--version", "v0.1.0", "--bin-dir", noStartBin, "--skip-tools", "--no-start"],
-    { ...mirrorEnv(openOrigin), PATH: noEnginePath, OCC_LOG_FILE: noStartLog },
-  );
-  assert.equal(noStart.code, 0, noStart.stderr);
-  assert.match(noStart.stdout, /^Next step: occ dev up$/m);
-  await assert.rejects(stat(noStartLog), { code: "ENOENT" });
-
   // Missing container engine exits non-zero with OS-specific guidance after installing occ.
+  const noEnginePath = await createMinimalToolPath(join(dir, "no-engine"));
   const missingBin = join(dir, "bin-missing");
   const missing = await runBash(
     installScriptPath,
@@ -903,6 +947,7 @@ test("start behavior handles --no-start, container engine detection, podman shim
   );
   assert.notEqual(missing.code, 0);
   assert.match(missing.stderr, /occ is already installed/);
+  assert.match(missing.stderr, /trusted OpenClaw Enterprise source checkout for v0\.1\.0/);
   assert.match(
     missing.stderr,
     platform.os === "darwin" ? /Docker Desktop, OrbStack, or Colima/ : /Docker Engine/,
@@ -1071,21 +1116,42 @@ test("PATH hint safely escapes metacharacters and loopback redirects never leave
     .map((line) => line.trim())
     .find((line) => line.startsWith("export PATH="));
   assert.ok(exportLine, `missing export PATH hint in:\n${weirdRun.stdout}`);
-  const evaluatedPath = execFileSync(bashPath, ["-c", `${exportLine}; printf '%s' "$PATH"`], {
-    encoding: "utf8",
-    env: { PATH: "/usr/bin:/bin" },
-  });
+  const evaluatedPath = execFileSync(
+    bashPath,
+    ["--norc", "-c", `${exportLine}; printf '%s' "$PATH"`],
+    {
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin" },
+    },
+  );
   assert.equal(evaluatedPath, `${weirdBin}:/usr/bin:/bin`);
   await assert.rejects(stat(marker), { code: "ENOENT" });
 
-  // Spy proxy captures any attempted off-loopback HTTP request.
+  // Use the same local listener to detect unexpected proxy traffic and followed redirects.
   const { origin: proxyOrigin, requests: proxyRequests } = await startFixtureServer(
     t,
     (_req, res) => {
-      res.writeHead(502).end("unexpected off-loopback request");
+      res.writeHead(502).end("unexpected proxy or redirect request");
     },
   );
-  let redirectLocation = "http://example.com/releases/tag/v0.1.0";
+  // Even without a caller-supplied no_proxy list, a local mirror must stay local.
+  const direct = await runBash(
+    installScriptPath,
+    ["--bin-dir", join(dir, "bin-direct"), "--skip-tools", "--no-start"],
+    {
+      ...mirrorEnv(origin),
+      PATH: minimalPath,
+      http_proxy: proxyOrigin,
+      NO_PROXY: "",
+      no_proxy: "",
+    },
+  );
+  assert.equal(direct.code, 0, direct.stderr);
+  assert.deepEqual(proxyRequests, []);
+
+  // localhost reaches the listener but is outside the numeric loopback allowlist.
+  const alias = `localhost:${new URL(proxyOrigin).port}`;
+  let redirectLocation = "";
   const { origin: redirectOrigin } = await startFixtureServer(t, (req, res) => {
     if (req.url === "/releases/latest" || req.url === "/releases/download/v0.1.0/SHA256SUMS") {
       res.writeHead(302, { location: redirectLocation }).end();
@@ -1093,38 +1159,42 @@ test("PATH hint safely escapes metacharacters and loopback redirects never leave
     }
     res.writeHead(404).end();
   });
-  const proxyEnv = {
-    ...mirrorEnv(redirectOrigin),
-    PATH: minimalPath,
-    ALL_PROXY: proxyOrigin,
-    HTTP_PROXY: proxyOrigin,
-    http_proxy: proxyOrigin,
-    NO_PROXY: "127.0.0.1,::1",
-    no_proxy: "127.0.0.1,::1",
-  };
-
+  const redirectEnv = { ...mirrorEnv(redirectOrigin), PATH: minimalPath };
   for (const location of [
-    "http://example.com/releases/tag/v0.1.0",
-    "https://example.com/releases/tag/v0.1.0",
-    "//example.com/releases/tag/v0.1.0",
+    `http://${alias}/releases/tag/v0.1.0`,
+    `https://${alias}/releases/tag/v0.1.0`,
+    `//${alias}/releases/tag/v0.1.0`,
   ]) {
     redirectLocation = location;
     const latestBlocked = await runBash(
       installScriptPath,
       ["--bin-dir", join(dir, "bin-redir-latest"), "--skip-tools", "--no-start"],
-      proxyEnv,
+      redirectEnv,
     );
     assert.notEqual(latestBlocked.code, 0, `expected rejection for redirect to ${location}`);
     assert.match(latestBlocked.stderr, /Refusing off-loopback redirect/);
   }
 
-  redirectLocation = "http://example.com/evil/SHA256SUMS";
+  redirectLocation = `http://${alias}/unexpected-checksum`;
   const dlBlocked = await runBash(
     installScriptPath,
     ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-redir-dl"), "--skip-tools", "--no-start"],
-    proxyEnv,
+    redirectEnv,
   );
   assert.notEqual(dlBlocked.code, 0);
   assert.match(dlBlocked.stderr, /Refusing HTTP 302 redirect/);
+
+  // Keep this control on loopback even if curl follows the redirect before the script can reject it.
+  const curlHome = join(dir, "curl-home");
+  await mkdir(curlHome);
+  await writeFile(join(curlHome, ".curlrc"), "location\n");
+  redirectLocation = `${proxyOrigin}/unexpected-redirect`;
+  const configured = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-curlrc"), "--skip-tools", "--no-start"],
+    { ...redirectEnv, CURL_HOME: curlHome },
+  );
+  assert.notEqual(configured.code, 0);
+  assert.match(configured.stderr, /Refusing HTTP 302 redirect/);
   assert.deepEqual(proxyRequests, []);
 });

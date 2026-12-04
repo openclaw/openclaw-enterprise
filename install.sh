@@ -20,7 +20,9 @@ usage() {
 Usage: install.sh [options]
 
 Install the SHA-256-verified occ CLI and pinned tools (kubectl, k3d, helm),
-then launch `occ dev up`.
+then launch `occ dev up`. Run the installer from a trusted OpenClaw Enterprise
+source checkout (or a subdirectory) that matches the occ version. To install
+from any directory without starting the local stack, use --no-start.
 
 Options:
   --version <vX.Y.Z>  Install a specific occ version (default: latest)
@@ -106,13 +108,13 @@ download_url() {
   (umask 077 && : >"${dest}")
   chmod 0600 "${dest}"
   if [[ "${url}" == https://* ]]; then
-    curl --fail --show-error --silent --location --globoff --retry 3 --retry-delay 2 \
+    curl -q --fail --show-error --silent --location --globoff --retry 3 --retry-delay 2 \
       --connect-timeout 20 --max-time 300 \
       --proto '=https' --proto-redir '=https' --tlsv1.2 \
       --output "${dest}" -- "${url}"
   else
-    http_code="$(curl --fail --show-error --silent --globoff --retry 3 --retry-delay 2 \
-      --connect-timeout 20 --max-time 300 --proto '=http' \
+    http_code="$(curl -q --fail --show-error --silent --globoff --retry 3 --retry-delay 2 \
+      --connect-timeout 20 --max-time 300 --noproxy '*' --proto '=http' \
       --write-out '%{http_code}' --output "${dest}" -- "${url}")"
     [[ "${http_code}" =~ ${re_ok} ]] || die "Refusing HTTP ${http_code:-unknown} redirect or non-2xx response for loopback download: ${url}"
   fi
@@ -122,7 +124,7 @@ resolve_latest_version() {
   local latest_url="$1/latest" meta="" status=0 http_code="" effective_url="" tag=""
   local re_ok='^2[0-9][0-9]$' re_ctrl='[[:cntrl:][:space:]]'
   if [[ "${latest_url}" == https://* ]]; then
-    meta="$(curl --silent --show-error --location --globoff --retry 3 --retry-delay 2 \
+    meta="$(curl -q --silent --show-error --location --globoff --retry 3 --retry-delay 2 \
       --connect-timeout 20 --max-time 300 \
       --proto '=https' --proto-redir '=https' --tlsv1.2 \
       --output /dev/null --write-out '%{http_code} %{url_effective}' -- "${latest_url}")" || status=$?
@@ -131,8 +133,8 @@ resolve_latest_version() {
   else
     local current_url="${latest_url}" hops=0 target=""
     while :; do
-      meta="$(curl --silent --show-error --globoff --retry 3 --retry-delay 2 \
-        --connect-timeout 20 --max-time 300 --proto '=http' \
+      meta="$(curl -q --silent --show-error --globoff --retry 3 --retry-delay 2 \
+        --connect-timeout 20 --max-time 300 --noproxy '*' --proto '=http' \
         --output /dev/null --write-out '%{http_code} %{redirect_url}' -- "${current_url}")" || status=$?
       http_code="${meta%% *}"
       target="${meta#* }"
@@ -272,6 +274,24 @@ install_tool() {
   printf 'Installed %s %s to %s/%s\n' "${tool}" "${version}" "${bin_dir}" "${tool}"
 }
 
+# Look for a candidate only. occ validates the checkout before starting the stack.
+has_checkout_candidate() {
+  local dir="${PWD%/}" module=""
+  while :; do
+    if [[ -f "${dir}/go.mod" && ( -e "${dir}/compose.yaml" || -L "${dir}/compose.yaml" ) ]] &&
+      IFS= read -r module <"${dir}/go.mod" &&
+      [[ "${module%$'\r'}" == 'module github.com/openclaw/openclaw-enterprise' ]]; then
+      return 0
+    fi
+    [[ -n "${dir}" ]] || return 1
+    dir="${dir%/*}"
+  done
+}
+
+print_start_hint() {
+  printf "From a trusted OpenClaw Enterprise source checkout for %s, run:\n  PATH=%q:\"\$PATH\" occ dev up\n" "$1" "$2"
+}
+
 container_engine_ready() {
   local docker_version=""
   if command -v docker >/dev/null 2>&1; then
@@ -368,17 +388,24 @@ main() {
   esac
 
   if [[ "${no_start}" -eq 1 ]]; then
-    printf 'Next step: occ dev up\n'
+    print_start_hint "${version}" "${bin_dir}"
     return 0
+  fi
+
+  if ! has_checkout_candidate; then
+    printf 'error: Installation succeeded, but startup requires an OpenClaw Enterprise source checkout.\n' >&2
+    print_start_hint "${version}" "${bin_dir}" >&2
+    return 1
   fi
 
   if ! container_engine_ready; then
     printf 'error: No running container engine was detected.\nocc is already installed at %s/occ.\n' "${bin_dir}" >&2
     if [[ "${os}" == "darwin" ]]; then
-      printf 'Install and start Docker Desktop, OrbStack, or Colima, then run:\n  occ dev up\n' >&2
+      printf 'Install and start Docker Desktop, OrbStack, or Colima.\n' >&2
     else
-      printf 'Install and start Docker Engine (for example: sudo systemctl start docker), then run:\n  occ dev up\n' >&2
+      printf 'Install and start Docker Engine (for example: sudo systemctl start docker).\n' >&2
     fi
+    print_start_hint "${version}" "${bin_dir}" >&2
     exit 1
   fi
 

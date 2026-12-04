@@ -9,6 +9,34 @@ see [Resume an installation in progress](deploy/production-handoff.md#resume-an-
 For all commands and flags, see the [CLI command reference](../reference/cli.md).
 To deploy through the browser, see [Create and deploy Agents in the console](../reference/console/create-and-deploy.md).
 
+## Install the CLI and start a local stack
+
+Start Docker or Podman and check the [local requirements](quickstart.md#requirements).
+Use a trusted OCE checkout at the release tag you want. From its root, replace
+`vX.Y.Z` with the tag and run the following command.
+
+```bash
+bash ./install.sh --version vX.Y.Z --bin-dir "$HOME/.local/bin"
+```
+
+The script replaces `occ`, prepares `kubectl`, `k3d`, and `helm`, then runs
+`occ dev up`. Use `--no-open` to skip opening a browser on versions that support
+it. If startup fails after installation, the binaries stay installed. Fix the
+reported problem and run `PATH="$HOME/.local/bin:$PATH" occ dev up` from the
+matching checkout.
+
+To install only the CLI from any directory, use
+`bash /path/to/install.sh --version vX.Y.Z --no-start --skip-tools`.
+Without `--bin-dir`, the script uses `OCC_INSTALL_DIR`, then `XDG_BIN_HOME`, then
+`$HOME/.local/bin`. Without `--version`, it uses `OCC_VERSION` or the latest release.
+
+The release must include the Linux or macOS binary for your CPU (amd64 or arm64)
+and `SHA256SUMS`. Otherwise, build from source as described below. The script
+checks the binary against that release's checksum. Trust the download source,
+including any [mirror you configure](../reference/cheatsheets/environment-variables.md#cli).
+The script reuses matching local tool versions. Use `--force-tools` to download
+the tools again and check them against the hashes in the script.
+
 ## Connect to your Installation
 
 Choose the release tag `v<version>` that matches your controller, then download
