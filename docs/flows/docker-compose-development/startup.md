@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-03 23:53"
-last_updated_session: "authoring-run/51f54154-d330-4025-a51e-ff03657cfa25"
+updated: "2026-12-04 01:56"
+last_updated_session: "authoring-run/51513e81-f845-439f-94a1-b24357e173eb"
 ---
 
 # Compose development startup
@@ -320,10 +320,10 @@ resolves cluster digests. Both paths call
 CIDR and returns `/32`. Errors or cancellation prevent Installation writing and trigger cleanup.
 
 `internal/occdev/kubernetes.go:writeInstallation` selects Kubernetes Compute,
-Configuration, Secret Drivers, and native IAM. Without OpenShell, it adds
-Presets and Codex Plugin Driver after sandbox validation. Runtime settings
-include the transport Secret prefix, gateway storage class, and memory limits:
-4 GiB per gateway and 6 GiB per Harness.
+Configuration, and Secret Drivers with native IAM. It registers the OpenClaw
+and curated Codex catalogs. Without OpenShell, it enables default Presets.
+It sets the transport Secret prefix, Gateway storage class, and memory limits
+of 4 GiB per Gateway and 6 GiB per Harness.
 
 With OpenShell, `internal/occdev/up.go:Up` writes the kubeconfig, then creates
 `oce-installation-secrets` for the OCC TokenService custody marker before API
@@ -426,14 +426,16 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-04 01:56: Reconcile plugin catalogs and TokenService custody during main integration. (authoring-run/51513e81-f845-439f-94a1-b24357e173eb - a17a4d781d33d4945069603288e87f20e921f905)
+
 - 2026-12-04 00:50: Document native rootful Podman Compose resolution, provider draining, direct cleanup and image retention.
+
+- 2026-12-03 17:25: Enable both plugin catalogs. (authoring-run/dff1341c-df11-468e-bb2f-52c6f7b20524 - 2666246547)
 
 - 2026-12-03 03:40: Point the worker configuration step at its TypeScript implementation. (authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e - 56d550f5bb6c5fbf39eb87b8134467b390cb0d33)
 
 - 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
 
 - 2026-11-24 23:47: Document private Namespace creation during Compose and OpenShell startup. (authoring-run/f9dc0945-c022-47d3-8c97-555d11f20d19 - 454af32efa)
-
-- 2026-11-17 01:37: Remove duplicate full-access probe; retain real Agent qualification. (authoring-run/28767d0f-55e0-4d91-abb6-1f25ff793a2a - 8d3f95dd5)
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.
