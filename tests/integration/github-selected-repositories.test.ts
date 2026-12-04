@@ -130,7 +130,7 @@ import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import {
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
-} from "../../apps/controller/src/drivers/credential-service/github-app-source.ts";
+} from "../../apps/controller/src/connections/github-app-enrollment.ts";
 
 test("ordinary fresh selections resolve one or N repositories without broadening explicit historical grants", () => {
   const createRegistry = (bPermissions = grant.permissions) =>

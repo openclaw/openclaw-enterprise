@@ -15,7 +15,7 @@ import {
 import {
   admitGitHubAppSourceScope,
   isGitHubAppSourceScopeCurrent,
-} from "../../apps/controller/src/drivers/credential-service/github-app-source.ts";
+} from "../../apps/controller/src/connections/github-app-enrollment.ts";
 import { loadGitHubRepositoryRegistry } from "../../apps/controller/src/composition/repository-credentials/registry.ts";
 import { repositoryApprovalFingerprint } from "../../packages/occ/src/repository-approval.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";

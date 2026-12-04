@@ -47,6 +47,7 @@ import {
 } from "./refresh.ts";
 
 const namespaceLabel = "openclaw.dev/namespace-id";
+// Existing Gateway Providers and profiles retain this ownership key.
 const credentialServiceLabel = "openclaw.dev/token-service";
 const deliveryLabel = "openclaw.dev/credential-proxy-delivery";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -77,19 +78,30 @@ export type ProviderIdentity = {
   readonly profileVersion?: string;
 };
 
+type ProviderRefresh = (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
+
+type StaticProviderEnrollment = {
+  readonly source: Omit<StaticCredentialSource, "createdAt">;
+  readonly credential: string;
+};
+
+type GitHubAppProviderEnrollment = {
+  readonly source: GitHubAppInstallationCredentialSource;
+  readonly deployment: boolean;
+  readonly refreshFor: ProviderRefresh;
+};
+
+type OAuthProviderEnrollment = {
+  readonly source: OAuthCredentialSource;
+  readonly credential: string;
+  readonly expiresAt: string;
+  readonly refreshFor: ProviderRefresh;
+};
+
 export type ProviderEnrollment =
-  | { readonly source: Omit<StaticCredentialSource, "createdAt">; readonly credential: string }
-  | {
-      readonly source: GitHubAppInstallationCredentialSource;
-      readonly deployment: boolean;
-      readonly refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
-    }
-  | {
-      readonly source: OAuthCredentialSource;
-      readonly credential: string;
-      readonly expiresAt: string;
-      readonly refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
-    };
+  StaticProviderEnrollment | GitHubAppProviderEnrollment | OAuthProviderEnrollment;
+
+type ProviderReadPurpose = "resolve" | "delivery" | "withdrawal";
 
 interface SourceWorkspace {
   readonly namespace: Readonly<Namespace>;
@@ -505,7 +517,7 @@ export class OpenShellProviderStore {
   async configureRenewal(
     saved: StoredProvider,
     expiresAt: string | undefined,
-    refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>,
+    refreshFor: ProviderRefresh,
     signal: AbortSignal,
   ) {
     const { client, provider, profile, key } = await this.renewableProvider(saved, signal);
@@ -566,7 +578,7 @@ export class OpenShellProviderStore {
   async readProvider(
     saved: StoredProvider,
     signal: AbortSignal,
-    purpose: "resolve" | "delivery" | "withdrawal",
+    purpose: ProviderReadPurpose,
   ): Promise<OpenShellNativeProvider> {
     if (purpose === "withdrawal") {
       return (await this.verifiedProvider(saved, signal, "withdrawal")).provider;

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import type {
+  CredentialClientRecoveryMode,
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
   Namespace,
@@ -26,6 +27,10 @@ import {
   type OpenShellSecretClient,
   type OpenShellWorkspaceSecret,
 } from "../../../backends/openshell/gateway-client.ts";
+import type { GitHubSigningClient } from "../../../connections/github-app-issuer.ts";
+
+type ObservedSecret = { observedRef: Readonly<Record<string, string>> };
+type SecretRecoveryResult = "removed" | "pending" | ObservedSecret;
 
 interface Workspace {
   readonly client: OpenShellGatewayClient;
@@ -38,6 +43,7 @@ interface Options {
   readonly credentialServiceInstanceId: string;
   readonly gateway: OpenShellGateway;
   readonly checkStore: (signal: AbortSignal) => Promise<void>;
+  readonly signGitHubApp: (appId: string, key: string) => string;
   readonly workspaceFor: (
     namespace: Readonly<Namespace>,
     signal: AbortSignal,
@@ -357,6 +363,20 @@ export class OpenShellClientSecrets {
     return this.readValue(client, signal);
   }
 
+  async signClientAssertion(client: GitHubSigningClient, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (
+      client.kind !== "github-app" ||
+      secretEndpointDigest(checkedEndpoints(client)) !== registration(client).endpoints
+    ) {
+      conflict();
+    }
+    const value = await this.readValue(client, signal);
+    signal.throwIfAborted();
+    return this.options.signGitHubApp(client.appId, value);
+  }
+
+  // RevealSecret looks up a name. Discard the value if the Secret changed during the read.
   private async readValue(client: CredentialClientSecretInstance, signal: AbortSignal) {
     const placed = await this.current(client, signal);
     const value = await this.operator(placed.workspace)(placed.workspace, placed.name, signal);
@@ -385,9 +405,9 @@ export class OpenShellClientSecrets {
 
   async recover(
     client: CredentialClientSecretInstance,
-    mode: "cleanup" | "teardown" | "confirm",
+    mode: CredentialClientRecoveryMode,
     signal: AbortSignal,
-  ): Promise<"removed" | "pending" | { observedRef: Readonly<Record<string, string>> }> {
+  ): Promise<SecretRecoveryResult> {
     const expected = client.backendRef ? receipt(client) : undefined;
     const original = await this.originalWorkspace(client, signal);
     if (!original) {

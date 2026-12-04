@@ -1,4 +1,7 @@
-import type { CredentialServiceDriver } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialClientRecoveryMode,
+  CredentialServiceDriver,
+} from "@openclaw-enterprise/contracts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { clientInstance } from "./credential-client-instance.ts";
 import { ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
@@ -8,10 +11,13 @@ import type {
 } from "./ports/credential-clients.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
+type ClientCleanupReason = "ownership_conflict" | "unconfirmed" | "store_unavailable";
+type ClientRemovalMode = "retire" | CredentialClientRecoveryMode;
+
 export interface ClientCleanupWarning {
   readonly credentialClientId: string;
   readonly namespaceId?: string;
-  readonly reasonCode: "ownership_conflict" | "unconfirmed" | "store_unavailable";
+  readonly reasonCode: ClientCleanupReason;
 }
 
 type CleanupResult = "observed" | ClientCleanupWarning | undefined;
@@ -19,7 +25,7 @@ type CleanupResult = "observed" | ClientCleanupWarning | undefined;
 /** Only OCC identifiers and fixed reasons may reach the Worker. */
 function warning(
   client: StoredCredentialClient,
-  reasonCode: ClientCleanupWarning["reasonCode"],
+  reasonCode: ClientCleanupReason,
 ): ClientCleanupWarning {
   return {
     credentialClientId: client.id,
@@ -87,7 +93,7 @@ export function createCredentialClientCleanup(
   async function remove(
     clients: CredentialClientRepository,
     client: StoredCredentialClient,
-    mode: "retire" | "cleanup" | "teardown" | "confirm",
+    mode: ClientRemovalMode,
     signal: AbortSignal,
   ): Promise<CleanupResult> {
     let observedRef: Readonly<Record<string, string>>;

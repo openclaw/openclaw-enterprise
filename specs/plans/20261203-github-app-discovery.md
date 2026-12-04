@@ -84,7 +84,7 @@ It never copies the key to another Client or sends it to an Agent.
 The Gateway looks up the Secret by name. A replacement can have the same name.
 TokenService requires a ready Namespace and its exclusive Workspace. Before and
 after the read, it checks the [Workspace, Secret ID, owner and digest of allowed
-token URLs](https://github.com/openclaw/openclaw-enterprise/blob/959313b14f17aefa311491610b5e9c7bf1248816/apps/controller/src/drivers/token-service/openshell/workspace-secret.ts)
+token URLs](https://github.com/openclaw/openclaw-enterprise/blob/b206e5f876e875be91186b0f9afd6b0134dcb260/apps/controller/src/drivers/token-service/openshell/workspace-secret.ts)
 against the Client registration. It discards the key if any check fails or the
 resource version changes. If a replacement exposed a private key, the App owner
 must revoke that key at GitHub.

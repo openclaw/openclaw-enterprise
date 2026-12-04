@@ -51,6 +51,7 @@ import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/o
 import { grpc, loader, openShellService } from "../helpers/openshell-grpc-sdk.ts";
 import { bindWireServer } from "../conformance/openshell-gateway-wire-fixture.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/credential-service/oauth-connection.ts";
+import { composeLiveRepositoryPolicy } from "../../apps/controller/src/composition/live-repository-policy.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
@@ -1742,6 +1743,7 @@ async function canonicalData(db) {
     ],
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
+    installation: ["github_policy_version"],
     namespaces: ["participants_ran"],
   };
   const hasPresets =
@@ -1878,7 +1880,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preCredentialServiceRename"],
+      [113, "preGitHubDiscovery"],
+      [114, "preCredentialServiceRename"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3348,7 +3351,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preCredentialServiceRename"],
+      [113, "preGitHubDiscovery"],
+      [114, "preCredentialServiceRename"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3545,6 +3549,17 @@ test(
         }
         if (history === "preHumanAuthenticationResults") {
           await assertSignInResultStorage(db.app);
+        }
+        if (history === "preGitHubDiscovery") {
+          // The upgrade gives the existing Installation a review version.
+          // Reapplying migrations must keep a pending administrator review valid.
+          const readVersion = async () =>
+            (await db.app.query("SELECT github_policy_version FROM occ.installation")).rows[0]
+              .github_policy_version;
+          const version = await readVersion();
+          assert.equal(typeof version, "string");
+          assert.deepEqual(await runHistoryMigration(db), { ok: true, history: "completed" });
+          assert.equal(await readVersion(), version);
         }
         if (history === "preGatewayManagedMode") {
           await db.app.query(
@@ -3928,7 +3943,7 @@ test(
 
 async function assertOpenShellSourceUpgrade(context, fixture) {
   const db = await historyDatabase(context, fixture, "credential_service_openshell", {
-    prefix: 113,
+    prefix: 114,
   });
   const installationId = `ins_${randomUUID()}`;
   const namespaceId = `ns_${randomUUID()}`;
@@ -4134,7 +4149,7 @@ test(
   async (context) => {
     const fixture = await migrationHistoryFixture();
     const db = await historyDatabase(context, fixture, "credential_service_rename", {
-      prefix: 113,
+      prefix: 114,
     });
     const installationId = `ins_${randomUUID()}`;
     const namespaceId = `ns_${randomUUID()}`;
@@ -4162,6 +4177,17 @@ test(
     });
     const tls = await createTlsMaterial(context);
     const apiOrigin = await listen(context, createServer(tls, github.handleRequest));
+    const registrationId = randomUUID();
+    const tokenUrl = `${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`;
+    const approval = {
+      installationId: fixtureInstallationId,
+      accountId: "40001",
+      accountLogin: "fixture",
+      accountType: "Organization",
+      permissions: { metadata: "read", contents: "read" },
+      suspended: false,
+      tokenUrl,
+    };
 
     await db.app.query(
       "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Credential rename',now())",
@@ -4191,15 +4217,27 @@ test(
       [oauthId, namespaceId, instanceId, actorId],
     );
     await db.app.query(
-      `INSERT INTO occ.oauth_clients(id,kind,display_name,app_id,token_service_instance_id,allowed_token_urls,created_at)
-      VALUES($1,'github-app','GitHub App',$2,$3,$4::text[],now())`,
-      [
-        clientId,
-        fixtureAppId,
-        instanceId,
-        [`${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`],
-      ],
+      `INSERT INTO occ.oauth_clients(id,kind,display_name,app_id,token_service_instance_id,allowed_token_urls,github_registration_id,github_origin,created_at)
+      VALUES($1,'github-app','GitHub App',$2,$3,$4::text[],$5,$6,now())`,
+      [clientId, fixtureAppId, instanceId, [tokenUrl], registrationId, apiOrigin],
     );
+    // The actual 0116 predecessor can already contain a reviewed GitHub installation and
+    // Namespace assignment. Renaming the owner must retain that discovery authority.
+    await db.app.query(
+      "INSERT INTO occ.github_installations(client_id,installation_id,approval) VALUES($1,$2,$3::jsonb)",
+      [clientId, fixtureInstallationId, JSON.stringify(approval)],
+    );
+    await db.app.query(
+      "INSERT INTO occ.github_repository_limits(repository_id,repository,access) VALUES($1,$2,'read')",
+      [fixtureRepositoryId, fixtureRepository],
+    );
+    await db.app.query(
+      `INSERT INTO occ.github_repository_assignments(client_id,installation_id,repository_id,repository,namespace_id,access,publish_pull_request)
+       VALUES($1,$2,$3,$4,$5,'read',false)`,
+      [clientId, fixtureInstallationId, fixtureRepositoryId, fixtureRepository, namespaceId],
+    );
+    const policyVersion = (await db.app.query("SELECT github_policy_version FROM occ.installation"))
+      .rows[0].github_policy_version;
     await db.app.query(
       `INSERT INTO occ.oauth_clients(id,kind,namespace_id,display_name,issuer,client_id,token_endpoint_auth_method,token_service_instance_id,created_at)
       VALUES($1,'oauth2',$2,'Confidential OAuth','https://issuer.example.test','client','client_secret_post',$3,now())`,
@@ -4410,30 +4448,52 @@ test(
     const pool = await createPostgresPool(db.applicationUrl, { max: 1 });
     try {
       const state = new PostgresPlatformState(pool);
+      // The current repositories must decode both the renamed Source variant and the
+      // unchanged discovery approval and policy from the predecessor's rows.
+      const gitSource = await state.read((view) =>
+        view.credentialSources.findCredentialSource(namespaceId, gitId),
+      );
+      assert.equal(gitSource?.type, "github-app-installation");
+      assert.equal(gitSource.ownerCapability, "credential_service");
+      assert.equal(gitSource.credentialServiceInstanceId, instanceId);
+      assert.equal(gitSource.credentialClientId, clientId);
+      assert.deepEqual(gitSource.scope, scope);
+      const client = await state.read((view) => view.credentialClients.find(clientId));
+      assert.equal(client?.kind, "github-app");
+      assert.equal(client.registrationId, registrationId);
+      assert.equal(client.credentialServiceInstanceId, instanceId);
+      assert.deepEqual(client.installations, [approval]);
+      assert.deepEqual(
+        await state.read((view) =>
+          view.credentialClients.githubPolicy(clientId, fixtureInstallationId),
+        ),
+        {
+          version: policyVersion,
+          repositories: [
+            {
+              repositoryId: fixtureRepositoryId,
+              repository: fixtureRepository,
+              installationLimit: "read",
+              namespaces: [{ namespaceId, access: "read" }],
+            },
+          ],
+        },
+      );
       const revision = await state.read((view) =>
         view.revisions.findRevision(namespaceId, agent, retainedRevision),
       );
       assert.equal(revision?.gatewayCredentialServiceInstanceId, instanceId);
       assert.equal(revision.harnessAuth.credentialServiceInstanceId, instanceId);
       assert.equal(revision.credentialSources[0].credentialServiceInstanceId, instanceId);
-      const registry = {
-        version: 1,
-        backendId: "github",
-        providerInstanceId: "github",
-        appId: fixtureAppId,
-        githubInstallationId: fixtureInstallationId,
-        maximumDurationSeconds: 600,
-        repositories: [
-          {
-            repositoryRef: "fixture",
-            repositoryId: fixtureRepositoryId,
-            repository: fixtureRepository,
-            namespaces: [
-              { namespaceId, profiles: ["github-repository"], permissions: scope.permissions },
-            ],
-          },
-        ],
-      };
+      // Use the production live policy loader so renewal must honor the retained review and assignment.
+      const { live } = composeLiveRepositoryPolicy({
+        backend: { id: "github", type: "github", drivers: { repo: "github" }, configuration: {} },
+        selection: {
+          id: "github",
+          implementation: "github",
+          configuration: { sessionDurationSeconds: 600 },
+        },
+      }).repositoryAdmission;
       const owner = new OCCCredentialServiceDriver(
         "occ",
         installationId,
@@ -4445,10 +4505,7 @@ test(
           throw new Error("An unexpired grant must not contact its issuer.");
         }),
         { apiOrigin, ca: tls.ca, clock },
-        {
-          registry,
-          repositoryNetworkPolicyCeiling: [{ repository: fixtureRepository, access: "read" }],
-        },
+        live,
       );
       const selected = (id) => ({
         sourceRef: { kind: "credential_source", namespaceId, id },
@@ -6319,7 +6376,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preCredentialServiceRename"],
+      [113, "preGitHubDiscovery"],
+      [114, "preCredentialServiceRename"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6478,7 +6536,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preCredentialServiceRename"],
+      [113, "preGitHubDiscovery"],
+      [114, "preCredentialServiceRename"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6711,7 +6770,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preCredentialServiceRename"],
+      [113, "preGitHubDiscovery"],
+      [114, "preCredentialServiceRename"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6740,7 +6800,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [113, "ALTER TABLE"],
+                [114, "ALTER TABLE"],
+                [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
                 [111, "GRANT"],
                 [110, "CREATE FUNCTION"],
@@ -6795,6 +6856,10 @@ test(
           // Abort after the instance table was renamed; the transaction must restore it and its receipts.
           failAt =
             "IF to_regclass('occ.credential_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubDiscovery") {
+          // Fail the final revision guard after the approval tables and grants exist.
+          failAt =
+            "IF to_regprocedure('occ.guard_github_revision_identity()') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubSourceLifecycle") {
           // Reject the cleanup index after 0113 changes the Source constraints and grants.
           failAt = "";

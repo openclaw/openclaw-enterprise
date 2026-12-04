@@ -236,6 +236,7 @@
     {
       "path": "tests/integration/postgres-connection-templates.test.ts",
       "expectedTests": [
+        "GitHub discovery publishes only reviewed accounts and enforces shared limits across Clients",
         "static Connection Templates preserve configured request destinations across scoped CRUD and immutable versions",
         "the Installation starts with an editable Google OAuth template and preserves saved destination versions",
         "manual callbacks identify the exact issuer and endpoints across immutable versions",

@@ -43,6 +43,7 @@ const NAMESPACE_ID = "openclaw.dev/namespace-id";
 const GRPC_FAILED_PRECONDITION = 9;
 const DELIVERY_OWNER = "openclaw.dev/credential-proxy-delivery";
 const STATIC_DELIVERY = "static";
+// Existing Gateway Providers retain this ownership key across the Driver rename.
 const CREDENTIAL_SERVICE_OWNER = "openclaw.dev/token-service";
 const SOURCE_VERSION = "oce_source_version";
 

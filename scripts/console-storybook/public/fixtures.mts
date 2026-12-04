@@ -488,6 +488,12 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       signedIn = false;
       return response({});
     }
+    if (
+      scenario.oauthCatalog === "discovery-loading" &&
+      path === "/credential-clients/github-app/preview"
+    ) {
+      return new Promise<Response>(() => {});
+    }
     const templateResponse = templates(path, method, body, url.searchParams);
     if (templateResponse) {
       return templateResponse;
@@ -708,6 +714,42 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           /^agents\/[^/]+\/repository-options$/.test(resource)) &&
         method === "GET"
       ) {
+        if (scenario.oauthCatalog === "discovery-agent") {
+          const githubInstallations = [
+            {
+              githubAppClientId: "ccr_00000000-0000-4000-8000-000000000008",
+              clientName: "Release automation",
+              githubInstallationId: "67890",
+              accountLogin: "acme",
+            },
+          ];
+          const choices = url.searchParams.has("githubInstallationId")
+            ? [
+                {
+                  repositoryRef: "7101",
+                  displayName: "Website",
+                  allowedProfiles: ["github-repository"],
+                  githubSelection: {
+                    repository: "acme/site",
+                    access: "write",
+                    review: "a".repeat(64),
+                  },
+                },
+                {
+                  repositoryRef: "7102",
+                  displayName: "acme/docs",
+                  allowedProfiles: ["github-repository"],
+                  githubSelection: {
+                    repository: "acme/docs",
+                    access: "write",
+                    apiLimits: { pull_requests: "write" },
+                    review: "b".repeat(64),
+                  },
+                },
+              ]
+            : [];
+          return response(choices, 200, undefined, { githubInstallations });
+        }
         const options = scenario.repositoryOptions ?? [
           {
             repositoryRef: "application",

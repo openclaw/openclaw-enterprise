@@ -1,13 +1,27 @@
-import type { CredentialClient } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialClient,
+  GitHubAppInstallation,
+  GitHubInstallationLimitChange,
+  GitHubRepositoryChange,
+  GitHubRepositoryPolicy,
+} from "@openclaw-enterprise/contracts";
 
 /** Private custody fields stay out of public Client metadata. */
 export type StoredCredentialClient = CredentialClient & {
   readonly credentialServiceInstanceId?: string;
+  readonly githubOrigin?: string;
+  /** The private store binds this Client to its original, nonempty set of token URLs. */
+  readonly fixedTokenUrls?: true;
   readonly registrationRef?: Readonly<Record<string, string>>;
   readonly backendRef?: Readonly<Record<string, string>>;
 };
 
 export interface CredentialClientReadRepository {
+  githubPolicy(
+    clientId: string,
+    installationId: string,
+    includeUnassigned?: boolean,
+  ): Promise<GitHubRepositoryPolicy>;
   list(): Promise<readonly Readonly<StoredCredentialClient>[]>;
   countNamespace(namespaceId: string): Promise<number>;
   find(id: string): Promise<Readonly<StoredCredentialClient> | undefined>;
@@ -15,7 +29,27 @@ export interface CredentialClientReadRepository {
 }
 
 export interface CredentialClientRepository extends CredentialClientReadRepository {
+  lockGitHubPolicy(): Promise<string>;
+  advanceGitHubPolicy(): Promise<string>;
+  githubAssignments(
+    repositoryIds: readonly string[],
+  ): Promise<readonly { clientId: string; installationId: string }[]>;
+  setGitHubInstallations(
+    clientId: string,
+    approvals: readonly GitHubAppInstallation[],
+  ): Promise<void>;
+  setGitHubLimit(change: GitHubInstallationLimitChange): Promise<void>;
+  setGitHubAssignments(
+    clientId: string,
+    installationId: string,
+    change: GitHubRepositoryChange,
+  ): Promise<void>;
   lock(id: string): Promise<Readonly<StoredCredentialClient> | undefined>;
+  /** Discovery and edits can withdraw revisions. Lock affected Namespaces before the Client. */
+  lockForGitHubReview(
+    id: string,
+    edit?: { namespaceIds: readonly string[] } | { repositoryIds: readonly string[] },
+  ): Promise<Readonly<StoredCredentialClient> | undefined>;
   lockReservation(id: string): Promise<Readonly<StoredCredentialClient> | undefined>;
   publish(id: string, backendRef?: Readonly<Record<string, string>>): Promise<void>;
   /** Never turn a committed publication back into a failed reservation. */
