@@ -41,9 +41,9 @@ build*) printf '%s\n' "$@" > build-args; exit 17 ;;
 	if _, err := r.importRuntime(context.Background(), &developmentState{}); err == nil {
 		t.Fatal("the failed build was reported as success")
 	}
-	// No runtime tag yet: say that a first build can compile Node.js for a long time.
+	// No runtime tag yet: say that a first build without cache can take several minutes.
 	if !strings.Contains(out.String(), runtimeFirstBuildNote) {
-		t.Fatalf("first build printed %q, want the first-build note", out.String())
+		t.Fatalf("first build printed %q, want %q", out.String(), runtimeFirstBuildNote)
 	}
 	arguments, err := os.ReadFile(filepath.Join(repository, "build-args"))
 	if err != nil {
@@ -115,7 +115,7 @@ build*) touch build-attempted; exit 17 ;;
 	if _, err := os.Stat(filepath.Join(repository, "build-attempted")); err != nil {
 		t.Fatalf("the rebuild did not run: %v", err)
 	}
-	// An earlier build left the tag, so its cache most likely holds the Node.js compile.
+	// An earlier build left the tag, so its build cache is likely already warm.
 	if strings.Contains(out.String(), runtimeFirstBuildNote) {
 		t.Fatalf("rebuild printed the first-build note: %q", out.String())
 	}

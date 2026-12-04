@@ -1,6 +1,6 @@
 ---
 created: 2026-08-24
-updated: 2026-12-03
+updated: 2026-12-04
 last_updated_session: authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9
 ---
 
@@ -41,8 +41,8 @@ selected Kubernetes Compute Driver and the
 - Trigger: `./bin/occ dev up [--key-output PATH] [-- COMPOSE_GLOBAL_OPTIONS...]`
   from the repository root, followed by authenticated Namespace operations.
 - Source: `scripts/dev-up:require_command` and `internal/occdev/up.go:Up`.
-- Assumptions: Docker Engine with Compose, or Podman with `docker-compose` or `podman-compose` (Docker Compute requires `podman-compose`);
-  Bash, curl, Python 3, and `yq` v4 for the Docker profile; writable PostgreSQL
+- Assumptions: Docker Engine with Compose, or Podman with `docker-compose` or `podman-compose` (Docker Compute: `podman-compose` and `yq` v4);
+  Bash and Python 3 for the Docker profile; writable PostgreSQL
   and Configuration volumes; loopback API publication; executable `bin/occ`
   built with `pnpm cli:build`. Startup needs no model credential.
 
