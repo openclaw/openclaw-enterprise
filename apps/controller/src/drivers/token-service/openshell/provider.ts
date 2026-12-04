@@ -166,7 +166,7 @@ export class OpenShellProviderStore {
       credentialStore.implementation_name !== "openshell/openshell-driver-db-credstore"
     ) {
       throw new DependencyUnavailableError(
-        "The OpenShell TokenService preview requires the Gateway's local credential store.",
+        "OpenShell TokenService requires the Gateway's local credential store.",
       );
     }
     // The Gateway persists this undeletable Workspace in the same database as local Providers.

@@ -1394,7 +1394,7 @@ async function composeInstallationConfiguration(
         OCCTokenServiceDriver.implementation,
         OCCTokenServiceDriver,
       );
-    } else if (selection.id === "openshell" && options.mode === "development") {
+    } else if (selection.id === "openshell") {
       tokenServiceSelection = selected(
         selection,
         "token_service",
@@ -1402,7 +1402,7 @@ async function composeInstallationConfiguration(
         OpenShellTokenServiceDriver,
       );
     } else {
-      throw new Error("drivers.token_service.id must select occ, or openshell in development.");
+      throw new Error("drivers.token_service.id must select occ or openshell.");
     }
   }
   if (
@@ -1928,7 +1928,7 @@ async function composeInstallationConfiguration(
       !kubernetesCompute)
   ) {
     throw new Error(
-      "The OpenShell TokenService preview requires a fixed authenticated TLS Gateway and paired Kubernetes Compute and OpenShell Sandbox and Credential Proxy.",
+      "OpenShell TokenService requires a fixed authenticated TLS Gateway, Kubernetes Compute, OpenShell Sandbox and OpenShell Credential Proxy.",
     );
   }
   const repositoryGitDriver = repositoryDeliveryMode === "protected" ? protectedDriver : undefined;
