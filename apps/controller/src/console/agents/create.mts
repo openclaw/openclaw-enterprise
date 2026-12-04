@@ -2746,7 +2746,7 @@ function renderAgentForm(
         revalidate: false,
         rereadOnResume: true,
       }),
-    )(),
+    ),
     heading: false,
     isCurrent: () => context.isCurrent(),
     onUnreadable: () =>

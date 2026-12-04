@@ -6951,9 +6951,14 @@ html:has(#create-agent-form) {
   width: fit-content;
   margin-left: auto;
 }
-/* The switch holds its place before the schema arrives, so the row does not grow under a reader. */
-.configuration-view-switch.is-pending {
-  visibility: hidden;
+.configuration-view-switch [aria-busy="true"] {
+  cursor: progress;
+}
+/* Under the row: the schema read failed. */
+.configuration-head-note {
+  flex-basis: 100%;
+  order: 2;
+  margin: 0;
 }
 @media (max-width: 520px) {
   /* A phone keeps the heading and the switch on one row; the search takes the next. */

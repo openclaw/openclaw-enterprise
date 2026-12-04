@@ -513,7 +513,7 @@ export function createAgentDetailScenarios({
         group: "Pages/Agent detail",
         name: "Settings view unavailable, JSON editor still works",
         path: `${draft}&tab=configuration`,
-        actions: [click("Edit Configuration")],
+        actions: [click("Edit Configuration"), settingsView],
         rules: [
           {
             suffix: "/agents/configuration-schema",
@@ -522,10 +522,11 @@ export function createAgentDetailScenarios({
           },
         ],
         description:
-          "The runtime schema read fails. The Settings card shows no search and no Settings | JSON switch, and the JSON editor works as before.",
+          "The Console reads the runtime schema when a reader first selects Settings. Here that read fails: a line under the header row says so, and the JSON editor works as before.",
         steps: [
-          "The card shows Configuration JSON only. Change a value, select Save Configuration, and wait for Configuration saved.",
-          "Reset the story, then compare Settings view refused: a 403 answer leaves the same JSON editor.",
+          "Read the line under the header row. The card still shows Configuration JSON, with JSON pressed in the switch and no settings search.",
+          "Select Settings again: the Console reads the schema again and the line stays. Change a value in the JSON, select Save Configuration, and wait for Configuration saved.",
+          "Reset the story, then compare Settings view refused: a 403 answer leaves the same line and the same JSON editor.",
         ],
         gap: "The failed read is simulated; the fixture does not call OCC.",
       },
@@ -533,10 +534,10 @@ export function createAgentDetailScenarios({
         group: "Pages/Agent detail",
         name: "Settings view refused, JSON editor still works",
         path: `${draft}&tab=configuration`,
-        actions: [click("Edit Configuration")],
+        actions: [click("Edit Configuration"), settingsView],
         rules: [{ suffix: "/agents/configuration-schema", status: 403, code: "FORBIDDEN" }],
         description:
-          "OCC refuses the runtime schema read. The Settings card shows the JSON editor only.",
+          "OCC refuses the runtime schema read that the press of Settings starts. A line under the header row says that the Console cannot read the schema, and the JSON editor stays.",
         gap: "The refusal is simulated; the fixture does not call OCC's authorization.",
       },
       configurationSettingsMobile: {

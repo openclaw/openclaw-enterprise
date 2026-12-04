@@ -72,7 +72,8 @@ Configuration on their next deployment.
 
 ### Change a setting in the Settings view
 
-1. Select **Edit Configuration**, then **Settings**.
+1. Select **Edit Configuration**, then **Settings**. The first time, the
+   Console reads the runtime schema before it shows the form.
 2. Type part of the setting's name in **Search settings** and select a match.
    You can also choose a section in **Section**. A dot marks a section that
    sets a value.
@@ -80,7 +81,7 @@ Configuration on their next deployment.
    the setting, its default, and a documentation link. Select **Reset to
    default** (↺) to remove the value. The runtime then uses its default. A text
    box that you clear sets empty text if the setting accepts it; the box then
-   shows **Empty**.
+   shows **Empty**. A credential box that you clear removes the value.
 4. Select **JSON** to read the document that the save sends, then select
    **Save Configuration**.
 
@@ -92,7 +93,8 @@ setting that the schema does not have, the form names it above the sections and
 keeps it. Select **Open JSON** to edit that setting. The form does not check a
 value against the schema: the save applies the same checks as a JSON edit. JSON
 that the Console cannot read keeps the JSON view until you correct it. If the
-Console cannot read the schema, the card shows the JSON view only.
+Console cannot read the schema, a line under the header row says so and the
+JSON view stays. Select **Settings** to try again.
 
 Create Agent has the same two views on its **Configuration** tab. There, Enter
 in a setting changes the setting and does not create the Agent.

@@ -21,8 +21,10 @@ They do not call OCC, and they do not prove that a runtime accepts a document.
 4. Open **Settings view with a key the schema does not have**. Check the line
    that names `security.preset`, select **Open JSON**, and check that the key is
    still in the document after you change another setting.
-5. Open **Settings view unavailable** and **Settings view refused**. Each shows
-   **Configuration JSON** without a search or a switch. Edit the JSON and save.
+5. Open **Settings view unavailable** and **Settings view refused**. In each,
+   the press of **Settings** fails: a line under the header row says that the
+   Console cannot read the runtime schema, and **Configuration JSON** stays.
+   Edit the JSON and save.
 6. Open **Settings view at 390px**. Check that the page does not scroll
    sideways and that each control stays inside the card.
 
