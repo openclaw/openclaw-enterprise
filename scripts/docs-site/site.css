@@ -354,10 +354,12 @@ kbd {
 .doc h2,
 .doc h3,
 .doc h4,
-.anchor-alias,
-.doc td > a[id^="property-"],
-.doc td > a[id^="method-"] {
+.anchor-alias {
   scroll-margin-top: 160px;
+}
+/* The scrollable table can clip a member anchor's scroll margin. */
+:root:has(.doc td > a:is([id^="property-"], [id^="method-"]):target) {
+  scroll-padding-top: 160px;
 }
 .doc h2,
 .doc h3 {
