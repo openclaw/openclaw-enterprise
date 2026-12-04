@@ -46,6 +46,10 @@ export type CredentialClientSecretRegistration = CredentialClientSecretInstance 
   readonly allowedTokenUrls: readonly string[];
 };
 
+export type CredentialClientRecoveryMode = "cleanup" | "teardown" | "confirm";
+type CredentialClientRecoveryResult =
+  "removed" | "pending" | { readonly observedRef: Readonly<Record<string, string>> };
+
 /** A credential store instance retains its identity across ordinary restarts and redeployments. */
 export interface TokenServiceSourceInstance<
   Ref extends CredentialSourceReference = CredentialSourceReference,
@@ -194,9 +198,9 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
    */
   recoverClientSecret?(
     client: CredentialClientSecretInstance,
-    mode: "cleanup" | "teardown" | "confirm",
+    mode: CredentialClientRecoveryMode,
     signal: AbortSignal,
-  ): Promise<"removed" | "pending" | { readonly observedRef: Readonly<Record<string, string>> }>;
+  ): Promise<CredentialClientRecoveryResult>;
   updateClientSecret(
     client: CredentialClientSecretInstance,
     secret: string,

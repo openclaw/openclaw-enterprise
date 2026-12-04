@@ -54,6 +54,7 @@ import {
   modelCredentialSourceSelection,
   harnessAuthDescription,
   modelSourceProvider,
+  type ModelSourcePurpose,
 } from "./harness-auth.mjs";
 import {
   createCredentialSourcePicker,
@@ -3720,7 +3721,7 @@ function renderAgentForm(
     );
     transientCredentialField.hidden =
       usesOAuth || existingSource || (!passwordAuth && !managedStatic);
-    let modelSourcePurpose: "openai" | "codex-pat" | "builtin_codex" = "openai";
+    let modelSourcePurpose: ModelSourcePurpose = "openai";
     if (usesOAuth) {
       modelSourcePurpose = "builtin_codex";
     } else if (usesPat) {

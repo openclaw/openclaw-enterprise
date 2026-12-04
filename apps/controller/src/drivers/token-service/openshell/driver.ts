@@ -4,6 +4,7 @@ import {
   isName,
   type AccessBinding,
   type Backend,
+  type CredentialClientRecoveryMode,
   type CredentialClientSecretInstance,
   type CredentialClientSecretRegistration,
   type CredentialProxyDriver,
@@ -257,7 +258,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
 
   recoverClientSecret(
     client: CredentialClientSecretInstance,
-    mode: "cleanup" | "teardown" | "confirm",
+    mode: CredentialClientRecoveryMode,
     signal: AbortSignal,
   ) {
     return this.clients.recover(client, mode, signal);
