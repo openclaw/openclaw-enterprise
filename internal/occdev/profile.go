@@ -64,10 +64,11 @@ type downReason int
 const (
 	// downComputeSelected: OCC_DEVELOPMENT_COMPUTE_DRIVER was set.
 	downComputeSelected downReason = iota
-	// downKubernetesSelected: the Kubernetes control plane, a Sandbox Driver,
-	// or OCC_DEVELOPMENT_STATE_DIRECTORY was selected, which only Kubernetes
-	// Compute serves.
+	// downKubernetesSelected: the Kubernetes control plane or a Sandbox Driver was selected.
 	downKubernetesSelected
+	// downStateDirectorySelected: an explicit state path selects Kubernetes,
+	// but does not select another checkout's stack.
+	downStateDirectorySelected
 	// downComposeOptions: Compose options after "--" keep the Docker stack.
 	downComposeOptions
 	// downRecordedState: nothing was selected and the state directory exists.
@@ -108,8 +109,10 @@ func chooseDownStack(env map[string]string, composeOptions bool, recorded func()
 	switch {
 	case env["OCC_DEVELOPMENT_COMPUTE_DRIVER"] != "":
 		return downChoice{Profile: selected, Reason: downComputeSelected}, nil
-	case env["OCC_DEVELOPMENT_CONTROL_PLANE"] == "kubernetes" || selected.SandboxDriver != defaultDevelopmentSandboxDriver || env["OCC_DEVELOPMENT_STATE_DIRECTORY"] != "":
+	case env["OCC_DEVELOPMENT_CONTROL_PLANE"] == "kubernetes" || selected.SandboxDriver != defaultDevelopmentSandboxDriver:
 		return downChoice{Profile: selected, Reason: downKubernetesSelected}, nil
+	case env["OCC_DEVELOPMENT_STATE_DIRECTORY"] != "":
+		return downChoice{Profile: selected, Reason: downStateDirectorySelected}, nil
 	case composeOptions:
 		return downChoice{Profile: docker, Reason: downComposeOptions}, nil
 	}

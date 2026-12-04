@@ -1,6 +1,6 @@
 # Regenerate the Google operation map
 
-The controller loads the catalog shipped in the Google plugin release. A command can require several Google methods. For example, Gmail message search lists message IDs, looks up label names, and fetches metadata or a full message depending on the flags. The guard authorizes the actual outbound method and its parameters.
+The controller loads the catalog shipped in the Google plugin release. A command can require several Google methods. For example, Gmail message search lists message IDs, looks up label names, and fetches metadata or a full message depending on the flags. OCC can admit only the requests that the selected Sandbox and Credential Proxy support. See [Google Workspace requests](../../docs/reference/drivers/openclaw-plugin.md#google-workspace-requests).
 
 ## Regeneration
 
@@ -16,8 +16,8 @@ The first command writes the catalog and its SHA-256 into the release. The secon
 ## Catalog coverage
 
 - The generator starts at each command in the binary’s schema, including hidden paths. It follows typed Go function references, runtime service callbacks and local interface implementations to the Google SDK methods reachable across flags and branches. The map records the union of dependencies for a command. It also records the direct HTTP implementations for raw reads, Chat search, batch submission, Photos Library and Photos Picker. Google Sites uses the Drive API.
-- Each admitted REST method has its exact origin, HTTP method, path template, query signature, accepted OAuth scopes and applicable JSON request schema. Paths of unused SDK methods are retained as reserved routes so a literal operation cannot be authorized by a neighboring ID template.
+- Each mapped REST method has its exact origin, HTTP method, path template, query signature, accepted OAuth scopes and applicable JSON request schema. The map also records unused SDK routes for release review. The deployed network policy determines which paths a grant covers.
 - `rest` identifies a mapped REST command. `partial` records commands that also have a known path requiring another transport, such as Docs tab exports and optional image downloads. `unsupported` records commands whose normal operation depends on a different credential, transfer format or service. Binary media uploads use a separate upload URL and body. A media download through an SDK method’s own `alt=media` route is distinct from a download from a URL returned by the provider.
-- `local` commands require no Google bearer. `dynamic` commands such as `gog api call` select an operation at runtime and receive only the authority granted for the resulting request. For composite methods, the request guard also checks the submitted body. A command’s presence in the inventory is independent of the attached source’s destination, OAuth scopes and runtime policy.
+- `local` commands require no Google bearer. `dynamic` commands such as `gog api call` select an operation at runtime and receive only the authority granted for the resulting request. The catalog records parameters for review. OpenShell does not validate the query or body against this inventory. A command’s presence in the inventory is independent of the attached source’s destination, OAuth scopes and runtime policy.
 
 The map captures the pinned source’s command dependencies. Per-command status describes known wire requirements. Only a test of a real request through an attached source establishes which variants work in a particular installation.

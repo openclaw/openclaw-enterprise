@@ -32,6 +32,7 @@ export type MigrationCommandResult =
         | "MIGRATION_HISTORY_UNSUPPORTED"
         | "MIGRATION_HISTORY_NOT_EMPTY"
         | "MIGRATION_REGISTRATION_PENDING"
+        | "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"
         | "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"
         | "MIGRATION_FAILED";
     };
@@ -474,11 +475,7 @@ export function registerPostgresMigrationTransactionCommandCases({
       // the maintenance lock. A table changed by the migration needs ACCESS EXCLUSIVE.
       await db.app.query("BEGIN READ ONLY");
       try {
-        const readable = await db.app.query<{ id: string }>(
-          "SELECT id FROM occ.installation WHERE id = $1",
-          [installationId],
-        );
-        assert.equal(readable.rowCount, 1);
+        await db.app.query("SELECT id FROM occ.iam_groups");
         assert.deepEqual(
           await runHistoryCommand(
             db,

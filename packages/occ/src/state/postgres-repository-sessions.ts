@@ -139,13 +139,17 @@ export function postgresRepositorySessions(
             (v.namespace_id,v.agent_id,v.id,work.actor_id)
             AND cleanup.agent_target IS NULL AND cleanup.namespace_target IS NULL AS same_owner
          FROM occ.agent_revisions v JOIN occ.agents a
-           ON (a.namespace_id,a.id,a.active_revision_id)=(v.namespace_id,v.agent_id,v.id)
+           ON (a.namespace_id,a.id)=(v.namespace_id,v.agent_id)
          JOIN occ.controller_work work ON (work.namespace_id,work.agent_id,work.revision_id)=(v.namespace_id,v.agent_id,v.id)
            AND work.idempotency_key='agent_revision:' || v.id || ':reconcile'
            AND work.agent_target IS NULL AND work.namespace_target IS NULL
          LEFT JOIN occ.controller_work cleanup ON cleanup.idempotency_key=$4
          WHERE (v.namespace_id,v.agent_id,v.id)=($1,$2,$3)
            AND a.status='active'
+           AND (a.active_revision_id=v.id OR (
+             work.state IN ('queued','claimed')
+             AND v.admitted_spec#>>'{repository_credentials,authorization}'='credential_source'
+           ))
            AND v.admitted_spec->'repository_credentials' IS NOT NULL
            AND NOT (v.admitted_spec->'repository_credentials' ? 'standingApprovalId')`,
         [owner.namespaceId, owner.agentId, owner.revisionId, key],

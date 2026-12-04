@@ -109,6 +109,7 @@ export const PluginAccountConsentClientsFailed = story("pluginAccountConsentClie
 export const PluginAccountConsentStartFailed = story("pluginAccountConsentStartFailed");
 export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStartDelayed");
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
+export const PluginsSetupFocus = story("pluginsSetupFocus");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
 export const PluginsSearchWhileLoading = story("pluginsSearchWhileLoading");
 export const PluginsConfiguredWhileLoading = story("pluginsConfiguredWhileLoading");
@@ -217,6 +218,9 @@ export const DeploymentFailedAfterSelection = story("deploymentFailedAfterSelect
 export const DeploymentStopped = story("deploymentStopped");
 export const DeploymentSuperseded = story("deploymentSuperseded");
 export const DeploymentSucceeded = story("deploymentSucceeded", { openInNewTab: true });
+export const DeploymentRetiredOnRefocus = story("deploymentRetiredOnRefocus", {
+  openInNewTab: true,
+});
 export const DeploymentUnavailable = story("deploymentUnavailable");
 export const DiagnosticsSuccess = story("diagnosticsSuccess");
 export const DiagnosticsFast = story("diagnosticsFast");
@@ -366,6 +370,7 @@ export const BootstrapContainerStatusAndLogs = story("runtimeBootstrapContainers
 
 export const PolicyDenials = story("policyDenials");
 export const PolicyRepositoryRecovery = story("policyRepositoryRecovery");
+export const PolicyRepositoryReset = story("policyRepositoryReset");
 export const PolicyRepositoryLimits = story("policyRepositoryLimits");
 export const PolicyRepositoryEditor = story("policyRepositoryEditor");
 export const PolicyRepositoryEditorConcurrent = story("policyRepositoryEditorConcurrent");
