@@ -227,12 +227,16 @@ Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key o
 
 Before changing controller or companion versions, [retire running revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). The Installation rejects the old Responses-only `profile`. Review the Agent, Source and destinations before replacing its grant.
 
-Use an OCE-managed Namespace and the `occ` TokenService. Pin the matching companion in the Installation and admission policy. Choose the model Source and list its host on port 443 in `policy.network.endpoints`:
+Use an OCE-managed Namespace, `occ` TokenService and matching pinned companion. Before the first grant, keep only `api.openai.com:443` in `policy.network.endpoints`.
 
-- [Static OpenAI API key](../credential-sources/managed-static.md#register-a-source) or compatible static Template. Approve the configured Responses endpoint. With the built-in OpenAI preset, enabling standalone search also permits `POST /v1/alpha/search` on `api.openai.com`.
-- Codex OAuth. Approve `chatgpt.com`. Under `/backend-api/`, Codex can send `POST codex/responses`, `GET wham/accounts/check` and `GET wham/config/bundle` over HTTPS. Imported PATs are unsupported.
+1. Enroll the Source. Save a stopped Dedicated Codex draft to get the Agent ID. For a custom Template, use the Agent API. List the Source in `credentialSources` and set `harnessAuth: { method: "credential_source", sourceId }`.
+2. Grant the deployer and Agent `credential_source:operate`. Configure the endpoint and `kubernetes.stockLauncher.agentGrants` together. Allow only requests **every process in this Agent** may make.
+3. Deploy. For a custom Responses endpoint, supply the matching `harnessOverrides.modelProvider`.
 
-Save a stopped dedicated Codex Agent. List the Source in `credentialSources` and set `harnessAuth: { method: "credential_source", sourceId }`. Grant the deployer and Agent `credential_source:operate` on each Source. Set `kubernetes.stockLauncher.agentGrants` only if **every process in that Agent** may use those requests with the credential:
+Choose the endpoint on port 443.
+
+- [Static key](../credential-sources/managed-static.md#register-a-source). Approve the Responses host. Built-in OpenAI with standalone search also permits `POST /v1/alpha/search`.
+- Device OAuth. Approve `chatgpt.com`. Under `/backend-api/`, allow `POST codex/responses`, `GET wham/accounts/check` and `GET wham/config/bundle`. Codex sets account headers. Box does not enforce those headers. Imported PATs remain unsupported.
 
 ```yaml
 agentGrants:
@@ -241,7 +245,7 @@ agentGrants:
     allowRepositoryAccess: true # optional for GitHub App access
 ```
 
-Box checks the admitted request before replacing a placeholder. Listing a host alone grants no credential access. Leave `sandboxNetworkPolicyCeiling` empty. Managed Plugins and executable restrictions remain unsupported.
+Box substitutes credentials only for admitted requests. Leave `sandboxNetworkPolicyCeiling` empty. Managed Plugins and executable restrictions remain unsupported.
 
 #### Repository access and direct API Sources
 
