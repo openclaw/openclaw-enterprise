@@ -233,7 +233,10 @@ export function checkSandboxPreviewIngressProfile() {
       runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
       gatewayRouting: {
         ...gatewayRouting,
-        sandbox: { domain: "previews.example.test", publicPort: 9443 },
+        public: {
+          domains: [{ hostname: "*.previews.example.test", purpose: "sandbox" }],
+          externalPort: 9443,
+        },
       },
     }),
   );
@@ -246,25 +249,21 @@ export function checkSandboxPreviewIngressProfile() {
   };
   const routing = driver["options"].gatewayRouting;
   assert.ok(routing);
-  const selector = podSelector(
-    driver["gatewaySandboxNetworkPolicy"](revision, metadata, routing, serving),
-  );
+  const selector = podSelector(driver["gatewaySandboxNetworkPolicy"](revision, metadata, routing));
   assert.equal(matchLabels(selector)[ORDINARY_PROFILE_LABEL], ORDINARY_PROFILE);
   assert.equal(selectorMatches(selector, labels), true);
   for (const profile of UNAPPROVED_PROFILES) {
     assert.equal(selectorMatches(selector, withProfile(labels, profile)), false);
   }
-  // A serving Gateway from a pre-profile template keeps preview ingress until
-  // activation replaces it.
-  const legacy = structuredClone(serving);
-  templateMetadata(legacy).labels = withProfile(labels, undefined);
-  const legacySelector = podSelector(
-    driver["gatewaySandboxNetworkPolicy"](revision, metadata, routing, legacy),
+  // Only the serving revision may receive preview traffic, even while a candidate
+  // Gateway has the same Agent and ordinary network profile.
+  assert.equal(
+    selectorMatches(selector, { ...labels, "openclaw.dev/revision": "candidate" }),
+    false,
   );
-  assert.equal(matchLabels(legacySelector)[ORDINARY_PROFILE_LABEL], undefined);
-  assert.equal(selectorMatches(legacySelector, templateLabels(legacy)), true);
-  assert.equal(matchLabels(legacySelector)["openclaw.dev/workload-role"], "gateway");
-  assert.equal(matchLabels(legacySelector)["openclaw.dev/agent"], revision.agentId);
+  assert.equal(selectorMatches(selector, withProfile(labels, undefined)), false);
+  assert.equal(matchLabels(selector)["openclaw.dev/workload-role"], "gateway");
+  assert.equal(matchLabels(selector)["openclaw.dev/agent"], revision.agentId);
 }
 
 export function checkExactModelAndHarnessRoutes() {
