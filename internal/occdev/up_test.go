@@ -164,3 +164,66 @@ func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVo
 		})
 	}
 }
+
+func TestComposeKubernetesPreflightGatesNodeOnCodexVerificationMode(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		mode           string
+		want           string
+		wantDockerCall bool
+	}{
+		{name: "default requires node", mode: "", want: "node is required on PATH"},
+		{name: "workspace-write requires node", mode: "workspace-write", want: "node is required on PATH"},
+		{name: "danger-full-access skips node", mode: "danger-full-access", want: "a running docker container engine with its Compose provider is required", wantDockerCall: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			state := filepath.Join(root, "state")
+			for _, key := range []string{"OCC_AUTH_COOKIE_DOMAIN", "OCC_DEVELOPMENT_AUTH_COOKIE_DOMAIN"} {
+				t.Setenv(key, "")
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, key := range []string{"OCC_DEVELOPMENT_SIGN_IN", "DOCKER_CONTEXT", "OCC_DEVELOPMENT_PROTECTED_EGRESS"} {
+				t.Setenv(key, "")
+			}
+			for key, value := range map[string]string{
+				"OCC_DEVELOPMENT_COMPUTE_DRIVER":          "kubernetes",
+				"OCC_DEVELOPMENT_CONTROL_PLANE":           "compose",
+				"OCC_DEVELOPMENT_SANDBOX_DRIVER":          "none",
+				"OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE": tc.mode,
+				"OCC_DEVELOPMENT_STATE_DIRECTORY":         state,
+				"OCC_DEVELOPMENT_KUBERNETES_CLUSTER":      "occ-dev-node",
+				"OCC_DEVELOPMENT_CONTAINER_ENGINE":        "docker",
+				"DOCKER_HOST":                             "unix:///fixture/docker.sock",
+				"OPENCLAW_DEV_PORT":                       "3000",
+				"OCC_DEVELOPMENT_KUBERNETES_API_PORT":     "6443",
+				"OCC_DEVELOPMENT_BROWSER_PORT":            "8443",
+			} {
+				t.Setenv(key, value)
+			}
+			t.Setenv("PATH", t.TempDir())
+			commands := fakeProfileCommands(t, map[string]string{
+				"k3d":     "",
+				"kubectl": "",
+				"docker":  `"version --format {{json .Server}}") exit 1 ;;`,
+			})
+			err := Up(context.Background(), Options{Repository: root})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want substring %q", err, tc.want)
+			}
+			calls := commands()
+			if tc.wantDockerCall {
+				if len(calls) != 1 || calls[0] != "docker version --format {{json .Server}}" {
+					t.Fatalf("expected preflight to advance to engine check without node, got %v", calls)
+				}
+			} else if len(calls) != 0 {
+				t.Fatalf("ran unexpected tool before preflight finished: %v", calls)
+			}
+			if _, statErr := os.Stat(state); !os.IsNotExist(statErr) {
+				t.Fatalf("preflight created state directory: %v", statErr)
+			}
+		})
+	}
+}

@@ -138,7 +138,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 	}
 	required := []string{"k3d", "kubectl"}
 	if sandboxDriver == "none" {
-		required = append(required, "node")
+		if r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access" {
+			required = append(required, "node")
+		}
 	} else {
 		required = append(required, "helm")
 	}

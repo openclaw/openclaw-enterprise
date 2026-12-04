@@ -101,6 +101,9 @@ flowchart TB
 settings into Helm and the external Installation. Explicit false remains off.
 `internal/occdev/channel_egress.go:prepareDevelopmentChannelEgress` uses chart
 defaults and discovered cluster exclusions for local Kubernetes installations.
+`occ dev up` runs the local prerequisite check and temporary patch-delivery probe
+in Go (`internal/occdev/channel_egress.go:verifyDevelopmentChannelEgress`) instead
+of invoking `scripts/setup-channel-egress` (`python3`/`yq`).
 `scripts/setup-channel-egress:main` checks the pinned controller, CRDs and
 GatewayClass. Its probe verifies actual patch delivery and deletes only its
 acknowledged resources with UID preconditions. Existing dependencies retain

@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/netip"
 	"os"
@@ -161,17 +160,14 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	} else if err := validateKeyOutput(state.KeyPath); err != nil {
 		return err
 	}
-	required := []string{"k3d", "kubectl", "helm", "python3", "yq", "git"}
-	if sandboxDriver == "none" {
+	required := []string{"k3d", "kubectl", "helm", "git"}
+	if sandboxDriver == "none" && r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access" {
 		required = append(required, "node")
 	}
 	for _, name := range required {
 		if _, err := exec.LookPath(name); err != nil {
 			return fmt.Errorf("%s is required on PATH", name)
 		}
-	}
-	if err := r.checkYQV4(ctx); err != nil {
-		return err
 	}
 	if err := r.selectImageEngine(ctx, r.setting("OCC_DEVELOPMENT_CONTAINER_ENGINE", "auto")); err != nil {
 		return err
@@ -241,7 +237,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cluster creation failed; verify and retry recorded cleanup"))
 		}
 		if clusterAttempted && cleanupErr == nil {
-			cleanupErr = r.verifyK3dClusterImageVolumeAbsent(cleanupCtx, state)
+			cleanupErr = r.verifyK3dImageVolumeAbsent(cleanupCtx, state)
 		}
 		if cleanupErr == nil {
 			cleanupErr = os.RemoveAll(directory)
@@ -910,7 +906,7 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		return err
 	}
 	if routing {
-		if err := r.run(ctx, "python3", "scripts/setup-channel-egress", "check", "--kubeconfig", filepath.Join(state.directory, "kubeconfig"), "--context", "k3d-"+state.Cluster, "--namespace", namespace, "--values", valuesPath, "--timeout-seconds", strconv.Itoa(int(timeout.Seconds()))); err != nil {
+		if err := r.verifyDevelopmentChannelEgress(ctx, state, namespace, values, timeout); err != nil {
 			return err
 		}
 	}
@@ -1217,38 +1213,6 @@ func (r *runner) waitKubernetesAPI(ctx context.Context, url string, timeout time
 		response.Body.Close()
 		return response.StatusCode >= 200 && response.StatusCode < 300, nil
 	})
-}
-
-func (r *runner) checkYQV4(ctx context.Context) error {
-	cmd := r.command(ctx, "yq", "-o=json", ".")
-	cmd.Stdin = strings.NewReader("{}\n")
-	cmd.Stderr = io.Discard
-	out, err := cmd.Output()
-	if err != nil || strings.TrimSpace(string(out)) != "{}" {
-		return fmt.Errorf("yq v4 (supporting -o=json) is required on PATH")
-	}
-	return nil
-}
-
-// verifyK3dClusterImageVolumeAbsent checks that k3d's labeled image volume is
-// absent before rollback removes the state directory, matching occ dev down.
-func (r *runner) verifyK3dClusterImageVolumeAbsent(ctx context.Context, state *developmentState) error {
-	imageVolume := "k3d-" + state.Cluster + "-images"
-	volumes, err := r.output(ctx, r.engine, "volume", "ls", "--filter", "label=k3d.cluster="+state.Cluster, "--format", "{{.Name}}")
-	if err != nil {
-		return fmt.Errorf("cannot confirm k3d image volume absence for %s: %w; "+
-			"check access to the recorded %s endpoint %s; retry occ dev down with the same Kubernetes settings and state directory",
-			imageVolume, err, r.engine, state.DockerHost)
-	}
-	for _, volume := range strings.Fields(string(volumes)) {
-		if volume == imageVolume {
-			return fmt.Errorf("k3d image volume %s remains; "+
-				"select the recorded %s endpoint %s, verify label k3d.cluster=%s and that the volume is unused before removing it there; "+
-				"retry occ dev down with the same Kubernetes settings and state directory",
-				imageVolume, r.engine, state.DockerHost, state.Cluster)
-		}
-	}
-	return nil
 }
 
 func (r *runner) copyAndVerifyKubernetesKey(ctx context.Context, state *developmentState, controllerImage, url string, timeout time.Duration) (string, *occclient.Client, error) {

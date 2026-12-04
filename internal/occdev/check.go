@@ -2,7 +2,9 @@ package occdev
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -18,9 +20,18 @@ func Check(ctx context.Context, opts Options) error {
 	if selected := r.env["OCC_DEVELOPMENT_COMPUTE_DRIVER"]; selected != "" && selected != "kubernetes" {
 		return fmt.Errorf("occ dev check requires recorded Kubernetes Local Setup state")
 	}
-	directory, err := stateDirectory(r.env["OCC_DEVELOPMENT_STATE_DIRECTORY"], opts.Repository, true)
-	if err != nil {
+	stateSetting := r.env["OCC_DEVELOPMENT_STATE_DIRECTORY"]
+	missingState := func(err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			if path, pathErr := stateDirectoryPath(stateSetting); pathErr == nil {
+				return fmt.Errorf("no recorded Kubernetes development state in %s (run occ dev up first): %w", path, err)
+			}
+		}
 		return err
+	}
+	directory, err := stateDirectory(stateSetting, opts.Repository, true)
+	if err != nil {
+		return missingState(err)
 	}
 	lock, err := lockState(directory)
 	if err != nil {
@@ -29,7 +40,7 @@ func Check(ctx context.Context, opts Options) error {
 	defer lock.Close()
 	state, err := readState(directory)
 	if err != nil {
-		return err
+		return missingState(err)
 	}
 	if !sameCheckout(state.Repository, opts.Repository) {
 		return fmt.Errorf("Local Setup state belongs to another checkout; run occ dev check from its recorded repository")

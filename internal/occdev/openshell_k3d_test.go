@@ -1021,18 +1021,19 @@ esac
 	}
 }
 
-func TestK3dPreflightRequiresPython3YQV4AndGit(t *testing.T) {
+func TestK3dPreflightRequiresGitAndConditionalNodeWithoutPython3OrYQ(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		omit string
-		yq   string
-		want string
+		name           string
+		mode           string
+		omit           string
+		want           string
+		wantDockerCall bool
 	}{
-		{name: "missing python3", omit: "python3", yq: `"-o=json .") echo '{}' ;;`, want: "python3 is required on PATH"},
-		{name: "missing yq", omit: "yq", want: "yq is required on PATH"},
-		{name: "missing git", omit: "git", yq: `"-o=json .") echo '{}' ;;`, want: "git is required on PATH"},
-		{name: "incompatible yq exit", yq: `"-o=json .") echo 'unknown option -o' >&2; exit 2 ;;`, want: "yq v4 (supporting -o=json) is required on PATH"},
-		{name: "incompatible yq output", yq: `"-o=json .") echo 'not-json' ;;`, want: "yq v4 (supporting -o=json) is required on PATH"},
+		{name: "missing git", mode: "workspace-write", omit: "git", want: "git is required on PATH"},
+		{name: "missing node in workspace-write", mode: "workspace-write", omit: "node", want: "node is required on PATH"},
+		{name: "missing node by default", mode: "", omit: "node", want: "node is required on PATH"},
+		{name: "passes without python3 or yq in workspace-write", mode: "workspace-write", want: "a running docker container engine is required", wantDockerCall: true},
+		{name: "passes without python3 yq or node in danger-full-access", mode: "danger-full-access", omit: "node", want: "a running docker container engine is required", wantDockerCall: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -1041,9 +1042,10 @@ func TestK3dPreflightRequiresPython3YQV4AndGit(t *testing.T) {
 				t.Setenv(key, "")
 			}
 			for key, value := range map[string]string{
-				"OCC_DEVELOPMENT_STATE_DIRECTORY":     state,
-				"OCC_DEVELOPMENT_KUBERNETES_CLUSTER":  "occ-dev-tools",
-				"OCC_DEVELOPMENT_CONTAINER_ENGINE":    "docker",
+				"OCC_DEVELOPMENT_STATE_DIRECTORY":         state,
+				"OCC_DEVELOPMENT_KUBERNETES_CLUSTER":      "occ-dev-tools",
+				"OCC_DEVELOPMENT_CONTAINER_ENGINE":        "docker",
+				"OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE": tc.mode,
 				"DOCKER_HOST":                         "unix:///fixture/docker.sock",
 				"OPENCLAW_DEV_PORT":                   "3000",
 				"OCC_DEVELOPMENT_KUBERNETES_API_PORT": "6443",
@@ -1056,11 +1058,9 @@ func TestK3dPreflightRequiresPython3YQV4AndGit(t *testing.T) {
 				"k3d":     "",
 				"kubectl": "",
 				"helm":    "",
-				"python3": "",
-				"yq":      tc.yq,
 				"git":     "",
 				"node":    "",
-				"docker":  "",
+				"docker":  `"version --format {{json .Server}}") exit 1 ;;`,
 			}
 			if tc.omit != "" {
 				delete(tools, tc.omit)
@@ -1070,10 +1070,13 @@ func TestK3dPreflightRequiresPython3YQV4AndGit(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
-			for _, call := range commands() {
-				if !strings.HasPrefix(call, "yq ") {
-					t.Fatalf("ran unexpected tool before preflight finished: %s", call)
+			calls := commands()
+			if tc.wantDockerCall {
+				if len(calls) != 1 || calls[0] != "docker version --format {{json .Server}}" {
+					t.Fatalf("expected preflight to advance to engine check without python3/yq, got %v", calls)
 				}
+			} else if len(calls) != 0 {
+				t.Fatalf("ran unexpected tool before preflight finished: %v", calls)
 			}
 			if _, err := os.Stat(state); !os.IsNotExist(err) {
 				t.Fatalf("preflight created state directory: %v", err)

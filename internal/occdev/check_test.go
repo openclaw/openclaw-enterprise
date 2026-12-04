@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +122,57 @@ func TestCheckRecordedProvisioningDependency(t *testing.T) {
 			}
 			if _, err := readState(state.directory); err != nil {
 				t.Fatalf("check damaged recorded state: %v", err)
+			}
+		})
+	}
+}
+
+func TestCheckMissingRecordedStateGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+	}{
+		{
+			name:  "absent state directory",
+			setup: func(*testing.T, string) {},
+		},
+		{
+			name: "empty state directory",
+			setup: func(t *testing.T, dir string) {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "marker without state.json",
+			setup: func(t *testing.T, dir string) {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, ".openclaw-development"), []byte(stateMarker), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "state")
+			tc.setup(t, dir)
+			t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", dir)
+			t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "")
+			var out, errBuf bytes.Buffer
+			err := Check(context.Background(), Options{Repository: root, Out: &out, Err: &errBuf})
+			want := "no recorded Kubernetes development state in " + dir + " (run occ dev up first):"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("got %v, want substring %q", err, want)
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("expected error to wrap fs.ErrNotExist, got %v", err)
+			}
+			if out.Len() != 0 || errBuf.Len() != 0 {
+				t.Fatalf("unexpected output: out=%q err=%q", out.String(), errBuf.String())
 			}
 		})
 	}
