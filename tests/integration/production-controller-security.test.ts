@@ -329,7 +329,7 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
     let holdFirstHandler: Promise<void> | undefined;
     let firstHandlerEntered: (() => void) | undefined;
     let holdSecondPreHandler: Promise<void> | undefined;
-    let secondPreHandlerEntered: (() => void) | undefined;
+    let secondPreHandlerEntered: ((requestId: string) => void) | undefined;
     let holdResultAppend: Promise<void> | undefined;
     let resultAppendStarted: ((event: AuditEvent) => void) | undefined;
     let matchHeldResult: ((event: AuditEvent) => boolean) | undefined;
@@ -447,7 +447,7 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
       if (request.url.startsWith("/namespaces/")) {
         preHandlerCount += 1;
         if (preHandlerCount === 2 && holdSecondPreHandler !== undefined) {
-          secondPreHandlerEntered?.();
+          secondPreHandlerEntered?.(request.id);
           await holdSecondPreHandler;
         }
       }
@@ -489,7 +489,7 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
         holdFirstHandler = gate;
         firstHandlerEntered = onEnter;
       },
-      setSecondPreHandlerGate(gate: Promise<void>, onEnter: () => void) {
+      setSecondPreHandlerGate(gate: Promise<void>, onEnter: (requestId: string) => void) {
         holdSecondPreHandler = gate;
         secondPreHandlerEntered = onEnter;
       },
@@ -777,10 +777,10 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
       assert.ok(fill.every((r) => r.statusCode === 401));
       const entered = Promise.withResolvers<void>();
       const releaseFirst = Promise.withResolvers<void>();
-      const preEntered = Promise.withResolvers<void>();
+      const preEntered = Promise.withResolvers<string>();
       const releasePre = Promise.withResolvers<void>();
       scenario.setFirstHandlerGate(releaseFirst.promise, () => entered.resolve());
-      scenario.setSecondPreHandlerGate(releasePre.promise, () => preEntered.resolve());
+      scenario.setSecondPreHandlerGate(releasePre.promise, (id) => preEntered.resolve(id));
       for (const gate of [entered, preEntered]) {
         const disconnect = scenario.expectDisconnect();
         const abort = new AbortController();
@@ -812,7 +812,7 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
       const finished = scenario.drainEvents().at(-1);
       assert.equal(finished?.code, "AUDIT_RESULT_LOST");
       assert.equal(finished?.outcome, "reconcile");
-      assert.ok(typeof finished?.requestId === "string");
+      assert.equal(finished?.requestId, await preEntered.promise);
     },
   );
 
