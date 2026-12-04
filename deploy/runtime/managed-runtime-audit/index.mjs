@@ -337,6 +337,7 @@ function createService(runtime, config, binding) {
       if (subscriptions) {
         return;
       }
+      const settings = context?.config ?? config;
       using setup = new DisposableStack();
       let transport;
       try {
@@ -359,16 +360,16 @@ function createService(runtime, config, binding) {
         throw new Error("Runtime audit destination does not match the deployed revision.");
       }
       if (!transport && delivery === "require_ack") {
-        if (binding || hasAuditDestination() || requiresAudit(config)) {
+        if (binding || hasAuditDestination() || requiresAudit(settings)) {
           process.emitWarning(
             "Runtime audit could not start. The Gateway refuses its own tool calls. Gateway audit records are missing.",
           );
         }
         return;
       }
-      const owner = ownerFor(config, binding ?? transport);
+      const owner = ownerFor(settings, binding ?? transport);
       const { sink, tools, sessionFor, workerRunsTools } = owner;
-      owner.setTransport(transport, config);
+      owner.setTransport(transport, settings);
       setup.defer(() => owner.setTransport(undefined));
       if (delivery !== "none") {
         setup.defer(

@@ -1573,7 +1573,7 @@ async function registeredDelivery(
   let lifecycle!: typeof native;
   let model!: typeof native;
   let transcript!: typeof native;
-  let service!: { start(): void; stop(): Promise<void> };
+  let service!: { start(context?: { config: typeof config }): void; stop(): Promise<void> };
   audit.register({
     registrationMode: "full",
     config,
@@ -1741,9 +1741,8 @@ test("strict Gateway retains native attempt identity across service reload and r
       const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
       await initial.close();
       const managed = { enabled: true, config: { servers: { srv: { ask: "ask" } } } };
-      const { service, call, before } = await registeredDelivery(t, delivery, paths, {
-        entries: { "oce-runtime-audit": { enabled: true }, "oce-managed-mcp-policy": managed },
-      });
+      const entries = { "oce-runtime-audit": { enabled: true }, "oce-managed-mcp-policy": managed };
+      const { service, call, before } = await registeredDelivery(t, delivery, paths, { entries });
       const mcpWithoutCallId = () =>
         before({ toolName: "srv_ask" }, { sessionId: "session", runId: "run" });
       service.start();
@@ -1751,8 +1750,8 @@ test("strict Gateway retains native attempt identity across service reload and r
       assert.equal(await mcpWithoutCallId(), undefined);
       await service.stop();
       assert.equal((await call("stopped"))?.block, true);
-      managed.enabled = false;
-      service.start();
+      const reloaded = { ...entries, "oce-managed-mcp-policy": { ...managed, enabled: false } };
+      service.start({ config: { plugins: { entries: reloaded } } });
       assert.equal(
         (await mcpWithoutCallId())?.block,
         true,
