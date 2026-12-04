@@ -745,6 +745,8 @@ export const responseExamples = {
     policyVersion: uuid,
     requestedAt: time,
     completedAt: null,
+    blockedReason: null,
+    previouslyReportedCompletedAt: null,
   },
   getAgentAuditDeletion: {
     agentId,
@@ -753,6 +755,8 @@ export const responseExamples = {
     policyVersion: uuid,
     requestedAt: time,
     completedAt: time,
+    blockedReason: null,
+    previouslyReportedCompletedAt: null,
   },
   getAgentAuditEventContent: {
     descriptor: {

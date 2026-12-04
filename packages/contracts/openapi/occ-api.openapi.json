@@ -26573,9 +26573,11 @@
                     "value": {
                       "data": {
                         "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+                        "blockedReason": null,
                         "completedAt": "2026-10-01T12:00:00.000Z",
                         "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
                         "policyVersion": "123e4567-e89b-42d3-a456-426614174000",
+                        "previouslyReportedCompletedAt": null,
                         "requestedAt": "2026-10-01T12:00:00.000Z",
                         "requestedBy": "prn_123e4567-e89b-42d3-a456-426614174000"
                       },
@@ -26787,9 +26789,11 @@
                     "value": {
                       "data": {
                         "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+                        "blockedReason": null,
                         "completedAt": null,
                         "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
                         "policyVersion": "123e4567-e89b-42d3-a456-426614174000",
+                        "previouslyReportedCompletedAt": null,
                         "requestedAt": "2026-10-01T12:00:00.000Z",
                         "requestedBy": "prn_123e4567-e89b-42d3-a456-426614174000"
                       },
