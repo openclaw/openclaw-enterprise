@@ -110,8 +110,10 @@ export async function checkDeletedAgentAudit(
   const restrictionId = `restriction_${randomUUID()}`;
   const removedRestrictionId = `restriction_${randomUUID()}`;
   const migrator = new pg.Client({ connectionString: migrationUrl });
+  const pending = new pg.Client({ connectionString: migrationUrl });
   await migrator.connect();
   try {
+    await pending.connect();
     await migrator.query(
       "INSERT INTO occ.iam_restrictions(id,namespace_id,action,resource_kind,resource_id) VALUES($1,$2,'read_audit','agent',$3)",
       [restrictionId, namespace.id, agent.id],
@@ -121,6 +123,16 @@ export async function checkDeletedAgentAudit(
       [removedRestrictionId, namespace.id, agent.id],
     );
     assert.equal((await inject("GET", `${base}/audit-events`)).statusCode, 403);
+    // This revision is still live at insert time. Keep its audit transaction
+    // uncommitted through operational deletion and the separate purge request.
+    const pendingId = `aud_${randomUUID()}`;
+    await pending.query("BEGIN");
+    const inserted = await pending.query(
+      `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome)
+       VALUES($1,now(),'mutation',$2,'openclaw.agents.deploy',$3,'agent_revision',$4,'success')`,
+      [pendingId, principal.id, namespace.id, revision.id],
+    );
+    assert.equal(inserted.rowCount, 1);
     const request = await inject("DELETE", base);
     assert.equal(request.statusCode, 202, request.body);
     const worker = createControllerWorker({
@@ -263,8 +275,14 @@ export async function checkDeletedAgentAudit(
       allowAuditDeletion: true,
     });
     assert.equal(policy.statusCode, 200, policy.body);
-    await migrator.query("BEGIN");
-    await migrator.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+    // The pending row is invisible to the job. Its live revision must already
+    // hold the Agent purge lock, even though the tombstone did not yet exist.
+    const lock = await migrator.query(
+      "SELECT pg_try_advisory_xact_lock(hashtextextended('occ-agent-audit-purge:' || $1, 0)) AS acquired",
+      [agent.id],
+    );
+    assert.equal(lock.rows[0].acquired, false);
+    await pending.query("LOCK TABLE occ.audit_events IN SHARE MODE");
     const queuedId = `aud_${randomUUID()}`;
     await fixture.state.auditSink.append({
       id: queuedId,
@@ -290,7 +308,11 @@ export async function checkDeletedAgentAudit(
     assert.equal(requested.statusCode, 202, requested.body);
     assert.equal(requested.json().data.policyVersion, policy.json().data.version);
     assert.equal(requested.json().data.requestedBy, principal.id);
-    await migrator.query("COMMIT");
+    assert.equal(
+      (await pool.query("SELECT id FROM occ.audit_events WHERE id=$1", [pendingId])).rowCount,
+      0,
+    );
+    await pending.query("COMMIT");
     await waitUntil(
       "the bounded purge to complete",
       async () =>
@@ -371,7 +393,8 @@ export async function checkDeletedAgentAudit(
         ).rowCount === 1,
     );
   } finally {
-    await migrator.query("ROLLBACK").catch(() => {});
+    // Closing also rolls back the held insert if an earlier assertion failed.
+    await pending.end();
     await migrator.end();
   }
 }
