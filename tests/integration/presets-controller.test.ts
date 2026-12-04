@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -1670,6 +1671,13 @@ describe("Presets", { concurrency: 2 }, () => {
     assert.deepEqual(retained.data.template, renamedTemplate);
     const seeded = await listPresets(fixture, existing.id);
     assert.deepEqual(seeded.map((preset) => preset.name).sort(), defaultNames);
+    await waitUntil("the seeded Preset observations", () =>
+      seeded.every((preset) =>
+        auditFrom(fixture, "installation-defaults").some(
+          (event) => event.resource.id === preset.id,
+        ),
+      ),
+    );
     const audit = auditFrom(fixture, "installation-defaults");
     assert.ok(
       audit.some(
@@ -1839,6 +1847,14 @@ describe("Presets", { concurrency: 2 }, () => {
       state.presets.listPresets(pristine.id),
     );
     assert.deepEqual(remaining, []);
+    await waitUntil(
+      "the cascaded Preset deletions",
+      () =>
+        auditFrom(fixture, "namespace-deletion").filter(
+          (event) =>
+            event.action === "openclaw.presets.delete" && event.namespaceId === pristine.id,
+        ).length >= seeded.length,
+    );
     const cascaded = auditFrom(fixture, "namespace-deletion").filter(
       (event) => event.action === "openclaw.presets.delete" && event.namespaceId === pristine.id,
     );
@@ -2293,11 +2309,10 @@ describe("Presets", { concurrency: 2 }, () => {
     const staleCopy = await createPreset(fixture, stale.id, shipped[1].name, shipped[1].template);
     const staleDeleted = await fixture.request("DELETE", `/namespaces/${stale.id}`);
     assert.equal(staleDeleted.status, 202, JSON.stringify(staleDeleted.body));
-    assert.equal(
+    await waitUntil("the stale default deletion", () =>
       auditFrom(fixture, "namespace-deletion").some(
         (event) => event.action === "openclaw.presets.delete" && event.resource.id === staleCopy.id,
       ),
-      true,
     );
 
     // An edit to a shipped version, or a shipped template under another name, is real content.

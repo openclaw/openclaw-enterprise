@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { tenantRequest as request } from "../helpers/tenant-reader-app.ts";
 import {
   bootstrap,
@@ -35,7 +36,7 @@ export function registerRestrictionAuditCase() {
 }
 
 export function registerAuditFailureCase() {
-  test("a denial whose audit cannot be written answers 503, not 403", async () => {
+  test("a denied read remains forbidden during an audit outage", async () => {
     const fixture = await createFixture();
     await bootstrap(fixture);
     await createNamespace(fixture, "Tenant A");
@@ -52,14 +53,17 @@ export function registerAuditFailureCase() {
     };
     try {
       const unaudited = await read();
-      assert.equal(unaudited.response.status, 503);
-      assert.equal(responseError(unaudited.payload).code, "DEPENDENCY_UNAVAILABLE");
+      assert.equal(unaudited.response.status, 403);
+      assert.equal(responseError(unaudited.payload).code, "FORBIDDEN");
     } finally {
       fixture.auditSink.append = append;
     }
     const audited = await read();
     assert.equal(audited.response.status, 403);
-    assert.equal(fixture.auditSink.events.at(-1)?.kind, "authorization_denial");
+    await waitUntil(
+      "delivery of a denial after recovery",
+      () => fixture.auditSink.events.at(-1)?.kind === "authorization_denial",
+    );
   });
 }
 

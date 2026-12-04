@@ -3013,11 +3013,10 @@ test("Configuration operations fail closed when no ConfigurationDriver is select
   assert.equal(unavailable.body.error.code, "DEPENDENCY_UNAVAILABLE");
 });
 
-test("Configuration creation rolls back its external substrate when its required mutation audit fails", async () => {
+test("Configuration creation, update and deletion persist when mutation audits fail", async () => {
   class FailingConfigurationAuditSink extends InMemoryAuditSink {
     async append(event) {
       if (event.resource.kind === "configuration" && event.kind === "mutation") {
-        this.rejectedConfigurationId = event.resource.id;
         throw new Error("The durable mutation audit is unavailable.");
       }
       return super.append(event);
@@ -3025,77 +3024,36 @@ test("Configuration creation rolls back its external substrate when its required
   }
 
   const configurationDriver = createConfigurationBackend();
-  const auditSink = new FailingConfigurationAuditSink();
-  const { namespace, ...context } = await fixture({ configurationDriver, auditSink });
-
-  // The genuine Fastify/OCC transaction must compensate the external write after audit failure.
-  const rejected = await request(
-    context.app,
-    "POST",
-    `/namespaces/${namespace.id}/configurations`,
-    { body: { kind: "agent", values: { model: "gpt-never-admitted" } } },
-  );
-  assert.equal(rejected.status, 503, JSON.stringify(rejected.body));
-  assert.equal(rejected.body.error.code, "DEPENDENCY_UNAVAILABLE");
-  assert.deepEqual(configurationDriver.storedConfigurations(), []);
-  const persisted = await context.controller.transact((state) =>
-    state.configurations.findConfiguration(namespace.id, auditSink.rejectedConfigurationId),
-  );
-  assert.equal(persisted, undefined);
-});
-
-for (const [method, action] of [
-  ["PATCH", "openclaw.configurations.update"],
-  ["DELETE", "openclaw.configurations.delete"],
-]) {
-  test(`Configuration ${method} restores its external substrate when its mutation audit fails`, async () => {
-    class FailingConfigurationAuditSink extends InMemoryAuditSink {
-      async append(event) {
-        if (event.action === action) {
-          throw new Error("The durable configuration mutation audit is unavailable.");
-        }
-        return super.append(event);
-      }
-    }
-
-    const configurationDriver = createConfigurationBackend();
-    const { namespace, collection, ...context } = await fixture({
-      configurationDriver,
-      auditSink: new FailingConfigurationAuditSink(),
-    });
-    const created = await request(context.app, "POST", collection, {
-      body: { kind: "agent", values: { model: "gpt-original", region: "west" } },
-    });
-    assert.equal(created.status, 201, JSON.stringify(created.body));
-    const configuration = created.body.data;
-
-    // Audit failure occurs after the genuine external update/delete, forcing OCC compensation.
-    const rejected = await request(
-      context.app,
-      method,
-      `${collection}/${configuration.id}`,
-      method === "PATCH" ? { body: { values: { model: "gpt-must-not-survive" } } } : {},
-    );
-    assert.equal(rejected.status, 503, JSON.stringify(rejected.body));
-    assert.equal(rejected.body.error.code, "DEPENDENCY_UNAVAILABLE");
-
-    // Both the substrate values and persisted exact-namespace ownership remain unchanged.
-    assert.deepEqual(configurationDriver.storedConfigurations(), [configuration]);
-    const persisted = await context.controller.transact((state) =>
-      state.configurations.findConfiguration(namespace.id, configuration.id),
-    );
-    assert.deepEqual(persisted, {
-      id: configuration.id,
-      namespaceId: namespace.id,
-      kind: "agent",
-      generation: 1,
-      createdAt: configuration.createdAt,
-    });
-    const restored = await request(context.app, "GET", `${collection}/${configuration.id}`);
-    assert.equal(restored.status, 200);
-    assert.deepEqual(restored.body.data, configuration);
+  const { app, namespace, collection, controller } = await fixture({
+    configurationDriver,
+    auditSink: new FailingConfigurationAuditSink(),
   });
-}
+  const created = await request(app, "POST", collection, {
+    body: { kind: "agent", values: { model: "gpt-original" } },
+  });
+  assert.equal(created.status, 201);
+  const id = created.body.data.id;
+  const item = `${collection}/${id}`;
+  const persisted = () =>
+    controller.transact((state) => state.configurations.findConfiguration(namespace.id, id));
+  assert.equal((await persisted()).generation, 1);
+  assert.deepEqual(configurationDriver.storedConfigurations(), [created.body.data]);
+
+  // A missing audit row must not trigger compensation of an authorized external update.
+  const values = { model: "gpt-updated" };
+  const updated = await request(app, "PATCH", item, { body: { values } });
+  assert.equal(updated.status, 200);
+  assert.equal((await persisted()).generation, 2);
+  assert.deepEqual(configurationDriver.storedConfigurations(), [updated.body.data]);
+  const current = await request(app, "GET", item);
+  assert.equal(current.status, 200);
+  assert.deepEqual(current.body.data.values, values);
+
+  assert.equal((await request(app, "DELETE", item)).status, 204);
+  assert.equal(await persisted(), undefined);
+  assert.deepEqual(configurationDriver.storedConfigurations(), []);
+  assert.equal((await request(app, "GET", item)).status, 404);
+});
 
 registerFilesystemConfigurationCredentialCase(configurationHttpLifecycleFixtures);
 
