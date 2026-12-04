@@ -34,8 +34,9 @@ In the Go Kubernetes helpers, a failed exclusive write removes its newly created
 output, including a partial key file. Existing targets stay unchanged. If removal
 also fails, the returned error includes both failures.
 
-The Kubernetes image importer pulls images from the configured development
-registry directly. For other images, it exports by ID or digest to a private
+The Kubernetes image importer pulls directly when the configured development
+registry recognizes a digest-pinned reference. For other images, including
+local tags from that registry, it exports by ID or digest to a private
 directory and assigns the import name inside a single-image Docker archive.
 It does not create or remove staging tags in the host container engine.
 The importer requires one Docker manifest entry and checks that its config
@@ -49,16 +50,18 @@ startup can recursively remove the enclosing development state directory.
 
 Compose global options, when needed, must follow `--`. Keep the cleanup command
 printed by startup so it selects the same profile and state directory.
-Without a Compute Driver selection, `occ dev down` reads the state directory
-(`OCC_DEVELOPMENT_STATE_DIRECTORY`, or the default under the temporary
-directory) and stops the Kubernetes stack recorded there; the Kubernetes control
-plane or a Sandbox Driver selection also selects that path. Compose options
-after `--`, or an absent state directory, stop the Docker profile instead. A
-state directory that exists but is unreadable or invalid stops cleanup with an
-error naming it; down never falls back to Docker in that case. Every checkout
-shares the default state directory, so when the recorded stack belongs to
-another checkout, unselected cleanup stops nothing and names that checkout: run
-`occ dev down` there, or select `OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes`.
+An explicit Compute Driver selection takes precedence. Otherwise, selecting the
+Kubernetes control plane, OpenShell, or `OCC_DEVELOPMENT_STATE_DIRECTORY`
+selects Kubernetes cleanup. If none is selected, Compose options after `--`
+select Docker. Otherwise, the default state directory determines the stack.
+An absent default directory selects Docker. Missing or unusable state on the
+selected Kubernetes path returns an error without falling back to Docker.
+
+When the state directory alone selects Kubernetes cleanup, whether explicitly
+or by default, `occ dev down` refuses a stack recorded by another checkout and
+names the owning checkout. Run the command there, or deliberately set
+`OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes` to stop that recorded stack from
+another checkout. In either case, keep the original state directory setting.
 The final line says which stack was stopped.
 The Kubernetes-only profile rejects Compose options. Use
 `scripts/dev-up` and `scripts/dev-down` as the common entry points for every

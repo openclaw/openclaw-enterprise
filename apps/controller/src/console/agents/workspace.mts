@@ -14,7 +14,7 @@ import {
   setUnavailable,
   statusBlock,
   validateFields,
-  withRequestId,
+  requestIdText,
 } from "../dom.mjs";
 import type { createDraftStore } from "../drafts.mjs";
 import {
@@ -122,7 +122,14 @@ function fileError(error: FileFailure, writing: boolean, failure: unknown) {
     text =
       "Outcome unknown. Your write may have succeeded. Reload this file and review its current contents before saving again.";
   }
-  return withRequestId(text, error.requestId);
+  // A new request ID must not rewrap the same failure and move the actions below it.
+  return error.requestId
+    ? [
+        text,
+        " ",
+        element("span", { className: "workspace-request-id" }, requestIdText(error.requestId)),
+      ]
+    : [text];
 }
 
 // Only this answer confirms the file itself is absent. A resource or scope 404 does not establish
@@ -590,7 +597,7 @@ export function renderWorkspaceFiles(
           loaded = false;
         }
         status.textContent = canCreate ? missingText() : "";
-        errorNotice.textContent = canCreate ? "" : fileError(cause, false, failure);
+        errorNotice.replaceChildren(...(canCreate ? [] : fileError(cause, false, failure)));
         // Retry never replaces unsaved edits or settles an unknown save. A file that holds
         // either waits for its own Reload, and Retry reads without Reload's discard, so edits
         // kept from an earlier visit come back.
@@ -673,7 +680,7 @@ export function renderWorkspaceFiles(
         }
         outcomeUnknown = unanswered(cause.status);
         status.textContent = "";
-        errorNotice.textContent = fileError(cause, true, failure);
+        errorNotice.replaceChildren(...fileError(cause, true, failure));
       } finally {
         if (context.isCurrent()) {
           pending = false;

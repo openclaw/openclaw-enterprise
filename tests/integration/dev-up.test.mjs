@@ -1,10 +1,8 @@
-import { requireConfiguration } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { createRequire } from "node:module";
-import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { composeConfiguration } from "../helpers/compose.ts";
 import { startDevUpInstallationServer } from "../helpers/dev-up-installation.ts";
 import { stopProcess } from "../helpers/stop-process.mjs";
@@ -25,10 +23,6 @@ import {
 
 // dev-up's Kubernetes Compute lifecycle: authenticated startup, cleanup, rollback and the real
 // Go launcher's recovery. The Compose startup and preflight suites cover the Compose stack.
-
-const { loadYaml } = createRequire(new URL("../../apps/controller/package.json", import.meta.url))(
-  "@kubernetes/client-node",
-);
 
 /** @typedef {NonNullable<Parameters<typeof prepareLifecycleCommands>[1]>} LifecycleScenario */
 
@@ -110,19 +104,27 @@ test("Kubernetes dev-up authenticates the Installation and cleanup uses its save
     savedConfiguration.services.controller.ports[0].published,
     fixture.env.OPENCLAW_DEV_PORT,
   );
-  const config = await readFile(join(directory, "installation.yaml"), "utf8");
+  const installationPath = join(directory, "installation.yaml");
+  const config = await readFile(installationPath, "utf8");
   assert.match(config, /id: compute-kubernetes/);
   assert.match(
     config,
     /gateway: docker.io\/library\/openclaw-enterprise-runtime@sha256:[a-f0-9]{64}/,
   );
-  // A newly bootstrapped local installation must pass the real Compute startup
-  // contract while trusting only Pod loopback, never an assumed cluster CIDR.
-  const installation = loadYaml(config);
+  // Load the generated file as OCC does. Both Harnesses must support browsing
+  // their catalogs before the user connects an account.
+  const { installation, pluginDrivers } = await loadInstallationConfiguration({
+    mode: "development",
+    environment: { OCC_CONFIG_PATH: installationPath },
+  });
   assert.equal(installation.presets.includeDefaults, true);
-  assert.equal(installation.drivers.plugin[0].id, "codex-plugin");
+  assert.deepEqual(
+    Object.fromEntries(
+      pluginDrivers.map((driver) => [driver.harnessId, driver.discoveryCredential]),
+    ),
+    { codex: "none", openclaw: "none" },
+  );
   const compute = installation.drivers.compute.configuration;
-  requireConfiguration(KubernetesComputeDriver, compute);
   assert.deepEqual(compute.network.gatewayTrustedProxyCidrs, ["127.0.0.1/32"]);
   // The API server's Pod proxy source, so Compute can read private status and a
   // dedicated Codex Gateway starts once on a first deploy.

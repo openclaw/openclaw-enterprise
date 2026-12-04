@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Response, Route } from "playwright";
+import type { Locator, Page, Request, Response, Route } from "playwright";
 import { responseTo } from "./console-action-helpers.ts";
 import {
   settledFetches,
@@ -3347,7 +3347,11 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
   await save(pluginDisabled);
 });
 
-async function savedReconnectBrowser(t: TestContext, stateOwnedIAM = false) {
+async function savedReconnectBrowser(
+  t: TestContext,
+  stateOwnedIAM = false,
+  firstBinding?: { width: number },
+) {
   const {
     fixture,
     namespace,
@@ -3361,7 +3365,7 @@ async function savedReconnectBrowser(t: TestContext, stateOwnedIAM = false) {
   assert.ok(newSource);
   const capabilities = accountSlot(await fixture.request("GET", `${path}/plugins/capabilities`));
   const releaseSha256 = text(capabilities.slot.releaseSha256);
-  const initial = {
+  const bound = {
     [slackPluginId]: {
       enabled: true,
       driverPolicy: {
@@ -3372,12 +3376,16 @@ async function savedReconnectBrowser(t: TestContext, stateOwnedIAM = false) {
       tools: { slack_search_public: { approval: "all_actions" } },
     },
   };
+  const initial = firstBinding ? { [slackPluginId]: { enabled: true } } : bound;
   const saved = await fixture.request("PATCH", path, {
     body: { configurationId: agent.configurationId, plugins: initial },
   });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
 
   const { page } = await newPage(t, fixture, { browser });
+  if (firstBinding) {
+    await page.setViewportSize({ width: firstBinding.width, height: 844 });
+  }
   const recipient = record(capabilities.slot.recipient);
   const issuers: unknown = capabilities.slot.issuers;
   assert.ok(Array.isArray(issuers) && typeof issuers[0] === "string");
@@ -3469,16 +3477,17 @@ async function savedReconnectBrowser(t: TestContext, stateOwnedIAM = false) {
   const patches = () => pathRequests(requests, "PATCH", path);
   const readAgent = async () => responseData(await fixture.request("GET", path));
   const read = async () => record((await readAgent()).plugins);
+  const attachedSelection = (source: string) => ({
+    enabled: true,
+    driverPolicy: { releaseSha256, credentials: { account: source } },
+  });
   async function expectAttached(source: string) {
     await dialog.getByText("Account attached.", { exact: true }).waitFor();
     assert.equal(
       await dialog.getByRole("combobox", { name: "Slack user account", exact: true }).inputValue(),
       source,
     );
-    assert.deepEqual((await read())[slackPluginId], {
-      enabled: true,
-      driverPolicy: { releaseSha256, credentials: { account: source } },
-    });
+    assert.deepEqual((await read())[slackPluginId], attachedSelection(source));
   }
   const principalId = text(record(agent).servicePrincipalId);
   function hasOperateGrant(source: string) {
@@ -3507,6 +3516,7 @@ async function savedReconnectBrowser(t: TestContext, stateOwnedIAM = false) {
     url,
     oldSource,
     newSource,
+    attachedSelection,
     initial,
     enroll,
     start,
@@ -3518,6 +3528,102 @@ async function savedReconnectBrowser(t: TestContext, stateOwnedIAM = false) {
   };
 }
 
+async function attachFirstSavedAccount(t: TestContext, width: number, addGoogle: boolean) {
+  const ui = await savedReconnectBrowser(t, false, { width });
+  const { page, dialog, url, newSource } = ui;
+  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+  if (addGoogle) {
+    const back = button("Back to plugins");
+    if (await back.isVisible()) {
+      await back.click();
+    }
+    await button("Google Workspace").click();
+    await button("Add Google Workspace").click();
+    if (await back.isVisible()) {
+      await back.click();
+    }
+    await button("Slack").click();
+  }
+  const expected = { [slackPluginId]: ui.attachedSelection(newSource) };
+  const finish = await ui.start("Connect account", newSource);
+  const patch = await holdRequests(t, page, url, {
+    method: "PATCH",
+    once: true,
+    afterServer: true,
+  });
+  await finish.click();
+  assert.equal((await patch.requested)?.status(), 200);
+  assert.deepEqual(lastBody(ui.patches()).plugins, expected);
+
+  // The fixture uses in-memory State. Give just the real confirmation GET the key order
+  // PostgreSQL jsonb returns on first binding, preserving its envelope and every value.
+  await page.route(
+    url,
+    async (route) => {
+      assert.equal(route.request().method(), "GET");
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      const body: unknown = await response.json();
+      const plugins = record(responseData(body).plugins);
+      assert.deepEqual(plugins, expected);
+      const slack = record(plugins[slackPluginId]);
+      const policy = record(slack.driverPolicy);
+      slack.driverPolicy = { credentials: policy.credentials, releaseSha256: policy.releaseSha256 };
+      await route.fulfill({ response, json: body });
+    },
+    { times: 1 },
+  );
+  const confirmed = responseTo(page, "GET", url);
+  patch.release();
+  const received = await confirmed;
+  assert.equal(received.status(), 200);
+  const plugins = record(responseData(await received.json()).plugins);
+  const policy = record(record(plugins[slackPluginId]).driverPolicy);
+  assert.deepEqual(Object.keys(policy), ["credentials", "releaseSha256"]);
+  await ui.expectAttached(newSource);
+  await button("Done").click();
+  assert.equal(ui.patches().length, 1);
+  const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+  const discard = page.getByRole("button", { name: "Discard changes", exact: true });
+  return { ui, page, save, discard, expected };
+}
+
+test("Attaching the first saved Plugin account leaves a clean editor", async (t) => {
+  const { page, save, discard } = await attachFirstSavedAccount(t, 1440, false);
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await discard.isDisabled(), true);
+  await page.getByText("No plugin changes to save.", { exact: true }).waitFor();
+});
+
+test("Attaching the first saved Plugin account keeps a sibling edit on a phone", async (t) => {
+  const { ui, page, save, discard, expected } = await attachFirstSavedAccount(t, 390, true);
+  const draft = { ...expected, [googlePluginId]: { enabled: true } };
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), draft);
+  await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
+  assert.equal(await save.isEnabled(), true);
+  assert.equal(await discard.isEnabled(), true);
+  const saved = responseTo(page, "PATCH", ui.url);
+  await save.click();
+  assert.equal((await saved).status(), 200);
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.equal(ui.patches().length, 2);
+  assert.deepEqual(await ui.read(), draft);
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await discard.isDisabled(), true);
+});
+
+test("Undoing the sibling edit after first attachment returns to a clean editor", async (t) => {
+  const { ui, page, save, discard } = await attachFirstSavedAccount(t, 1440, true);
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  for (const name of ["Google Workspace", "More actions", "Remove Google Workspace", "Done"]) {
+    await ui.dialog.getByRole("button", { name, exact: true }).click();
+  }
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await discard.isDisabled(), true);
+  await page.getByText("No plugin changes to save.", { exact: true }).waitFor();
+  assert.equal(ui.patches().length, 1);
+});
+
 test("reconnecting a saved MCP account clears the prior account's tool approvals before attaching", async (t) => {
   const ui = await savedReconnectBrowser(t);
   const finish = await ui.start("Connect account", ui.newSource);
@@ -3526,6 +3632,24 @@ test("reconnecting a saved MCP account clears the prior account's tool approvals
   const attached = await patch;
   assert.equal(attached.status(), 200, await attached.text());
   await ui.expectAttached(ui.newSource);
+
+  // The next visit must show the confirmed binding without another save or a page reload.
+  const { page } = ui;
+  await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("heading", { name: "Configuration draft", exact: true }).waitFor();
+  await page.getByRole("tab", { name: "Plugins", exact: true }).click();
+  await page.getByText("Plugin selections JSON", { exact: true }).click();
+  const editor = page.getByRole("textbox", { name: "Plugin selections JSON", exact: true });
+  await editor.waitFor();
+  const draft = record(JSON.parse(await editor.inputValue()));
+  const policy = record(record(draft[slackPluginId]).driverPolicy);
+  assert.equal(record(policy.credentials).account === ui.newSource, true);
+  assert.deepEqual(draft, { [slackPluginId]: ui.attachedSelection(ui.newSource) });
+  for (const name of ["Save plugin selections", "Discard changes"]) {
+    assert.equal(await page.getByRole("button", { name, exact: true }).isDisabled(), true);
+  }
+  assert.equal(ui.patches().length, 1);
 });
 
 async function retrySavedReconnect(t: TestContext, during: "capabilities" | "agent") {
@@ -4547,9 +4671,13 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   };
   let directoryAvailable = true;
   let directoryDenied = false;
+  let nameDelivery: Promise<void> | undefined;
   // The browser test owns Console selection and saved API state; only provider directory data is simulated.
   await page.route(directoryUrl, async (route) => {
     const body = lookupBody(route.request().postDataJSON());
+    if (body.kind === "users" && body.ids?.includes("UTEST123")) {
+      await nameDelivery;
+    }
     if (directoryDenied) {
       await route.fulfill(
         apiErrorResponse(
@@ -4640,7 +4768,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   assert.equal(await peopleNode.evaluate((node) => node.isConnected), true);
   assert.equal(await resultNode.evaluate((node) => node.isConnected), true);
   assert.equal(await people.inputValue(), "Alex");
-  async function expectAlexLookup() {
+  async function alexLookup() {
     const request = await page.waitForRequest(
       (request) =>
         request.url() === directoryUrl &&
@@ -4648,6 +4776,9 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
         lookupBody(request.postDataJSON()).ids?.includes("UTEST123") === true,
     );
     assert.deepEqual(lookupBody(request.postDataJSON()), { ...userLookup, ids: ["UTEST123"] });
+    return request;
+  }
+  async function expectAlexResponse(request: Request) {
     const response = await within(
       request.response(),
       "the selected Slack user's directory response",
@@ -4656,7 +4787,8 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   }
   await people.focus();
   await result.waitFor();
-  await Promise.all([expectAlexLookup(), result.click()]);
+  const [selected] = await Promise.all([alexLookup(), result.click()]);
+  await expectAlexResponse(selected);
   await picker
     .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
     .getByText("Alex (@alex)")
@@ -4761,16 +4893,53 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   ]);
   directoryAvailable = true;
 
-  // Saving can refresh names in the old document. Observe only requests started after navigation.
-  const navigated = page.waitForEvent(
-    "framenavigated",
-    (frame) => frame === page.mainFrame() && frame.url() === pluginsUrl.href,
-  );
-  await Promise.all([navigated.then(expectAlexLookup), page.goto(pluginsUrl.href)]);
-  await page
-    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
-    .getByText("Alex (@alex)", { exact: true })
-    .waitFor();
+  const removeAlex = picker.getByRole("button", { name: "Remove Alex (@alex)", exact: true });
+  async function reopenWithPendingName(target: "search" | "remove") {
+    const release = Promise.withResolvers<void>();
+    t.after(() => release.resolve());
+    // Saving can refresh names in the old document. Hold only lookups started after navigation.
+    const navigated = page.waitForEvent(
+      "framenavigated",
+      (frame) => frame === page.mainFrame() && frame.url() === pluginsUrl.href,
+    );
+    const lookup = navigated.then(() => {
+      nameDelivery = release.promise;
+      return alexLookup();
+    });
+    const [request] = await Promise.all([lookup, page.goto(pluginsUrl.href)]);
+    const loading = picker.getByRole("button", {
+      name: "Remove selected person 1 (loading name…)",
+      exact: true,
+    });
+    await loading.waitFor();
+    await defaultMode.press("Tab");
+    assert.ok(
+      await loading.evaluate(hasVisibleFocus),
+      "Tab reaches Remove before the name arrives",
+    );
+    if (target === "search") {
+      await page.keyboard.press("Tab");
+      assert.ok(await people.evaluate(hasVisibleFocus));
+    } else {
+      await page.keyboard.down("Space");
+    }
+    release.resolve();
+    await expectAlexResponse(request);
+    await picker
+      .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .getByText("Alex (@alex)", { exact: true })
+      .waitFor();
+    assert.ok(
+      await (target === "search" ? people : removeAlex).evaluate(hasVisibleFocus),
+      "Resolving the saved name keeps visible focus where the user left it",
+    );
+    assert.equal(
+      await page.getByRole("button", { name: "Save plugin selections" }).isDisabled(),
+      true,
+    );
+  }
+
+  await reopenWithPendingName("search");
 
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const reopenedPlugins = page.getByRole("dialog", { name: "Configure plugins", exact: true });
@@ -4785,7 +4954,15 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   assert.deepEqual(inheritedPlugin.approvers, []);
   assert.deepEqual(record(inheritedPlugin.tools)[toolId], { enabled: true });
 
-  await page.goto(pluginsUrl.href);
+  // Releasing Space after the label changes still removes the selected person from the draft.
+  await reopenWithPendingName("remove");
+  await page.keyboard.up("Space");
+  assert.equal(await removeAlex.count(), 0);
+  assert.equal(
+    await accessibleDescription(defaultMode),
+    "No Slack user can approve until people are selected.",
+  );
+  await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
   await defaultMode.selectOption("inherit");
   await page.getByRole("tab", { name: "Channels", exact: true }).click();
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
