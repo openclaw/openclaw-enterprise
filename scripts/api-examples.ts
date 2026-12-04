@@ -660,6 +660,23 @@ export const responseExamples = {
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
+  getInstallationAuditDeliveryHealth: {
+    scope: "controller_process",
+    writer: {
+      state: "healthy",
+      queuedEvents: 0,
+      queuedBytes: 0,
+      failedDeliveries: 0,
+      lostEvents: 0,
+      unconfirmedEvents: 0,
+      lostContentItems: 0,
+      unconfirmedContentItems: 0,
+    },
+  },
+  getInstallationAuditRetentionPolicy: {
+    metadata: { retentionDays: null, version: null },
+    protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
+  },
   getInstallationAuditCapturePolicy: {
     version: "off",
     policy: { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false },

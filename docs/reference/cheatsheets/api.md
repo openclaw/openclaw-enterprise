@@ -71,6 +71,8 @@
 - [`discoverInstallationConfigurations`](../api.md#get-installationdriverconfigurations): Inspect selected Driver accepted startup values and configuration schemas.
 - [`getInstallation`](../api.md#get-installation): Get the singleton Installation.
 - [`getInstallationAuditCapturePolicy`](../api.md#get-installationauditcapturepolicy): Get the Installation audit capture policy.
+- [`getInstallationAuditDeliveryHealth`](../api.md#get-installationauditdeliveryhealth): Get this controller process's audit writer health.
+- [`getInstallationAuditRetentionPolicy`](../api.md#get-installationauditretentionpolicy): Get configured audit retention without changing evidence.
 - [`getInstallationDeploymentInventory`](../api.md#get-installationdeploymentinventory): Get the complete authorized Agent deployment inventory.
 - [`getModelProvider`](../api.md#get-modelprovidersmodelproviderid): Read a model provider.
 - [`getObservability`](../api.md#get-observability): Get the configured external observability destination.

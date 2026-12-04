@@ -129,7 +129,7 @@ the public hooks. Telegram `edited_message` and `edited_channel_post` updates
 produce an edit observation; an explicit `success: false` produces a failed
 send observation. Neither outcome establishes downstream delivery. Protected
 content uses the effective capture policy and separate encrypted delivery.
-`capture-delivery.mjs:createRuntimeCaptureDelivery` retries each content-loss report with an immutable revision-scoped batch ID. `PostgresPlatformState.reportGatewayRuntimeCaptureGap` commits one idempotent gap row before updating independent delivery health; retries cannot count the same batch twice. Partial or unavailable runtime content counts as a loss only on the first committed descriptor, including when queue pressure substitutes an unavailable sidecar. Local discards are known losses; an in-flight or retried HTTPS write without an acknowledgement is unconfirmed, even if its receiver may have saved it. Shutdown drains protected and metadata delivery concurrently within a deadline, then reports discarded content without placing text in the gap report.
+`capture-delivery.mjs:createRuntimeCaptureDelivery` retries each content-loss report with an immutable revision-scoped batch ID. `PostgresPlatformState.reportGatewayRuntimeCaptureGap` commits one idempotent gap row before updating independent delivery health; retries cannot count the same batch twice. Partial or unavailable runtime content counts as a loss only on the first committed descriptor, including when queue pressure substitutes an unavailable sidecar. A downgraded runtime replay keeps the original opaque reference so a previously committed capture remains authoritative. Local discards are known losses; an in-flight or retried HTTPS write without an acknowledgement is unconfirmed, even if its receiver may have saved it. Shutdown drains protected and metadata delivery concurrently within a deadline, then reports discarded content without placing text in the gap report.
 
 `transcript-observations.mjs:createTranscriptCapture` observes linked committed
 user rows only with conversation access. It projects visible text blocks and
@@ -159,6 +159,8 @@ observation separately. Evidence failure cannot revoke a permitted receipt or
 trigger a second send. Earlier `egress_send` records came from the retired Proxy;
 the native Credential Proxy does not issue those receipts.
 
+`OpenClawController.installationAuditDeliveryHealth` and `installationAuditRetentionPolicy` check current Installation administration and human session authority. The health endpoint returns only this controller process's writer State, including confirmed and unconfirmed content counts; it does not aggregate other controllers or workers or wait for audit delivery. The retention endpoint reads the current metadata and new-content settings without deleting evidence.
+
 ## Debugging and Verification
 
 - Inspect independent `audit.delivery_health` diagnostics and PostgreSQL ledger capacity.
@@ -177,6 +179,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 14:59: Trace the process-scoped audit health reader. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 53094509)
 
 - 2026-12-04 14:53: Distinguish local content drops from unconfirmed transport outcomes and avoid counting pressure fallback twice. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 2574c6fd)
 

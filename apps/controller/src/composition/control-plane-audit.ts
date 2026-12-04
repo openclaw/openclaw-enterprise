@@ -60,6 +60,9 @@ export function postgresAgentAuditState(
   state: PostgresPlatformState,
 ): AgentAuditState<PlatformUnitOfWork> {
   return {
+    deliveryHealth: () => state.auditDelivery.health(),
+    metadataRetention: (unit, installationId) =>
+      state.auditPolicy(unit).metadataRetention(installationId),
     reportPolicyObservationFailure: (outcome) =>
       outcome === "lost"
         ? state.auditDelivery.recordLoss("AUDIT_POLICY_OBSERVATION_INVALID")

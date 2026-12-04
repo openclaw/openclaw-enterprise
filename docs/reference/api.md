@@ -91,7 +91,7 @@ the paths.
 | [Authentication](#authentication) | 23 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
-| [Installation](#installation) | 12 operations |
+| [Installation](#installation) | 14 operations |
 | [Namespaces](#namespaces) | 11 operations |
 | [Agents](#agents) | 65 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
@@ -3571,6 +3571,8 @@ Browser consent completion page
 | [`GET /installation`](#get-installation) | Get the singleton Installation |
 | [`GET /installation/audit-capture-policy`](#get-installationauditcapturepolicy) | Get the Installation audit capture policy |
 | [`PUT /installation/audit-capture-policy`](#put-installationauditcapturepolicy) | Set explicit Installation audit capture bounds |
+| [`GET /installation/audit-delivery-health`](#get-installationauditdeliveryhealth) | Get this controller process's audit writer health |
+| [`GET /installation/audit-retention-policy`](#get-installationauditretentionpolicy) | Get configured audit retention without changing evidence |
 | [`POST /installation/bootstrap`](#post-installationbootstrap) | Bootstrap the singleton Installation |
 | [`GET /installation/deployment-inventory`](#get-installationdeploymentinventory) | Get the complete authorized Agent deployment inventory |
 | [`GET /installation/driver-configurations`](#get-installationdriverconfigurations) | Inspect selected Driver accepted startup values and configuration schemas |
@@ -3817,6 +3819,138 @@ Example response
     "updatedAt": "2026-10-01T12:00:00.000Z",
     "updatedBy": "prn_123e4567-e89b-42d3-a456-426614174000",
     "version": "123e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /installation/audit-delivery-health`
+
+<span id="get-installationauditdeliveryhealth"></span>
+
+Get this controller process's audit writer health
+
+**Operation ID:** `getInstallationAuditDeliveryHealth`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.scope` | `"controller_process"` | Yes | — |
+| `data.writer` | `object` | Yes | — |
+| `data.writer.failedDeliveries` | `integer` | Yes | minimum: 0 |
+| `data.writer.firstFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.writer.lastFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.writer.lostContentItems` | `integer` | Yes | minimum: 0 |
+| `data.writer.lostEvents` | `integer` | Yes | minimum: 0 |
+| `data.writer.queuedBytes` | `integer` | Yes | minimum: 0 |
+| `data.writer.queuedEvents` | `integer` | Yes | minimum: 0 |
+| `data.writer.reasonCode` | `string` | No | max length: 64 |
+| `data.writer.state` | `"healthy" or "delayed" or "gap"` | Yes | — |
+| `data.writer.unconfirmedContentItems` | `integer` | Yes | minimum: 0 |
+| `data.writer.unconfirmedEvents` | `integer` | Yes | minimum: 0 |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "scope": "controller_process",
+    "writer": {
+      "failedDeliveries": 0,
+      "lostContentItems": 0,
+      "lostEvents": 0,
+      "queuedBytes": 0,
+      "queuedEvents": 0,
+      "state": "healthy",
+      "unconfirmedContentItems": 0,
+      "unconfirmedEvents": 0
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /installation/audit-retention-policy`
+
+<span id="get-installationauditretentionpolicy"></span>
+
+Get configured audit retention without changing evidence
+
+**Operation ID:** `getInstallationAuditRetentionPolicy`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.metadata` | `object` | Yes | — |
+| `data.metadata.retentionDays` | `integer or null` | Yes | — |
+| `data.metadata.updatedAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.metadata.updatedBy` | `string` | No | max length: 100 |
+| `data.metadata.version` | `string or null` | Yes | — |
+| `data.protectedContent` | `object` | Yes | — |
+| `data.protectedContent.capturePolicyVersion` | `string` | Yes | min length: 1; max length: 100 |
+| `data.protectedContent.newContentRetentionDays` | `integer or null` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "metadata": {
+      "retentionDays": null,
+      "version": null
+    },
+    "protectedContent": {
+      "capturePolicyVersion": "off",
+      "newContentRetentionDays": null
+    }
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"

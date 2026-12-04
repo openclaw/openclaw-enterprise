@@ -28,7 +28,12 @@ import {
   AgentAuditQuery,
   AgentAuditResponse,
 } from "./agent-audit.ts";
-import { InstallationAuditPolicyResponse, NamespaceAuditPolicyResponse } from "./audit-policy.ts";
+import {
+  InstallationAuditPolicyResponse,
+  NamespaceAuditPolicyResponse,
+  InstallationAuditDeliveryHealthResponse,
+  InstallationAuditRetentionPolicyResponse,
+} from "./audit-policy.ts";
 import {
   InstallationAuditCapturePolicySchema,
   NamespaceAuditCapturePolicySchema,
@@ -516,6 +521,44 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       response: { 200: InstallationResponse, ...readErrors },
+    },
+  },
+  {
+    operationId: "getInstallationAuditDeliveryHealth",
+    method: "GET",
+    path: "/installation/audit-delivery-health",
+    action: "audit.delivery_health.read",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Get this controller process's audit writer health",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      response: {
+        200: InstallationAuditDeliveryHealthResponse,
+        ...readErrors,
+        501: ErrorResponseRef,
+      },
+    },
+  },
+  {
+    operationId: "getInstallationAuditRetentionPolicy",
+    method: "GET",
+    path: "/installation/audit-retention-policy",
+    action: "audit.retention_policy.read",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Get configured audit retention without changing evidence",
+    tags: ["Installation"],
+    schema: {
+      querystring: EmptyQuery,
+      response: {
+        200: InstallationAuditRetentionPolicyResponse,
+        ...readErrors,
+        501: ErrorResponseRef,
+      },
     },
   },
   {

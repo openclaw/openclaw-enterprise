@@ -1,4 +1,5 @@
 import type {
+  AuditDeliveryHealth,
   EffectiveCapturePolicy,
   SealedAuditContent,
   VersionedPolicy,
@@ -41,6 +42,16 @@ export interface AgentAuditDeletionJob {
 
 /** Holds current resource and authorization state through the disclosure commit. */
 export interface AgentAuditState<Unit> {
+  deliveryHealth(): AuditDeliveryHealth;
+  metadataRetention(
+    unit: Unit,
+    installationId: string,
+  ): Promise<{
+    retentionDays: number | null;
+    version: string | null;
+    updatedBy?: string;
+    updatedAt?: string;
+  }>;
   reportPolicyObservationFailure(outcome: "lost" | "unconfirmed"): void;
   observeContent(event: AuditEvent, items: readonly CaptureItem[], secret: string): void;
   reportContentObservationFailure(): void;

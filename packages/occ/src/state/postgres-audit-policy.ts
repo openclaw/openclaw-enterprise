@@ -113,5 +113,22 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
       ).rowCount === 1
     );
   }
-  return { installation, saveInstallation, namespace, saveNamespace, holdNamespace };
+  async function metadataRetention(installationId: string) {
+    const result = await query(
+      "SELECT version,retention_days,updated_by,updated_at FROM occ.audit_metadata_retention_policy WHERE installation_id=$1",
+      [installationId],
+    );
+    const row = result.rows[0] as Row | undefined;
+    return row
+      ? { retentionDays: Number(row.retention_days), ...stamp(row) }
+      : { retentionDays: null, version: null };
+  }
+  return {
+    installation,
+    saveInstallation,
+    namespace,
+    saveNamespace,
+    holdNamespace,
+    metadataRetention,
+  };
 }

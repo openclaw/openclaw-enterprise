@@ -508,6 +508,38 @@ export class OpenClawController {
     );
   }
 
+  installationAuditDeliveryHealth(
+    principalId: string,
+    holdSession: AuthorityFence,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.installationAuditDeliveryHealth(
+      principalId,
+      holdSession,
+      observation,
+    );
+  }
+
+  installationAuditRetentionPolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.installationAuditRetentionPolicy(
+      principalId,
+      holdSession,
+      observation,
+    );
+  }
+
   installationCapturePolicy(
     principalId: string,
     holdSession: AuthorityFence,

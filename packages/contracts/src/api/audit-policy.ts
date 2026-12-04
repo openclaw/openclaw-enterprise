@@ -49,3 +49,60 @@ export const NamespaceAuditPolicyResponse = Type.Object(
   { data: NamespaceAuditPolicyView, meta: Meta },
   closed,
 );
+
+export const InstallationAuditDeliveryHealthResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        scope: Type.Literal("controller_process"),
+        writer: Type.Object(
+          {
+            state: Type.Enum(["healthy", "delayed", "gap"]),
+            queuedEvents: Type.Integer({ minimum: 0 }),
+            queuedBytes: Type.Integer({ minimum: 0 }),
+            failedDeliveries: Type.Integer({ minimum: 0 }),
+            lostEvents: Type.Integer({ minimum: 0 }),
+            unconfirmedEvents: Type.Integer({ minimum: 0 }),
+            lostContentItems: Type.Integer({ minimum: 0 }),
+            unconfirmedContentItems: Type.Integer({ minimum: 0 }),
+            firstFailureAt: Type.Optional(Timestamp),
+            lastFailureAt: Type.Optional(Timestamp),
+            reasonCode: Type.Optional(Type.String({ maxLength: 64 })),
+          },
+          closed,
+        ),
+      },
+      closed,
+    ),
+    meta: Meta,
+  },
+  closed,
+);
+
+export const InstallationAuditRetentionPolicyResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        metadata: Type.Object(
+          {
+            retentionDays: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
+            version: Type.Union([version, Type.Null()]),
+            updatedBy: Type.Optional(Type.String({ maxLength: 100 })),
+            updatedAt: Type.Optional(Timestamp),
+          },
+          closed,
+        ),
+        protectedContent: Type.Object(
+          {
+            newContentRetentionDays: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
+            capturePolicyVersion: version,
+          },
+          closed,
+        ),
+      },
+      closed,
+    ),
+    meta: Meta,
+  },
+  closed,
+);

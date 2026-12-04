@@ -191,7 +191,7 @@ A bounded startup lookup and periodic refresh keep sparse and long-running relay
 warm. Expired or unknown policy is unavailable, and background delivery rechecks
 disabled descriptors against authoritative policy. Mixed choices retain their
 indexes and carry a partial status; interrupted or unsupported output is unavailable.
-Deleted-Agent evidence is retained by default, with exact audit denies, new direct
+Installation administrators can read this controller process's writer health and the effective retention view through dedicated endpoints. Health does not claim to aggregate other controllers or workers. Metadata remains indefinite by default; changing Installation-wide metadata expiry requires separately defined deletion authority. PostgreSQL relation-size headroom includes metadata and descriptor indexes but can remain exhausted after deletes because physical pages are not automatically shrunk. Deleted-Agent evidence is retained by default, with exact audit denies, new direct
 reader grants, independent deletion jobs, and refusal of pending-purge reads.
 Gateway tool hooks attach sanitized arguments to the signed request and record
 unqualified results separately at call scope. Native attempt outcomes retain their
@@ -199,7 +199,7 @@ original signed identity; a result hook does not identify an attempt. Their vola
 are encrypted, the SQLite spool contains metadata only, and delivery uses the private
 registered HTTPS endpoint. v6 projects those same records as generic activity while
 v5 remains unchanged. A synthetic public-hook workflow through real HTTPS and
-PostgreSQL proves the outage, scope, filtering, and replay path. Exact runtime resends count partial or unavailable content only on the first committed disposition. Revision-scoped gap batches are idempotent and participate in bounded shutdown. Installed runtime proof remains required before enablement. Permitted Gateway `llm_input` and
+PostgreSQL proves the outage, scope, filtering, and replay path. Exact runtime resends count partial or unavailable content only on the first committed disposition. Revision-scoped gap batches are idempotent and participate in bounded shutdown. Installed CI at `2574c6fd` passed HTTP retained reads, healthy and delayed tool arguments/results, embedded OpenClaw and Codex turn-level model content, exact committed transcript IDs after session deletion, and both sides of an offline local Slack exchange. This does not prove dedicated OpenClaw worker content, Telegram edits, failed sends, other providers, physical model requests, or downstream delivery. Permitted Gateway `llm_input` and
 `llm_output` hooks now report partial, turn-scoped input and response for embedded
 OpenClaw and Codex; the hook payload is not a physical request or retry. Public
 channel receive/send hooks report content, available attachment details, explicit
@@ -228,6 +228,8 @@ and does not measure live model or channel load.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04: Record installed runtime evidence and process-scoped health and retention views.
 
 - 2026-12-04: Record confirmed runtime loss accounting, idempotent gap batches and bounded shutdown.
 

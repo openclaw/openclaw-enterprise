@@ -109,6 +109,54 @@ export function createAgentAuditReader({
       );
   }
 
+  function installationAuditDeliveryHealth(
+    principalId: string,
+    holdSession: AuthorityFence,
+    observation?: (
+      decision: AuthorizationSnapshot,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
+  ) {
+    return withPolicyAuthority(
+      principalId,
+      undefined,
+      holdSession,
+      async (state) => ({ scope: "controller_process" as const, writer: state.deliveryHealth() }),
+      observation,
+    );
+  }
+
+  function installationAuditRetentionPolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    observation?: (
+      decision: AuthorizationSnapshot,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
+  ) {
+    return withPolicyAuthority(
+      principalId,
+      undefined,
+      holdSession,
+      async (state, unit) => {
+        const metadata = await state.metadataRetention(unit, installationId);
+        const capture = await state.installationPolicy(unit, installationId);
+        return {
+          metadata,
+          protectedContent: {
+            newContentRetentionDays: capture.policy.enabled
+              ? capture.policy.contentRetentionDays
+              : null,
+            capturePolicyVersion: capture.version,
+          },
+        };
+      },
+      observation,
+    );
+  }
+
   function installationCapturePolicy(
     principalId: string,
     holdSession: AuthorityFence,
@@ -444,6 +492,8 @@ export function createAgentAuditReader({
     listAgentAuditEvents,
     selectAgentAuditMessage,
     readAgentAuditContent,
+    installationAuditDeliveryHealth,
+    installationAuditRetentionPolicy,
     installationCapturePolicy,
     namespaceCapturePolicy,
     observeContent,

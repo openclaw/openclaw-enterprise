@@ -2,6 +2,8 @@ import { AGENT_CHAT_BODY_LIMIT, relayAgentChat } from "./http/agent-chat.ts";
 
 function isAuditPolicyOperation(operationId: string): boolean {
   return (
+    operationId === "getInstallationAuditDeliveryHealth" ||
+    operationId === "getInstallationAuditRetentionPolicy" ||
     operationId === "getInstallationAuditCapturePolicy" ||
     operationId === "updateInstallationAuditCapturePolicy" ||
     operationId === "getNamespaceAuditCapturePolicy" ||
@@ -2336,6 +2338,55 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           async (): Promise<unknown> => {
             const fence = (unit: PlatformUnitOfWork) =>
               options.auth!.holdSession(unit, admitted.session, request);
+            if (operation.operationId === "getInstallationAuditDeliveryHealth") {
+              return controller!.installationAuditDeliveryHealth(
+                context.actorId,
+                fence,
+                (decision, target, saved) =>
+                  event(
+                    operation,
+                    request,
+                    target,
+                    "access",
+                    context,
+                    undefined,
+                    {
+                      outcome: "success",
+                      details: {
+                        healthScope: "controller_process",
+                        writerState: (saved as { writer: { state: string } }).writer.state,
+                      },
+                    },
+                    undefined,
+                    decision,
+                  ),
+              );
+            }
+            if (operation.operationId === "getInstallationAuditRetentionPolicy") {
+              return controller!.installationAuditRetentionPolicy(
+                context.actorId,
+                fence,
+                (decision, target, saved) =>
+                  event(
+                    operation,
+                    request,
+                    target,
+                    "access",
+                    context,
+                    undefined,
+                    {
+                      outcome: "success",
+                      details: {
+                        metadataRetentionDays: (
+                          saved as { metadata: { retentionDays: number | null } }
+                        ).metadata.retentionDays,
+                      },
+                    },
+                    undefined,
+                    decision,
+                  ),
+              );
+            }
             return namespace === undefined
               ? controller!.installationCapturePolicy(
                   context.actorId,
