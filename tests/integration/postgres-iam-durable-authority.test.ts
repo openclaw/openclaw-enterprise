@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
+import { waitUntil } from "../helpers/wait-for.ts";
 import type { Pool, PoolClient } from "pg";
 
 import { betterAuthIssuer, humanLoginConfiguration } from "../../apps/controller/src/auth/index.ts";
@@ -383,6 +384,7 @@ async function createFixture(t: TestContext) {
     return created.id;
   };
   const effects = async (action: string, resourceId: string) => {
+    await waitUntil("IAM audit delivery", () => state.auditDelivery.health().queuedEvents === 0);
     const result = await pool.query<{ count: number }>(
       "SELECT count(*)::integer AS count FROM occ.audit_events WHERE actor_id = $1 AND action = $2 AND resource_id = $3 AND outcome = 'success'",
       [actor.id, action, resourceId],
@@ -638,6 +640,10 @@ test(
         assert.equal(restored.statusCode, 201, restored.body);
         const disconnected = await f.request("DELETE", sourcePath);
         assert.equal(disconnected.statusCode, 204, disconnected.body);
+        await waitUntil(
+          "IAM audit delivery",
+          () => f.state.auditDelivery.health().queuedEvents === 0,
+        );
         const deletionAudit = await f.pool.query(
           `SELECT details->'removedAccessBindings' AS removed FROM occ.audit_events
            WHERE action='openclaw.credential_sources.delete' AND resource_id=$1 AND outcome='success'
@@ -679,6 +685,10 @@ test(
       assert.equal(failed.statusCode, 503, failed.body);
       assert.equal(refreshes, before + 1);
 
+      await waitUntil(
+        "IAM audit delivery",
+        () => f.state.auditDelivery.health().queuedEvents === 0,
+      );
       const audit = await f.pool.query(
         `SELECT actor_id, outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason_code
          FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2
@@ -965,6 +975,10 @@ test(
       const selected = presets.filter((preset) => preset.name === name);
       assert.equal(selected.length, expected);
       if (expected === 0) {
+        await waitUntil(
+          "IAM audit delivery",
+          () => f.state.auditDelivery.health().queuedEvents === 0,
+        );
         const result = await f.pool.query<{ count: number }>(
           "SELECT count(*)::integer AS count FROM occ.audit_events WHERE actor_id = $1 AND namespace_id = $2 AND action = 'openclaw.presets.create' AND outcome = 'success' AND details->>'source' = 'installation-defaults'",
           [f.actor.id, namespaceId],
@@ -1064,6 +1078,7 @@ test(
         200,
       );
       const before = await f.effects("openclaw.agents.update", candidate.agent.id);
+      assert.equal(before, 1);
       const disabled = await changeAccount(app, adminHeaders, f.actor.subject, "disable");
       data(disabled, 200);
       const response = await app.inject({

@@ -143,9 +143,13 @@ export async function composeProduction(
     auditEnabled && config.privateGatewayRuntimeAudit ? config.openShellAuditHeaders : undefined;
   const pool = await createPostgresPool(config.databaseUrl, {
     ...(config.poolMax === undefined ? {} : { max: config.poolMax }),
-    ...(auditEnabled ? controlPlaneAuditDatabaseOptions : {}),
   });
 
+  // Operation observations remain active even when optional control-plane recording is off.
+  const auditPool = await createPostgresPool(config.databaseUrl, {
+    ...controlPlaneAuditDatabaseOptions,
+    max: 1,
+  });
   const close = (database: { close(): Promise<void> }) =>
     closeResources(config.drivers.credentialDeliveryRegistration, database);
   try {
@@ -154,7 +158,11 @@ export async function composeProduction(
     }
     const state = new PostgresPlatformState(pool, {
       auditReceiptAuthorizations: auditEnabled,
-      ...(auditEnabled ? { auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS } : {}),
+      auditPool,
+      auditDelivery: {
+        report: (health) => config.logger?.warn({ event: "audit.delivery_health", ...health }),
+      },
+      auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
     });
     const persistedInstallation = await state.loadInstallation();
     if (persistedInstallation === undefined) {
@@ -409,7 +417,12 @@ export async function composeProduction(
     return app;
   } catch (error) {
     // Preserve the startup failure after attempting each cleanup.
-    await close({ close: () => pool.end() }).catch(() => undefined);
+    await close({
+      close: async () => {
+        await auditPool?.end();
+        await pool.end();
+      },
+    }).catch(() => undefined);
     throw error;
   }
 }

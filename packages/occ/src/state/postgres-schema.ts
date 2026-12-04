@@ -1847,6 +1847,52 @@ export const controllerWork = occSchema.table(
   ],
 );
 
+export const deletedAgents = occSchema.table(
+  "deleted_agents",
+  {
+    agentId: text("agent_id").primaryKey(),
+    namespaceId: text("namespace_id").notNull(),
+    name: text("name").notNull(),
+    deletedByActorId: text("deleted_by_actor_id").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }).notNull(),
+    auditDisposition: text("audit_disposition").notNull().default("keep"),
+  },
+  (table) => [
+    index("deleted_agents_namespace_time_idx").on(
+      table.namespaceId,
+      table.deletedAt.desc(),
+      table.agentId,
+    ),
+    check(
+      "deleted_agents_audit_disposition_check",
+      sql`${table.auditDisposition} IN ('keep','delete_requested')`,
+    ),
+  ],
+);
+
+export const controllerWorkProgress = occSchema.table(
+  "controller_work_progress",
+  {
+    id: text("id").primaryKey(),
+    workId: text("work_id")
+      .notNull()
+      .references(() => controllerWork.idempotencyKey, { onDelete: "cascade" }),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+    reasonCode: text("reason_code").notNull(),
+    outcome: text("outcome").notNull(),
+    refusal: text("refusal"),
+    candidateNotStarted: boolean("candidate_not_started").notNull().default(false),
+    stopYielded: boolean("stop_yielded").notNull().default(false),
+  },
+  (table) => [
+    index("controller_work_progress_latest_idx").on(
+      table.workId,
+      table.occurredAt.desc(),
+      table.id.desc(),
+    ),
+  ],
+);
+
 export const agentProvisioningWork = occSchema.table(
   "agent_provisioning_work",
   {

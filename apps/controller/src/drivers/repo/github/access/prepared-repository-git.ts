@@ -21,7 +21,7 @@ import type {
   RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import {
-  type appendReceiptAuthorization,
+  type ReceiptAuditObserver,
   CredentialDeliveries,
   type PostgresClient,
   type PostgresPool,
@@ -401,7 +401,7 @@ export interface PreparedRepositoryGitForeignRetirement {
 }
 
 export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
-  private readonly auditAuthorization: typeof appendReceiptAuthorization | undefined;
+  private readonly auditAuthorization: ReceiptAuditObserver | undefined;
   private readonly deliveryWorker = randomUUID();
   private readonly authority: string;
   private readonly policy: Policy;
@@ -414,7 +414,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     authority: string,
     policy: Policy,
     custody: RepositoryGitCustody,
-    auditAuthorization?: typeof appendReceiptAuthorization,
+    auditAuthorization?: ReceiptAuditObserver,
   ) {
     if (custody === undefined) {
       throw new Error("REPOSITORY_GIT_CUSTODY_REQUIRED");
@@ -445,6 +445,17 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     this.adoption = adoption;
     this.authority = authority;
     this.policy = policy;
+  }
+
+  private observeAuthorization(audit: {
+    scope: Parameters<ReceiptAuditObserver>[0];
+    receipt: Parameters<ReceiptAuditObserver>[1];
+  }): void {
+    try {
+      this.auditAuthorization?.(audit.scope, audit.receipt);
+    } catch {
+      /* Evidence cannot revoke a committed receipt. */
+    }
   }
 
   /** Monotonically narrow an active pre-narrowing selected-repository family to match live policy. */
@@ -1091,6 +1102,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       if ("kind" in result || signal.aborted || !(Date.now() < Date.parse(result.decisionBy))) {
         return denied;
       }
+      this.observeAuthorization(result.audit);
       const { exchangeId, requestDigestSha256, preparationAttemptId, materialVersion, decisionBy } =
         result;
       return Object.freeze(
@@ -1131,7 +1143,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         }
         // Under the same material lock, with no await between this check and open.
         bytes = open();
-        return receipt;
+        return { ...receipt, audit: decision.audit };
       });
       if ("kind" in result) {
         return result;
@@ -1139,10 +1151,9 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       if (!bytes || signal.aborted || Date.now() >= Date.parse(result.sendStartBy)) {
         throw new Error("PREPARED_REPOSITORY_GIT_UNAVAILABLE");
       }
-      return {
-        ...result,
-        value: bytes.toString("utf8"),
-      };
+      this.observeAuthorization(result.audit);
+      const { audit: _audit, ...receipt } = result;
+      return { ...receipt, value: bytes.toString("utf8") };
     } finally {
       bytes?.fill(0);
     }
@@ -1340,15 +1351,14 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       ],
     );
     const { namespaceId, agentId, revisionId, installationId } = current.session;
-    await this.auditAuthorization?.(
-      c,
-      { namespaceId, agentId, revisionId, installationId },
-      {
-        policy: "repository_send",
+    const audit = {
+      scope: { namespaceId, agentId, revisionId, installationId },
+      receipt: {
+        policy: "repository_send" as const,
         receiptId: exchangeId,
         ...(scope && { operationId: scope.operationId }),
       },
-    );
+    };
     if (!valid(until)) {
       return fail();
     }
@@ -1359,6 +1369,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       preparationAttemptId,
       materialVersion,
       open: material.open,
+      audit,
     };
   }
 

@@ -318,13 +318,14 @@ export async function createFixture<
     computeDriver?: Compute;
     secretDriver?: Secret;
   } = {},
+  credentials?: { email: string; password: string; authSecret: string },
 ) {
   return createProvisioningFixture(context, options, {
     databaseUrl: requireDatabaseUrl(),
-    adminEmail,
-    adminPassword,
+    adminEmail: credentials?.email ?? adminEmail,
+    adminPassword: credentials?.password ?? adminPassword,
     authBaseURL,
-    authSecret,
+    authSecret: credentials?.authSecret ?? authSecret,
     ensureProvisioningBootstrap,
     signInToControllerApp,
     createRuntimeComputeDriver,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { waitUntil } from "./wait-for.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import {
   clientAddressConfiguration,
@@ -399,6 +400,7 @@ export async function assertExternalSignInRefused(
     `${message}: no session cookie`,
   );
   assert.deepEqual(await authRowCounts(pool), before, `${message}: no user, method or session`);
+  await waitUntil("external sign-in denial", async () => (await denials(reason)) > deniedBefore);
   assert.equal(await denials(reason), deniedBefore + 1, `${message}: the denial is audited`);
   return attemptId;
 }

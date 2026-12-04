@@ -16,6 +16,8 @@ import {
 } from "../../apps/controller/src/http/openshell-network-audit.ts";
 import {
   AuditEventFactory,
+  AuditWriteFailure,
+  BackgroundAuditDelivery,
   InMemoryAuditSink,
   createRuntimeAuditReplaySigner,
   normalizeRuntimeToolName,
@@ -30,9 +32,10 @@ import {
 import {
   AGENT_AUDIT_MESSAGE_BYTES,
   type AgentRevision,
+  type AuditEvent,
   type ComputeDriver,
 } from "../../packages/contracts/src/index.ts";
-import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
+import { DependencyUnavailableError, PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import managedMcpPolicyPlugin from "../../deploy/runtime/managed-mcp-policy/index.mjs";
 import { subscribeDedicatedCalls } from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
 import { registerManagedMcpAudit } from "../../deploy/runtime/managed-runtime-audit/managed-mcp.ts";
@@ -1091,18 +1094,14 @@ test("runtime audit sink honors HTTP 429 Retry-After clamping and hashes empty r
 
 test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamps timestamps, and guards guardian inputs", async () => {
   const emitted: Record<string, unknown>[] = [];
-  const required: Record<string, unknown>[] = [];
   const sink = {
     source: "openclaw",
     revisionId: "rev_tools_unit",
     emit(event: Record<string, unknown>) {
       emitted.push(event);
     },
-    async requireRecord(event: Record<string, unknown>) {
-      required.push(event);
-    },
   };
-  const tools = createToolAudit(sink, undefined, undefined, undefined, (runId) =>
+  const tools = createToolAudit(sink, undefined, undefined, (runId) =>
     runId === "run_resolved" ? "ses_from_run" : undefined,
   );
   const { recordApproval } = tools;
@@ -1148,22 +1147,16 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     Array.from({ length: 8 }, (_, i) => `apr_${i}`),
   );
 
-  // beforeToolCall ignores background callers without turn IDs, fails closed on incomplete turn IDs,
+  // beforeToolCall ignores background callers and incomplete observation scopes,
   // resolves sessionFor(runId), and accepts long/space session IDs (hashed by sink.mjs).
   assert.equal(await tools.beforeToolCall({ toolName: "read", toolCallId: "bg" }, {}), undefined);
   assert.equal(
-    (
-      await tools.beforeToolCall(
-        { toolName: "read", toolCallId: "c_no_sess" },
-        { runId: "unknown" },
-      )
-    )?.block,
-    true,
+    await tools.beforeToolCall({ toolName: "read", toolCallId: "c_no_sess" }, { runId: "unknown" }),
+    undefined,
   );
   assert.equal(
-    (await tools.beforeToolCall({ toolName: "read" }, { sessionId: "ses_1", runId: "run_1" }))
-      ?.block,
-    true,
+    await tools.beforeToolCall({ toolName: "read" }, { sessionId: "ses_1", runId: "run_1" }),
+    undefined,
   );
   assert.equal(
     await tools.beforeToolCall(
@@ -1173,7 +1166,7 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     undefined,
   );
   assert.ok(
-    required.some((row) => row.toolCallId === "c_resolved" && row.sessionId === "ses_from_run"),
+    emitted.some((row) => row.toolCallId === "c_resolved" && row.sessionId === "ses_from_run"),
   );
   const longSpaceSession = `session with spaces ${"x".repeat(280)}`;
   assert.equal(
@@ -1184,7 +1177,7 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     undefined,
   );
   assert.ok(
-    required.some((row) => row.toolCallId === "c_long_sess" && row.sessionId === longSpaceSession),
+    emitted.some((row) => row.toolCallId === "c_long_sess" && row.sessionId === longSpaceSession),
   );
 
   // Guardian subscription ignores missing data and clamps NaN, pre-2020, and far-future timestamps.
@@ -1497,7 +1490,7 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     servers: { srv: { ok_tool: "allow", blocked_tool: "deny" } },
   };
 
-  // Without a registered recorder, missing ctx.config must still fail closed when api.config enables audit.
+  // A missing or failing recorder cannot change the actual managed-tool policy.
   const failClosedPolicy = registerPolicy(auditEnabled);
   assert.equal(
     failClosedPolicy.allowLocalMcpTool({
@@ -1508,28 +1501,59 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     }),
     false,
   );
+  let effects = 0;
   assert.deepEqual(
     await failClosedPolicy.handle({
       nodeId: "node-1",
       params: { server: "srv", tool: "ok_tool" },
       pluginConfig,
-      invokeNode: async () => assert.fail("must not invoke when audit recorder is absent"),
+      invokeNode: async () => {
+        effects += 1;
+        return { ok: true, payload: { content: [] } };
+      },
     }),
     {
-      ok: false,
-      code: "AUDIT_UNAVAILABLE",
-      message: "The managed tool audit recorder is unavailable.",
+      ok: true,
+      payload: { content: [] },
     },
   );
+  const stopFailedRecorder = registerManagedMcpAudit(
+    {
+      emit() {
+        throw new Error("writer unavailable");
+      },
+    },
+    () => undefined,
+    () => undefined,
+  );
+  const outageAllow = await failClosedPolicy.handle({
+    nodeId: "node-1",
+    params: { server: "srv", tool: "ok_tool" },
+    pluginConfig,
+    invokeNode: async () => {
+      effects += 1;
+      return { ok: true, payload: { content: [] } };
+    },
+  });
+  assert.equal(outageAllow.ok, true);
+  const outageDeny = await failClosedPolicy.handle({
+    nodeId: "node-1",
+    params: { server: "srv", tool: "blocked_tool" },
+    pluginConfig,
+    invokeNode: async () => {
+      effects += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(outageDeny.code, "MCP_TOOL_DISABLED");
+  assert.equal(effects, 2);
+  stopFailedRecorder();
 
   // With recorder active, cover allow (succeeded, isError -> failed, missing content -> unknown, throw -> unknown) and deny.
   const events: Record<string, unknown>[] = [];
   const sink = {
     source: "openclaw",
     emit(event: Record<string, unknown>) {
-      events.push(event);
-    },
-    async requireRecord(event: Record<string, unknown>) {
       events.push(event);
     },
   };
@@ -1626,7 +1650,11 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
   await initSink.close();
   const rootDir = join(queueDirectory, "..");
   // Exercise plugins.allow exclusion & deny exclusion via createService when before_tool_call runs.
-  const runBeforeHook = async (allow: string[] | undefined, toolName: string) => {
+  const runBeforeHook = async (
+    allow: string[] | undefined,
+    toolName: string,
+    failure?: "throw" | "missing",
+  ) => {
     const destPath = join(rootDir, "destination.json");
     assert.ok(destPath);
     let beforeHook!: (
@@ -1634,6 +1662,7 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
       ctx: Record<string, unknown>,
     ) => Promise<unknown>;
     let service!: { start(): void; stop(): Promise<void> };
+    let lifecycleHook!: (event: Record<string, unknown>) => void;
     const sinkModuleUrl = new URL(
       "../../deploy/runtime/managed-runtime-audit/sink.mjs",
       import.meta.url,
@@ -1642,12 +1671,18 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
       import { createAuditDelivery } from ${JSON.stringify(sinkModuleUrl)};
       import { readFileSync } from "node:fs";
       export const hasAuditDestination = () => true;
-      export const createAuditSink = () => createAuditDelivery(
+      export const createAuditSink = () => ${
+        failure === "throw"
+          ? '(() => { throw new Error("queue unavailable"); })()'
+          : failure === "missing"
+            ? "undefined"
+            : `createAuditDelivery(
         { url: ${JSON.stringify(endpointUrl)}, source: "openclaw", revisionId: "rev_mcp_allow" },
         readFileSync(${JSON.stringify(join(rootDir, "ca.pem"))}),
         ${JSON.stringify(setupToken)},
         ${JSON.stringify(queueDirectory)},
-      );
+      )`
+      };
     `)}`;
     const sinkHook = registerHooks({
       resolve(specifier, context, nextResolve) {
@@ -1673,7 +1708,18 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
           },
         },
         runtime: { events: { onSessionTranscriptUpdate: () => () => {} } },
-        agent: { events: { registerAgentEventSubscription() {} } },
+        agent: {
+          events: {
+            registerAgentEventSubscription(subscription: {
+              id: string;
+              handle: typeof lifecycleHook;
+            }) {
+              if (subscription.id === "oce-runtime-audit") {
+                lifecycleHook = subscription.handle;
+              }
+            },
+          },
+        },
         registerService(svc: typeof service) {
           service = svc;
         },
@@ -1685,7 +1731,30 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
       });
       service.start();
       try {
-        // Missing toolCallId fails closed ONLY when beforeToolCall does NOT skip as managed MCP.
+        if (failure) {
+          const scope = { sessionId: "s1", runId: "r1" };
+          const attempt = { toolName, toolCallId: "call1", attemptId: "attempt1" };
+          assert.equal(await beforeHook(attempt, scope), undefined);
+          assert.deepEqual(await beforeHook(attempt, scope), {
+            block: true,
+            blockReason: "Duplicate tool attempt.",
+          });
+          assert.equal(await beforeHook({ ...attempt, attemptId: "attempt2" }, scope), undefined);
+          lifecycleHook({ sessionId: "s2", runId: "r2", ts: Date.now(), data: { phase: "start" } });
+          const runOnly = { runId: "r2" };
+          const attributed = { toolName, toolCallId: "call2", attemptId: "attempt3" };
+          assert.equal(await beforeHook(attributed, runOnly), undefined);
+          assert.deepEqual(await beforeHook(attributed, runOnly), {
+            block: true,
+            blockReason: "Duplicate tool attempt.",
+          });
+          assert.equal(
+            await beforeHook({ ...attributed, attemptId: "attempt4" }, runOnly),
+            undefined,
+          );
+          return;
+        }
+        // Missing observation identity cannot block a call; enforcement remains with tool policy.
         return await beforeHook({ toolName }, { sessionId: "s1", runId: "r1" });
       } finally {
         await service.stop();
@@ -1701,18 +1770,13 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     undefined,
   );
   assert.equal(
-    (
-      (await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_blocked_tool")) as
-        { block?: boolean } | undefined
-    )?.block,
-    true,
+    await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_blocked_tool"),
+    undefined,
   );
   // When oce-managed-mcp-policy is excluded from plugins.allow, even "allow" tool is NOT skipped.
-  assert.equal(
-    ((await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool")) as { block?: boolean } | undefined)
-      ?.block,
-    true,
-  );
+  assert.equal(await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool"), undefined);
+  await runBeforeHook(["oce-runtime-audit"], "exec", "throw");
+  await runBeforeHook(["oce-runtime-audit"], "exec", "missing");
 });
 
 test("openclaw attempt subscriber tracks all three model APIs, suppresses ambiguous traceparents, and emits once per request", async (t) => {
@@ -2106,4 +2170,168 @@ test("audit message lookup validates user and toolLink projections, truncation r
   );
   // Active count returns to 0 after completion so subsequent reads succeed.
   assert.deepEqual(await read(), { role: "user", text: "concurrent ok" });
+});
+
+function deliveryEvent(id: string): AuditEvent {
+  return {
+    id,
+    installationId: "ins_test",
+    occurredAt: new Date().toISOString(),
+    kind: "mutation",
+    actorId: "unresolved",
+    action: "agent.test",
+    resource: { kind: "installation", id: "ins_test" },
+    outcome: "success",
+  };
+}
+
+test("audit shutdown bounds an active writer and never retries after closure", async () => {
+  let rejectWrite: ((error: Error) => void) | undefined;
+  let attempts = 0;
+  let aborted = false;
+  const queue = new BackgroundAuditDelivery({
+    maxEvents: 2,
+    retryDelayMs: 5,
+    write: async (_event, signal) => {
+      attempts++;
+      signal.addEventListener("abort", () => {
+        aborted = true;
+      });
+      await new Promise<void>((_resolve, reject) => {
+        rejectWrite = reject;
+      });
+    },
+  });
+  queue.enqueue(deliveryEvent("active"));
+  queue.enqueue(deliveryEvent("queued"));
+  queue.enqueue(deliveryEvent("overflow"));
+  await queue.close(25);
+  assert.equal(aborted, true);
+  assert.equal(queue.health().lostEvents, 2);
+  assert.equal(queue.health().unconfirmedEvents, 1);
+  assert.equal(queue.health().queuedEvents, 0);
+  assert.equal(queue.health().queuedBytes, 0);
+  rejectWrite?.(new Error("late rejection"));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(attempts, 1);
+});
+
+test("audit gaps distinguish rejected writes from uncertain acknowledgements and reset incident details", async () => {
+  const written: AuditEvent[] = [];
+  const queue = new BackgroundAuditDelivery({
+    maxAttempts: 1,
+    write: async (event) => {
+      if (event.id === "uncertain") {
+        throw new AuditWriteFailure("AUDIT_COMMIT_UNCONFIRMED", "unconfirmed");
+      }
+      if (event.id === "rejected") {
+        throw new AuditWriteFailure("AUDIT_CAPACITY_EXCEEDED", "rejected");
+      }
+      written.push(event);
+    },
+  });
+  queue.enqueue(deliveryEvent("uncertain"));
+  await waitFor("unconfirmed audit write", () =>
+    queue.health().unconfirmedEvents === 1 ? true : undefined,
+  );
+  queue.enqueue(deliveryEvent("recovery-1"));
+  await waitFor("first incident", () =>
+    written.filter((e) => e.action === "audit.collection_gap.observed").length === 1
+      ? true
+      : undefined,
+  );
+  queue.enqueue(deliveryEvent("rejected"));
+  await waitFor("rejected audit write", () => (queue.health().lostEvents === 1 ? true : undefined));
+  queue.enqueue(deliveryEvent("recovery-2"));
+  await waitFor("second incident", () =>
+    written.filter((e) => e.action === "audit.collection_gap.observed").length === 2
+      ? true
+      : undefined,
+  );
+  const [first, second] = written.filter((e) => e.action === "audit.collection_gap.observed");
+  assert.equal(first?.details?.unconfirmedEventCount, 1);
+  assert.equal(first?.details?.lostEventCount, undefined);
+  assert.equal(first?.details?.countAccuracy, "unknown");
+  assert.deepEqual(first?.details?.reasonCodes, ["AUDIT_COMMIT_UNCONFIRMED"]);
+  assert.equal(second?.details?.lostEventCount, 1);
+  assert.equal(second?.details?.unconfirmedEventCount, undefined);
+  assert.equal(second?.details?.countAccuracy, "exact");
+  assert.deepEqual(second?.details?.reasonCodes, ["AUDIT_CAPACITY_EXCEEDED"]);
+  assert.ok(String(second?.details?.firstObservedAt) >= String(first?.details?.lastObservedAt));
+  await queue.close();
+});
+
+test("a gap with a lost acknowledgement reuses the original evidence ID and payload", async () => {
+  const gaps: AuditEvent[] = [];
+  let gapAttempts = 0;
+  const queue = new BackgroundAuditDelivery({
+    maxAttempts: 1,
+    write: async (event) => {
+      if (event.action === "audit.collection_gap.observed") {
+        gaps.push(event);
+        if (++gapAttempts === 1) {
+          throw new AuditWriteFailure("AUDIT_COMMIT_UNCONFIRMED", "unconfirmed");
+        }
+      }
+    },
+  });
+  queue.recordLoss("AUDIT_QUEUE_FULL");
+  queue.enqueue(deliveryEvent("recovery-first"));
+  await waitFor("gap acknowledgement loss", () =>
+    gaps.length === 1 && queue.health().queuedEvents === 0 ? true : undefined,
+  );
+  queue.enqueue(deliveryEvent("recovery-again"));
+  await waitFor("gap redelivery", () => (gaps.length === 2 ? true : undefined));
+  assert.deepEqual(
+    gaps[1],
+    gaps[0],
+    "a committed gap must not gain a new ID or count the loss twice",
+  );
+  assert.equal(gaps[0]?.details?.lostEventCount, 1);
+  await queue.close();
+});
+
+test("transaction-local audit overflow follows rollback, unknown commit, and confirmed commit", async () => {
+  let commit: "ok" | "unknown" = "ok";
+  const client = {
+    async query(statement: string) {
+      if (statement === "COMMIT" && commit === "unknown") {
+        throw new Error("lost COMMIT reply");
+      }
+      return { rows: [], rowCount: 0, command: statement.split(" ")[0] };
+    },
+    release() {},
+  };
+  const state = new PostgresPlatformState({ connect: async () => client, end: async () => {} });
+  const oversized = {
+    ...deliveryEvent("oversized"),
+    details: { marker: "x".repeat(8 * 1024 * 1024) },
+  };
+  await assert.rejects(
+    state.transact(async (unit) => {
+      await unit.audit.append(oversized);
+      throw new Error("business rollback");
+    }),
+    /business rollback/,
+  );
+  assert.equal(
+    state.auditDelivery.health().lostEvents,
+    0,
+    "rolled-back changes generate no exact loss",
+  );
+  commit = "unknown";
+  await assert.rejects(
+    state.transact((unit) => unit.audit.append(oversized)),
+    /outcome is unknown/,
+  );
+  assert.equal(state.auditDelivery.health().lostEvents, 0);
+  assert.equal(state.auditDelivery.health().unconfirmedEvents, 1);
+  commit = "ok";
+  await state.transact((unit) => unit.audit.append(oversized));
+  assert.equal(
+    state.auditDelivery.health().lostEvents,
+    1,
+    "a confirmed commit establishes the dropped observation",
+  );
+  await state.close();
 });

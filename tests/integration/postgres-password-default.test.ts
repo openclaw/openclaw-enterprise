@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { scryptSync } from "node:crypto";
 import test from "node:test";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { composeProduction } from "../../apps/controller/src/composition/production.ts";
 import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
@@ -156,6 +157,10 @@ test(
       assert.equal(refused.statusCode, 401, refused.body);
       const unknown = await signIn("nobody@example.test", "wrong-member-password");
       assert.equal(unknown.statusCode, 401, unknown.body);
+      await waitUntil(
+        "password sign-in records",
+        async () => (await logins()).length >= before + 3,
+      );
       const recorded = (await logins()).slice(before);
       const installation = await state.loadInstallation();
       assert.ok(installation);
@@ -381,6 +386,7 @@ test(
           assertApiError(refused, 400, "INVALID_REQUEST");
           assert.equal(refused.headers["set-cookie"], undefined);
         }
+        await waitUntil("password refusals", async () => (await denials()).length >= before + 2);
         assert.equal((await denials()).length, before + 2);
       },
     );

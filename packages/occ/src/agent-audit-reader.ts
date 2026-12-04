@@ -6,7 +6,6 @@ import type {
   ControllerAuthority,
 } from "./controller-authority.ts";
 import {
-  AgentAuditDisclosureUnavailableError,
   AgentAuditRevisionUnavailableError,
   NotImplementedError,
   ScopeViolationError,
@@ -80,11 +79,7 @@ export function createAgentAuditReader({
       }
       const { result, disclosure } = await read(state, unit, await check());
       if (disclosure !== undefined) {
-        try {
-          await unit.audit.append(disclosure);
-        } catch {
-          throw new AgentAuditDisclosureUnavailableError();
-        }
+        await unit.audit.append(disclosure);
       }
       await holdSession(unit);
       return result;

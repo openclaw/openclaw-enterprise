@@ -1,3 +1,4 @@
+import { BackgroundAuditDelivery } from "@openclaw-enterprise/audit";
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
@@ -5217,20 +5218,30 @@ function finalizeAgentDeletion(
   snapshot.agents.delete(key);
   snapshot.predecessorReplacements.delete(key);
 
+  const deletedAt = new Date().toISOString();
   snapshot.audit.push(
     immutableCopy({
       id: `aud_${crypto.randomUUID()}`,
       installationId: installation.id,
       namespaceId,
-      occurredAt: new Date().toISOString(),
+      occurredAt: deletedAt,
       kind: "mutation" as const,
-      actorId: work.actorId,
+      actorId: "unresolved",
       source: "occ" as const,
-      action: "openclaw.agents.lifecycle.delete",
+      schemaVersion: 2,
+      actor: { unresolved: true },
+      action: "agent.deletion.completed",
       resource: { kind: "agent" as const, id: agentId, namespaceId },
       outcome: "success" as const,
       // Memory work is never claimed or retried, so its completion is the first attempt.
-      details: { reasonCode: "AGENT_DELETED", attemptCount: 1 },
+      details: {
+        reasonCode: "AGENT_DELETED",
+        attemptCount: 1,
+        deletedAgentId: agentId,
+        requestedByActorId: work.actorId,
+        deletedAt,
+        auditDisposition: "keep",
+      },
     }),
   );
 
@@ -5292,12 +5303,17 @@ export class InMemoryPlatformState implements PlatformStateStore {
     operations: [],
   };
   private pending: Promise<void> = Promise.resolve();
-  private readonly auditSink: PlatformAuditSink | undefined;
+  private readonly auditDelivery: BackgroundAuditDelivery | undefined;
   private readonly iamSubjects: IAMSubjectSource;
   private readonly preparedTokenProof: PreparedTokenCurrentProof;
 
   constructor(options: InMemoryPlatformStateOptions = {}) {
-    this.auditSink = options.auditSink;
+    this.auditDelivery =
+      options.auditSink === undefined
+        ? undefined
+        : new BackgroundAuditDelivery({
+            write: (event) => options.auditSink!.append(event),
+          });
     this.preparedTokenProof = options.preparedTokenProof ?? { current: async () => false };
     this.iamSubjects = {
       identities: immutableCopy(options.iamIdentities ?? []),
@@ -5361,54 +5377,14 @@ export class InMemoryPlatformState implements PlatformStateStore {
       const committedAuditCount = working.audit.length;
       const result = await work(working, lifetime);
       await lifetime.finish();
-      await this.publishAudit(working.audit.slice(committedAuditCount));
       this.snapshot = working;
+      for (const event of working.audit.slice(committedAuditCount)) {
+        this.auditDelivery?.enqueue(event);
+      }
       return result;
     } finally {
       await lifetime.finish();
       release?.();
-    }
-  }
-
-  private async publishAudit(events: readonly Readonly<AuditEvent>[]): Promise<void> {
-    if (!this.auditSink || events.length === 0) {
-      return;
-    }
-
-    if (typeof this.auditSink.beginTransaction === "function") {
-      let transaction: TransactionalAuditWriter | undefined;
-      try {
-        transaction = this.auditSink.beginTransaction();
-        for (const event of events) {
-          await transaction.append(event);
-        }
-        await transaction.commit();
-      } catch {
-        try {
-          await transaction?.rollback();
-        } catch {
-          // The platform state still remains unpublished when rollback fails.
-        }
-        throw new DependencyUnavailableError("The platform audit repository is unavailable.");
-      }
-      return;
-    }
-
-    let checkpoint: number | undefined;
-    try {
-      checkpoint = this.auditSink.checkpoint?.();
-      for (const event of events) {
-        await this.auditSink.append(event);
-      }
-    } catch {
-      try {
-        if (checkpoint !== undefined) {
-          this.auditSink.restore?.(checkpoint);
-        }
-      } catch {
-        // An external sink failure still cannot publish the platform snapshot.
-      }
-      throw new DependencyUnavailableError("The platform audit repository is unavailable.");
     }
   }
 }

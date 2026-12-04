@@ -289,15 +289,15 @@ async function smoke() {
       );
       await expectPersistedRuntimeAudit(stack, codex.revisionId, await readCodexAudit());
     });
-    const retiredRevision = await smokeStep("reader-retirement", () =>
-      proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
-    );
     await smokeStep("agent-logs", () =>
       Promise.all([
         readLogs(stack, embedded.agent, "gateway"),
         readLogs(stack, codex.agent, "gateway"),
         readLogs(stack, codex.agent, "agent"),
       ]),
+    );
+    const retiredRevision = await smokeStep("reader-retirement", () =>
+      proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
     );
     const workspaceBeforeStop = `<!-- First Agent Smoke before stop ${randomUUID()} -->\n`;
     await step("write and read Codex workspace before stop", () =>

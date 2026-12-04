@@ -1,3 +1,4 @@
+import { waitFor } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, test, type TestContext, type TestOptions } from "node:test";
@@ -241,15 +242,18 @@ stateCase(
     assert.ok(requestId);
     assert.match(requestId, /^req_/);
     // A request rejected before admission records only its result. It has no verified actor.
-    const audit = await pool.query(
-      `SELECT kind, action, outcome, actor_id, resource_kind, resource_id,
+    const audit = await waitFor("denied request result", async () => {
+      const result = await pool.query(
+        `SELECT kind, action, outcome, actor_id, resource_kind, resource_id,
               details->'__occAuditMetadata'->'actor' AS actor,
               details->>'operationId' AS operation_id, details->>'method' AS method,
               (details->>'statusCode')::integer AS status_code
        FROM occ.audit_events
        WHERE details->'__occAuditMetadata'->>'requestId' = $1`,
-      [requestId],
-    );
+        [requestId],
+      );
+      return result.rows.length >= 1 ? result : undefined;
+    });
     assert.deepEqual(audit.rows, [
       {
         kind: "api_request",
@@ -1257,19 +1261,22 @@ stateCase(
       ),
     );
 
-    const lifecycle = await pool.query<{
-      resource_id: string;
-      action: string;
-      outcome: AuditEvent["outcome"];
-      details: Record<string, unknown> | null;
-    }>(
-      `SELECT resource_id, action, outcome, details
+    const lifecycle = await waitFor("revision lifecycle records", async () => {
+      const result = await pool.query<{
+        resource_id: string;
+        action: string;
+        outcome: AuditEvent["outcome"];
+        details: Record<string, unknown> | null;
+      }>(
+        `SELECT resource_id, action, outcome, details
        FROM occ.audit_events
        WHERE resource_id = ANY($1::text[])
          AND action IN ('openclaw.agents.deploy', 'openclaw.agents.lifecycle.activate')
        ORDER BY occurred_at`,
-      [[firstRevision.id, secondRevision.id]],
-    );
+        [[firstRevision.id, secondRevision.id]],
+      );
+      return result.rows.length >= 4 ? result : undefined;
+    });
     assert.equal(lifecycle.rowCount, 4);
     assert.ok(lifecycle.rows.every(({ outcome }) => outcome === "success"));
     const secondActivation = lifecycle.rows.find(

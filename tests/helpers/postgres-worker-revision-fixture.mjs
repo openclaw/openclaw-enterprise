@@ -10,7 +10,7 @@ import {
 } from "./postgres-backend-runtime.mjs";
 import { ensureInstallation } from "./postgres-backend-state.ts";
 import { requiresPostgres } from "./postgres-database.mjs";
-import { waitFor } from "./wait-for.ts";
+import { waitFor, waitUntil } from "./wait-for.ts";
 import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
 import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
 
@@ -1023,7 +1023,17 @@ export function createWorkerRevisionFixtures(
       );
     }
 
+    // Only audit assertions wait for delivery. Work and recovery assertions
+    // must still read the committed business state independently.
+    async function waitForAudit() {
+      const writers = [state, ...Array.from(database.workers, (owner) => owner.state)];
+      await waitUntil("worker and controller audit delivery", () =>
+        writers.every((writer) => writer.auditDelivery.health().queuedEvents === 0),
+      );
+    }
+
     return {
+      waitForAudit,
       expireClaim,
       copyActorGrants,
       admitInitialRevision,

@@ -69,7 +69,7 @@ gateway is restricted by NetworkPolicy.
 The route and Service survive activation, Pod replacement and retirement of an
 older version. Compute repairs the route during reconciliation and removes it
 at final cleanup. Runtime audit adds a private path per revision for
-[message lookup](../flows/audit-ledger.md#8-an-analyst-opens-the-user-message-for-a-turn).
+[message lookup](../flows/audit-ledger.md#5-evidence-reads-retain-exact-authorization).
 
 ### Native node endpoint
 

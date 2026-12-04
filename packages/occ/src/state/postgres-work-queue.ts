@@ -1,6 +1,5 @@
 import {
   REPOSITORY_CLEANUP_FORMATS,
-  REPOSITORY_CLEANUP_KEY_PATTERN,
   REPOSITORY_CLEANUP_KEY_PREFIX,
   REPOSITORY_CLEANUP_KEY_SEPARATOR,
   REPOSITORY_CLEANUP_KEY_TAIL_PATTERN,
@@ -56,7 +55,7 @@ export interface PostgresQueryClient {
 
 export interface ClaimRequest {
   readonly claimToken?: string;
-  /** Require an audit append in the same database statement as the claim. */
+  /** Assign an audit correlation identity to the claim. */
   readonly recordAudit?: boolean;
 }
 
@@ -84,6 +83,17 @@ export interface PostgresWorkQueueOptions {
   readonly random?: () => number;
   readonly workKind?: "all" | "namespace";
   readonly controlPlaneAuditEnabled?: boolean;
+  readonly observeAudit?: (observation: WorkAuditObservation) => void;
+}
+
+export interface WorkAuditObservation {
+  readonly work: ControllerWork;
+  readonly action: string;
+  readonly outcome: "success" | "failure";
+  readonly reasonCode: string;
+  readonly id?: string;
+  readonly requestId?: string;
+  readonly details?: Readonly<Record<string, unknown>>;
 }
 
 interface WorkRow {
@@ -231,7 +241,6 @@ const TERMINAL_REPOSITORY_CLEANUP_OWNERSHIP_SQL = `OR (source.agent_target = 'st
 function transferRepositoryCleanupSql(
   continuingRevision = "false",
   mayHaveReachedRepositoryDeadline = "false",
-  recordAudit = false,
 ): string {
   return `
     cleanup_sources AS MATERIALIZED (
@@ -348,7 +357,7 @@ function transferRepositoryCleanupSql(
         revision.cleanup_purpose, revision.source_key
       ${CLEANUP_CONFLICT_SQL}
       RETURNING *
-    ), ${recordAudit ? `${queueRegistrationEvidenceSql("cleanup_inserted", "REPOSITORY_CLEANUP_QUEUED")},` : ""}`;
+    ),`;
 }
 
 // Recovery counterpart of fail(..., { continuingRevision: true }): an exhausted
@@ -408,7 +417,7 @@ function continuingMaintenanceSql(candidates: string): string {
 // Enqueue the next maintenance bucket for each continued item, deferred by the
 // maximum retry backoff (`delayParameter`, in milliseconds). The worker derives
 // later buckets from this key, so the chain stays strictly increasing.
-function continueMaintenanceSql(delayParameter: string, recordAudit: boolean): string {
+function continueMaintenanceSql(delayParameter: string): string {
   return `
     continued_maintenance AS (
       INSERT INTO occ.controller_work (
@@ -427,7 +436,7 @@ function continueMaintenanceSql(delayParameter: string, recordAudit: boolean): s
         AND source.idempotency_key IN (SELECT idempotency_key FROM continuing_maintenance)
       ON CONFLICT (idempotency_key) DO NOTHING
       RETURNING *
-    ), ${recordAudit ? `${queueRegistrationEvidenceSql("continued_maintenance", "MAINTENANCE_RECOVERY_QUEUED")},` : ""}`;
+    ),`;
 }
 
 const CONTINUING_MAINTENANCE_SOURCE_SQL =
@@ -447,15 +456,8 @@ const RECOVERING_ACTIVATIONS_SQL = `
       JOIN continuing_maintenance AS continuing
         ON continuing.idempotency_key = work.idempotency_key
       WHERE work.idempotency_key = 'agent_revision:' || work.revision_id || ':reconcile'
-        AND NOT EXISTS (
-          SELECT 1 FROM occ.audit_events AS prior
-          WHERE prior.kind = 'mutation' AND prior.action = 'reconcile'
-            AND prior.resource_kind = 'agent_revision'
-            AND prior.details->>'workId' = work.idempotency_key
-            AND prior.namespace_id = work.namespace_id
-            AND prior.occurred_at >= work.created_at
-            AND prior.details->>'reasonCode' = '${ACTIVE_REVISION_RECOVERY}'
-        )
+        AND NOT EXISTS (SELECT 1 FROM occ.controller_work_progress AS prior
+          WHERE prior.work_id = work.idempotency_key AND prior.reason_code = '${ACTIVE_REVISION_RECOVERY}')
     ),`;
 
 // A deployment that waits to stop its refused candidate (REFUSED_CANDIDATE_STOP_PENDING) has no
@@ -471,14 +473,8 @@ const RECOVERING_REFUSED_STOPS_SQL = `
       FROM occ.controller_work AS work
       JOIN candidates AS candidate ON candidate.idempotency_key = work.idempotency_key
       CROSS JOIN LATERAL (
-        SELECT prior.details->>'reasonCode' AS reason_code, prior.details->>'refusal' AS refusal
-        FROM occ.audit_events AS prior
-        WHERE prior.kind = 'mutation' AND prior.action = 'reconcile'
-          AND prior.resource_kind = 'agent_revision'
-          AND prior.details->>'workId' = work.idempotency_key
-          AND prior.namespace_id = work.namespace_id
-          AND prior.actor_id = work.actor_id
-          AND prior.occurred_at >= work.created_at
+        SELECT prior.reason_code, prior.refusal
+        FROM occ.controller_work_progress AS prior WHERE prior.work_id = work.idempotency_key
         ORDER BY prior.occurred_at DESC, prior.id DESC
         LIMIT 1
       ) AS latest
@@ -498,17 +494,8 @@ const RECOVERING_REFUSED_STOPS_SQL = `
 // Work bound evidence of `work` with reason `code` (the lookup matches
 // audit_events_work_attempt_idx and the bindings of PostgresWorkQueue.findWorkAttempt).
 function workEvidenceExistsSql(code: string): string {
-  return `EXISTS (
-          SELECT 1 FROM occ.audit_events AS prior
-          WHERE prior.kind = 'mutation' AND prior.action = 'reconcile'
-            AND prior.resource_kind = 'agent_revision'
-            AND prior.details->>'workId' = work.idempotency_key
-            AND prior.namespace_id = work.namespace_id
-            AND prior.actor_id = work.actor_id
-            AND prior.resource_id = work.revision_id
-            AND prior.occurred_at >= work.created_at
-            AND prior.details->>'reasonCode' = '${code}'
-        )`;
+  return `EXISTS (SELECT 1 FROM occ.controller_work_progress AS prior
+    WHERE prior.work_id = work.idempotency_key AND prior.reason_code = '${code}')`;
 }
 
 // A deployment whose predecessor stop yielded (PREDECESSOR_STOP_YIELDED) already removed the
@@ -647,141 +634,32 @@ const FAIL_EXHAUSTED_NAMESPACES_SQL = `
     RETURNING namespace.id
   )`;
 
-/**
- * Queue transitions append evidence in the same statement. `filter` narrows which
- * transitioned rows get a row; it is appended to the evidence SELECT's WHERE clause. A failure
- * that ends the work item (`failed_permanent`) also carries `final: true`, so it differs from a
- * retry with the same reason code.
- * Options are SQL expressions supplied by the queue. `details` adds fields to the evidence.
- */
-const insertEvidenceCteSql = ({
+/** Persist only the work progress that revision recovery requires. Audit delivery is separate. */
+const recordProgressCteSql = ({
   filter = "",
   reasonCode = "$4::text",
   details = "'{}'::jsonb",
   action = "'reconcile'",
   outcome = "$3::text",
-  id = "'aud_' || gen_random_uuid()::text",
-  correlatedAttempt = "transitioned.audit_attempt_id",
-  rows = "transitioned",
-  prefix = "",
-} = {}) => `
-  ${prefix}evidence_targets AS (
-    SELECT transitioned.*,
-      CASE WHEN ${repositoryCleanupSql("transitioned")} THEN
-        substring(
-          transitioned.idempotency_key
-          from '${REPOSITORY_CLEANUP_KEY_PATTERN}'
-        )
-      END AS repository_cleanup_revision_id,
-      COALESCE(transitioned.agent_id, provisioning.agent_id) AS audit_agent_id
-    FROM ${rows} AS transitioned
-    LEFT JOIN occ.agent_provisioning_work AS provisioning
-      ON transitioned.audit_attempt_id IS NOT NULL
-      AND transitioned.work_kind = 'provisioning'
-      AND provisioning.work_id = transitioned.idempotency_key
-      AND provisioning.namespace_id = transitioned.namespace_id
-      AND provisioning.actor_id = transitioned.actor_id
-  ), ${prefix}evidence AS (
-    INSERT INTO occ.audit_events (
-      id, occurred_at, kind, actor_id, action, namespace_id,
-      resource_kind, resource_id, outcome, details
-    )
-    SELECT
-      ${id},
-      clock_timestamp(),
-      'mutation',
-      transitioned.actor_id,
-      ${action},
-      transitioned.namespace_id,
-      CASE
-        WHEN transitioned.revision_id IS NOT NULL
-          OR transitioned.repository_cleanup_revision_id IS NOT NULL THEN 'agent_revision'
-        WHEN transitioned.audit_agent_id IS NOT NULL THEN 'agent'
-        ELSE 'namespace'
-      END,
-      COALESCE(
-        transitioned.revision_id,
-        transitioned.repository_cleanup_revision_id,
-        transitioned.audit_agent_id,
-        transitioned.namespace_id
-      ),
-      ${outcome},
-      jsonb_build_object('reasonCode', ${reasonCode}, 'attemptCount', transitioned.attempt_count,
-        'workId', transitioned.idempotency_key)
-        || CASE WHEN ${correlatedAttempt} IS NOT NULL THEN
-          jsonb_strip_nulls(jsonb_build_object('attemptId', 'aud_' || ${correlatedAttempt}::text,
-            'workState', transitioned.state, 'agentId', transitioned.audit_agent_id))
-          ELSE '{}'::jsonb END
-        || CASE WHEN transitioned.state = 'failed_permanent'
-             THEN jsonb_build_object('final', true) ELSE '{}'::jsonb END
-        || ${details}
-    FROM ${prefix}evidence_targets AS transitioned
-    WHERE true ${filter}
-    RETURNING id
-  )`;
-const INSERT_EVIDENCE_CTE_SQL = insertEvidenceCteSql();
-const INSERT_EVIDENCE_SQL = `${INSERT_EVIDENCE_CTE_SQL}
-  SELECT transitioned.* FROM transitioned`;
-const INSERT_CLAIM_EVIDENCE_CTE_SQL = insertEvidenceCteSql({
-  action: `'${CONTROLLER_WORK_AUDIT_ACTIONS.claimed}'`,
-  outcome: "'success'",
-  reasonCode: "'WORK_CLAIMED'",
-  id: "'aud_' || transitioned.audit_attempt_id::text",
-});
-function queueRegistrationEvidenceSql(rows: string, reasonCode: string, requestId = "NULL::text") {
-  return insertEvidenceCteSql({
-    rows,
-    prefix: `${rows}_`,
-    action: `'${CONTROLLER_WORK_AUDIT_ACTIONS.queued}'`,
-    outcome: "'success'",
-    reasonCode: `'${reasonCode}'`,
-    correlatedAttempt: "NULL::uuid",
-    details: `jsonb_strip_nulls(jsonb_build_object('agentId', transitioned.agent_id,
-      '__occAuditMetadata', jsonb_build_object('schemaVersion', 1, 'source', 'occ',
-        'requestId', ${requestId})))`,
-  });
-}
-export function enqueueWithAuditSql(insert: string, requestIdParameter: number): string {
-  const evidence = queueRegistrationEvidenceSql(
-    "transitioned",
-    "WORK_QUEUED",
-    `$${requestIdParameter}::text`,
-  );
-  return `WITH transitioned AS (${insert}), ${evidence} SELECT transitioned.* FROM transitioned`;
-}
-/**
- * A deployment waiting for its runtime defers every few seconds with the same code. Only a
- * change is recorded: a deferral whose outcome and reason code match the latest evidence for the
- * same revision work item adds no reconciliation progress row. Audited claims still get a
- * `deferred` record. Retries, failures, and completions are always recorded.
- * The lookup matches the `audit_events_work_attempt_idx` partial index, which covers revision
- * work only; other callers that know a deferral repeats one already recorded pass `$9` false.
- * `$11` true records a repeat too, so its time shows the work is still retrying; `$10` names the
- * refusal a refused-candidate stop waits to publish, and `$12` marks a stop that yielded.
- */
-const hasNewDeferralEvidenceSql = `($9::boolean AND ($11::boolean OR NOT EXISTS (
-        SELECT 1 FROM (
-          SELECT prior.outcome, prior.details->>'reasonCode' AS reason_code
-          FROM occ.audit_events AS prior
-          WHERE prior.kind = 'mutation' AND prior.action = 'reconcile'
-            AND prior.resource_kind = 'agent_revision'
-            AND prior.details->>'workId' = transitioned.idempotency_key
-            AND prior.namespace_id = transitioned.namespace_id
-            AND prior.actor_id = transitioned.actor_id
-            AND prior.occurred_at >= transitioned.created_at
-          ORDER BY prior.occurred_at DESC, prior.id DESC
-          LIMIT 1
-        ) AS latest
-        WHERE latest.outcome = $3::text AND latest.reason_code = $4::text
-      )))`;
-const INSERT_DEFER_EVIDENCE_SQL = `${insertEvidenceCteSql({
-  filter: `AND (transitioned.audit_attempt_id IS NOT NULL OR ${hasNewDeferralEvidenceSql})`,
-  action: `CASE WHEN ${hasNewDeferralEvidenceSql} THEN 'reconcile'
-    ELSE '${CONTROLLER_WORK_AUDIT_ACTIONS.deferred}' END`,
-  details: `CASE WHEN $10::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('refusal', $10::text) END
-     || CASE WHEN $12::boolean THEN jsonb_build_object('stopYielded', true) ELSE '{}'::jsonb END`,
-})}
-  SELECT transitioned.* FROM transitioned`;
+} = {}) => `progress AS (
+  INSERT INTO occ.controller_work_progress (id, work_id, occurred_at, reason_code, outcome, refusal, candidate_not_started, stop_yielded)
+  SELECT 'prg_' || gen_random_uuid()::text, transitioned.idempotency_key, clock_timestamp(), ${reasonCode}, ${outcome},
+    (${details})->>'refusal', COALESCE((${details})->'candidateNotStarted' = 'true'::jsonb, false),
+    COALESCE((${details})->'stopYielded' = 'true'::jsonb, false)
+  FROM transitioned WHERE transitioned.revision_id IS NOT NULL AND ${action} = 'reconcile' ${filter}
+  RETURNING work_id, reason_code, outcome, refusal, candidate_not_started, stop_yielded
+)`;
+const RECORD_PROGRESS_SQL = `${recordProgressCteSql()} SELECT transitioned.* FROM transitioned`;
+const cleanupSuccessorsSql = `(SELECT COALESCE(jsonb_agg(to_jsonb(successor)), '[]'::jsonb) FROM cleanup_inserted AS successor)`;
+const maintenanceSuccessorsSql = `(SELECT COALESCE(jsonb_agg(to_jsonb(successor)), '[]'::jsonb) FROM continued_maintenance AS successor)`;
+const hasNewDeferralProgressSql = `($9::boolean AND ($11::boolean OR NOT EXISTS (
+  SELECT 1 FROM (SELECT prior.outcome, prior.reason_code FROM occ.controller_work_progress prior
+    WHERE prior.work_id = transitioned.idempotency_key ORDER BY occurred_at DESC, id DESC LIMIT 1) latest
+  WHERE latest.outcome = $3::text AND latest.reason_code = $4::text)))`;
+const RECORD_DEFER_PROGRESS_SQL = `${recordProgressCteSql({
+  filter: `AND ${hasNewDeferralProgressSql}`,
+  details: `jsonb_strip_nulls(jsonb_build_object('refusal', $10::text, 'stopYielded', CASE WHEN $12::boolean THEN true END))`,
+})} SELECT transitioned.*, EXISTS (SELECT 1 FROM progress WHERE work_id = transitioned.idempotency_key) AS progress_recorded FROM transitioned`;
 const SETTLE_PROVISIONING_FAILURE_SQL = `
   settled_provisioning_failures AS (
     UPDATE occ.agent_provisioning_work AS provisioning
@@ -797,9 +675,8 @@ const SETTLE_PROVISIONING_FAILURE_SQL = `
 
 /**
  * A repository is scoped to one query client. Supplying an already checked-out
- * transaction client lets enqueue join its resource/audit unit of work. Queue
- * lifecycle transitions emit attributable evidence in the same SQL statement,
- * so standalone pool queries remain atomic without holding a transaction open.
+ * transaction client lets enqueue join business State. Queue transitions return
+ * the changed source and successor rows; their observations are delivered separately.
  */
 export class PostgresWorkQueue {
   private readonly client: PostgresQueryClient;
@@ -809,6 +686,7 @@ export class PostgresWorkQueue {
   private readonly random: () => number;
   private readonly workKind: "all" | "namespace";
   private readonly controlPlaneAuditEnabled: boolean;
+  private readonly observeAudit: PostgresWorkQueueOptions["observeAudit"];
 
   constructor(client: PostgresQueryClient, options: PostgresWorkQueueOptions = {}) {
     this.client = client;
@@ -826,6 +704,7 @@ export class PostgresWorkQueue {
     );
     this.random = options.random ?? Math.random;
     this.controlPlaneAuditEnabled = options.controlPlaneAuditEnabled === true;
+    this.observeAudit = options.observeAudit;
     this.workKind = options.workKind ?? "all";
     if (this.workKind !== "all" && this.workKind !== "namespace") {
       throw new ScopeViolationError("The controller work kind must be all or namespace.");
@@ -927,16 +806,20 @@ export class PostgresWorkQueue {
       availableAt,
       delayMs ?? null,
     ];
-    const inserted =
-      requestId !== undefined || this.controlPlaneAuditEnabled
-        ? await this.client.query(enqueueWithAuditSql(insert, 11), [
-            ...parameters,
-            requestId ?? null,
-          ])
-        : await this.client.query(insert, parameters);
+    const inserted = await this.client.query(insert, parameters);
 
     if (inserted.rows[0] !== undefined) {
-      return asWork(inserted.rows[0]);
+      const work = asWork(inserted.rows[0]);
+      if (requestId !== undefined || this.controlPlaneAuditEnabled) {
+        this.observe(
+          work,
+          CONTROLLER_WORK_AUDIT_ACTIONS.queued,
+          "WORK_QUEUED",
+          "success",
+          requestId === undefined ? {} : { requestId },
+        );
+      }
+      return work;
     }
 
     const existing = await this.client.query(
@@ -1070,7 +953,7 @@ export class PostgresWorkQueue {
          FROM registration_target AS target
          ${CLEANUP_CONFLICT_SQL}
          RETURNING *
-       )${this.controlPlaneAuditEnabled ? `, ${queueRegistrationEvidenceSql("registered", "REPOSITORY_CLEANUP_QUEUED")}` : ""}
+       )
        SELECT EXISTS (SELECT 1 FROM source) AS claim_current,
          EXISTS (SELECT 1 FROM owner) AS owner_allowed,
          EXISTS (SELECT 1 FROM registration_target) AS registration_needed,
@@ -1104,7 +987,16 @@ export class PostgresWorkQueue {
       throw new ScopeViolationError("The current work does not own this repository cleanup.");
     }
     if (row.work !== null) {
-      return asWork(row.work);
+      const work = asWork(row.work);
+      if (this.controlPlaneAuditEnabled) {
+        this.observe(
+          work,
+          CONTROLLER_WORK_AUDIT_ACTIONS.queued,
+          "REPOSITORY_CLEANUP_QUEUED",
+          "success",
+        );
+      }
+      return work;
     }
     if (!row.registration_needed) {
       return undefined;
@@ -1157,15 +1049,25 @@ export class PostgresWorkQueue {
       this.leaseDurationMs,
       recordAudit ? randomUUID() : null,
     ];
-    const claimSql = recordAudit
-      ? `${candidate}, transitioned AS (${transition}), ${INSERT_CLAIM_EVIDENCE_CTE_SQL}
-         SELECT transitioned.* FROM transitioned`
-      : `${candidate} ${transition}`;
+    const claimSql = `${candidate} ${transition}`;
 
     for (let attempt = 0; attempt < this.claimRaceRetries; attempt += 1) {
       try {
         const claimed = await this.client.query(claimSql, parameters);
-        return claimed.rows[0] === undefined ? undefined : asClaimedWork(claimed.rows[0]);
+        if (claimed.rows[0] === undefined) {
+          return undefined;
+        }
+        const work = asClaimedWork(claimed.rows[0]);
+        if (recordAudit) {
+          this.observe(
+            work,
+            CONTROLLER_WORK_AUDIT_ACTIONS.claimed,
+            "WORK_CLAIMED",
+            "success",
+            work.auditAttemptId === undefined ? {} : { id: work.auditAttemptId },
+          );
+        }
+        return work;
       } catch (error) {
         const state = sqlState(error);
         if (state === undefined || !CLAIM_RACE_CODES.has(state)) {
@@ -1341,19 +1243,9 @@ export class PostgresWorkQueue {
     // A revision can also have maintenance and cleanup work. Only evidence bound
     // to this exact work item can explain its progress; unbound history is unknown.
     const found = await this.client.query(
-      `SELECT event.occurred_at, event.details->>'reasonCode' AS reason_code,
-         event.details->>'refusal' AS refusal,
-         event.details->'candidateNotStarted' = 'true'::jsonb AS candidate_not_started
-       FROM occ.controller_work AS work
-       JOIN occ.audit_events AS event
-         ON event.namespace_id = work.namespace_id AND event.actor_id = work.actor_id
-         AND event.resource_kind = 'agent_revision' AND event.resource_id = work.revision_id
-         AND event.kind = 'mutation' AND event.action = 'reconcile'
-         AND event.details->>'workId' = work.idempotency_key
-         AND event.occurred_at >= work.created_at
-         AND ($2::text[] IS NULL OR event.details->>'reasonCode' = ANY($2::text[]))
-       WHERE work.idempotency_key = $1
-       ORDER BY event.occurred_at DESC, event.id DESC LIMIT 1`,
+      `SELECT occurred_at, reason_code, refusal, candidate_not_started FROM occ.controller_work_progress
+       WHERE work_id = $1 AND ($2::text[] IS NULL OR reason_code = ANY($2::text[]))
+       ORDER BY occurred_at DESC, id DESC LIMIT 1`,
       [nonempty(idempotencyKey, "Controller work idempotency key"), codes],
     );
     const row = found.rows[0] as
@@ -1383,18 +1275,8 @@ export class PostgresWorkQueue {
   async countRefusedStopWaits(idempotencyKey: string): Promise<number> {
     // The same work-bound evidence as findWorkAttempt, newest first.
     const found = await this.client.query(
-      `SELECT event.details->>'reasonCode' AS reason_code,
-         event.details->>'refusal' AS refusal,
-         event.details->>'stopYielded' AS stop_yielded
-       FROM occ.controller_work AS work
-       JOIN occ.audit_events AS event
-         ON event.namespace_id = work.namespace_id AND event.actor_id = work.actor_id
-         AND event.resource_kind = 'agent_revision' AND event.resource_id = work.revision_id
-         AND event.kind = 'mutation' AND event.action = 'reconcile'
-         AND event.details->>'workId' = work.idempotency_key
-         AND event.occurred_at >= work.created_at
-       WHERE work.idempotency_key = $1
-       ORDER BY event.occurred_at DESC, event.id DESC LIMIT 64`,
+      `SELECT reason_code, refusal, CASE WHEN stop_yielded THEN 'true' END AS stop_yielded
+       FROM occ.controller_work_progress WHERE work_id = $1 ORDER BY occurred_at DESC, id DESC LIMIT 64`,
       [nonempty(idempotencyKey, "Controller work idempotency key")],
     );
     let waits = 0;
@@ -1432,7 +1314,7 @@ export class PostgresWorkQueue {
            AND claim_token = $2::uuid
            AND lease_expires_at > clock_timestamp()
          RETURNING *
-       ), ${INSERT_EVIDENCE_SQL}`,
+       ), ${RECORD_PROGRESS_SQL}`,
       [
         claim.idempotencyKey,
         claim.claimToken,
@@ -1445,6 +1327,7 @@ export class PostgresWorkQueue {
     if (completed.rows.length === 0) {
       throw new WorkClaimLostError();
     }
+    this.observe(asWork(completed.rows[0]), "reconcile", reasonCode, "success");
   }
 
   async completeAgentDeletion(
@@ -1509,7 +1392,7 @@ export class PostgresWorkQueue {
            AND claim_token = $2::uuid
            AND lease_expires_at > clock_timestamp()
          RETURNING *
-       ), ${INSERT_DEFER_EVIDENCE_SQL}`,
+       ), ${RECORD_DEFER_PROGRESS_SQL}`,
       [
         claim.idempotencyKey,
         claim.claimToken,
@@ -1527,6 +1410,24 @@ export class PostgresWorkQueue {
     );
     if (deferred.rows.length === 0) {
       throw new WorkClaimLostError();
+    }
+    const work = asWork(deferred.rows[0]);
+    const progress =
+      (deferred.rows[0] as { progress_recorded?: boolean }).progress_recorded === true;
+    const record = progress || (work.revisionId === undefined && (options.recordEvidence ?? true));
+    if (record || work.auditAttemptId !== undefined) {
+      this.observe(
+        work,
+        record ? "reconcile" : CONTROLLER_WORK_AUDIT_ACTIONS.deferred,
+        safeFailureCode(pending.code),
+        "success",
+        {
+          details: {
+            ...(pending.refusal === undefined ? {} : { refusal: pending.refusal }),
+            ...(pending.stopYielded ? { stopYielded: true } : {}),
+          },
+        },
+      );
     }
   }
 
@@ -1564,8 +1465,8 @@ export class PostgresWorkQueue {
            AND claim_token = $2::uuid
            AND lease_expires_at > clock_timestamp()
          RETURNING *
-       ), ${transferRepositoryCleanupSql("false", "false", this.controlPlaneAuditEnabled)} ${SETTLE_PROVISIONING_FAILURE_SQL}
-       ${INSERT_EVIDENCE_SQL}`,
+       ), ${transferRepositoryCleanupSql("false", "false")} ${SETTLE_PROVISIONING_FAILURE_SQL}
+       ${recordProgressCteSql()} SELECT transitioned.*, ${cleanupSuccessorsSql} AS cleanup_successors FROM transitioned`,
       [
         claim.idempotencyKey,
         claim.claimToken,
@@ -1580,6 +1481,8 @@ export class PostgresWorkQueue {
     if (retried.rows.length === 0) {
       throw new WorkClaimLostError();
     }
+    this.observe(asWork(retried.rows[0]), "reconcile", failureCode, "failure");
+    this.observeSuccessors(retried.rows[0]);
   }
 
   async fail(
@@ -1651,15 +1554,16 @@ export class PostgresWorkQueue {
          WHERE work.idempotency_key = eligible.idempotency_key
            AND work.lease_expires_at > clock_timestamp()
          RETURNING work.*
-       ), ${transferRepositoryCleanupSql("$7::boolean", "source.reason_code = 'REPOSITORY_CREDENTIAL_DEADLINE_EXCEEDED'", this.controlPlaneAuditEnabled)} ${SETTLE_PROVISIONING_FAILURE_SQL}
-       ${insertEvidenceCteSql({
+       ), ${transferRepositoryCleanupSql("$7::boolean", "source.reason_code = 'REPOSITORY_CREDENTIAL_DEADLINE_EXCEEDED'")} ${SETTLE_PROVISIONING_FAILURE_SQL}
+       ${recordProgressCteSql({
          details:
            options.candidateNotStarted === true
              ? "jsonb_build_object('candidateNotStarted', true)"
              : "'{}'::jsonb",
        })}
        SELECT EXISTS (SELECT 1 FROM source) AS claim_current,
-         EXISTS (SELECT 1 FROM transitioned) AS failed`,
+         EXISTS (SELECT 1 FROM transitioned) AS failed, (SELECT row_to_json(transitioned) FROM transitioned) AS work,
+         ${cleanupSuccessorsSql} AS cleanup_successors`,
       [
         claim.idempotencyKey,
         claim.claimToken,
@@ -1670,7 +1574,9 @@ export class PostgresWorkQueue {
         continuingRevision,
       ],
     );
-    const result = failed.rows[0] as { claim_current: boolean; failed: boolean } | undefined;
+    const result = failed.rows[0] as
+      | { claim_current: boolean; failed: boolean; work: unknown; cleanup_successors: unknown }
+      | undefined;
     if (result?.claim_current !== true) {
       throw new WorkClaimLostError();
     }
@@ -1678,6 +1584,36 @@ export class PostgresWorkQueue {
       throw new ScopeViolationError(
         "Cleanup cannot be abandoned, and maintenance continuation requires a current active revision.",
       );
+    }
+    this.observe(
+      asWork(result.work),
+      "reconcile",
+      failureCode,
+      "failure",
+      options.candidateNotStarted ? { details: { candidateNotStarted: true } } : {},
+    );
+    this.observeSuccessors(result);
+  }
+
+  private observeSuccessors(row: unknown): void {
+    if (!this.controlPlaneAuditEnabled || typeof row !== "object" || row === null) {
+      return;
+    }
+    const successors = row as { cleanup_successors?: unknown; maintenance_successors?: unknown };
+    for (const [items, reason] of [
+      [successors.cleanup_successors, "REPOSITORY_CLEANUP_QUEUED"],
+      [successors.maintenance_successors, "MAINTENANCE_RECOVERY_QUEUED"],
+    ] as const) {
+      if (!Array.isArray(items)) {
+        continue;
+      }
+      for (const item of items) {
+        try {
+          this.observe(asWork(item), CONTROLLER_WORK_AUDIT_ACTIONS.queued, reason, "success");
+        } catch {
+          // Formatting an observation cannot change committed successor work.
+        }
+      }
     }
   }
 
@@ -1743,10 +1679,10 @@ export class PostgresWorkQueue {
          FROM candidates
          WHERE work.idempotency_key = candidates.idempotency_key
          RETURNING work.*
-       ), ${continueMaintenanceSql("$5", this.controlPlaneAuditEnabled)} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
-       ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true", this.controlPlaneAuditEnabled)}
+       ), ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
+       ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
-       ${insertEvidenceCteSql({
+       ${recordProgressCteSql({
          reasonCode: `CASE WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_activations)
             THEN '${ACTIVE_REVISION_RECOVERY}'
             WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_predecessor_stops)
@@ -1755,7 +1691,11 @@ export class PostgresWorkQueue {
             FROM recovering_refused_stops AS stop
             WHERE stop.idempotency_key = transitioned.idempotency_key), '{}'::jsonb)`,
        })}
-       SELECT transitioned.* FROM transitioned`,
+       SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal,
+         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${cleanupSuccessorsSql} END AS cleanup_successors,
+         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${maintenanceSuccessorsSql} END AS maintenance_successors
+       FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key
+       ORDER BY transitioned.idempotency_key`,
       [
         requestedLimit,
         this.maxAttempts,
@@ -1796,17 +1736,37 @@ export class PostgresWorkQueue {
          FROM candidates
          WHERE work.idempotency_key = candidates.idempotency_key
          RETURNING work.*
-       ), ${continueMaintenanceSql("$5", this.controlPlaneAuditEnabled)} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
-       ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true", this.controlPlaneAuditEnabled)}
+       ), ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
+       ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
-       ${insertEvidenceCteSql({
+       ${recordProgressCteSql({
          reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}' ELSE $4::text END`,
-         correlatedAttempt: "NULL::uuid",
        })}
-       SELECT transitioned.* FROM transitioned`,
+       SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal,
+         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${cleanupSuccessorsSql} END AS cleanup_successors,
+         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${maintenanceSuccessorsSql} END AS maintenance_successors
+       FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key
+       ORDER BY transitioned.idempotency_key`,
       [requestedLimit, this.maxAttempts, "failure", "MAX_ATTEMPTS_EXHAUSTED", MAX_BACKOFF_MS],
     );
 
+    for (const [rows, fallback] of [
+      [stale.rows, "LEASE_EXPIRED"],
+      [exhausted.rows, "MAX_ATTEMPTS_EXHAUSTED"],
+    ] as const) {
+      for (const row of rows) {
+        const progress = row as { progress_reason?: string; progress_refusal?: string };
+        this.observe(
+          asWork(row),
+          "reconcile",
+          progress.progress_reason ?? fallback,
+          "failure",
+          progress.progress_refusal ? { details: { refusal: progress.progress_refusal } } : {},
+        );
+      }
+    }
+    this.observeSuccessors(stale.rows[0]);
+    this.observeSuccessors(exhausted.rows[0]);
     const recovered = stale.rows.map(asWork);
     const exhaustedRows = exhausted.rows.map(asWork);
     const exhaustedFailed = exhaustedRows.filter(({ state }) => state === "failed_permanent");
@@ -1824,6 +1784,20 @@ export class PostgresWorkQueue {
       exhaustedQueued: exhaustedFailed.length,
       failed: Object.freeze(failed),
     });
+  }
+
+  private observe(
+    work: ControllerWork,
+    action: string,
+    reasonCode: string,
+    outcome: "success" | "failure",
+    extra: Omit<WorkAuditObservation, "work" | "action" | "reasonCode" | "outcome"> = {},
+  ): void {
+    try {
+      this.observeAudit?.({ work, action, reasonCode, outcome, ...extra });
+    } catch {
+      /* Audit cannot alter work. */
+    }
   }
 
   private nextRandom(): number {

@@ -12,7 +12,11 @@ import {
 import { isAgentAutomationOperation, relayAgentAutomation } from "./http/agent-automations.ts";
 import swagger from "@fastify/swagger";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
-import { AuditEventFactory, type AuditSink } from "@openclaw-enterprise/audit";
+import {
+  AuditEventFactory,
+  BackgroundAuditDelivery,
+  type AuditSink,
+} from "@openclaw-enterprise/audit";
 import {
   API_REQUEST_AUDIT_ACTIONS,
   AgentDeploymentDiagnosticsResponse,
@@ -674,7 +678,7 @@ function requestAuditDrain(routes: FastifyInstance) {
         if (closing.reconcile !== undefined) {
           report("warn", { ...event, outcome: "reconcile", ...closing.reconcile });
         } else {
-          report("info", { ...event, outcome: "recorded" });
+          report("info", { ...event, outcome: "queued" });
         }
         closing.done();
       }
@@ -737,6 +741,31 @@ function agentChatDrain(routes: FastifyInstance) {
 }
 
 export function createFastifyApp(options: ControllerAppOptions): FastifyInstance {
+  const deliveries = new Map<AuditSink, BackgroundAuditDelivery>();
+  const backgroundSink = (sink: AuditSink): AuditSink => {
+    let delivery = deliveries.get(sink);
+    if (delivery === undefined) {
+      delivery = new BackgroundAuditDelivery({
+        write: (event) => sink.append(event),
+        report: (health) => {
+          try {
+            options.logger?.warn({ event: "audit.delivery_health", ...health });
+          } catch {
+            /* Independent diagnostic. */
+          }
+        },
+      });
+      deliveries.set(sink, delivery);
+    }
+    return { append: async (event) => delivery.enqueue(event) };
+  };
+  options = {
+    ...options,
+    auditSink: backgroundSink(options.auditSink),
+    ...(options.durableRequestAuditSink === undefined
+      ? {}
+      : { durableRequestAuditSink: backgroundSink(options.durableRequestAuditSink) }),
+  };
   const readManagedMcpToolNames = (
     endpoint: string,
     accessToken: string,
@@ -869,6 +898,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   app.server.on("request", (_request: IncomingMessage, response: ServerResponse) => {
     openResponses.add(response);
     response.once("close", () => openResponses.delete(response));
+  });
+  app.addHook("onClose", async () => {
+    await Promise.all([...deliveries.values()].map((delivery) => delivery.close()));
   });
   app.addHook("preClose", async () => {
     for (const response of openResponses) {
@@ -1304,13 +1336,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         ),
       );
     } catch (error) {
-      if (audit !== undefined && controller !== undefined) {
-        logRequestAuditFailure(request, operation, auditAction(operation, request), error);
-        if (explanation?.requireAuditWrite !== true) {
-          return;
-        }
-      }
-      throw dependencyUnavailable();
+      logRequestAuditFailure(request, operation, auditAction(operation, request), error);
     }
   }
 
@@ -1333,11 +1359,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         ),
       );
     } catch (error) {
-      if (requestAuditState.has(request) && controller !== undefined) {
-        logRequestAuditFailure(request, operation, auditAction(operation, request), error);
-        return;
-      }
-      throw dependencyUnavailable();
+      logRequestAuditFailure(request, operation, auditAction(operation, request), error);
     }
   }
 
@@ -1425,14 +1447,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       !audit.resultSelected
     ) {
       drain?.start(request.id, operation.operationId);
-      if (
-        !(await appendRequestAudit(requestAuditSink, request, operation, {
-          action: API_REQUEST_AUDIT_ACTIONS.admitted,
-          outcome: "success",
-        }))
-      ) {
-        throw dependencyUnavailable();
-      }
+      await appendRequestAudit(requestAuditSink, request, operation, {
+        action: API_REQUEST_AUDIT_ACTIONS.admitted,
+        outcome: "success",
+      });
     }
   }
 
@@ -1469,7 +1487,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         }
         const readTarget =
           outcome === "success" && statusCode === 200 ? audit.readTarget : undefined;
-        // Admission can stop work. A result write must preserve the response already selected.
+        // Audit delivery must preserve the response already selected.
         let saved = false;
         drain?.beginResult(request.id, operation.operationId);
         try {
@@ -2787,10 +2805,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 key = await options.auth.serviceKeyMutations.issue(input, audit);
               }
             } catch (error) {
-              // The standalone development auth adapter compensates a failed separate audit.
-              if (options.auth.serviceKeyMutations === undefined && key) {
-                await options.auth.revokeServiceKey(key).catch(() => {});
-              }
               // The schema admitted this name, so a refusal is a contract mismatch, not an
               // outage: answer as the schema does for a name over its bound.
               if (error instanceof ServiceKeyNameRefused) {

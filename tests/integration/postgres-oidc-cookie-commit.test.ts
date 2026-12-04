@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import pg from "pg";
@@ -122,20 +123,22 @@ test(
       );
       return first(result.rows).count;
     };
-    const proxy = await commitAckProxy(databaseUrl);
+    // Match the session mutation so independent audit transactions cannot consume the fault.
+    const transactionStatement = `INSERT INTO occ.session (id, token, user_id, created_at, updated_at, expires_at, ip_address, user_agent)
+         SELECT $1, $2, $3, t.now, t.now, t.now + interval '8 hours', $4, $5
+         FROM (SELECT clock_timestamp() AS now) t RETURNING *`;
+    const proxy = await commitAckProxy(databaseUrl, { transactionStatement });
     proxies.push(proxy);
     const app = await composePostgresDevelopment({ ...config, databaseUrl: proxy.url }, drivers());
     apps.push(app);
     await app.ready();
-    // The first commit acknowledges the credential snapshot. Drop only the real
-    // session+audit COMMIT reply, after PostgreSQL has committed those rows.
-    proxy.arm({ skipCommits: 1 });
+    proxy.arm();
     const unknown = await signIn(app);
     assert.equal(proxy.observedCommit, true);
     assert.equal(unknown.statusCode, 503, unknown.body);
     assert.equal(unknown.headers["set-cookie"], undefined);
     assert.equal(await sessionCount(), 1);
-    assert.equal(await auditCount("authentication.login"), 1);
+    assert.equal(await auditCount("authentication.login"), 0);
     assert.equal(record(unknown.json()).data, undefined);
     // The original State owner can observe the committed session even though
     // the failed acknowledgement prevented its cookie from reaching the browser.
@@ -162,42 +165,39 @@ test(
 
     const ordinary = await composePostgresDevelopment({ ...config, databaseUrl }, drivers());
     apps.push(ordinary);
-    await t.test(
-      "a real audit constraint rejection rolls back HTTP login without releasing a cookie",
-      async (auditTest) => {
-        const beforeSessions = await sessionCount();
-        const beforeAudit = await auditCount("authentication.login");
-        const query = pg.Client.prototype.query;
-        let corrupted = false;
-        // Alter only the audit transport parameter. PostgreSQL enforces its real
-        // constraint; original State owns rollback of the preceding session write.
-        auditTest.mock.method(
-          pg.Client.prototype,
-          "query",
-          function (this: pg.Client, sql: unknown, ...args: unknown[]) {
-            if (
-              !corrupted &&
-              typeof sql === "string" &&
-              sql.includes("INSERT INTO occ.audit_events")
-            ) {
-              const parameters = args[0];
-              assert.ok(Array.isArray(parameters));
-              const values: unknown[] = parameters;
-              corrupted = true;
-              args[0] = ["invalid-audit-id", ...values.slice(1)];
-            }
-            const result: unknown = Reflect.apply(query, this, [sql, ...args]);
-            return result;
-          },
-        );
-        const rejected = await signIn(ordinary);
-        assert.equal(corrupted, true);
-        assert.equal(rejected.statusCode, 503, rejected.body);
-        assert.equal(rejected.headers["set-cookie"], undefined);
-        assert.equal(await sessionCount(), beforeSessions);
-        assert.equal(await auditCount("authentication.login"), beforeAudit);
-      },
-    );
+    await t.test("HTTP login completes despite a rejected audit write", async (auditTest) => {
+      const beforeSessions = await sessionCount();
+      const query = pg.Client.prototype.query;
+      let corrupted = false;
+      // Alter only the audit transport parameter. PostgreSQL enforces its real
+      // constraint on the separate writer after the session is committed.
+      auditTest.mock.method(
+        pg.Client.prototype,
+        "query",
+        function (this: pg.Client, sql: unknown, ...args: unknown[]) {
+          if (
+            !corrupted &&
+            typeof sql === "string" &&
+            sql.includes("INSERT INTO occ.audit_events") &&
+            Array.isArray(args[0]) &&
+            args[0][4] === "authentication.login"
+          ) {
+            const parameters = args[0];
+            assert.ok(Array.isArray(parameters));
+            const values: unknown[] = parameters;
+            corrupted = true;
+            args[0] = ["invalid-audit-id", ...values.slice(1)];
+          }
+          const result: unknown = Reflect.apply(query, this, [sql, ...args]);
+          return result;
+        },
+      );
+      const accepted = await signIn(ordinary);
+      assert.equal(accepted.statusCode, 200);
+      assert.ok(accepted.headers["set-cookie"]);
+      await waitUntil("failed login audit write", () => corrupted);
+      assert.equal(await sessionCount(), beforeSessions + 1);
+    });
     const signedIn = await signIn(ordinary);
     assert.equal(signedIn.statusCode, 200, signedIn.body);
     const cookie = cookieHeaderFromSetCookie(signedIn.headers["set-cookie"]);
@@ -241,7 +241,13 @@ test(
     });
     assert.equal(ownLogout.statusCode, 200, ownLogout.body);
     assert.equal(await currentSession(ordinary, otherTabCookie), null);
-    const logoutProxy = await commitAckProxy(databaseUrl);
+    await waitUntil(
+      "confirmed logout record",
+      async () => (await auditCount("authentication.logout")) > 0,
+    );
+    const logoutProxy = await commitAckProxy(databaseUrl, {
+      transactionStatement: "DELETE FROM occ.session WHERE token = $1 RETURNING user_id",
+    });
     proxies.push(logoutProxy);
     const logout = await composePostgresDevelopment(
       { ...config, databaseUrl: logoutProxy.url },
@@ -261,8 +267,8 @@ test(
     assert.equal(await currentSession(ordinary, cookie), null);
     assert.equal(
       await auditCount("authentication.logout"),
-      // The pinned tab's own logout above, then this committed-but-unacknowledged one.
-      2,
+      // Only the acknowledged logout generated a success record.
+      1,
     );
 
     // Headerless (CLI) sign-out is rejected: sign-out is a cookie mutation and
@@ -286,8 +292,7 @@ test(
     );
     assert.equal(
       await auditCount("authentication.logout"),
-      // Still only the pinned tab's logout and the unacknowledged one above.
-      2,
+      1,
       "rejected headerless logout writes no logout audit",
     );
 
@@ -307,7 +312,7 @@ test(
     apps.push(administration);
     await administration.ready();
     // Drop the acknowledgement for the transaction that removes the account's
-    // sessions and saves its audit record. Let request admission commits pass.
+    // sessions. Other transactions must keep their acknowledgements.
     administrationProxy.arm();
     const unknownAdministration = await administration.inject({
       method: "POST",
@@ -322,7 +327,7 @@ test(
       /outcome is unknown/i,
     );
     assert.equal(unknownAdministration.headers["set-cookie"], undefined);
-    assert.equal(await auditCount("authentication.account.revoke"), 1);
+    assert.equal(await auditCount("authentication.account.revoke"), 0);
     assert.equal(await currentSession(ordinary, adminHeaders.cookie), null);
 
     // A new recovery login can inspect present state. It does not turn the lost
@@ -342,7 +347,7 @@ test(
       payload: { expectedVersion },
     });
     assert.equal(stale.statusCode, 409, stale.body);
-    assert.equal(await auditCount("authentication.account.revoke"), 1);
+    assert.equal(await auditCount("authentication.account.revoke"), 0);
     assert.equal(
       integer(record(await readAccount(ordinary, recoveredHeaders, recoveryUserId)).version),
       expectedVersion + 1,
@@ -363,7 +368,7 @@ test(
           clientId: oidc.clientId,
           clientSecret: oidc.clientSecret,
         });
-        const callbackProxy = await commitAckProxy(databaseUrl);
+        const callbackProxy = await commitAckProxy(databaseUrl, { transactionStatement });
         proxies.push(callbackProxy);
         const callbackApp = await composePostgresDevelopment(
           { ...config, databaseUrl: callbackProxy.url },
@@ -397,9 +402,7 @@ test(
           return first(result.rows);
         }
         const before = await counts();
-        // Consume the attempt and capture the enrolled method first. The third
-        // real COMMIT writes the session, method binding and successful audit.
-        callbackProxy.arm({ skipCommits: 2 });
+        callbackProxy.arm();
         const unknownCallback = await callbackApp.inject({
           url: `/api/auth/providers/oidc/callback?state=${state}&code=${code}`,
           headers: { cookie: cookieHeaderFromSetCookie(started.headers["set-cookie"]) },
@@ -415,7 +418,7 @@ test(
         assert.equal(idp.tokens.length, 1, "the uncertain operation is not replayed");
         assert.deepEqual(await counts(), {
           sessions: before.sessions + 1,
-          logins: before.logins + 1,
+          logins: before.logins,
           denials: before.denials,
         });
       },

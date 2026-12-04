@@ -9,12 +9,10 @@ import { subscribeCodexResponses } from "./codex.mjs";
 import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
 import { registerManagedMcpAudit } from "./managed-mcp.ts";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
-import { createAuditSink, hasAuditDestination } from "./sink.mjs";
+import { createAuditSink } from "./sink.mjs";
 import {
   createToolAudit,
   registerCodexGuardianSubscription,
-  toolAdmissionBudgetMs,
-  toolAdmissionRefused,
   toolAuditStartedMessage,
   toolDiagnosticTypes,
 } from "./tools.ts";
@@ -22,7 +20,6 @@ import { isoTimestamp, remember } from "./util.mjs";
 
 const id = "oce-runtime-audit";
 const maxTrackedTurns = 4096;
-const toolAdmissionHookTimeoutMs = toolAdmissionBudgetMs + 1_000;
 const terminalOutcomes = {
   completed: "succeeded",
   hard_timeout: "failed",
@@ -228,15 +225,6 @@ function resolveSession(activeRuns, runId) {
   return sessions?.size === 1 ? sessions.values().next().value : undefined;
 }
 
-function resolveToolAdmissionBudget(config) {
-  const hooks = config?.plugins?.entries?.[id]?.hooks;
-  const configured = hooks?.timeouts?.before_tool_call ?? hooks?.timeoutMs;
-  if (Number.isSafeInteger(configured) && configured > 0) {
-    return Math.min(toolAdmissionBudgetMs, Math.max(1, configured - 100));
-  }
-  return toolAdmissionBudgetMs;
-}
-
 function createService(runtime, config) {
   let subscriptions;
   let closeSink;
@@ -249,29 +237,40 @@ function createService(runtime, config) {
       const nativeWorker = Boolean(process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
       using setup = new DisposableStack();
       let sink;
+      const guardWithoutSink = () => {
+        const inert = { source: "openclaw", emit() {} };
+        const activeRuns = new Map();
+        const owner = {
+          sink: inert,
+          inputs: new Map(),
+          turns: new Map(),
+          activeRuns,
+          tools: createToolAudit(inert, undefined, undefined, (runId) =>
+            resolveSession(activeRuns, runId),
+          ),
+        };
+        active = owner;
+        setup.defer(() => {
+          if (active === owner) active = undefined;
+        });
+        subscriptions = setup.move();
+      };
       try {
         sink = createAuditSink();
       } catch (error) {
-        // The before_tool_call hook refuses every turn-scoped tool call.
         process.emitWarning(
-          `Runtime audit could not start: ${error instanceof Error ? error.message : "unknown error"} ` +
-            (nativeWorker
-              ? "The Gateway refuses its own tool calls until audit starts. Worker tools still run. "
-              : "The Gateway refuses tool calls until audit starts. ") +
-            "Gateway audit records are missing.",
+          "Runtime audit could not start. Gateway audit records are missing; tool execution continues.",
         );
+        guardWithoutSink();
         return;
       }
       if (!sink) {
         if (requiresAudit(config)) {
           process.emitWarning(
-            "Runtime audit destination is missing while runtime audit is enabled. " +
-              (nativeWorker
-                ? "The Gateway refuses its own tool calls until audit starts. Worker tools still run. "
-                : "The Gateway refuses tool calls until audit starts. ") +
-              "Gateway audit records are missing.",
+            "Runtime audit destination is missing. Gateway audit records are missing; tool execution continues.",
           );
         }
+        guardWithoutSink();
         return;
       }
       let started = false;
@@ -293,7 +292,6 @@ function createService(runtime, config) {
           return input?.status === "linked" ? input.messageId : undefined;
         },
         (tool) => mcpTools.has(tool),
-        resolveToolAdmissionBudget(config),
         sessionFor,
         workerRunsTools,
       );
@@ -388,20 +386,7 @@ export default {
     registerCodexGuardianSubscription(api, () =>
       active?.sink.source === "codex" ? active.tools : undefined,
     );
-    if (hasAuditDestination() || requiresAudit(api.config)) {
-      api.on(
-        "before_tool_call",
-        (event, context) => {
-          if (active) {
-            return active.tools.beforeToolCall(event, context);
-          }
-          if (context?.sessionId || context?.runId) {
-            return toolAdmissionRefused;
-          }
-        },
-        { timeoutMs: toolAdmissionHookTimeoutMs },
-      );
-    }
+    api.on("before_tool_call", (event, context) => active?.tools.beforeToolCall(event, context));
     api.on("session_end", ({ sessionId, reason }) => {
       if (typeof sessionId === "string" && sessionId.length > 0 && reason === "deleted") {
         active?.sink.emit({ action: "openclaw.runtime.session.ended", sessionId });

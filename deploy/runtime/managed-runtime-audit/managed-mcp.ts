@@ -59,7 +59,7 @@ function mcpOutcome(result: InvokeResult) {
 }
 
 export function registerManagedMcpAudit(
-  sink: Pick<ToolAuditSink, "emit" | "requireRecord">,
+  sink: Pick<ToolAuditSink, "emit">,
   resolveSession: ResolveSession,
   getRequestScope: () => RequestScope | undefined,
 ) {
@@ -79,70 +79,57 @@ export function registerManagedMcpAudit(
       toolCallId: nativeId ?? `local-${randomUUID()}`,
     };
     const event = (action: ToolAuditAction, details?: Record<string, unknown>): RuntimeToolRow => ({
-      action: `openclaw.runtime.${action}`,
+      action:
+        action === "tool_attempt.authorized"
+          ? "agent.tool_attempt.authorized"
+          : `openclaw.runtime.${action}`,
       ...fields,
       ...details,
     });
-    const save = async (row: RuntimeToolRow) => {
+    const save = (row: RuntimeToolRow) => {
       try {
-        await sink.requireRecord(row, request?.signal);
-        request?.signal?.throwIfAborted();
+        sink.emit(row);
       } catch {
-        throw new Error("The control plane could not record the managed tool audit event.");
+        /* Recording cannot change the policy decision or tool effect. */
       }
     };
     let approvalId: string | undefined;
+    let attemptId: string | undefined;
     return {
-      async decide(decision: PolicyDecision) {
-        const requested = event("tool_call.requested");
-        const decided = event("policy.decided", { policy: "managed_mcp_policy", decision });
-        if (decision === "deny") {
-          sink.emit(requested);
-          sink.emit(decided);
-          return;
-        }
-        await save(requested);
-        await save(decided);
+      decide(decision: PolicyDecision) {
+        save(event("tool_call.requested"));
+        save(event("policy.decided", { policy: "managed_mcp_policy", decision }));
       },
-      async review<Result extends ReviewResult>(openReview: () => Promise<Result>) {
-        // Own one stable reference before opening the native approval dialog.
-        // The SDK supplies its internal record ID only after that dialog closes.
+      reviewRequested() {
         approvalId = randomUUID();
-        await save(event("approval.requested", { approvalId, reviewerType: "human" }));
-        let result: Result | undefined;
-        try {
-          result = await openReview();
-        } finally {
-          const decision = result?.decision;
-          const row = event("approval.resolved", {
+        save(event("approval.requested", { approvalId, reviewerType: "human" }));
+      },
+      reviewResolved(result: ReviewResult | undefined) {
+        if (!approvalId) return;
+        const decision = result?.decision;
+        save(
+          event("approval.resolved", {
             approvalId,
             reviewerType: "human",
             ...(exactReference(result?.id) ? { nativeApprovalId: result.id } : {}),
             ...(exactReference(result?.reviewerId) ? { reviewerId: result.reviewerId } : {}),
             decision: decision === "allow-once" || decision === "deny" ? decision : "unavailable",
-          });
-          if (decision === "allow-once") {
-            await save(row);
-          } else {
-            sink.emit(row);
-          }
-        }
-        return result;
-      },
-      async dispatch<Result extends InvokeResult>(invoke: () => Promise<Result>) {
-        const attemptId = randomUUID();
-        await save(
-          event("tool_attempt.admitted", { attemptId, ...(approvalId && { approvalId }) }),
+          }),
         );
-        let outcome = "unknown";
-        sink.emit(event("tool_attempt.started", { attemptId }));
-        try {
-          const result = await invoke();
-          outcome = mcpOutcome(result);
-          return result;
-        } finally {
-          sink.emit(event("tool_attempt.completed", { attemptId, outcome }));
-        }
+      },
+      attemptStarted() {
+        attemptId = randomUUID();
+        save(event("tool_attempt.authorized", { attemptId, ...(approvalId && { approvalId }) }));
+        save(event("tool_attempt.started", { attemptId }));
+      },
+      attemptCompleted(result: InvokeResult | undefined) {
+        if (attemptId)
+          save(
+            event("tool_attempt.completed", {
+              attemptId,
+              outcome: result ? mcpOutcome(result) : "unknown",
+            }),
+          );
       },
     };
   }

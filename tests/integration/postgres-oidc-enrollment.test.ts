@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import pg from "pg";
@@ -356,43 +357,61 @@ test(
       assert.equal((await grants(await accountPrincipalId(pool, rows[0].id))).length, 1);
     });
     await t.test(
-      "a database audit failure rolls back the account, initial grant and membership",
+      "enrollment keeps the account, initial grant and membership during an audit failure",
       async (auditTest) => {
         const before = await authRowCounts(pool);
         const beforeBindings = (
           await pool.query("SELECT count(*)::int AS n FROM occ.iam_access_bindings")
         ).rows[0].n;
         const query = pg.Client.prototype.query;
-        let corrupted = false;
+        let corruptedActor: string | undefined;
         auditTest.mock.method(
           pg.Client.prototype,
           "query",
           function (this: pg.Client, sql: unknown, ...args: unknown[]) {
             // Cause the real audit constraint to reject the final enrollment write.
             if (
-              !corrupted &&
+              corruptedActor === undefined &&
               typeof sql === "string" &&
               sql.includes("INSERT INTO occ.audit_events") &&
               Array.isArray(args[0]) &&
-              args[0][4] === "authentication.group.enrol"
+              args[0][4] === "authentication.group.enrol" &&
+              String(args[0][9]).includes("audit-outage-member")
             ) {
-              corrupted = true;
+              corruptedActor = String(args[0][3]);
               args[0] = ["invalid-audit-id", ...args[0].slice(1)];
             }
             return Reflect.apply(query, this, [sql, ...args]);
           },
         );
-        const { callback } = await login("rollback-member", {
-          email: "rollback@example.test",
+        const { callback } = await login("audit-outage-member", {
+          email: "outage@example.test",
           email_verified: true,
         });
-        assert.equal(corrupted, true);
-        assert.match(callback.headers.location ?? "", /authReason=unavailable/);
-        assert.deepEqual(await authRowCounts(pool), before);
+        assert.equal(callback.headers.location, "/console/");
+        const cookie = cookieHeaderFromSetCookie(callback.headers["set-cookie"]);
+        const session = await currentSession(app, cookie);
+        const principal = await accountPrincipalId(pool, session.user.id);
+        await waitUntil("rejected enrollment write", () => corruptedActor !== undefined);
+        assert.equal(corruptedActor, principal);
+        assert.equal((await authRowCounts(pool)).users, before.users + 1);
         assert.equal(
           (await pool.query("SELECT count(*)::int AS n FROM occ.iam_access_bindings")).rows[0].n,
-          beforeBindings,
+          beforeBindings + 1,
         );
+        assert.deepEqual(await grants(principal), [
+          {
+            role_id: roles.admin.id,
+            namespace_id: namespaceId,
+            resource_kind: null,
+            resource_id: null,
+          },
+        ]);
+        const memberships = await pool.query(
+          "SELECT group_id FROM occ.iam_group_memberships WHERE principal_id = $1",
+          [principal],
+        );
+        assert.deepEqual(memberships.rows, [{ group_id: groupId }]);
       },
     );
     await t.test("an account change after the login start invalidates that attempt", async () => {
