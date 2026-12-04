@@ -13,7 +13,11 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { limitRepositoryApi } from "../../repo/access/delivery.ts";
-import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
+import {
+  githubIssueCreationRequest,
+  githubPullRequestCreationRequest,
+  isGitHubIssueCreationRequest,
+} from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
@@ -104,8 +108,31 @@ export function narrowOpenShellRepositoryRoutes(
     const request = githubPullRequestCreationRequest(repository);
     return requests.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
   });
+  const issues = requests.filter(isGitHubIssueCreationRequest);
+  if (issues.length) {
+    const members = revision.repositoryCredentials?.bindings ?? [];
+    const allowed = members.map(({ grant }) => githubIssueCreationRequest(grant.repositoryId));
+    if (
+      members.length !== grants.length ||
+      issues.length !== members.length ||
+      new Set(members.map(({ grant }) => grant.repositoryId)).size !== members.length ||
+      !allowed.every((expected) =>
+        issues.some((request) => isDeepStrictEqual(request, expected)),
+      ) ||
+      !grants.every(
+        ({ access, apiLimits }) =>
+          limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
+      )
+    ) {
+      throw new Error("The issue routes differ from the frozen repository scope.");
+    }
+  }
   if (
-    !isDeepStrictEqual(requests, [...openShellRepositoryCredentialRequests(grants), ...publication])
+    !isDeepStrictEqual(requests, [
+      ...openShellRepositoryCredentialRequests(grants),
+      ...publication,
+      ...issues,
+    ])
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
@@ -127,7 +154,7 @@ export function narrowOpenShellRepositoryRoutes(
     }
     const allowed = route.rules[0]?.allow;
     if (
-      publication.some(
+      [...publication, ...issues].some(
         ({ binary, host, requestPolicy }) =>
           route.binary === binary &&
           route.host === host &&

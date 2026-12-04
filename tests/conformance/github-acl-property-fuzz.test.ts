@@ -14,7 +14,7 @@ import {
 import {
   limitRepositoryApi,
   repositoryGitRestOperations,
-  restrictRepositoryPullRequestCreation,
+  restrictRepositoryCreation,
   type RepositoryGitRestAuthority,
 } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
@@ -607,10 +607,11 @@ test("strict monotonicity property fuzz: downgrading profiles, GraphQL modes, re
       "a read-only ceiling must reject write grants and repositories outside it",
     );
 
-    // Check restrictRepositoryPullRequestCreation never adds createPullRequests when a repo is dropped.
+    // Check restrictRepositoryCreation never adds createPullRequests or createIssues when a repo is dropped.
     const fullCreds = [{ repository: "org-one/repo-a" }, { repository: "org-one/repo-b" }];
-    const restricted = restrictRepositoryPullRequestCreation(authority, fullCreds, [grant2]);
+    const restricted = restrictRepositoryCreation(authority, fullCreds, [grant2]);
     assert.equal(restricted[0]!.createPullRequests, undefined);
+    assert.equal(restricted[0]!.createIssues, undefined);
   }
 
   // 4. Registry network-grant monotonicity: downgrading contents write -> read never grants write.

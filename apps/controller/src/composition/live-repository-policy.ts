@@ -78,13 +78,20 @@ export function composeLiveRepositoryPolicy(
       const repository = limit.repository.toLowerCase();
       const repositoryId = limit.repositoryId;
       const access = contents === "write" ? grant.access : "read";
-      const apiLimits =
+      const pullRequests =
         access === "write" &&
         grant.apiLimits?.pull_requests === "write" &&
-        installation.permissions.pull_requests === "write"
-          ? { pull_requests: "write" as const }
+        installation.permissions.pull_requests === "write";
+      const issues = access === "write" && installation.permissions.issues === "write";
+      const apiLimits = pullRequests ? { pull_requests: "write" as const } : undefined;
+      const registryApiLimits =
+        pullRequests || issues
+          ? {
+              ...(issues && { issues: "write" as const }),
+              ...(pullRequests && { pull_requests: "write" as const }),
+            }
           : undefined;
-      const permissions = { metadata: "read", contents: access, ...apiLimits };
+      const permissions = { metadata: "read", contents: access, ...registryApiLimits };
       const review = createHash("sha256")
         .update(
           JSON.stringify([
@@ -115,7 +122,7 @@ export function composeLiveRepositoryPolicy(
             profiles: ["github-repository"],
             nativeGit: "v1",
             permissions,
-            ...(apiLimits && { apiLimits }),
+            ...(registryApiLimits && { apiLimits: registryApiLimits }),
           },
         ],
       });

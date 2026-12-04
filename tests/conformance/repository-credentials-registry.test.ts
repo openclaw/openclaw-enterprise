@@ -757,6 +757,14 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
       apiLimits: { pull_requests: "read" },
       nativeGit: "v1",
     },
+    {
+      repositoryRef: "issue-limited",
+      repositoryId: "34570",
+      repository: "example/issue-limited",
+      permissions: broad,
+      apiLimits: { issues: "read" },
+      nativeGit: "v1",
+    },
   ]);
 
   const config = (registry: ReturnType<typeof buildRegistry>) => ({
@@ -767,31 +775,46 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     })),
   });
 
-  // Reachable staged policy keeps contents, approved workflows: write (with Git write), and pull_requests: write; issues/actions are dropped.
+  // Reachable staged policy keeps contents, approved workflows: write (with Git write), pull_requests: write, and issues: write; actions is dropped.
   const writableScope = admitGitHubAppSourceScope(config(registry), "namespace-a", ["writable"]);
   assert.deepEqual(writableScope.permissions, {
     contents: "write",
+    issues: "write",
     metadata: "read",
     pull_requests: "write",
     workflows: "write",
   });
 
-  // When every selected repository withholds PR creation, pull_requests is omitted while approved workflows: write stays with Git write.
+  // When every selected repository withholds PR creation, pull_requests is omitted while issues: write and workflows: write stay.
   const limitedOnlyScope = admitGitHubAppSourceScope(config(registry), "namespace-a", [
     "pr-limited",
   ]);
   assert.deepEqual(limitedOnlyScope.permissions, {
     contents: "write",
+    issues: "write",
     metadata: "read",
     workflows: "write",
   });
 
-  // A shared Source spanning one PR-capable repo and one PR-limited repo retains pull_requests: write and workflows: write without issues.
+  // A shared Source spanning one PR-capable repo and one PR-limited repo retains pull_requests: write, issues: write, and workflows: write.
   const sharedScope = admitGitHubAppSourceScope(config(registry), "namespace-a", [
     "writable",
     "pr-limited",
   ]);
   assert.deepEqual(sharedScope.permissions, {
+    contents: "write",
+    issues: "write",
+    metadata: "read",
+    pull_requests: "write",
+    workflows: "write",
+  });
+
+  // A shared Source with any sibling that caps issues drops issues: write from the entire token.
+  const issueCappedScope = admitGitHubAppSourceScope(config(registry), "namespace-a", [
+    "writable",
+    "issue-limited",
+  ]);
+  assert.deepEqual(issueCappedScope.permissions, {
     contents: "write",
     metadata: "read",
     pull_requests: "write",

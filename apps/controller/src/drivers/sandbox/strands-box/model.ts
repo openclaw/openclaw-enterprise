@@ -203,6 +203,10 @@ function isValidRepositoryMatch(match: DeploymentRequestMatch): boolean {
     );
   }
   if (match.host === "api.github.com") {
+    const issue = /^\/repositories\/([1-9][0-9]{0,15})\/issues$/u.exec(path);
+    if (issue) {
+      return method === "POST" && Number.isSafeInteger(Number(issue[1]));
+    }
     return (
       method === "POST" &&
       /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)

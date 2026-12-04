@@ -16,7 +16,7 @@ import {
   resolveOpenShellRepositoryBinding,
   stagedRepositoryRequestsApproved,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
-import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
+import { restrictRepositoryCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
   resolveGitHubRepositoryBinding,
   type GitHubRepositoryRegistry,
@@ -59,6 +59,7 @@ import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandb
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import { ANY_EXECUTABLE } from "../../packages/contracts/src/deployment-request-match.ts";
 import type {
+  AgentRevision,
   Backend,
   DeploymentCredentialBinding,
   DeploymentRequestMatch,
@@ -4441,8 +4442,8 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
   assert.ok(twoRepoPrep);
   assert.equal(twoRepoPrep.resolveGrants(oneRepoSource), undefined);
   assert.deepEqual(twoRepoPrep.resolveGrants(twoRepoSource), [
-    { repository: "fixture/second", access: "write" },
     { repository: "fixture/first", access: "read" },
+    { repository: "fixture/second", access: "write" },
   ]);
 
   assert.deepEqual(
@@ -4488,7 +4489,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     false,
   );
   assert.deepEqual(
-    restrictRepositoryPullRequestCreation(
+    restrictRepositoryCreation(
       [{ repository: "fixture/second", readIssues: true, createPullRequests: true }],
       [{ repository: "Fixture/Second" }],
       [{ repository: "fixture/second", access: "write" }],
@@ -6225,3 +6226,272 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
   ]);
   assert.deepEqual(f3.sandbox.spec.providers, [modelProviderName]);
 }
+
+test("OpenShell staged repository delivery admits numeric issue creation with ANY_EXECUTABLE only across all-write Sources", () => {
+  const namespaceId = "ns_issues";
+  const tokenServiceInstanceId = "occ:store:issues";
+  const issuePermissions = { metadata: "read", contents: "write", issues: "write" };
+  const registry: GitHubRepositoryRegistry = {
+    version: 1,
+    backendId: "github-backend",
+    providerInstanceId: "github-provider",
+    appId: "42",
+    githubInstallationId: "99",
+    maximumDurationSeconds: 600,
+    repositories: [
+      {
+        repositoryRef: "beta",
+        repositoryId: "202",
+        repository: "fixture/beta",
+        namespaces: [
+          {
+            namespaceId,
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions: issuePermissions,
+          },
+        ],
+      },
+      {
+        repositoryRef: "alpha",
+        repositoryId: "101",
+        repository: "fixture/alpha",
+        namespaces: [
+          {
+            namespaceId,
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions: issuePermissions,
+          },
+        ],
+      },
+    ],
+  };
+  const ceiling = [
+    { repository: "fixture/alpha", access: "write" as const },
+    { repository: "fixture/beta", access: "write" as const },
+  ];
+  const alphaBinding = resolveGitHubRepositoryBinding(registry, {
+    namespaceId,
+    repositoryRef: "alpha",
+    profile: "github-repository",
+  });
+  const betaBinding = resolveGitHubRepositoryBinding(registry, {
+    namespaceId,
+    repositoryRef: "beta",
+    profile: "github-repository",
+  });
+
+  // Reverse selection order resolves grants in canonical repository order and requests issues:write.
+  const prepared = prepareOpenShellRepositorySource(registry, {
+    namespaceId,
+    access: {
+      defaultProfile: "github-repository",
+      githubAppClientId: "ccr_11111111-1111-4111-8111-111111111111",
+      repositories: [
+        { repositoryRef: "beta", access: "write" },
+        { repositoryRef: "alpha", access: "write" },
+      ],
+    },
+    bindings: [betaBinding, alphaBinding],
+    ceiling,
+  });
+  assert.ok(prepared);
+  assert.deepEqual(prepared.scope.permissions, issuePermissions);
+  const twoRepoSource = {
+    id: "cs_issues_both",
+    namespaceId,
+    name: "Issues both",
+    type: "github-app-installation" as const,
+    credentialClientId: "ccr_11111111-1111-4111-8111-111111111111",
+    ownerCapability: "token_service" as const,
+    tokenServiceInstanceId,
+    state: "ready" as const,
+    scope: {
+      appId: "42",
+      installationId: "99",
+      repositories: [
+        { repositoryId: "101", repository: "fixture/alpha" },
+        { repositoryId: "202", repository: "fixture/beta" },
+      ],
+      permissions: issuePermissions,
+    },
+    createdAt: "2026-12-04T00:00:00.000Z",
+  };
+  const grants = prepared.resolveGrants(twoRepoSource);
+  assert.deepEqual(grants, [
+    { repository: "fixture/alpha", access: "write" },
+    { repository: "fixture/beta", access: "write" },
+  ]);
+
+  // All-write Source admits POST /repositories/{id}/issues with binary: ANY_EXECUTABLE.
+  const admitted = admitOpenShellRepositoryCredentials(registry, {
+    namespaceId,
+    source: twoRepoSource,
+    bindings: [betaBinding, alphaBinding],
+    grants,
+    ceiling,
+  });
+  assert.ok(admitted);
+  const issueRoutes = admitted.credentialRequests.filter(({ host }) => host === "api.github.com");
+  assert.deepEqual(issueRoutes, [
+    {
+      binary: ANY_EXECUTABLE,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/repositories/101/issues" },
+      presentation: { header: "authorization" },
+    },
+    {
+      binary: ANY_EXECUTABLE,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/repositories/202/issues" },
+      presentation: { header: "authorization" },
+    },
+  ]);
+
+  // A read-only sibling on the same token suppresses issue creation for the whole token.
+  const mixedPrepared = prepareOpenShellRepositorySource(registry, {
+    namespaceId,
+    access: {
+      defaultProfile: "github-repository",
+      githubAppClientId: "ccr_11111111-1111-4111-8111-111111111111",
+      repositories: [
+        { repositoryRef: "alpha", access: "write" },
+        { repositoryRef: "beta", access: "read" },
+      ],
+    },
+    bindings: [alphaBinding, betaBinding],
+    ceiling,
+  });
+  assert.ok(mixedPrepared);
+  assert.equal(mixedPrepared.scope.permissions.issues, undefined);
+  const mixedAdmitted = admitOpenShellRepositoryCredentials(registry, {
+    namespaceId,
+    source: twoRepoSource,
+    bindings: [alphaBinding, betaBinding],
+    grants: [
+      { repository: "fixture/alpha", access: "write" },
+      { repository: "fixture/beta", access: "read" },
+    ],
+    ceiling,
+  });
+  assert.ok(mixedAdmitted);
+  assert.equal(
+    mixedAdmitted.credentialRequests.some(({ host }) => host === "api.github.com"),
+    false,
+  );
+
+  // Proxy route narrowing and policy compilation accept binary: ANY_EXECUTABLE and reject mismatched IDs.
+  const policy = {
+    driver: { id: "openshell", implementation: "openshell", configurationId: "a".repeat(64) },
+    proxyDriverId: "openshell",
+    networkAccessPolicy: {
+      allowed: [
+        ...admitted.credentialRequests.map(({ presentation: _p, ...match }) => match),
+        ...admitted.publicNetworkRequests,
+      ],
+    },
+    bindings: [
+      {
+        bindingRef: "repository",
+        sourceRef: { kind: "credential_source" as const, namespaceId, id: twoRepoSource.id },
+        consumer: { kind: "repository" as const },
+        projection: { environment: "GITHUB_TOKEN" },
+      },
+    ],
+    injectionPolicies: [{ bindingRef: "repository", allowedRequests: admitted.credentialRequests }],
+  };
+  const compiled = compileOpenShellCredentialPolicy(policy, {});
+  const revision: AgentRevision = {
+    id: "rev_issues",
+    namespaceId,
+    agentId: "ag_issues",
+    servicePrincipalId: "sp_issues",
+    backendId: "github-backend",
+    revision: 1,
+    configurationId: "cfg_1",
+    configurationKind: "agent",
+    configurationGeneration: 1,
+    configuration: {},
+    gatewayManagedMode: false,
+    harness: { id: "codex", version: "1", mode: "dedicated", overrides: {}, configuration: {} },
+    harnessAuth: {
+      method: "credential_source",
+      sourceId: "cs_model",
+      sourceType: "static",
+      tokenServiceInstanceId,
+    },
+    compute: { id: "k8s", implementation: "kubernetes" },
+    executionAdmission: {
+      version: 8,
+      mode: "standalone",
+    },
+    repositoryCredentials: {
+      driver: { id: "github-repo", implementation: "github" },
+      authorization: "credential_source",
+      bindings: [betaBinding, alphaBinding],
+    },
+    sandboxDriverId: "openshell",
+    sandboxPolicy: {
+      driverId: "openshell",
+      implementation: "openshell",
+      version: 1,
+      defaults: {},
+      additions: [],
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, ceiling)!,
+    },
+    credentialDeployment: policy,
+    createdAt: "2026-12-04T00:00:00.000Z",
+  };
+  const narrowed = narrowOpenShellRepositoryRoutes(revision, compiled.credentialRoutes);
+  const issueCompiled = narrowed.filter((route) => route.host === "api.github.com");
+  assert.equal(issueCompiled.length, 2);
+  assert.ok(issueCompiled.every((route) => route.binary === ANY_EXECUTABLE));
+  const deployed = openShellRepositoryDeploymentPolicy(
+    revision,
+    { network_policies: {} },
+    narrowed,
+  );
+  const combinedNetworks = deployed.combined.network_policies as Record<
+    string,
+    { binaries: { path: string }[]; endpoints: { host: string; path: string }[] }
+  >;
+  const renderedIssuePaths = Object.values(combinedNetworks)
+    .flatMap((rule) =>
+      rule.endpoints
+        .filter((ep) => ep.host === "api.github.com" && ep.path.endsWith("/issues"))
+        .map((ep) => ({ binary: rule.binaries[0]?.path, path: ep.path })),
+    )
+    .sort((a, b) => a.path.localeCompare(b.path));
+  assert.deepEqual(renderedIssuePaths, [
+    { binary: ANY_EXECUTABLE, path: "/repositories/101/issues" },
+    { binary: ANY_EXECUTABLE, path: "/repositories/202/issues" },
+  ]);
+
+  // Tampering a frozen issue route to an unpinned repository ID is rejected.
+  const tampered: AgentRevision = {
+    ...revision,
+    credentialDeployment: {
+      ...policy,
+      injectionPolicies: [
+        {
+          bindingRef: "repository",
+          allowedRequests: admitted.credentialRequests.map((rule) =>
+            rule.requestPolicy?.path === "/repositories/101/issues"
+              ? {
+                  ...rule,
+                  requestPolicy: { ...rule.requestPolicy, path: "/repositories/999/issues" },
+                }
+              : rule,
+          ),
+        },
+      ],
+    },
+  };
+  assert.throws(
+    () => narrowOpenShellRepositoryRoutes(tampered, compiled.credentialRoutes),
+    /The issue routes differ from the frozen repository scope\./,
+  );
+});

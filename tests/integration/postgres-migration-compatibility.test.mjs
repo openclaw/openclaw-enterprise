@@ -1859,6 +1859,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubIssueCreationAdmission"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3314,6 +3315,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubIssueCreationAdmission"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5888,6 +5890,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubIssueCreationAdmission"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6048,6 +6051,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubIssueCreationAdmission"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6710,6 +6714,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubIssueCreationAdmission"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6742,6 +6747,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
                 [111, "GRANT"],
@@ -6793,6 +6799,12 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubIssueCreationAdmission") {
+          // Abort 0118 at its second function replacement after standalone_credential_deployment_is_valid ran.
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_proc WHERE oid = 'occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure
+              AND prosrc LIKE '%/issues%'
+          ) THEN RETURN; END IF;`;
         } else if (history === "preGitHubDiscovery") {
           // Fail the final revision guard after the approval tables and grants exist.
           failAt =

@@ -981,6 +981,16 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       path: "/repos/acme/app/pulls",
     },
   };
+  const ghIssueCreate = {
+    subject: "agent" as const,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "POST" as const,
+      path: "/repositories/42/issues",
+    },
+  };
   const multiDeployment = {
     ...deployment,
     bindings: [
@@ -1000,11 +1010,18 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
           { ...gitInfo, presentation: { header: "authorization" } },
           { ...gitUpload, presentation: { header: "authorization" } },
           { ...ghPrCreate, presentation: { header: "authorization" } },
+          { ...ghIssueCreate, presentation: { header: "authorization" } },
         ],
       },
     ],
     networkAccessPolicy: {
-      allowed: [{ ...route, subject: "agent" as const }, gitInfo, gitUpload, ghPrCreate],
+      allowed: [
+        { ...route, subject: "agent" as const },
+        gitInfo,
+        gitUpload,
+        ghPrCreate,
+        ghIssueCreate,
+      ],
     },
   };
   const multiStaged = {

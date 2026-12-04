@@ -15,20 +15,37 @@ export type RepositoryGitRestAuthority = readonly Readonly<{
   createPullRequests?: true;
 }>[];
 
-/** A PR may name another repository covered by the same installation token as its head. */
-export function restrictRepositoryPullRequestCreation(
+/** A PR may name a fork head, and an issue may link a parent in another token repository. */
+export function restrictRepositoryCreation(
   authority: RepositoryGitRestAuthority,
   credentialRepositories: readonly Readonly<{ repository: string }>[],
   grants: readonly RepositoryNetworkGrant[],
 ): RepositoryGitRestAuthority {
-  const granted = new Set(grants.map(({ repository }) => repository.toLowerCase()));
-  if (
+  const operations = new Map(
+    repositoryGitRestOperations(grants, authority).map((operation) => [
+      operation.repository.toLowerCase(),
+      operation,
+    ]),
+  );
+  const allGranted =
     credentialRepositories.length > 0 &&
-    credentialRepositories.every(({ repository }) => granted.has(repository.toLowerCase()))
-  ) {
+    credentialRepositories.every(({ repository }) => operations.has(repository.toLowerCase()));
+  const allCanCreateIssues =
+    allGranted &&
+    credentialRepositories.every(
+      ({ repository }) => operations.get(repository.toLowerCase())?.issues === "write",
+    );
+  if (allCanCreateIssues) {
     return authority;
   }
-  return Object.freeze(authority.map(({ createPullRequests, ...rest }) => Object.freeze(rest)));
+  return Object.freeze(
+    authority.map(({ createIssues, createPullRequests, ...rest }) =>
+      Object.freeze({
+        ...rest,
+        ...(allGranted && createPullRequests ? { createPullRequests: true as const } : {}),
+      }),
+    ),
+  );
 }
 
 export function limitRepositoryApi(

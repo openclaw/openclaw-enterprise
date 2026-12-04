@@ -7,13 +7,14 @@ import {
 import {
   limitRepositoryApi,
   repositoryGitRestOperations,
-  restrictRepositoryPullRequestCreation,
+  restrictRepositoryCreation,
   type RepositoryGitDeliveryResolver,
   type RepositoryGitRestAuthority,
 } from "../../access/delivery.ts";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type {
+  ANY_EXECUTABLE as anyExecutable,
   AdmittedRepositoryBinding,
   CredentialInjectionRule,
   DeploymentRequestMatch,
@@ -43,6 +44,7 @@ import {
 export const GITHUB_REPOSITORY_REGISTRY_MAX_BYTES = 256 * 1024;
 // Keep the credential service's runtime boundary closed while checking the shared profile contract.
 export const githubInstallationProfile: typeof installationProfile = "github-installation";
+const anyExecutablePath: typeof anyExecutable = "/**";
 const maxRepositories: typeof maxGitHubPolicyRepositories = 1000;
 
 export interface GitHubRepositoryRegistration {
@@ -566,6 +568,30 @@ export function githubPullRequestCreationRequest(repository: string) {
   } satisfies DeploymentRequestMatch;
 }
 
+/** The exact numeric issue creation route used by OpenShell staged repository delivery. */
+export function githubIssueCreationRequest(repositoryId: string) {
+  if (parseGitHubNumericId(repositoryId) === undefined) {
+    throw new Error("GitHub issue creation requires a verified numeric repository ID.");
+  }
+  return {
+    binary: anyExecutablePath,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: `/repositories/${repositoryId}/issues` },
+  } satisfies DeploymentRequestMatch;
+}
+
+export function isGitHubIssueCreationRequest(
+  request: DeploymentRequestMatch,
+): request is ReturnType<typeof githubIssueCreationRequest> {
+  const id = request.requestPolicy?.path.match(/^\/repositories\/([1-9][0-9]{0,15})\/issues$/)?.[1];
+  return (
+    id !== undefined &&
+    parseGitHubNumericId(id) !== undefined &&
+    isDeepStrictEqual(request, githubIssueCreationRequest(id))
+  );
+}
+
 function registryGrantId(
   registry: GitHubRepositoryRegistry,
   fields: Readonly<Record<string, unknown>>,
@@ -811,11 +837,7 @@ export function createGitHubRepositoryDeliveryResolver(
       }
       const scopedRest =
         nativeGit && scope.scopedRest.length > 0
-          ? restrictRepositoryPullRequestCreation(
-              scope.scopedRest,
-              repositories,
-              savedPolicy.grants,
-            )
+          ? restrictRepositoryCreation(scope.scopedRest, repositories, savedPolicy.grants)
           : undefined;
       const permissions = nativeGit
         ? narrowNativeGitPermissions(scope.permissions, savedPolicy.grants, scopedRest)
@@ -919,13 +941,22 @@ function narrowNativeGitPermissions(
   });
 }
 
-/** Narrow TokenService Source permissions to capabilities reachable through staged OpenShell policy. */
+/** Narrow TokenService Source permissions to capabilities reachable through staged policy. */
 function narrowGitHubRepositorySourcePermissions(
   selected: readonly NonNullable<ReturnType<typeof resolveRepositoryNamespacePolicy>>[],
   permissions: Readonly<Record<string, string>>,
 ): Readonly<Record<string, string>> {
   const contents = permissions.contents;
   const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
+  // A parent issue may be in any repository covered by the shared token.
+  const createIssues =
+    contents === "write" &&
+    permissions.issues === "write" &&
+    selected.every(
+      ({ repository, policy }) =>
+        repository.repositoryId !== undefined &&
+        scopedRestPermissions(policy)?.createIssues === true,
+    );
   const createPullRequests =
     contents === "write" &&
     permissions.pull_requests === "write" &&
@@ -934,6 +965,7 @@ function narrowGitHubRepositorySourcePermissions(
     metadata: "read",
     ...(contents !== undefined && { contents }),
     ...(workflows !== undefined && { workflows }),
+    ...(createIssues && { issues: "write" }),
     ...(createPullRequests && { pull_requests: "write" }),
   });
 }
@@ -960,11 +992,7 @@ export function resolveSelectedRepositoryGrant(
   }
   const scopedRest =
     nativeGit && scope.scopedRest.length > 0
-      ? restrictRepositoryPullRequestCreation(
-          scope.scopedRest,
-          repositories,
-          repositoryNetworkGrants,
-        )
+      ? restrictRepositoryCreation(scope.scopedRest, repositories, repositoryNetworkGrants)
       : undefined;
   const permissions = nativeGit
     ? narrowNativeGitPermissions(scope.permissions, repositoryNetworkGrants, scopedRest)
@@ -1091,7 +1119,12 @@ function repositoryCredentialScope(
     // token can use only the operations common to all members. Different live
     // maps cannot all include PR publication, which also requires Git Write.
     const write = selected.every(({ policy }) => policy.permissions?.contents === "write");
-    permissions = Object.freeze({ metadata: "read", contents: write ? "write" : "read" });
+    const issues = write && selected.every(({ policy }) => policy.permissions?.issues === "write");
+    permissions = Object.freeze({
+      metadata: "read",
+      contents: write ? "write" : "read",
+      ...(issues && { issues: "write" }),
+    });
   }
   const repositories = selected.map(({ repository: { repositoryId, repository } }) =>
     Object.freeze({ ...(repositoryId === undefined ? {} : { repositoryId }), repository }),

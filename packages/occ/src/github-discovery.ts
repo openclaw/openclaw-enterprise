@@ -152,6 +152,15 @@ export async function withdrawOutsidePolicy(
   installationId: string,
   requestId?: string,
 ) {
+  const client = await state.credentialClients.find(clientId);
+  const installation =
+    client?.kind === "github-app"
+      ? client.installations?.find((entry) => entry.installationId === installationId)
+      : undefined;
+  const allowsIssueWrite =
+    installation !== undefined &&
+    !installation.suspended &&
+    installation.permissions.issues === "write";
   const policy = await state.credentialClients.githubPolicy(clientId, installationId);
   await withdrawGitHubRepositoryAccess(
     state,
@@ -160,6 +169,20 @@ export async function withdrawOutsidePolicy(
     (source, revision) => {
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
       if (!grants?.length) {
+        return true;
+      }
+      if (
+        source.scope.permissions.issues === "write" &&
+        (!allowsIssueWrite ||
+          !source.scope.repositories.every(({ repositoryId, repository }) => {
+            const limit = policy.repositories.find(
+              (r) =>
+                r.repositoryId === repositoryId &&
+                r.repository.toLowerCase() === repository.toLowerCase(),
+            );
+            return effectiveGitHubGrant(limit, revision.namespaceId)?.access === "write";
+          }))
+      ) {
         return true;
       }
       return grants.some((grant) => {

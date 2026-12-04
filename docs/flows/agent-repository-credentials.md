@@ -168,12 +168,13 @@ identity and grants. Legacy sessions include the configured deadline.
 `validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
 
 `apps/controller/src/composition/openshell-credential-admission.ts:prepareOpenShellRepositorySource`
-reuses a ready GitHub App Source only for an exact repository set; issuance drops
-unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
+reuses a ready GitHub App Source only for an exact repository set and canonicalizes multi-repository grant order; issuance drops
+unreachable permissions. `admitOpenShellRepositoryCredentials` and `admitStrandsBoxRepositoryCredentials` add PR creation for
 [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
-when the Agent reads every Source repo. OCC freezes Source and rules; Worker and Proxy
+when the Agent reads every Source repo, and [issue creation](../reference/repository-credentials/access-levels.md#issue-creation) (`POST /repositories/{id}/issues`)
+only when every repository on the token has Write and `issues: write`. OCC freezes Source and rules; Worker and Proxy
 enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
-and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
+and withdrawals fail-closed: on downgrade, installation permission loss, or Client switch, renewal pauses
 (`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
 resumes after detachment (independent per-peer refresh is tracked as a follow-up).
 
@@ -270,7 +271,7 @@ Codex checks the named profile at thread start, resume, fork and turns.
 ### 5. Authenticate native Git and route GitHub CLI commands
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
-With PR authority, Compute loads `github-repository-rest` from
+With PR or issue creation authority, Compute loads `github-repository-rest` from
 `/usr/local/lib/oce/skills` and remaps `github` selections. Both Harnesses use the
 catalog. Codex calls `skills_read`. The binding supplies the placeholder.
 A retained revision with the skill keeps its ConfigMap.

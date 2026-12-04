@@ -20,16 +20,18 @@ import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/open
 import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
 import {
   repositoryGitRestOperations,
-  restrictRepositoryPullRequestCreation,
+  restrictRepositoryCreation,
 } from "../drivers/repo/access/delivery.ts";
 import {
   githubCredentialRule,
+  githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
+import { validateGitHubFiniteInstallationScope } from "../drivers/repo/github/access/repository-grant.ts";
 import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import {
   compileOpenShellCredentialPolicy,
@@ -210,10 +212,21 @@ export function prepareOpenShellRepositorySource(
       // Do not request PR Write for the entire token when only a subset permits it.
       return undefined;
     }
+    const createIssues =
+      selected.permissions.issues === "write" &&
+      requested.every(
+        ({ repository, access }) =>
+          access === "write" &&
+          repository.repositoryId !== undefined &&
+          selected.scopedRest.some(
+            (entry) => entry.repository === repository.repository && entry.createIssues === true,
+          ),
+      );
     const permissions = {
       metadata: "read",
       contents: write ? "write" : "read",
       ...(write && selected.permissions.workflows === "write" && { workflows: "write" }),
+      ...(createIssues && { issues: "write" }),
       ...(publish && { pull_requests: "write" }),
     };
     return {
@@ -254,7 +267,13 @@ export function prepareOpenShellRepositorySource(
           );
           return match ? [{ repository: match.repository.toLowerCase(), access }] : [];
         });
-        return grants.length === requested.length ? grants : undefined;
+        if (grants.length !== requested.length) {
+          return undefined;
+        }
+        // Saved selections retain the operator's order. Admission expects verified names in canonical order.
+        return grants.sort((a, b) =>
+          a.repository < b.repository ? -1 : a.repository > b.repository ? 1 : 0,
+        );
       },
     };
   } catch {
@@ -262,13 +281,34 @@ export function prepareOpenShellRepositorySource(
   }
 }
 
-/** Verify Source + grants against the Namespace registry and resolve PR-eligible repositories. */
+/** Recheck the finite token identity before authorizing cross-repository issue effects. */
+function hasIssueWriteScope(source: Readonly<GitHubAppInstallationCredentialSource>): boolean {
+  if (source.scope.permissions.issues !== "write") {
+    return false;
+  }
+  try {
+    validateGitHubFiniteInstallationScope(source.scope);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Verify Source + grants against the Namespace registry and resolve publication repositories. */
 export function resolveStagedRepositoryEligibility(
   registry: GitHubRepositoryRegistry | undefined,
   input: OpenShellRepositorySourceSelection & {
     readonly grants: readonly RepositoryNetworkGrant[];
   },
-): { readonly pullRequestRepositories: readonly string[] } | undefined {
+):
+  | {
+      readonly pullRequestRepositories: readonly string[];
+      readonly issueRepositories: readonly Readonly<{
+        repository: string;
+        repositoryId: string;
+      }>[];
+    }
+  | undefined {
   if (!registry || !input.grants.length) {
     return undefined;
   }
@@ -289,24 +329,34 @@ export function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
-  if (source.scope.permissions.pull_requests !== "write") {
-    return { pullRequestRepositories: [] };
-  }
   // Registry policy can use a short name. The request must use GitHub's verified full name.
   const scopedRest = scope.scopedRest.flatMap((authority) => {
     const verified = selected.find((entry) => matchesConfiguredGitHubRepository(authority, entry));
     return verified ? [{ ...authority, repository: verified.repository }] : [];
   });
-  // A PR body can name a private fork head covered by the shared installation token.
-  const authority = restrictRepositoryPullRequestCreation(
-    scopedRest,
-    source.scope.repositories,
-    grants,
-  );
-  const pullRequestRepositories = repositoryGitRestOperations(grants, authority).flatMap(
-    ({ repository, pull_requests }) => (pull_requests === "write" ? [repository] : []),
-  );
-  return { pullRequestRepositories };
+  // A PR may name a fork head. An issue may link a parent covered by the same token.
+  const authority = restrictRepositoryCreation(scopedRest, source.scope.repositories, grants);
+  const operations = repositoryGitRestOperations(grants, authority);
+  const pullRequestRepositories =
+    source.scope.permissions.pull_requests === "write"
+      ? operations.flatMap(({ repository, pull_requests }) =>
+          pull_requests === "write" ? [repository] : [],
+        )
+      : [];
+  // Pair the canonical name used for grants with the ID GitHub actually issued. Never
+  // infer an ID from grant order or fall back to an owner/name route.
+  const issueRepositories =
+    hasIssueWriteScope(source) &&
+    scope.repositories.every(({ repositoryId }) => repositoryId !== undefined) &&
+    source.scope.repositories.every(({ repository }) =>
+      operations.some((op) => op.repository === repository.toLowerCase() && op.issues === "write"),
+    )
+      ? source.scope.repositories.map(({ repository, repositoryId }) => ({
+          repository: repository.toLowerCase(),
+          repositoryId,
+        }))
+      : [];
+  return { pullRequestRepositories, issueRepositories };
 }
 
 /** Revalidate the Source and saved Agent grants against the currently selected Namespace registry. */
@@ -329,8 +379,16 @@ export function admitOpenShellRepositoryCredentials(
     const publication = eligibility.pullRequestRepositories.map((repository) =>
       githubPullRequestCreationRequest(repository),
     );
+    const pinnedIds = new Set(input.bindings.map(({ grant }) => grant.repositoryId));
+    const issues = eligibility.issueRepositories.every(({ repositoryId }) =>
+      pinnedIds.has(repositoryId),
+    )
+      ? eligibility.issueRepositories.map(({ repositoryId }) =>
+          githubIssueCreationRequest(repositoryId),
+        )
+      : [];
     return {
-      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      credentialRequests: [...gitRequests, ...publication, ...issues].map(githubCredentialRule),
       publicNetworkRequests,
     };
   } catch {

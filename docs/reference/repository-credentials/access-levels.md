@@ -4,8 +4,8 @@ For Credential Design 1.0, choose repository **Read** or **Read/write**.
 TokenService supplies credentials for admitted Git operations. Either access
 level can permit [public repository metadata](#public-repository-metadata).
 Read/write can also authorize [pull request creation](#pull-request-creation)
-subject to the Source's Repository coverage. Branch protection and the separate
-prepared broker are outside Credential Design 1.0.
+and [issue creation](#issue-creation) subject to the Source's Repository coverage.
+Branch protection and the separate prepared broker are outside Credential Design 1.0.
 
 ## Console-managed access
 
@@ -80,8 +80,9 @@ and `metadata: read`. The map sets the maximum token permissions.
 
 For a GitHub App Source, TokenService requests `metadata: read` and the configured
 `contents` permission. With `contents: write`, it can also request `workflows: write`
-when configured and `pull_requests: write` when at least one selected repository
-permits pull request creation. It omits issue permissions. The Sandbox limits each
+when configured, `pull_requests: write` when at least one selected repository
+permits pull request creation, and `issues: write` only when every selected
+repository has a numeric ID and permits issue creation. The Sandbox limits each
 Agent to its admitted routes. GitHub enforces repository and branch rules.
 
 For a legacy session with one `github-repository` binding, the Installation and Namespace can opt into
@@ -203,7 +204,6 @@ grant to remove the rule.
 
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>
-<a id="issue-creation"></a>
 <a id="cut-over-existing-registrations"></a>
 <a id="known-limits"></a>
 
@@ -225,6 +225,26 @@ to create a pull request from an issue in the target repository.
 Stock OpenShell can inject the token on matching plaintext HTTP port 443 and
 match descendants of `gh`. These temporary exceptions apply to the exact
 publication route. Stock `gh` uses verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
+
+### Issue creation
+
+Managed issue creation admits `POST /repositories/{id}/issues` on
+`api.github.com:443` using pinned numeric repository IDs so a repository rename
+cannot redirect creation. OpenShell admits the route with `binary: "/**"` and
+Strands Box admits it with `subject: "agent"`.
+
+Because GitHub lets a new issue link a `parent_issue_id` in another repository
+covered by the same installation token, OCE admits issue creation only when
+**every** repository on the GitHub App Source has Write access and
+`issues: write`. On Console-managed Git, `composeLiveRepositoryPolicy` projects
+`issues: write` from the approved installation permissions for Write grants;
+revoking `issues: write` on the GitHub App installation withdraws affected
+revisions. On configured registries, every selected repository must declare a
+numeric `repositoryId` and `issues: write` without an `apiLimits` cap.
+
+Use `gh api --method POST repositories/$repository_id/issues` as described in
+the `github-repository-rest` skill and verify the returned `html_url` against
+the expected repository before reporting success.
 
 Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
 are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).

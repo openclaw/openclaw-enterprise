@@ -12,6 +12,7 @@ import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts"
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import {
   githubCredentialRule,
+  githubIssueCreationRequest,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
@@ -67,6 +68,11 @@ export function strandsBoxPullRequestCreationRequest(repository: string): Deploy
   };
 }
 
+export function strandsBoxIssueCreationRequest(repositoryId: string): DeploymentRequestMatch {
+  const { host, ports, requestPolicy } = githubIssueCreationRequest(repositoryId);
+  return { subject: "agent", host, ports, requestPolicy };
+}
+
 export function strandsBoxRepositoryMetadataRequest(repository: string): DeploymentRequestMatch {
   return {
     subject: "agent",
@@ -100,11 +106,19 @@ export function admitStrandsBoxRepositoryCredentials(
     const publication = apiEndpointConfigured
       ? eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest)
       : [];
+    const pinnedIds = new Set(input.bindings.map(({ grant }) => grant.repositoryId));
+    const issues =
+      apiEndpointConfigured &&
+      eligibility.issueRepositories.every(({ repositoryId }) => pinnedIds.has(repositoryId))
+        ? eligibility.issueRepositories.map(({ repositoryId }) =>
+            strandsBoxIssueCreationRequest(repositoryId),
+          )
+        : [];
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
     return {
-      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      credentialRequests: [...gitRequests, ...publication, ...issues].map(githubCredentialRule),
       publicNetworkRequests,
     };
   } catch {

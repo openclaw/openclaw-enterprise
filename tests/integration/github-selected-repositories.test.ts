@@ -645,14 +645,26 @@ test("native Git token issuance narrows permissions to effective Agent grants", 
     );
   }
 
-  // When a bound sibling has no grant, PR creation is withheld and token pull_requests narrows to read.
-  assert.deepEqual(mintedPermissions(bothBindings, [{ repository: "team/a", access: "write" }]), {
-    contents: "write",
-    issues: "write",
-    metadata: "read",
+  // An ungranted sibling withholds both writes. Read on B permits a PR head but not an issue parent.
+  const writeA = { repository: "team/a", access: "write" } as const;
+  const writeB = { repository: "team/b", access: "write" } as const;
+  const allWrite = mintedPermissions(bothBindings, [writeA, writeB]);
+  assert.equal(allWrite.issues, "write");
+  assert.equal(allWrite.pull_requests, "write");
+  assert.deepEqual(mintedPermissions(bothBindings, [writeA]), {
+    ...allWrite,
+    issues: "read",
     pull_requests: "read",
-    workflows: "write",
   });
+  for (const sibling of [
+    { repository: "team/b", access: "read" },
+    { ...writeB, apiLimits: { issues: "read" } },
+  ] as const) {
+    assert.deepEqual(mintedPermissions(bothBindings, [writeA, sibling]), {
+      ...allWrite,
+      issues: "read",
+    });
+  }
 
   // Omitting grants preserves the online-request contract; empty grants fail closed on native Git.
   assert.deepEqual(

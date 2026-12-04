@@ -332,6 +332,8 @@ function openShellGitCase(mode: "configured" | "live") {
       additionalRepositories: [repositories[1]!],
       additionalPermissions: [
         { metadata: "read", contents: "write", pull_requests: "write" },
+        { metadata: "read", contents: "write", issues: "write" },
+        { metadata: "read", contents: "write", issues: "write", pull_requests: "write" },
         { metadata: "read", contents: "read" },
         { metadata: "read", contents: "write" },
       ],
@@ -1233,6 +1235,7 @@ function openShellGitCase(mode: "configured" | "live") {
             status: { phase: "Active" },
           }),
       );
+      const savedComputeClients: unknown = Reflect.get(compute, "apiClients");
       Reflect.set(compute, "apiClients", Promise.resolve(k8s.clients));
       await compute["credentialDeploymentTarget"](
         revision,
@@ -1317,6 +1320,279 @@ function openShellGitCase(mode: "configured" | "live") {
         installationId: fixtureInstallationId,
         repositoryRefs: [fixtureRepositoryId],
       });
+
+      // Managed issue creation on live GitHub discovery: deploy two Write repositories in either
+      // selection order, verify binary: ANY_EXECUTABLE routes and SQL boundaries, then revoke
+      // installation issues:write and verify withdrawOutsidePolicy withdraws the revision.
+      Reflect.set(compute, "apiClients", savedComputeClients);
+      await t.test(
+        "live GitHub policy admits multi-repo issue creation in either order, checks SQL boundaries, and withdraws when installation issues:write is revoked",
+        async (sub) => {
+          await change("write", false);
+          const beforeOptions = await request(
+            "GET",
+            `${base}/agents/repository-options?${new URLSearchParams(pair)}`,
+          );
+          assert.equal(beforeOptions.statusCode, 200, beforeOptions.body);
+          const opts: readonly {
+            repositoryRef: string;
+            githubSelection: { repository: string; review: string };
+          }[] = beforeOptions.json().data;
+          assert.equal(opts.length, 2);
+          const reviewsBefore = new Map(
+            opts.map((o) => [o.repositoryRef, o.githubSelection.review]),
+          );
+
+          let firstIssueAgentId = "";
+          let firstIssueRevisionId = "";
+          let firstIssueSourceId = "";
+          for (const [idx, ordered] of [opts, [...opts].reverse()].entries()) {
+            const issueAgent = await request("POST", `${base}/agents`, {
+              name: `Live issue writer ${idx} ${randomUUID()}`,
+              configurationId: config.json().data.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: model.id },
+              credentialSources: [{ sourceId: model.id }],
+              repositoryAccess: {
+                ...pair,
+                defaultProfile: "github-repository",
+                repositories: ordered.map(({ repositoryRef, githubSelection }) => ({
+                  repositoryRef,
+                  repository: githubSelection.repository,
+                  review: githubSelection.review,
+                  access: "write" as const,
+                })),
+              },
+            });
+            assert.equal(issueAgent.statusCode, 201, issueAgent.body);
+            const issueAgentId: string = issueAgent.json().data.id;
+            const dep = await request("POST", `${base}/agents/${issueAgentId}/deploy`, {});
+            assert.equal(dep.statusCode, 202, dep.body);
+            const revId: string = dep.json().data.id;
+            const rev = await state.read((view) =>
+              view.revisions.findRevision(namespaceId, issueAgentId, revId),
+            );
+            assert.ok(rev?.credentialDeployment);
+            const repoBinding = rev.credentialDeployment.bindings.find(
+              ({ consumer }) => consumer.kind === "repository",
+            );
+            assert.ok(repoBinding);
+            const issueSrc = await state.read((view) =>
+              view.credentialSources.findCredentialSource(namespaceId, repoBinding.sourceRef.id),
+            );
+            assert.ok(
+              issueSrc?.ownerCapability === "token_service" &&
+                issueSrc.type === "github-app-installation",
+            );
+            assert.equal(issueSrc.scope.permissions.issues, "write");
+            const repoInj = rev.credentialDeployment.injectionPolicies.find(
+              ({ bindingRef }) => bindingRef === "repository",
+            );
+            const issuePaths = (repoInj?.allowedRequests ?? [])
+              .filter(
+                (r) =>
+                  r.host === "api.github.com" &&
+                  r.requestPolicy?.type === "http" &&
+                  r.requestPolicy.method === "POST" &&
+                  r.requestPolicy.path.endsWith("/issues"),
+              )
+              .map((r) => ({ binary: r.binary, path: r.requestPolicy?.path }))
+              .sort((a, b) => (a.path ?? "").localeCompare(b.path ?? ""));
+            assert.deepEqual(
+              issuePaths,
+              repositories
+                .map(({ repositoryId }) => ({
+                  binary: ANY_EXECUTABLE,
+                  path: `/repositories/${repositoryId}/issues`,
+                }))
+                .sort((a, b) => a.path.localeCompare(b.path)),
+            );
+            if (idx === 0) {
+              firstIssueAgentId = issueAgentId;
+              firstIssueRevisionId = revId;
+              firstIssueSourceId = repoBinding.sourceRef.id;
+            }
+          }
+
+          // Exercise the PostgreSQL admission & trigger boundary directly on the real persisted revision.
+          const row = await pool.query<{
+            admitted_spec: Record<string, unknown>;
+            backend_id: string;
+          }>(
+            "SELECT admitted_spec, backend_id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2 AND id=$3",
+            [namespaceId, firstIssueAgentId, firstIssueRevisionId],
+          );
+          assert.equal(row.rowCount, 1);
+          const originalSpec = row.rows[0]!.admitted_spec;
+          const backendId = row.rows[0]!.backend_id;
+          for (const mode of [
+            "matched",
+            "missing Issues",
+            "extra repository",
+            "missing pin",
+            "wrong pin",
+            "wrong subject",
+          ] as const) {
+            await sub.test(`SQL issue admission boundary: ${mode}`, async () => {
+              const client = await pool.connect();
+              await client.query("BEGIN");
+              try {
+                const s = structuredClone(originalSpec) as {
+                  credential_sources: { sourceId: string }[];
+                  repository_credentials: { bindings: { grant: { repositoryId?: string } }[] };
+                  credential_deployment: {
+                    bindings: { bindingRef: string; sourceRef: { id: string } }[];
+                    networkAccessPolicy: {
+                      allowed: {
+                        binary?: string;
+                        subject?: string;
+                        host: string;
+                        requestPolicy?: { path: string };
+                      }[];
+                    };
+                    injectionPolicies: {
+                      bindingRef: string;
+                      allowedRequests: {
+                        binary?: string;
+                        subject?: string;
+                        host: string;
+                        requestPolicy?: { path: string };
+                      }[];
+                    }[];
+                  };
+                };
+                const repoBind = s.credential_deployment.bindings.find(
+                  (b) => b.bindingRef === "repository",
+                )!;
+                const oldSourceId = repoBind.sourceRef.id;
+                const newSourceId = `cs_${randomUUID()}`;
+                await client.query(
+                  `INSERT INTO occ.credential_sources SELECT (jsonb_populate_record(NULL::occ.credential_sources,
+                    to_jsonb(c) || jsonb_build_object('id',$2::text,'name',$2::text,'github_app_scope',
+                      CASE $3::text
+                        WHEN 'missing Issues' THEN github_app_scope #- '{permissions,issues}'
+                        WHEN 'extra repository' THEN jsonb_set(github_app_scope,
+                          '{repositories}', (github_app_scope->'repositories') || '[{"repositoryId":"77","repository":"fixture/extra"}]')
+                        ELSE github_app_scope
+                      END))).*
+                    FROM occ.credential_sources c WHERE id=$1`,
+                  [oldSourceId, newSourceId, mode],
+                );
+                s.credential_sources.find((e) => e.sourceId === oldSourceId)!.sourceId =
+                  newSourceId;
+                repoBind.sourceRef.id = newSourceId;
+                const repoInjection = s.credential_deployment.injectionPolicies.find(
+                  (i) => i.bindingRef === "repository",
+                )!;
+                const targetPath = `/repositories/${repositories[0]!.repositoryId}/issues`;
+                if (mode === "missing pin") {
+                  s.repository_credentials.bindings[0]!.grant.repositoryId = `github-repository:${repositories[0]!.repository}`;
+                } else if (mode === "wrong pin") {
+                  s.repository_credentials.bindings[0]!.grant.repositoryId = "999999";
+                  s.credential_deployment.networkAccessPolicy.allowed.find(
+                    (r) => r.requestPolicy?.path === targetPath,
+                  )!.requestPolicy!.path = "/repositories/999999/issues";
+                  repoInjection.allowedRequests.find(
+                    (r) => r.requestPolicy?.path === targetPath,
+                  )!.requestPolicy!.path = "/repositories/999999/issues";
+                } else if (mode === "wrong subject") {
+                  for (const rule of [
+                    s.credential_deployment.networkAccessPolicy.allowed.find(
+                      (r) => r.requestPolicy?.path === targetPath,
+                    )!,
+                    repoInjection.allowedRequests.find(
+                      (r) => r.requestPolicy?.path === targetPath,
+                    )!,
+                  ]) {
+                    delete rule.binary;
+                    rule.subject = "agent";
+                  }
+                }
+                const shape = await client.query<{ valid: boolean }>(
+                  "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb,$2) AS valid",
+                  [JSON.stringify(s), namespaceId],
+                );
+                const shapeValid = mode !== "missing pin" && mode !== "wrong subject";
+                assert.equal(shape.rows[0]?.valid, shapeValid);
+                const tryInsert = () =>
+                  client.query(
+                    `INSERT INTO occ.agent_revisions (id, namespace_id, agent_id, revision_number, admitted_spec, backend_id, admitted_at)
+                     VALUES ($1, $2, $3, 99, $4::jsonb, $5, now())`,
+                    [
+                      `rev_${randomUUID()}`,
+                      namespaceId,
+                      firstIssueAgentId,
+                      JSON.stringify(s),
+                      backendId,
+                    ],
+                  );
+                if (mode === "matched") {
+                  assert.equal((await tryInsert()).rowCount, 1);
+                } else {
+                  await assert.rejects(tryInsert, (err: unknown) => {
+                    const pgErr = err as { code?: string };
+                    assert.equal(pgErr.code, "23514");
+                    return true;
+                  });
+                }
+              } finally {
+                await client.query("ROLLBACK");
+                client.release();
+              }
+            });
+          }
+
+          // Revoking issues:write on the GitHub App installation updates the review hash and
+          // triggers withdrawOutsidePolicy for the revision holding an issues:write Source,
+          // while leaving the read-only peer revision untouched.
+          const savedIssues = github.installations[0]!.permissions.issues;
+          github.installations[0]!.permissions.issues = "read";
+          try {
+            const refreshed = await request(
+              "GET",
+              `/credential-clients/${clientId}/github-app/installations`,
+            );
+            assert.equal(refreshed.statusCode, 200, refreshed.body);
+            assert.ok(
+              await state.read((view) =>
+                view.operations.findWork(repositoryRemovalWorkKey(firstIssueRevisionId)),
+              ),
+              "revoking installation issues:write must queue withdrawal for the issues:write revision",
+            );
+            assert.equal(
+              await state.read((view) =>
+                view.operations.findWork(repositoryRemovalWorkKey(peerRevisionId)),
+              ),
+              undefined,
+              "revoking installation issues:write must not withdraw a read-only revision",
+            );
+            const rotateRevoked = await request(
+              "POST",
+              `${base}/credential-sources/${firstIssueSourceId}/rotate`,
+            );
+            assert.equal(rotateRevoked.statusCode, 409, rotateRevoked.body);
+            const afterOptions = await request(
+              "GET",
+              `${base}/agents/repository-options?${new URLSearchParams(pair)}`,
+            );
+            assert.equal(afterOptions.statusCode, 200, afterOptions.body);
+            for (const opt of afterOptions.json().data as {
+              repositoryRef: string;
+              githubSelection: { review: string };
+            }[]) {
+              assert.notEqual(
+                opt.githubSelection.review,
+                reviewsBefore.get(opt.repositoryRef),
+                "revoking installation issues:write must change the repository review hash",
+              );
+            }
+          } finally {
+            if (savedIssues !== undefined) {
+              github.installations[0]!.permissions.issues = savedIssues;
+            }
+          }
+        },
+      );
       return;
     }
     assert.ok(runtime.repositoryRegistry);
@@ -4644,6 +4920,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       expectedRepositoryIds: [fixtureRepositoryId],
       additionalPermissions: [
         { metadata: "read", contents: "write", pull_requests: "write" },
+        { metadata: "read", contents: "write", issues: "write" },
+        { metadata: "read", contents: "write", issues: "write", pull_requests: "write" },
         { metadata: "read", contents: "read" },
         { metadata: "read", contents: "write" },
       ],
@@ -5106,6 +5384,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       request("github.com", "POST", `${gitPath}/git-upload-pack`),
       request("github.com", "POST", `${gitPath}/git-receive-pack`),
       ...(api ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)] : []),
+      ...(api && scenario.kind === "discovery"
+        ? [request("api.github.com", "POST", `/repositories/${fixtureRepositoryId}/issues`)]
+        : []),
     ];
     const metadata = api ? [request("api.github.com", "GET", `/repos/${fixtureRepository}`)] : [];
     const expected = [modelRoute, ...metadata, ...repository];
