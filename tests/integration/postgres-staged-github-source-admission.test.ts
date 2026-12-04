@@ -6160,6 +6160,7 @@ function savedActionsCase(denyNamespace: boolean) {
       workflows: "write",
     } as const;
     const issueRepo = { repositoryId: "76", repository: "fixture/issues" };
+    const otherIssueRepo = { repositoryId: "78", repository: "fixture/another" };
     const issuePermissions = {
       metadata: "read",
       contents: "write",
@@ -6233,6 +6234,18 @@ function savedActionsCase(denyNamespace: boolean) {
             ],
           },
           {
+            ...otherIssueRepo,
+            repositoryRef: "other-issue",
+            namespaces: [
+              {
+                namespaceId,
+                profiles: ["github-repository"],
+                nativeGit: "v1",
+                permissions: issuePermissions,
+              },
+            ],
+          },
+          {
             ...namedActions,
             repositoryRef: "named-actions",
             namespaces: [
@@ -6260,12 +6273,14 @@ function savedActionsCase(denyNamespace: boolean) {
         prEnabledRepo.repositoryId,
         issueRepo.repositoryId,
         namedActions.repositoryId,
+        otherIssueRepo.repositoryId,
       ],
       allowRequestedSubset: true,
-      additionalRepositories: [prEnabledRepo, issueRepo, namedActions],
+      additionalRepositories: [prEnabledRepo, issueRepo, namedActions, otherIssueRepo],
       additionalPermissions: [
         sqlNarrowedPermissions,
         withheldPrPermissions,
+        { metadata: "read", contents: "write", issues: "write" },
         issuePermissions,
         namedPermissions,
         { metadata: "read", contents: "read", actions: "read" },
@@ -6304,6 +6319,7 @@ function savedActionsCase(denyNamespace: boolean) {
         { repository: prEnabledRepo.repository, access: "write" as const },
         { repository: issueRepo.repository, access: "write" as const },
         { repository: namedActions.repository, access: "write" as const },
+        { repository: otherIssueRepo.repository, access: "write" as const },
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
@@ -7273,6 +7289,69 @@ function savedActionsCase(denyNamespace: boolean) {
       { metadata: "read", contents: "write" },
       "ordinary Source enrollment lacks a qualifying recipient",
     );
+
+    await t.test("deploys two issue contributors in either selection order", async () => {
+      for (const refs of [
+        ["issue-only", "other-issue"],
+        ["other-issue", "issue-only"],
+      ]) {
+        const agent = await request("POST", `${base}/agents`, {
+          name: `Issue contributors ${randomUUID()}`,
+          configurationId: config.json().data.id,
+          executionMode: "dedicated",
+          harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+          credentialSources: [{ sourceId: modelSource.id }],
+          repositoryAccess: {
+            githubAppClientId: clientId,
+            defaultProfile: "github-repository",
+            repositories: refs.map((repositoryRef) => ({ repositoryRef, access: "write" })),
+          },
+        });
+        assert.equal(agent.statusCode, 201, agent.body);
+        const id = agent.json().data.id;
+        const deployed = await request("POST", `${base}/agents/${id}/deploy`, {});
+        assert.equal(deployed.statusCode, 202, deployed.body);
+        const revision = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, id, deployed.json().data.id),
+        );
+        assert.deepEqual(revision?.sandboxPolicy?.repositoryNetworkPolicy?.grants, [
+          { repository: "fixture/another", access: "write" },
+          { repository: "fixture/issues", access: "write" },
+        ]);
+        const policy = revision?.credentialDeployment;
+        assert.ok(policy);
+        const injection = policy.injectionPolicies.find(
+          ({ bindingRef }) => bindingRef === "repository",
+        );
+        assert.ok(injection);
+        const posts = ["POST /repositories/76/issues", "POST /repositories/78/issues"];
+        assert.deepEqual(apiOperations(injection.allowedRequests), posts);
+        assert.deepEqual(
+          apiOperations(policy.networkAccessPolicy.allowed).filter((route) =>
+            route.startsWith("POST "),
+          ),
+          posts,
+        );
+        const binding = policy.bindings.find(({ consumer }) => consumer.kind === "repository");
+        assert.ok(binding);
+        // The second selection may reuse the first Source. Check the one bound by this revision.
+        const source = await state.read((view) =>
+          view.credentialSources.findCredentialSource(namespaceId, binding.sourceRef.id),
+        );
+        assert.ok(
+          source?.ownerCapability === "token_service" && source.type === "github-app-installation",
+        );
+        assert.deepEqual(source.scope.permissions, {
+          metadata: "read",
+          contents: "write",
+          issues: "write",
+        });
+        assert.deepEqual(source.scope.repositories.map(({ repositoryId }) => repositoryId).sort(), [
+          "76",
+          "78",
+        ]);
+      }
+    });
 
     // Reload the actual issuer with Issues removed. Only the broader Source loses renewal.
     const registry = JSON.parse(await readFile(registryPath, "utf8"));

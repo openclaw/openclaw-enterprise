@@ -346,7 +346,13 @@ export function prepareOpenShellRepositorySource(
           );
           return match ? [{ repository: match.repository.toLowerCase(), access }] : [];
         });
-        return grants.length === requested.length ? grants : undefined;
+        if (grants.length !== requested.length) {
+          return undefined;
+        }
+        // Saved selections retain the operator's order. Admission expects verified names in canonical order.
+        return grants.sort((a, b) =>
+          a.repository < b.repository ? -1 : a.repository > b.repository ? 1 : 0,
+        );
       },
     };
   } catch {
