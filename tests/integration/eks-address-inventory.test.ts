@@ -40,6 +40,7 @@ test("prerequisite argument errors give directions without quoting private input
     [["--config"], /--help/u],
     [["--config", privateInput, "--help"], /--help/u],
     [["--config", privateInput, "--inventory-eks", clusterArn], /Choose either/u],
+    [["--inventory-eks", clusterArn, "--eks-inventory", privateInput], /Choose either/u],
     [["--config", `/dev/null/${privateInput}`], /readable JSON plan/u],
     [
       ["--inventory-eks", clusterArn, "--context", privateInput],
@@ -171,6 +172,66 @@ const denyAll = {
   kind: "Preference",
   credentialPluginPolicy: "DenyAll",
 };
+
+test("a saved EKS inventory must agree with the independent plan before any command runs", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-saved-inventory-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const calls = join(directory, "commands");
+  for (const name of ["aws", "kubectl"]) {
+    await writeCommand(directory, name, "exit 1", { log: calls });
+  }
+  const config = join(directory, "plan");
+  const saved = join(directory, "inventory");
+  const plan = {
+    kubeconfig: join(directory, "private-kubeconfig"),
+    context: "oce-test",
+    namespace: "default",
+    gatewayClass: { name: "eg", controllerName: "example.test/controller" },
+    controllers: [{ namespace: "default", name: "controller" }],
+    crds: [{ name: "gatewayclasses.gateway.networking.k8s.io", version: "v1" }],
+    eks: { clusterArn },
+  };
+  const inventory = {
+    context: plan.context,
+    checkedAt: "2026-11-03T12:34:56.789Z",
+    apiCidrs: ["10.0.0.1/32"],
+    eks: { clusterArn, webhookCidrs: ["10.0.0.2/32"] },
+  };
+  for (const [input, savedInventory, reason] of [
+    [plan, { ...inventory, context: "another" }, /context/u],
+    [
+      plan,
+      { ...inventory, eks: { ...inventory.eks, clusterArn: clusterArn + "-other" } },
+      /clusterArn/u,
+    ],
+    [{ ...plan, eks: undefined }, inventory, /clusterArn/u],
+    [{ ...plan, apiCidrs: inventory.apiCidrs }, inventory, /omit.*apiCidrs/iu],
+    [{ ...plan, eks: inventory.eks }, inventory, /omit.*webhookCidrs/iu],
+    [plan, { ...inventory, apiCidrs: ["10.0.0.0/24"] }, /apiCidrs/u],
+    [plan, { ...inventory, eks: { clusterArn } }, /webhookCidrs/u],
+    [plan, { ...inventory, checkedAt: "invalid" }, /checkedAt/u],
+    [plan, null, /inventory/u],
+  ] as const) {
+    await writeFile(config, JSON.stringify(input));
+    await writeFile(saved, JSON.stringify(savedInventory));
+    const result = runPrerequisites(["--config", config, "--eks-inventory", saved, "--json"], {
+      PATH: directory,
+    });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, reason);
+    await assert.rejects(readFile(calls), { code: "ENOENT" });
+  }
+  await writeFile(saved, "{private-incomplete-inventory");
+  const invalid = runPrerequisites(["--config", config, "--eks-inventory", saved], {
+    PATH: directory,
+  });
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.stdout, "");
+  assert.match(invalid.stderr, /readable --inventory-eks JSON/u);
+  assert.doesNotMatch(invalid.stderr, /private-incomplete-inventory/u);
+  await assert.rejects(readFile(calls), { code: "ENOENT" });
+});
 
 test("required kuberc rejects invalid policy or a conflicting opt-out before any command runs", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "oce-inventory-policy-"));

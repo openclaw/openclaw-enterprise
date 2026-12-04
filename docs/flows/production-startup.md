@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: "2026-12-03"
-last_updated_session: "authoring-run/9d63c001-36f9-4304-b0bd-120b039b25a1"
+last_updated_session: "authoring-run/0ec1e0e7-7c1b-4f57-ac48-e1c8082c5fef"
 ---
 
 # Production Startup Flow
@@ -82,15 +82,15 @@ Queries reconnect.
 
 `scripts/diagnose-kubernetes-prerequisites.ts:diagnose`
 [checks prerequisites](../guides/deploy/prerequisite-diagnosis.md).
-It pins kubeconfig and any selected `KUBERC` policy. Without a policy,
-`--require-kuberc` fails and exec needs explicit opt-out. Only `ENOENT` or
-`ECONNREFUSED` triggers a reconnect during proxy startup. On exit or timeout
-before connection, the tool reports no GET sent. It rechecks policy before
-each GET and never follows redirects or replays requests.
+It pins kubeconfig and `KUBERC`. Without policy, `--require-kuberc` fails
+and exec requires opt-out. Proxy connections retry only on `ENOENT` or
+`ECONNREFUSED`. Pre-connect exit or timeout reports no GET sent.
+Each GET rechecks policy without redirects or replays.
 Service checks compare NetworkPolicy egress grants.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
-verifies account, ARN, endpoint and CA before reading Service and EndpointSlice
-addresses. It compares TLS hostnames case-insensitively for ASCII and preserves kubectl's SNI.
+verifies account, ARN, endpoint and CA before Service and EndpointSlice reads
+(ASCII case-insensitive TLS hostname, unchanged SNI). `--eks-inventory` matches
+context and ARN before comparing saved and current addresses.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
@@ -366,6 +366,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 18:42: Reuse reviewed EKS addresses. (authoring-run/0ec1e0e7-7c1b-4f57-ac48-e1c8082c5fef - cc00d2a48c7144a642cb64d6259c7332a2ddd90c)
 
 - 2026-12-03 19:54: Document EKS hostname matching. (authoring-run/9d63c001-36f9-4304-b0bd-120b039b25a1 - 629bfb87f3d5e074f16d4abbd0794229ea32131c)
 

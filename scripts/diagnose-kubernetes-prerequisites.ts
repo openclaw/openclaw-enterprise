@@ -320,6 +320,44 @@ function serviceDependency(value: unknown): ServiceDependency | undefined {
   };
 }
 
+function withEksInventory(plan: unknown, inventory: unknown): unknown {
+  if (
+    !isObject(inventory, ["context", "checkedAt", "apiCidrs", "eks"]) ||
+    !isObject(inventory.eks, ["clusterArn", "webhookCidrs"])
+  ) {
+    throw new DiagnosticError("--eks-inventory requires the JSON output of --inventory-eks.");
+  }
+  const { checkedAt } = inventory;
+  if (
+    typeof checkedAt !== "string" ||
+    !Number.isFinite(Date.parse(checkedAt)) ||
+    new Date(checkedAt).toISOString() !== checkedAt
+  ) {
+    throw new DiagnosticError(
+      "The EKS inventory needs the checkedAt timestamp from --inventory-eks.",
+    );
+  }
+  if (!isObject(plan) || !isObject(plan.eks)) {
+    throw new DiagnosticError(
+      "With --eks-inventory, specify context and eks.clusterArn in the plan.",
+    );
+  }
+  if (plan.context !== inventory.context || plan.eks.clusterArn !== inventory.eks.clusterArn) {
+    throw new DiagnosticError("The EKS inventory context and eks.clusterArn must match the plan.");
+  }
+  if (plan.apiCidrs !== undefined || plan.eks.webhookCidrs !== undefined) {
+    throw new DiagnosticError(
+      "With --eks-inventory, omit apiCidrs and eks.webhookCidrs from the plan.",
+    );
+  }
+  // Only supply the expected addresses. Normal plan validation and live reads still apply.
+  return {
+    ...plan,
+    apiCidrs: inventory.apiCidrs,
+    eks: { ...plan.eks, webhookCidrs: inventory.eks.webhookCidrs },
+  };
+}
+
 function validateConfig(value: unknown): DiagnosticPlan {
   if (
     !isObject(value, [
@@ -1920,10 +1958,12 @@ process.on("SIGTERM", terminate);
 
 const help = `Check Kubernetes installation prerequisites or collect EKS addresses (read-only).
 
-  node scripts/diagnose-kubernetes-prerequisites.ts --config FILE [--json] [--require-kuberc]
+  node scripts/diagnose-kubernetes-prerequisites.ts --config FILE [--json] [--require-kuberc] [--eks-inventory FILE]
   node scripts/diagnose-kubernetes-prerequisites.ts --inventory-eks CLUSTER_ARN --kubeconfig FILE --context NAME [--require-kuberc]
 
 --config reads a JSON plan. Add --json for a JSON report. Inventory prints JSON.
+--eks-inventory uses reviewed --inventory-eks output for both expected address lists.
+Keep context and eks.clusterArn in the plan. Diagnosis compares the lists with fresh reads.
 -h, --help shows this help without reading configuration or contacting the cluster.
 
 A kubeconfig can run a login helper under your account. Both commands honor an
@@ -1944,6 +1984,7 @@ function commandOptions(args: string[]) {
         config: { type: "string" },
         json: { type: "boolean", default: false },
         "inventory-eks": { type: "string" },
+        "eks-inventory": { type: "string" },
         "require-kuberc": { type: "boolean", default: false },
         kubeconfig: { type: "string" },
         context: { type: "string" },
@@ -1968,7 +2009,12 @@ async function main(): Promise<void> {
     (commandEnv.KUBERC !== undefined && commandEnv.KUBERC !== "off") ||
     (commandEnv.KUBECTL_KUBERC !== undefined && commandEnv.KUBECTL_KUBERC !== "false");
   let config: DiagnosticPlan | InventoryPlan;
-  if (values["inventory-eks"] !== undefined && values.config === undefined && !values.json) {
+  if (
+    values["inventory-eks"] !== undefined &&
+    values.config === undefined &&
+    values["eks-inventory"] === undefined &&
+    !values.json
+  ) {
     if (!values.kubeconfig || !values.context) {
       throw new DiagnosticError(
         "Supply both --kubeconfig FILE and --context NAME for EKS inventory. Run with --help for usage.",
@@ -2000,6 +2046,17 @@ async function main(): Promise<void> {
       throw new DiagnosticError(
         "Check that --config points to a readable JSON plan. Run with --help for usage.",
       );
+    }
+    if (values["eks-inventory"] !== undefined) {
+      let inventory: unknown;
+      try {
+        inventory = JSON.parse(await readFile(values["eks-inventory"], "utf8"));
+      } catch {
+        throw new DiagnosticError(
+          "Check that --eks-inventory points to readable --inventory-eks JSON.",
+        );
+      }
+      plan = withEksInventory(plan, inventory);
     }
     config = validateConfig(plan);
   } else {
