@@ -661,8 +661,11 @@ test("A policy read grant after the page loaded shows the policy on the first vi
   assert.equal(record(record(await (await answer).json()).data).sandboxPolicyRead, false);
   await settlePageRequests(page);
 
+  const policy = page.getByRole("tab", { name: "Policy denials", exact: true });
+  assert.equal(await policy.count(), 0);
   role.permissions.push({ action: "read", resourceKind: "sandbox_policy" });
-  await page.getByRole("tab", { name: "Policy denials", exact: true }).click();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await policy.click();
   const tab = page.locator(".sandbox-policy");
   await tab.getByText("0 explicit rules", { exact: true }).waitFor();
   await settlePageRequests(page);
@@ -1714,6 +1717,14 @@ test("Agent PATCH checks first GitHub assignment expectations without starting d
     body: { ...clear, expectedRepositoryAssignmentVersion: null },
   });
   assert.equal(nullClear.status, 409);
+  const nullWithoutRepositoryAccess = await fixture.request("PATCH", agentPath, {
+    body: { configurationId, expectedRepositoryAssignmentVersion: null },
+  });
+  assert.equal(nullWithoutRepositoryAccess.status, 409);
+  assert.equal(nullWithoutRepositoryAccess.body.error.code, "RESOURCE_CONFLICT");
+  assert.deepEqual(nullWithoutRepositoryAccess.body.error.details, [
+    { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+  ]);
   const cleared = await fixture.request("PATCH", agentPath, {
     body: {
       ...clear,
@@ -1723,6 +1734,11 @@ test("Agent PATCH checks first GitHub assignment expectations without starting d
   assert.equal(cleared.status, 200);
   assert.equal(cleared.data.repositoryAssignmentVersion, undefined);
   assert.equal(cleared.data.repositoryAccess.githubInstallationId, undefined);
+  const nullUnassignedWithoutRepositoryAccess = await fixture.request("PATCH", agentPath, {
+    body: { configurationId, expectedRepositoryAssignmentVersion: null },
+  });
+  assert.equal(nullUnassignedWithoutRepositoryAccess.status, 200);
+  assert.equal(nullUnassignedWithoutRepositoryAccess.data.repositoryAssignmentVersion, undefined);
 
   // An absence expectation never grants authority to assign the account.
   const member = await fixture.createNamespaceMember("initial-assignment-editor", namespaceId, [

@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { defaultAgentModel } from "../apps/controller/src/console/agents/starter-model.mts";
 import { deriveNativeAdminHost } from "../apps/controller/src/gateway/native-admin-host.ts";
-import { isName, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
+import { isName, isSecretId, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
 import { createFirstAgentApi, type FirstAgentApi } from "./first-agent-api.ts";
 import { findFirstAgentSecret } from "./first-agent-database.ts";
 import { collectFirstAgentDiagnostics } from "./first-agent-diagnostics.ts";
@@ -1071,19 +1071,20 @@ async function main(options: Options) {
 
   await withRecord(local.directory, options.name, async (existing, save) => {
     const configuredModel = process.env.OPENCLAW_FIRST_AGENT_MODEL;
-    // Refuse an older helper's record before the model check reads it.
-    const reused: unknown =
-      existing &&
-      reuseFirstAgentRecord(existing, {
-        name: options.name,
-        namespaceId: namespace.id,
-        harness: options.harness,
-        sandboxDriver: local.sandboxDriver,
-        controlUi: options.controlUi,
-      });
+    // Validate every saved record before the model check reads it.
+    const reused =
+      existing === undefined
+        ? undefined
+        : reuseFirstAgentRecord(existing, {
+            name: options.name,
+            namespaceId: namespace.id,
+            harness: options.harness,
+            sandboxDriver: local.sandboxDriver,
+            controlUi: options.controlUi,
+          });
     const model: unknown = selectFirstAgentModel(configuredModel, existing);
     const record: Fields =
-      reused == null
+      reused === undefined
         ? {
             version: 3,
             authMethod:
@@ -1118,11 +1119,20 @@ async function main(options: Options) {
     ) {
       throw new Error("Select only one model authentication method.");
     }
+    if (
+      record.sandboxDriver !== "openshell" &&
+      record.secretId !== undefined &&
+      !isSecretId(record.secretId)
+    ) {
+      throw new Error(
+        "The local first-Agent record has an invalid saved Secret reference. Keep the record. Ask the Local Setup operator to find the default Namespace ID with occ namespace list, then check the recorded Secret name with occ --namespace <namespace-id> secret list. A new Agent name starts a separate run.",
+      );
+    }
     // A repeat turn on an existing revision does not need the provisioning controller.
     if (!record.agentId || options.replaceKey) {
       await checkProvisioning();
     }
-    if (!existing) {
+    if (existing === undefined) {
       await save(record);
     }
     const agents = await api("GET", `${base}/agents`);

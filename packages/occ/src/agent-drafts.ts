@@ -1116,25 +1116,27 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           agent.repositoryAccess,
           review,
         );
-        const removesAssignment =
-          agent.repositoryAccess?.githubInstallationId !== undefined &&
-          repositoryAccess.githubInstallationId === undefined;
-        const expected = input.expectedRepositoryAssignmentVersion;
-        const current = agent.repositoryAccess?.assignmentVersion;
-        const assignmentChanged =
-          expected === null
-            ? agent.repositoryAccess?.githubInstallationId !== undefined
-            : (removesAssignment || expected !== undefined) && (!current || expected !== current);
-        // A prepared edit must also use the assignment it observed before discovery.
-        if (
-          (review !== undefined && review.previousAssignmentVersion !== current) ||
-          assignmentChanged
-        ) {
-          throw new ResourceStateConflictError(
-            "The GitHub account assignment changed. Reload the Agent before saving.",
-            [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
-          );
-        }
+      }
+      const removesAssignment =
+        repositoryAccess !== undefined &&
+        agent.repositoryAccess?.githubInstallationId !== undefined &&
+        repositoryAccess.githubInstallationId === undefined;
+      const expected = input.expectedRepositoryAssignmentVersion;
+      const current = agent.repositoryAccess?.assignmentVersion;
+      const assignmentChanged =
+        expected === null
+          ? agent.repositoryAccess?.githubInstallationId !== undefined
+          : (removesAssignment || expected !== undefined) && (!current || expected !== current);
+      // Any supplied precondition or assignment removal must match the current assignment
+      // version, and a prepared edit must still use the assignment it observed before discovery.
+      if (
+        (review !== undefined && review.previousAssignmentVersion !== current) ||
+        assignmentChanged
+      ) {
+        throw new ResourceStateConflictError(
+          "The GitHub account assignment changed. Reload the Agent before saving.",
+          [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
+        );
       }
       // The pair as it will be stored. A pending workspace setup is delivered by the first
       // deployment, so it is checked against the Configuration this update names. A completed
