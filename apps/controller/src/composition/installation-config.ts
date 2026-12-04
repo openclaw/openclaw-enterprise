@@ -61,7 +61,7 @@ import type {
 import { asRecord } from "@openclaw-enterprise/utils";
 import { readFile } from "node:fs/promises";
 import { X509Certificate } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { isAbsolute, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   Backend,
@@ -687,10 +687,92 @@ function selectGitHubRepositoryDelivery(
 const RETIRED_CREDENTIAL_DRIVERS_ADVICE =
   "Select TokenService and a Sandbox that provides Credential Proxy, such as OpenShell or Strands Box. See docs/guides/deploy/production-upgrade-credentials.md.";
 
+const chartOpenShellMounts = {
+  client: {
+    directory: "/etc/openclaw/openshell",
+    marker: "OCC_CHART_OPENSHELL_CLIENT_DIRECTORY",
+    setting: "backend.openshell.clientSecretName",
+  },
+  operator: {
+    directory: "/etc/openclaw/openshell-operator",
+    marker: "OCC_CHART_OPENSHELL_OPERATOR_DIRECTORY",
+    setting: "backend.openshell.operatorSecretName",
+  },
+} as const;
+
+type ChartOpenShellMount = (typeof chartOpenShellMounts)[keyof typeof chartOpenShellMounts];
+
+function requireChartOpenShellFiles(
+  configuration: OpenShellBackendDefinition["configuration"],
+  index: number,
+  environment: Readonly<Record<string, string | undefined>>,
+): void {
+  const { client, operator } = chartOpenShellMounts;
+  const managed = Object.values(chartOpenShellMounts).filter((mount) => {
+    const value = environment[mount.marker];
+    if (value !== undefined && value !== mount.directory) {
+      throw new ChartListenerMismatchError(
+        `${mount.marker} must be ${mount.directory} or unset.`,
+        "",
+      );
+    }
+    return value !== undefined;
+  });
+  if (managed.length === 0) {
+    return;
+  }
+
+  // The hook has the chart's mount layout, so it can check filenames without opening the files.
+  function checkFile(
+    field: string,
+    file: string,
+    projection?: readonly [mount: ChartOpenShellMount, filename: string],
+  ) {
+    const normalized = posix.normalize(file);
+    const mount = managed.find(
+      ({ directory }) => normalized === directory || normalized.startsWith(`${directory}/`),
+    );
+    if (mount === undefined) {
+      return;
+    }
+    const setting = `backend.${index}.configuration.${field}`;
+    const label = `backend[${index}].configuration.${field}`;
+    if (projection?.[0] !== mount) {
+      throw new ChartListenerMismatchError(
+        `${label} must refer to a file outside ${mount.directory}, which Helm ${mount.setting} reserves for its TLS files.`,
+        setting,
+      );
+    }
+    const expected = `${mount.directory}/${projection[1]}`;
+    if (file !== expected) {
+      throw new ChartListenerMismatchError(
+        `${label} must use ${expected}, where Helm ${mount.setting} mounts it.`,
+        setting,
+      );
+    }
+  }
+
+  const { auth, operatorTls, rootCertificatePath } = configuration;
+  if (auth?.mode === "mtls") {
+    checkFile("auth.certificatePath", auth.certificatePath, [client, "tls.crt"]);
+    checkFile("auth.privateKeyPath", auth.privateKeyPath, [client, "tls.key"]);
+  } else if (auth?.mode === "bearerTokenFile") {
+    checkFile("auth.path", auth.path);
+  }
+  if (rootCertificatePath !== undefined) {
+    checkFile("rootCertificatePath", rootCertificatePath, [client, "ca.crt"]);
+  }
+  if (operatorTls !== undefined) {
+    checkFile("operatorTls.certificatePath", operatorTls.certificatePath, [operator, "tls.crt"]);
+    checkFile("operatorTls.privateKeyPath", operatorTls.privateKeyPath, [operator, "tls.key"]);
+  }
+}
+
 function backendConfiguration(
   value: unknown,
   serviceAccount: InstallationStartupConfiguration["drivers"]["service_account"],
   repoSelection: InstallationStartupConfiguration["repository"],
+  environment: Readonly<Record<string, string | undefined>>,
 ): readonly BackendDefinition[] {
   const backends = validateBackendDefinitions(value ?? []);
   if (serviceAccount !== undefined && !backends.some((backend) => backend.type === "chatgpt")) {
@@ -699,8 +781,9 @@ function backendConfiguration(
   if (repoSelection !== undefined && !backends.some((backend) => backend.type === "github")) {
     throw new Error("repository requires an owning backend entry with type github.");
   }
-  for (const backend of backends) {
+  for (const [index, backend] of backends.entries()) {
     if (backend.type === "openshell") {
+      requireChartOpenShellFiles(backend.configuration, index, environment);
       continue;
     }
     if (backend.type === "github") {
@@ -1023,7 +1106,12 @@ async function composeInstallationConfiguration(
       },
     ]);
   }
-  const backends = backendConfiguration(configuration.backend, serviceAccount, repoSelection);
+  const backends = backendConfiguration(
+    configuration.backend,
+    serviceAccount,
+    repoSelection,
+    environment,
+  );
   const openShellBackend = backends.find(
     (backend): backend is OpenShellBackendDefinition => backend.type === "openshell",
   );
