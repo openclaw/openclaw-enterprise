@@ -231,7 +231,7 @@ Use an OCE-managed Namespace, `occ` TokenService and matching pinned companion. 
 
 1. Enroll the Source. Save a stopped Dedicated Codex draft to get the Agent ID. For a custom Template, use the Agent API. List the Source in `credentialSources` and set `harnessAuth: { method: "credential_source", sourceId }`.
 2. Grant the deployer and Agent `credential_source:operate`. Configure the endpoint and `kubernetes.stockLauncher.agentGrants` together. Allow only requests **every process in this Agent** may make.
-3. Deploy. For a custom Responses endpoint, supply the matching `harnessOverrides.modelProvider`.
+3. Deploy. For a custom Responses endpoint, supply the matching `harnessOverrides.modelProvider`. Before releasing a held launcher, Box asks the Worker to recheck access. A denial blocks that release. See [managed startup](../../flows/strands-box-companion.md#managed-source-startup).
 
 Choose the endpoint on port 443.
 

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
+last_updated_session: "authoring-run/7457906f-fb83-4ed5-9b35-8c925a4b45d4"
 ---
 
 # Run the Strands Box companion
@@ -140,7 +140,7 @@ shutdown to a running Box. Dedicated keys remain startup snapshots.
 
 ### Managed Source startup
 
-In [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source),
+In [staged mode](../reference/drivers/strands-box.md#use-a-managed-model-source),
 the [Box compiler](../../apps/controller/src/drivers/sandbox/strands-box/model.ts)
 uses the admitted network policy for connections. For each Source, only its
 injection rules allow Box to replace the placeholder. The operator must allow
@@ -155,17 +155,18 @@ For Codex OAuth, the Worker releases the account ID, plan and FedRAMP setting
 from the Source. Codex forms its account headers and sends the placeholder
 over HTTPS. Verify procfs masks separately.
 
-Credential Proxy checks CREATE replies, rereads the Secret even after lost
-replies and preserves it on adoption. TokenService verifies values and versions.
-Before each Secret or release CREATE, the Worker checks the selected Drivers, verifier and observer. For first release it
-matches rotating token expiry against TokenService and checks the earliest deadline.
-Expiry blocks CREATE (`CREDENTIAL_ACTIVATION_PENDING`). Persistent delay fails
-at the convergence deadline (normally 15 minutes). Static credentials have no
-staged deadline. Validity can change during the write.
+Credential Proxy rereads the Secret after creation or a lost reply. TokenService
+verifies values, versions and expiry. Before a new release, Box calls the
+Worker through `authorizeStagedRelease`. The Worker rechecks its claim, the
+revision, both principals' grants and the approved Sources. A refusal keeps
+the launcher idle. Box checks ownership and expiry again before writing the
+release. Access can still change during that write.
 
-Sandbox can recover a matching release after expiry. A replacement launcher
-cannot reuse it. Stop and redeploy to replace the immutable seed. Retirement
-confirms Pod and credential removal before settling withdrawal.
+Expiry blocks creation (`CREDENTIAL_ACTIVATION_PENDING`). Persistent delay
+fails at the convergence deadline, normally 15 minutes. Static keys have no
+deadline. Sandbox can recover an existing matching release after expiry.
+A replacement launcher cannot reuse it. Stop and redeploy for a new seed.
+Retirement confirms Pod and credential removal before settling withdrawal.
 
 <a id="git-renewal-after-release"></a>
 
@@ -273,6 +274,6 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
-- 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
+- 2026-12-04 22:55: Explain the Worker grant check before a new release (authoring-run/7457906f-fb83-4ed5-9b35-8c925a4b45d4 - 7e6ed508584ca2770dc41a7140da2be97c692bbd)
 
-Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).
+[Earlier entries](strands-box-companion/history.md)
