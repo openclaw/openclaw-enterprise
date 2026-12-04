@@ -30,6 +30,7 @@ gatewayConfig:
   # gateway-mediated service URLs this chart disables by default.
   openshell.gateway:
     enable_gateway_service_routing: true
+    enable_sandbox_updates: true
   openshell.drivers.kubernetes:
     allowed_pod_labels:
       - openclaw.dev/*
