@@ -227,6 +227,7 @@ test("IAM decision reasons must be strings before an installation-admin read", a
   });
   t.after(() => app.close());
   const session = await signInToControllerApp(app, authFixture);
+  assert.equal(protectedReads, 0, "startup and sign-in must not read the protected setting");
   const read = () =>
     injectJson(app, "GET", "/observability", { session, remoteAddress: "127.0.0.1" });
 
