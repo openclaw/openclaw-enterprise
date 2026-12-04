@@ -141,6 +141,12 @@ current state cannot identify which request committed.
   sign-in again. Use a connector that orders writes per user and discards
   superseded retries. Verify withdrawal after outstanding requests settle.
 
+A connector that cached the inactive profile can report a successful sync
+without sending a withdrawal. If the directory shows the user as inactive
+but `GET /Users/{id}` still returns `active: true`, stop pending retries.
+Send a SCIM PATCH to that ID replacing `active` with `false`. Read the User
+again and confirm `active: false` before relying on the withdrawal.
+
 ## Groups and memberships
 
 `/Groups` supports the same operations and pagination. On first sync, OCE

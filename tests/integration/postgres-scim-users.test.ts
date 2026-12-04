@@ -1089,9 +1089,14 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       );
       await check("/Users/" + other.id, "GET", 404);
       assert.equal((await check(path, "GET", 200)).active, false);
-      await check(path, "PATCH", 200, patch(true));
     },
   );
+  // Recover a lost activation response by ID before withdrawing access again.
+  const activation = await request(path, "PATCH", patch(true));
+  assert.equal(activation.status, 200);
+  assert.ok(activation.body);
+  await activation.body.cancel();
+  assert.equal((await check(path, "GET", 200)).active, true);
   const cookie = await assertConsoleSignIn(app, (await login(subject)).callback, user.id);
   const principal = await accountPrincipalId(pool, user.id);
   const grants = await pool.query(
@@ -1132,6 +1137,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     0,
   );
   assert.ok(!(await currentSession(app, cookie))?.user);
+  assert.equal((await check(path, "GET", 200)).active, false);
   assert.equal(
     (await check(path, "PUT", 200, { ...profile, externalId: metadataSubject })).active,
     false,
