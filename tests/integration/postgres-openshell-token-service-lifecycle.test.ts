@@ -11,7 +11,11 @@ import {
 } from "../../apps/controller/src/backends/openshell/backend.ts";
 import type { OpenShellStoredProviderProfile } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
-import { createPostgresOpenShellTokenService } from "../helpers/postgres-openshell-token-service.ts";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
+import {
+  connectPostgresOpenShellTokenService,
+  createPostgresOpenShellTokenService,
+} from "../helpers/postgres-openshell-token-service.ts";
 
 function credentialEnvironment(profile: OpenShellStoredProviderProfile | undefined): string {
   const credentials = profile?.definition?.credentials;
@@ -33,6 +37,7 @@ test(
   "OpenShell TokenService keeps managed Source material in the native Gateway through update and deletion",
   options,
   async (t) => {
+    const management = await createPostgresOpenShellTokenService(t);
     const {
       app,
       inject,
@@ -45,7 +50,7 @@ test(
       verifier,
       owner,
       occSecretStorage,
-    } = await createPostgresOpenShellTokenService(t);
+    } = management;
 
     const original = randomUUID();
     const deniedValue = randomUUID();
@@ -135,6 +140,45 @@ test(
       (await readNativeValue()) === original,
       "The native Provider must contain the enrolled key.",
     );
+
+    const operator = await connectPostgresOpenShellTokenService(t, { operatorTls: true });
+    t.after(() => operator.backend.client.close());
+    operator.occSecretStorage.addNamespace(namespaceId);
+
+    // Both controllers authorize the same caller and Source. Only the operator can supply
+    // the bot credential to Slack. Capture that outbound request without contacting Slack.
+    const bot = `xoxb-${randomUUID()}`;
+    const enrolled = await inject("POST", base, {
+      name: "Directory bot",
+      type: "static",
+      secret: bot,
+    });
+    assert.equal(enrolled.statusCode, 201);
+    const sourceId: string = enrolled.json().data.id;
+    const calls: string[] = [];
+    const slack = new SlackChannelDriver(async (url, init) => {
+      const path = new URL(url instanceof Request ? url.url : url).pathname;
+      calls.push(path);
+      assert.ok(new Headers(init?.headers).get("authorization") === `Bearer ${bot}`);
+      return Response.json(
+        path === "/api/auth.test"
+          ? { ok: true, bot_id: "BBOT", team_id: "TTEAM" }
+          : { ok: true, channels: [{ id: "CONE", name: "example" }] },
+      );
+    });
+    for (const { controller: target, computeId } of [management, operator]) {
+      target.selectDriver("compute", computeId);
+      target.installChannelDrivers([{ provider: "slack", driver: slack }]);
+    }
+    const lookup = `/namespaces/${namespaceId}/channel-directory/lookup`;
+    const query = { provider: "slack", sourceId, kind: "channels", query: "example" };
+    assert.equal((await inject("POST", lookup, query)).statusCode, 409);
+    assert.deepEqual(calls, []);
+    const found = await operator.inject("POST", lookup, query);
+    assert.equal(found.statusCode, 200);
+    assert.deepEqual(found.json().data.candidates, [{ id: "CONE", name: "example" }]);
+    assert.deepEqual(calls, ["/api/auth.test", "/api/conversations.list"]);
+    assert.equal((await inject("DELETE", `${base}/${sourceId}`)).statusCode, 204);
 
     const account = { email: `b3-reader-${randomUUID()}@example.test`, password: randomUUID() };
     const createdAccount = await inject("POST", "/api/auth/accounts", {

@@ -566,6 +566,46 @@ export function githubPullRequestCreationRequest(repository: string) {
   } satisfies DeploymentRequestMatch;
 }
 
+const canonicalRepositoryPattern = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/;
+
+/** Bind the verified repository slug on both runtimes. Only their Agent subject differs. */
+export function githubIssueCreationRequest(
+  repository: string,
+  caller: { binary: "/**"; subject?: never } | { subject: "agent"; binary?: never },
+) {
+  const normalized = repository.toLowerCase();
+  if (!canonicalRepositoryPattern.test(normalized) || normalized.endsWith(".git")) {
+    throw new Error("A verified GitHub repository name is required.");
+  }
+  return {
+    ...caller,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: `/repos/${normalized}/issues` },
+  } satisfies DeploymentRequestMatch;
+}
+
+export function isGitHubIssueCreationRequest(request: DeploymentRequestMatch): boolean {
+  const match =
+    request.requestPolicy?.type === "http"
+      ? /^\/repos\/([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99})\/issues$/u.exec(
+          request.requestPolicy.path,
+        )
+      : null;
+  const repository = match?.[1];
+  return (
+    repository !== undefined &&
+    !repository.endsWith(".git") &&
+    isDeepStrictEqual(
+      request,
+      githubIssueCreationRequest(
+        repository,
+        request.subject === "agent" ? { subject: "agent" } : { binary: "/**" },
+      ),
+    )
+  );
+}
+
 function registryGrantId(
   registry: GitHubRepositoryRegistry,
   fields: Readonly<Record<string, unknown>>,
@@ -923,6 +963,7 @@ function narrowNativeGitPermissions(
 function narrowGitHubRepositorySourcePermissions(
   selected: readonly NonNullable<ReturnType<typeof resolveRepositoryNamespacePolicy>>[],
   permissions: Readonly<Record<string, string>>,
+  createIssues: boolean,
 ): Readonly<Record<string, string>> {
   const contents = permissions.contents;
   const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
@@ -935,6 +976,7 @@ function narrowGitHubRepositorySourcePermissions(
     ...(contents !== undefined && { contents }),
     ...(workflows !== undefined && { workflows }),
     ...(createPullRequests && { pull_requests: "write" }),
+    ...(createIssues && { issues: "write" }),
   });
 }
 
@@ -1019,7 +1061,7 @@ export function resolveSelectedRepositoryScope(
     const policy = repo.namespaces.find((p) => p.namespaceId === namespaceId)!;
     return { repo, policy };
   });
-  const { permissions, repositories } = repositoryCredentialScope(
+  const { permissions, repositories, createIssues } = repositoryCredentialScope(
     registry,
     selected.map(({ repo, policy }) => ({ repository: repo, policy })),
   );
@@ -1031,6 +1073,7 @@ export function resolveSelectedRepositoryScope(
   return Object.freeze({
     repositories,
     permissions,
+    createIssues,
     requiresNetworkPolicy: selected.some(({ policy }) => policy.apiLimits !== undefined),
     ...(nativeGitModes.size > 1 && { mixedNativeGit: true }),
     ...(nativeGitModes.size === 1 && nativeGitModes.has("v1") && { nativeGit: "v1" as const }),
@@ -1043,6 +1086,7 @@ export function resolveGitHubRepositorySourceScope(
   registry: GitHubRepositoryRegistry,
   namespaceId: string,
   selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
+  deployment = false,
 ) {
   if (!selection.length || selection.length > 16) {
     throw new Error("invalid-selected-repository-set");
@@ -1068,10 +1112,14 @@ export function resolveGitHubRepositorySourceScope(
   ) {
     throw new Error("invalid-selected-repository-set");
   }
-  const { repositories, permissions } = repositoryCredentialScope(registry, selected);
+  const { repositories, permissions, createIssues } = repositoryCredentialScope(registry, selected);
   return {
     repositories,
-    permissions: narrowGitHubRepositorySourcePermissions(selected, permissions),
+    permissions: narrowGitHubRepositorySourcePermissions(
+      selected,
+      permissions,
+      deployment && createIssues,
+    ),
   };
 }
 
@@ -1101,5 +1149,13 @@ function repositoryCredentialScope(
       ? (a, b) => Number(a.repositoryId) - Number(b.repositoryId)
       : (a, b) => a.repository.localeCompare(b.repository, "en"),
   );
-  return { repositories: Object.freeze(repositories), permissions };
+  // An issue may name a parent on any repository covered by this token.
+  const createIssues =
+    registry.live === true &&
+    permissions.contents === "write" &&
+    selected.every(
+      ({ repository, policy }) =>
+        repository.repositoryId !== undefined && scopedRestPermissions(policy)?.createIssues,
+    );
+  return { repositories: Object.freeze(repositories), permissions, createIssues };
 }

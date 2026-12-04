@@ -53,8 +53,8 @@ type RecordSelection = {
  * PAT needs OpenShell (finding 1798).
  */
 export function reuseFirstAgentRecord<T>(existing: T, selection: RecordSelection): T {
-  const saved = fields(existing);
-  if (saved.version !== 3 || saved.authMethod === undefined) {
+  const saved = optionalFields(existing);
+  if (saved?.version !== 3 || saved.authMethod === undefined) {
     throw new Error(
       "This Agent name has a saved record this helper does not recognize. The recorded resources were not changed. To keep using that Agent, recover the record with a helper that understands it. Choosing a new Agent name starts a different Agent.",
     );
