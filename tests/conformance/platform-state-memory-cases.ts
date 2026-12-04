@@ -300,19 +300,27 @@ export async function completeAgentDeletion(): Promise<void> {
   // The audit is readable only inside a transaction.
   await store.transact(async (unit) => {
     const events = (await unit.audit.list()).filter(
-      (event) => event.action === "openclaw.agents.lifecycle.delete",
+      (event) => event.action === "agent.deletion.completed",
     );
     assert.equal(events.length, 1);
     const [event] = events;
     assert.ok(event);
-    assert.equal(event.actorId, actorId);
+    assert.equal(event.actorId, "unresolved");
+    assert.deepEqual(event.actor, { unresolved: true });
     assert.equal(event.outcome, "success");
     assert.deepEqual(event.resource, {
       kind: "agent",
       id: agent.id,
       namespaceId: namespace.id,
     });
-    assert.deepEqual(event.details, { reasonCode: "AGENT_DELETED", attemptCount: 1 });
+    assert.deepEqual(event.details, {
+      reasonCode: "AGENT_DELETED",
+      attemptCount: 1,
+      deletedAgentId: agent.id,
+      requestedByActorId: actorId,
+      deletedAt: event.occurredAt,
+      auditDisposition: "keep",
+    });
   });
   assert.deepEqual(
     store
