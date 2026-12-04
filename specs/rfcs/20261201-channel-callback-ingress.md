@@ -91,8 +91,8 @@ Configuration save, deployment admission, and preparation, for each enabled
 provider whose Driver has the method.
 
 The Driver returns the Agent's Configuration with its callback settings
-applied, as the Sandbox Driver's `configureAgent()` does. OCC validates the
-result and stores it in the Agent revision. The Driver throws
+applied, as the Sandbox Driver's `configureAgent()` does. Kubernetes Compute
+deploys that Configuration to the Agent's Gateway. The Driver throws
 `ConfigurationHarnessError`, which names the setting and never its value, for
 a Configuration that it cannot serve.
 
@@ -107,7 +107,7 @@ so that the handler stays on the main port. It refuses:
 - app and tenant IDs that are not literal GUIDs, because the Driver uses them
   as written.
 
-Kubernetes Compute keeps no Teams rule.
+Kubernetes Compute keeps no Teams callback rule.
 
 ### Route
 
