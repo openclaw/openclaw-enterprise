@@ -355,19 +355,26 @@ function matchesEmpty(pattern: string) {
   }
 }
 
-// Whether a control of `kind` can show `value`. Another shape (a group that is not an object,
-// text that is a Secret reference or another object, a number or a switch that holds text) is
-// edited as JSON, so the control cannot replace or hide it.
+// Whether a control of `kind` can show `value`. Another shape (a group or named entries that
+// are not an object, a list that is not one, text that is a Secret reference or another object,
+// a number or a switch that holds text) is edited as JSON, so the control cannot replace or hide
+// it.
 function fits(kind: Kind, value: unknown) {
   switch (kind) {
     case "group":
+    case "map":
       return isRecord(value);
+    case "objlist":
+      return Array.isArray(value);
+    case "list":
+      // One value can stand for a list of one.
+      return Array.isArray(value) || typeof value !== "object";
     case "number":
       return typeof value === "number";
     case "bool":
       return typeof value === "boolean";
     default:
-      return !INLINE.has(kind) || typeof value !== "object" || value === null;
+      return typeof value !== "object" || value === null;
   }
 }
 
@@ -777,13 +784,24 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     valid = () => true,
   ) {
     let typing = false;
+    // The value when the reader began to type.
+    let start: unknown;
     // The documents before and after the emptied box removed its key.
     let emptied: { before: Document; after: Document } | undefined;
     input.addEventListener("input", () => {
+      if (!typing) {
+        start = getAt(current, path);
+        typing = true;
+      }
       if (!valid()) {
+        // Text that is no value ("12e") leaves the setting as it was, not at the digits typed
+        // before it, which the reader did not choose.
+        emptied = undefined;
+        if (getAt(current, path) !== start) {
+          track(path, start);
+        }
         return;
       }
-      typing = true;
       const value = typed();
       if (value === undefined) {
         const before = emptied?.before ?? current;
@@ -1328,7 +1346,8 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     return [...new Set(fixed.map(display))];
   }
 
-  function chips(field: Field, value: unknown) {
+  // `name` names the text box where the row's label does not: in an opened list.
+  function chips(field: Field, value: unknown, name?: string) {
     const { node, path } = field;
     const items: unknown[] = Array.isArray(value) ? value : value === undefined ? [] : [value];
     const id = idOf(path);
@@ -1378,6 +1397,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
       list: listId,
       autocomplete: "off",
       spellcheck: "false",
+      ...(name ? { "aria-label": name } : {}),
       // An empty list still reads as a list, not as one text value. One that is set says so.
       placeholder: Array.isArray(value) && !value.length ? "Empty. Add a value…" : "Add a value…",
     });
@@ -1610,7 +1630,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
           ? { control: chips(field, value) }
           : {
               summary: plural(items.length, "value", "values"),
-              body: () => [chips(field, value)],
+              body: () => [chips(field, value, label)],
             };
       }
       default:
@@ -1920,10 +1940,15 @@ function configurationHead(
       reading = false;
       buttons.settings.removeAttribute("aria-busy");
       note.hidden = answer !== null;
-      note.textContent = answer
-        ? ""
-        : "The Console cannot read the runtime schema. Select Settings to try again.";
-      if (answer) {
+      note.textContent = "";
+      if (!answer) {
+        // A status that appears with its text is often not read out: the text follows.
+        setTimeout(() => {
+          note.textContent =
+            "The Console cannot read the runtime schema. Select Settings to try again.";
+        });
+      } else if (node.isConnected) {
+        // A card that the page replaced while the read ran shows nothing.
         then();
       }
     });
@@ -1945,24 +1970,25 @@ function configurationHead(
       show(view);
     }
   }
-  return {
-    node: element(
+  const node = element(
+    "div",
+    { className: "configuration-head" },
+    heading ? element("h2", {}, "Settings") : null,
+    search,
+    element(
       "div",
-      { className: "configuration-head" },
-      heading ? element("h2", {}, "Settings") : null,
-      search,
-      element(
-        "div",
-        {
-          className: "configuration-view-switch",
-          role: "group",
-          "aria-label": "Configuration editor",
-        },
-        buttons.settings,
-        buttons.json,
-      ),
-      note,
+      {
+        className: "configuration-view-switch",
+        role: "group",
+        "aria-label": "Configuration editor",
+      },
+      buttons.settings,
+      buttons.json,
     ),
+    note,
+  );
+  return {
+    node,
     /** Where the host puts the form's search once it builds the form. */
     search,
     schema,

@@ -445,6 +445,18 @@ test("Settings keeps what a reader typed when the next click changes the same li
   assert.equal(await jsonEditor(page).inputValue(), draft);
   assert.equal(await asksBeforeUnload(page), false);
 
+  // Text that is no number ("7e") leaves the setting as it was, not at the 7 typed before it.
+  const portValue = async (): Promise<unknown> =>
+    JSON.parse(await jsonEditor(page).inputValue()).gateway.port;
+  await port.press("ControlOrMeta+a");
+  await port.pressSequentially("7");
+  assert.equal(await portValue(), 7);
+  await port.pressSequentially("e");
+  assert.equal(await portValue(), 18789);
+  await port.fill("18789");
+  await port.press("Tab");
+  assert.equal(await jsonEditor(page).inputValue(), draft);
+
   await search.fill("diagnostics flags");
   await search.press("Enter");
 
@@ -458,6 +470,18 @@ test("Settings keeps what a reader typed when the next click changes the same li
   await flags.locator("input").fill("beta");
   await flags.locator("input").press("Enter");
   await flags.getByRole("button", { name: "Remove beta", exact: true }).nth(1).waitFor();
+  // A third value moves the list into the opened row. Its text box is then named for the
+  // setting, as the row's label names the box of a short list.
+  await flags.locator("input").fill("gamma");
+  await flags.locator("input").press("Enter");
+  const listName = (await flags.locator(".configuration-row-toggle").first().textContent()) ?? "";
+  assert.notEqual(listName, "");
+  // The box offers the schema's values, so its role is combobox.
+  await flags.getByRole("combobox", { name: listName, exact: true }).waitFor();
+  await flags.getByRole("button", { name: "Remove gamma", exact: true }).click();
+  await flags.getByRole("button", { name: "Remove gamma", exact: true }).waitFor({
+    state: "detached",
+  });
   await viewButton(page, "JSON").click();
   assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), {
     ...values,
@@ -512,6 +536,9 @@ test("a setting with no form control sends the reader to the JSON, and the form 
     ...values,
     gateway: { ...(values.gateway as object), auth: { token }, port: "18789" },
     tools: { github },
+    // Text where named entries belong, and an object where a list belongs.
+    session: { resetByChannel: "all" },
+    diagnostics: { flags: { verbose: true } },
   };
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
   await jsonEditor(page).fill(JSON.stringify(document));
@@ -530,6 +557,15 @@ test("a setting with no form control sends the reader to the JSON, and the form 
   const portRow = settingRow(page, "gateway.port");
   await portRow.getByRole("button", { name: /^Edit in JSON: / }).waitFor();
   assert.equal(await portRow.getByRole("spinbutton").count(), 0);
+  // Nor do named entries or a list that hold another shape offer Add, which would replace it.
+  for (const path of ["session.resetByChannel", "diagnostics.flags"]) {
+    await search.fill(path);
+    await search.press("Enter");
+    const row = settingRow(page, path);
+    await row.getByRole("button", { name: /^Edit in JSON: / }).waitFor();
+    assert.equal(await row.getByRole("button", { name: /^Add to / }).count(), 0, path);
+    assert.equal(await row.locator("input").count(), 0, path);
+  }
 
   // Another change in the form keeps both values.
   await search.fill("log level");
