@@ -23,39 +23,14 @@ drivers:
   sandbox:
     id: openshell-sandbox
     configuration:
-      gateway:
-        operatorNamespaceLabels:
-          openshell.ai/openclaw-workspace: "true"
-        operatorWorkspaceResources: []
-        networkPolicyResources:
-          - apiVersion: networking.k8s.io/v1
-            kind: NetworkPolicy
-            metadata:
-              name: allow-openshell-sandbox-callback
-            spec:
-              podSelector:
-                matchLabels:
-                  openshell.ai/managed-by: openshell
-                  openshell.ai/boundary-role: supervisor
-              policyTypes: [Egress]
-              egress:
-                - to:
-                    - namespaceSelector:
-                        matchLabels:
-                          kubernetes.io/metadata.name: openshell-system
-                      podSelector:
-                        matchLabels:
-                          app.kubernetes.io/name: openshell
-                          app.kubernetes.io/instance: openshell-gateway
-                  ports:
-                    - protocol: TCP
-                      port: 8080
+      integrationMode: service
+      gateway: {}
       kubernetes:
         serviceAccount:
           mode: gatewayConfigured
         sandboxDataMount:
           subPath: workspace
-          mountPath: /sandbox/enterprise
+          mountPath: /sandbox/oce/workspace
           readOnly: false
       policy:
         process:
@@ -83,7 +58,6 @@ drivers:
               - path: /usr/lib/git-core/git-remote-https
               - path: /usr/libexec/git-core/git-remote-http
               - path: /usr/libexec/git-core/git-remote-https
-      sandboxNamePrefix: os
   token_service:
     id: occ
     configuration: {}

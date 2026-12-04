@@ -8,6 +8,11 @@ project the Agent identity.
 Run from the repository root with the private kubeconfig and the variables from
 the installation.
 
+This guide deploys a dedicated Codex Agent against the standard OpenAI
+endpoint. For a dedicated native OpenClaw Agent against a custom
+OpenAI-compatible model endpoint, start with
+[Native Agent with a custom model endpoint](native-custom-endpoint.md).
+
 ## Select the tenant
 
 The OCC Namespace ID and the Kubernetes tenant namespace are different values.
@@ -81,10 +86,10 @@ Expect `STATE` to be `ready`. To replace the stored key, send the new value as
 `config` keeps its saved value. `occ credential-source rotate` requests an OAuth
 refresh from the Source's TokenService owner and does not replace a static key.
 
-Managed static sources reach the standard OpenAI endpoint only. A custom
-OpenAI-compatible endpoint has no supported source on this release; binding a
-Secret directly with `harnessAuth: {method: "api_key", source: ...}` remains
-the manual path, and deployment refuses it while `token_service` is selected.
+A custom OpenAI-compatible endpoint needs an approved static connection
+template; the enrolled source then selects it. See
+[Native Agent with a custom model endpoint](native-custom-endpoint.md) for the
+complete procedure, including the native OpenClaw Harness.
 
 ## Create the Configuration and Agent
 
@@ -139,18 +144,6 @@ jq -n --arg principal "$AGENT_PRINCIPAL" --arg role "$ROLE_ID" \
   > "$OCC_INPUT_DIRECTORY/credential-source-binding.json"
 deploy/rhoai/bin/occ iam access-binding create \
   --file "$OCC_INPUT_DIRECTORY/credential-source-binding.json"
-```
-
-Allow the Agent Gateway and sandbox identities to pull the runtime image. The
-published runtime comes from public `quay.io`, so this grant is unused today;
-apply it anyway so a future in-cluster build keeps working.
-
-```bash
-oc -n openclaw-system create rolebinding "oce-runtime-pull-${AGENT_SA#agent-}" \
-  --clusterrole=system:image-puller \
-  --serviceaccount="$GATEWAY_NAMESPACE:$GATEWAY_SA" \
-  --serviceaccount="$TENANT_NAMESPACE:openshell-sandbox" \
-  --dry-run=client -o yaml | oc apply -f -
 ```
 
 ## Allow the model endpoint for the Agent
@@ -211,9 +204,27 @@ oc auth can-i use scc/oce-fixed-uid-1000 -n "$GATEWAY_NAMESPACE" \
   --as="system:serviceaccount:$GATEWAY_NAMESPACE:$GATEWAY_SA"
 ```
 
-Expect `yes`. The provider Harness keeps the workspace chart's
-`openshell-sandbox` ServiceAccount under `restricted-v2`; do not replace it with
-the Agent ServiceAccount.
+Expect `yes`.
+
+## Allow the Gateway to pull the runtime image
+
+The published runtime comes from public `quay.io`, so this grant is unused
+today; apply it anyway so a future in-cluster build keeps working. The Agent
+Gateway ServiceAccount name derives from the Agent ID before deployment, so
+grant it before requesting the revision. With a private in-cluster runtime
+image, the first Gateway Pod otherwise hits `ImagePullBackOff` and the
+deployment never reaches `succeeded`.
+
+```bash
+oc -n openclaw-system create rolebinding "oce-runtime-pull-${AGENT_SA#agent-}" \
+  --clusterrole=system:image-puller \
+  --serviceaccount="$GATEWAY_NAMESPACE:$GATEWAY_SA" \
+  --dry-run=client -o yaml | oc apply -f -
+```
+
+After the Agent reports `succeeded`, its Control UI can also be reached
+through the OCC admin launcher; see
+[OCC admin launcher](native-admin.md).
 
 ## Deploy and verify
 
@@ -221,10 +232,61 @@ the Agent ServiceAccount.
 deploy/rhoai/bin/occ agent deploy "$AGENT_ID"
 ```
 
-Record the returned revision ID, then check its status and pairing evidence:
+Record the returned revision ID. The first deployment creates the
+OpenShell-managed workspace namespace; the gateway's workspace record alone does
+not. The namespace is OpenShell-named and carries the managed-by, gateway-id,
+and sandbox-workspace labels the pinned driver sets; the sandbox-workspace value
+is the workspace name, which reuses this tenant's namespace name. Wait for it
+before the Sandbox Pod needs the runtime image, scoped to this tenant. The wait
+is bounded: on timeout it prints the deployment status and exits.
 
 ```bash
 export DEPLOYMENT_ID='<revision ID returned by deploy>'
+workspace_namespace_ready=false
+for _ in $(seq 1 100); do
+  if oc get namespaces \
+    -l "openshell.ai/managed-by=openshell,openshell.ai/gateway-id=openshell-gateway,openshell.ai/sandbox-workspace=$TENANT_NAMESPACE" \
+    -o json | jq -e '.items | length == 1' >/dev/null; then
+    workspace_namespace_ready=true
+    break
+  fi
+  sleep 3
+done
+if [ "$workspace_namespace_ready" != true ]; then
+  deploy/rhoai/bin/occ agent deployment-status "$AGENT_ID" "$DEPLOYMENT_ID"
+  printf 'Timed out waiting for the managed workspace namespace.\n' >&2
+  exit 1
+fi
+export WORKSPACE_NAMESPACE="$(oc get namespaces \
+  -l "openshell.ai/managed-by=openshell,openshell.ai/gateway-id=openshell-gateway,openshell.ai/sandbox-workspace=$TENANT_NAMESPACE" \
+  -o json | jq -er '.items | if length == 1 then .[0].metadata.name
+    else error("select the managed workspace namespace explicitly") end')"
+: "${WORKSPACE_NAMESPACE:?The first Agent deployment must create the managed workspace namespace}"
+```
+
+Allow the sandbox identity to pull the runtime image. The `openshell-sandbox`
+ServiceAccount lives in this OpenShell-managed workspace namespace, not the
+tenant namespace.
+
+```bash
+oc -n openclaw-system create rolebinding "oce-runtime-pull-sandbox-${AGENT_SA#agent-}" \
+  --clusterrole=system:image-puller \
+  --serviceaccount="$WORKSPACE_NAMESPACE:openshell-sandbox" \
+  --dry-run=client -o yaml | oc apply -f -
+```
+
+The provider Harness keeps the `openshell-sandbox` ServiceAccount under
+`restricted-v2`; do not replace it with the Agent ServiceAccount. Verify the
+managed identity keeps the default SCC:
+
+```bash
+oc auth can-i use scc/restricted-v2 -n "$WORKSPACE_NAMESPACE" \
+  --as="system:serviceaccount:$WORKSPACE_NAMESPACE:openshell-sandbox"
+```
+
+Expect `yes`. Then check the deployment status and pairing evidence:
+
+```bash
 deploy/rhoai/bin/occ agent deployment-status "$AGENT_ID" "$DEPLOYMENT_ID"
 oc -n "$TENANT_NAMESPACE" get secrets -o json |
   jq -e --arg prefix "workspace-node-${AGENT_SA#agent-}-" \
@@ -255,4 +317,4 @@ chats never need more than the default.
 Open the Agent's **Workspace files** tab in OCC. Bootstrap may already provide
 `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and `USER.md`. Create only missing files
 and edit existing instructions deliberately. Verify the Agent can read them from
-`/sandbox/enterprise` during a model turn.
+`/sandbox/oce/workspace` during a model turn.

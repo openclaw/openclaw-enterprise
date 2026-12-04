@@ -1,0 +1,39 @@
+# Managed workspace supervisors reach the private Envoy HTTPS listener directly.
+# The OCE chart's own Envoy NetworkPolicy admits supervisors only from OCE tenant
+# namespaces (the openclaw-enterprise.io/gateway label), so this additive policy
+# admits the OpenShell-managed namespaces. Envoy Pods carry the chart-rendered
+# selector; owning-gateway-namespace derives from the OCE install namespace
+# (.Release.Namespace, openclaw-system) and owning-gateway-name from
+# gatewayRouting.gatewayName, which defaults to <release>-agent-gateways
+# (oce-agent-gateways here). Changing either the install namespace or the
+# Gateway name requires updating this selector.
+# TODO: replace this duplicated Envoy podSelector with the upstream chart knob
+# for a values-configurable supervisor ingress peer on
+# gatewayRouting.envoyHttpsTargetPort, then delete this policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openshell-managed-supervisor-ingress
+  namespace: envoy-gateway-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: proxy
+      app.kubernetes.io/managed-by: envoy-gateway
+      app.kubernetes.io/name: envoy
+      gateway.envoyproxy.io/owning-gateway-namespace: openclaw-system
+      gateway.envoyproxy.io/owning-gateway-name: oce-agent-gateways
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              openshell.ai/managed-by: openshell
+              openshell.ai/gateway-id: openshell-gateway
+          podSelector:
+            matchLabels:
+              openshell.ai/boundary-role: supervisor
+      ports:
+        - protocol: TCP
+          port: 10443

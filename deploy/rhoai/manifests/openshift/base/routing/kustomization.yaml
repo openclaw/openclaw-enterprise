@@ -4,3 +4,4 @@ resources:
   - envoy-namespace.yaml
   - envoy-controller-scc-rbac.yaml
   - envoy-gateway-class.yaml
+  - openshell-managed-supervisor-ingress.yaml

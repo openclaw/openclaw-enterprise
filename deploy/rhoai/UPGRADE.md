@@ -49,6 +49,7 @@ export OCC_CLI="$PWD/deploy/rhoai/bin/occ"
 export OCC_PROFILE="$OCC_INPUT_DIRECTORY/upgrade-profile.json"
 export OCC_URL="https://$OCC_CONSOLE_HOST"
 export OCC_SERVICE_KEY_FILE="$OCC_INPUT_DIRECTORY/initial-admin-service-key.json"
+# The upgrade helper refuses a symlinked service key file; point at a regular file.
 export KUBECONFIG="$OCC_INPUT_DIRECTORY/kubeconfig"
 (
   set -o pipefail
@@ -76,8 +77,8 @@ plan, then stop the fleet only for `apply`:
   change**, not the image upgrade: append the new Codex binary entry, with
   a distinct id, to `.sandboxNetworkPolicyCeiling` in
   `$OCC_INPUT_DIRECTORY/installation.yaml`. Do not re-apply the fragment
-  with the README's deep merge: it resets the merged workspace resources
-  and harness address. Then follow
+  with the README's deep merge: it resets the merged harness address. Then
+  follow
   [change the Installation](../../docs/guides/deploy/production-installation-changes.md)
   (validate, recompute the checksum, patch the Installation Secret, and
   restart the API and worker). Keep the saved `installation.yaml` this
@@ -189,6 +190,9 @@ model-egress policy addition with the new binary path (the save is refused
 while the addition sits outside the live ceiling), then deploy it again and
 verify a model turn. Follow
 [Allow the model endpoint for the Agent](manifests/agents/README.md#allow-the-model-endpoint-for-the-agent).
+An Agent recreated with a new ID also needs its new gateway ServiceAccount
+admitted to the fixed-UID SCC before the first deploy; follow
+[Admit the Agent Gateway](manifests/agents/README.md#admit-the-agent-gateway).
 The recorded revision drives the retention; the CLI skips it silently when
 the flag value is empty, so deploy every recorded Agent from the file:
 
