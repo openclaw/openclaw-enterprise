@@ -532,18 +532,19 @@ export function compileOpenShellCredentialPolicy(
       ) {
         continue;
       }
-      // Model routes replace the saved L4 grant on their host with approved requests from that
-      // same binding, whatever executable either names. New credential-free grants must not be
-      // silently narrowed by that replacement mechanism.
+      // Model routes replace their saved L4 grant (or, when scoped to every process, a lone
+      // exact L4 grant on the model host) with approved requests from that same binding.
+      // Other routes or unrelated credential-free grants must not be silently narrowed.
       const model = credentialRoutes.find(
         (candidate) =>
           candidate.binding.consumer.kind === "model" &&
+          (candidate.binary === grant.binary || candidate.binary === ANY_EXECUTABLE) &&
           candidate.host.toLowerCase() === grant.host.toLowerCase() &&
           candidate.port === route.port,
       );
       if (
         !model ||
-        (route.binary === grant.binary &&
+        ((model.binary === ANY_EXECUTABLE || route.binary === grant.binary) &&
           (!("binding" in route) || route.binding.bindingRef !== model.binding.bindingRef)) ||
         ("binding" in route && route.binding.consumer.kind === "credential_source") ||
         policy.networkAccessPolicy.allowed.filter(

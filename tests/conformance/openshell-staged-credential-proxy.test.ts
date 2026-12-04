@@ -5836,6 +5836,22 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   ]) {
     refused(policyWith([model], [], rules), JSON.stringify(rules));
   }
+  // A retained pinned-binary model route replaces only its own executable's L4 grant, never an
+  // unrelated executable's L4 grant on the model host and port.
+  const pinnedModel: DeploymentRequestMatch = {
+    binary: "/usr/local/bin/node",
+    host,
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+  };
+  assert.deepEqual(
+    routesOf(policyWith([pinnedModel], [], [l4("/usr/local/bin/node", host, 443)])),
+    [["model", "/usr/local/bin/node", "/v1/responses"]],
+  );
+  refused(
+    policyWith([pinnedModel], [], [l4("/bin/sh", host, 443)]),
+    "retained pinned-binary model route with unrelated L4 grant",
+  );
 
   // Installation defaults on the model host and port do not refuse the model route; the render
   // takes that port of the model host away from them, so only the approved path stays reachable.
@@ -6037,6 +6053,32 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   refused(
     policyWith([anyRoute(slack.endpoint.host, slack.endpoint.path)], [mcp]),
     "managed MCP, same path",
+  );
+  // An unstripped L4 grant on the model host and port is refused whenever a Plugin or public
+  // route coexists beside the any-executable model route, even for a different executable.
+  refused(
+    policyWith(
+      [model],
+      [plugin({ type: "http", method: "GET", path: "/v2/items" }, host)],
+      [l4("/usr/bin/curl", host, 443)],
+    ),
+    "any-executable model route + Plugin route + unstripped L4 grant",
+  );
+  const publicRequest: DeploymentRequestMatch = {
+    binary: "/usr/local/bin/node",
+    host,
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/v2/public" },
+  };
+  assert.deepEqual(
+    compileOpenShellCredentialPolicy(policyWith([model], [], [publicRequest])).publicRoutes.map(
+      ({ binary, path }) => [binary, path],
+    ),
+    [["/usr/local/bin/node", "/v2/public"]],
+  );
+  refused(
+    policyWith([model], [], [l4("/usr/bin/curl", host, 443), publicRequest]),
+    "any-executable model route + public route + unstripped L4 grant",
   );
 });
 
