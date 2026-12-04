@@ -87,7 +87,7 @@ test(
   removesPreviousHookCredentials,
 );
 
-for (const topology of ["Compute-owned", "provider-owned"] as const) {
+for (const topology of ["Compute-owned", "OpenShell service mode"] as const) {
   test(
     `native worker preserves model-proxy and Gateway CAs when ${topology}`,
     { timeout: 15_000 },
