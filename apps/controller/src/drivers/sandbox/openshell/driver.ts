@@ -5897,7 +5897,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     const plugin = googleRequestPolicyFromSandbox(baseline);
     if (plugin) {
       assertPluginRequestPolicy(candidate, plugin);
-    } else if (!staged) {
+    } else if (attached === undefined) {
       // A legacy Google attachment requires the guard. A staged Credential Proxy enforces its own
       // exact routes, and for a natively owned Source it attaches a Provider with the same name.
       const binding = managedCredentialBinding(
