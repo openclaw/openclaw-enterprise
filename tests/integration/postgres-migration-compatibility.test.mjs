@@ -37,6 +37,7 @@ import { assertOAuthTemplateUpgrade } from "../helpers/oauth-template-upgrade.ts
 import {
   adminEmail,
   adminPassword,
+  createConfiguration,
   request,
   startController,
 } from "../helpers/postgres-platform-state.ts";
@@ -1859,6 +1860,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubAssignmentVersion"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3314,6 +3316,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubAssignmentVersion"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3407,6 +3410,127 @@ test(
             { resourceKind: "namespace", action: "publish_plugins" },
           ]);
           assert.deepEqual(roles.get(customId), custom);
+        },
+      ),
+    );
+    subtests.push(
+      context.test(
+        "GitHub assignment version migration backfills existing 0116 rows for conditional Clear",
+        async (child) => {
+          const db = await historyDatabase(child, fixture, "assignment_version_backfill", {
+            prefix: 115,
+          });
+          await ensureDevelopmentBootstrap(child, {
+            databaseUrl: db.applicationUrl,
+            email: adminEmail,
+            password: adminPassword,
+            authSecret: "postgres-assignment-version-fixture-auth-secret",
+            installationName: "Migration fixture",
+            inProcess: true,
+          });
+          const namespace = `ns_${randomUUID()}`;
+          const { agent } = await seedCanonicalAgent(db, namespace, {
+            computeAdmission: true,
+            executionAdmission: true,
+            harnessSettings: true,
+          });
+          const { configuration_id: configurationId } = (
+            await db.app.query("SELECT configuration_id FROM occ.agents WHERE id = $1", [agent])
+          ).rows[0];
+          const clientId = `ccr_${randomUUID()}`;
+          const legacyAssignment = {
+            defaultProfile: "github-repository",
+            githubAppClientId: clientId,
+            githubInstallationId: "67890",
+            repositories: [],
+          };
+          await db.app.query(
+            "UPDATE occ.agents SET repository_access = $1::jsonb WHERE namespace_id = $2 AND id = $3",
+            [JSON.stringify(legacyAssignment), namespace, agent],
+          );
+          // A configured-Git row without githubInstallationId must not receive assignmentVersion.
+          const nonDiscoveredAgent = `agt_${randomUUID()}`;
+          const configuredGit = {
+            defaultProfile: "github-repository",
+            githubAppClientId: clientId,
+            repositories: [],
+          };
+          await db.app.query("BEGIN");
+          try {
+            await db.app.query(
+              "INSERT INTO occ.iam_identities(id,namespace_id,agent_id,kind) VALUES($1,$2,$3,'service_principal')",
+              [`service-agent-${nonDiscoveredAgent}`, namespace, nonDiscoveredAgent],
+            );
+            await db.app.query(
+              `INSERT INTO occ.agents
+                 (id,namespace_id,name,configuration_id,execution_mode,service_principal_id,
+                  desired_runtime_state,status,repository_access,created_at)
+               VALUES($1,$2,'Configured Git Agent',$3,'dedicated',$4,'stopped','active',$5::jsonb,now())`,
+              [
+                nonDiscoveredAgent,
+                namespace,
+                configurationId,
+                `service-agent-${nonDiscoveredAgent}`,
+                JSON.stringify(configuredGit),
+              ],
+            );
+            await db.app.query("COMMIT");
+          } catch (error) {
+            await db.app.query("ROLLBACK");
+            throw error;
+          }
+
+          assert.deepEqual(await runHistoryMigration(db, "production"), {
+            ok: true,
+            history: "preGitHubAssignmentVersion",
+          });
+          const readAccess = async (id) =>
+            (
+              await db.app.query(
+                "SELECT repository_access FROM occ.agents WHERE namespace_id = $1 AND id = $2",
+                [namespace, id],
+              )
+            ).rows[0].repository_access;
+          const upgraded = await readAccess(agent);
+          assert.match(upgraded.assignmentVersion, /^[a-f0-9]{32}$/);
+          const { assignmentVersion: backfilledVersion, ...rest } = upgraded;
+          assert.deepEqual(rest, legacyAssignment);
+          assert.deepEqual(await readAccess(nonDiscoveredAgent), configuredGit);
+
+          // Reapplying migrations must preserve the backfilled version.
+          assert.deepEqual(await runHistoryMigration(db, "production"), {
+            ok: true,
+            history: "completed",
+          });
+          assert.equal((await readAccess(agent)).assignmentVersion, backfilledVersion);
+
+          await child.test("Controller clears the upgraded Agent cleanly", async (httpContext) => {
+            const controller = await startController(httpContext, {
+              databaseUrl: db.applicationUrl,
+            });
+            const config = await createConfiguration(controller, namespace);
+            const agentPath = `/namespaces/${namespace}/agents/${agent}`;
+            const read = await request(controller, "GET", agentPath);
+            assert.equal(read.status, 200, JSON.stringify(read));
+            assert.deepEqual(read.data.repositoryAccess, legacyAssignment);
+            assert.equal(read.data.repositoryAssignmentVersion, backfilledVersion);
+
+            const clearBody = {
+              configurationId: config.id,
+              repositoryAccess: { defaultProfile: "github-repository", repositories: [] },
+            };
+            const missingVersion = await request(controller, "PATCH", agentPath, clearBody);
+            assert.equal(missingVersion.status, 409, JSON.stringify(missingVersion));
+            assert.equal(missingVersion.error?.code, "RESOURCE_CONFLICT");
+
+            const cleared = await request(controller, "PATCH", agentPath, {
+              ...clearBody,
+              expectedRepositoryAssignmentVersion: backfilledVersion,
+            });
+            assert.equal(cleared.status, 200, JSON.stringify(cleared));
+            assert.equal(cleared.data.repositoryAssignmentVersion, undefined);
+            assert.deepEqual(cleared.data.repositoryAccess, clearBody.repositoryAccess);
+          });
         },
       ),
     );
@@ -5888,6 +6012,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubAssignmentVersion"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6048,6 +6173,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubAssignmentVersion"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6710,6 +6836,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preGitHubAssignmentVersion"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6742,6 +6869,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
                 [111, "GRANT"],

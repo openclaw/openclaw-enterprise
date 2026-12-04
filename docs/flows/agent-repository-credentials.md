@@ -118,35 +118,36 @@ graph TD
 
 ### 1. Project choices and resolve Namespace policy during Agent admission
 
-For Console policy, [OCC](../../packages/occ/src/github-administration.ts) checks Installation authority.
+[OCC](../../packages/occ/src/github-administration.ts) checks Installation authority.
 The [GitHub integration](../../apps/controller/src/connections/github-app-discovery.ts)
-verifies the supplied key. TokenService signs with the saved key.
-[Discovery](../../packages/occ/src/github-discovery.ts) verifies the selected account,
-lists repositories and revokes the temporary token. Reopen to refresh.
+verifies the App key. TokenService signs with the saved key.
+[Discovery](../../packages/occ/src/github-discovery.ts) checks the account,
+lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-The picker and OCC require matching token permissions. After discovery,
-`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority through save.
-Deployment rechecks IDs, names and permissions even on reuse.
-The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
-With OpenShell custody it needs [its own operator access](../reference/credential-sources/openshell.md#github-app-custody).
-On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`
-records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
-and active revisions. OpenShell renewal runs independently.
+Token permissions must match. Before discovery,
+`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the Agent's
+assignment version. `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM
+authority and compares the version under the Agent lock. A mismatch returns
+`409 RESOURCE_CONFLICT` without saving the selection.
+Deployment rechecks IDs, names and permissions on every attempt.
+The [Worker](../../apps/controller/src/worker.ts) rechecks membership before activation.
+OpenShell custody requires [Worker operator access](../reference/credential-sources/openshell.md#github-app-custody).
+`packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess` records [withdrawal](../reference/credential-sources/withdrawal.md)
+for affected queued and active revisions after saved or observed access loss.
+OpenShell renews independently.
 
-For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or exact Agent `update`
-and reads the catalog if Compute supports it. Installation admins see limits.
-`meta.notConfigured` signals no selection. Discovery failure returns
-`503 REPOSITORY_OPTIONS_UNAVAILABLE`.
+For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or
+exact Agent `update` before reading a supported Compute catalog. Installation admins see limits.
+`meta.notConfigured` signals no selection. Discovery failure returns `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
 
-The editor allows 16 selections.
-`repositorySettings` resolves explicit and inherited grants. PostgreSQL checks
-bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save, read the Agent
-and Configuration.
+The editor allows 16 selections. `repositorySettings` resolves explicit and inherited grants.
+PostgreSQL checks bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save,
+reread the Agent and Configuration.
 
-Requests carry Repository references and optional profiles. TokenService Git saves
-a Client and access per Repository. Legacy GitHub defaults to `git-write`.
+Requests carry refs and optional profiles. TokenService Git saves the Client and
+per-repository access. Legacy GitHub defaults to `git-write`.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:resolveGitHubRepositoryBinding`
 requires an exact Namespace/ref/profile. Each binding’s grant fingerprint covers provider, App, installation, repository, duration, full

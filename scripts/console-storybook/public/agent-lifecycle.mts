@@ -29,6 +29,7 @@ type StoredAgent = {
   plugins?: unknown;
   pluginApprovers?: unknown;
   repositoryAccess?: unknown;
+  repositoryAssignmentVersion?: string;
   configurationReadError?: unknown;
 };
 export type StoredDeployment = Omit<
@@ -121,6 +122,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   agentPlugins?: AgentWire["plugins"];
   agentPluginApprovers?: AgentWire["pluginApprovers"];
   repositoryAccess?: AgentWire["repositoryAccess"];
+  repositoryAssignmentVersion?: string;
   workspaceFiles?: Readonly<Record<string, string>>;
   pluginCapabilities?: { driver: unknown };
   policyState?: string;
@@ -285,6 +287,9 @@ export function createAgentLifecycle(
     ...(scenario.repositoryAccess
       ? { repositoryAccess: structuredClone(scenario.repositoryAccess) }
       : {}),
+    ...(scenario.repositoryAssignmentVersion === undefined
+      ? {}
+      : { repositoryAssignmentVersion: scenario.repositoryAssignmentVersion }),
   };
   for (const [name, content] of Object.entries(scenario.workspaceFiles ?? {})) {
     files.set(`${agent.id}/${name}`, content);

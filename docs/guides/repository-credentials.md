@@ -66,6 +66,11 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
    the current choices. Remove obsolete selections and explicitly select any
    replacements. Verify Git access from the deployed Agent.
 
+If saving repository access reports that the GitHub account assignment changed
+(`409 RESOURCE_CONFLICT`), select **Reload draft**. Review the current assignment
+and choose repositories again before saving. The refused save leaves the current
+assignment and selection intact.
+
 To remove a grant, choose **No access** for the Namespace and save. If GitHub
 is unavailable, open **Review saved access** first. Existing access can continue
 until the Worker completes withdrawal. Revoke access at GitHub for urgent containment.
