@@ -213,7 +213,8 @@ The [cases](../../tests/integration/keycloak-oidc-sign-in.test.mjs) check:
 | Sign-in with `client_secret_basic` | The same flow succeeds with HTTP Basic client authentication at the token endpoint.                                                                                         |
 | Signing-key rotation               | A new key signs the next successful sign-in without a controller restart.                                                                                                   |
 | Unattached user                    | Sign-in is rejected and audited; no OCE user or session is created.                                                                                                         |
-| Sign-out and user disablement      | OCE sign-out ends its session; the surviving Keycloak session permits sign-in again. Disabling the user blocks the next sign-in but leaves the existing OCE session active. |
+| Sign-out and Keycloak disablement  | OCE sign-out ends its session; the surviving Keycloak session permits sign-in again. Disabling the user blocks the next sign-in but leaves the existing OCE session active. |
+| SCIM provisioning and deactivation | The test provisions a user over SCIM. Keycloak sign-in opens that account. SCIM deactivation ends the OCE session and OCE rejects a fresh Keycloak sign-in.                 |
 
 A skipped or missing case fails the lane.
 

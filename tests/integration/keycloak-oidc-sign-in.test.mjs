@@ -28,6 +28,7 @@ import {
 } from "../helpers/production-sign-in.mjs";
 import { integer, record, recordData, text } from "../helpers/postgres-sign-in-test-boundaries.ts";
 import {
+  assertScimLifecycle,
   readBrowserSession,
   readKeycloakSecrets,
   registerKeycloakSessionLifecycleCases,
@@ -234,7 +235,7 @@ async function prepareInstallationFixture(t) {
       },
     });
     assert.equal(attached.statusCode, 200, attached.body);
-    return { ...prepared, aliceId };
+    return { ...prepared, aliceId, recoveryHeaders: headers };
   } finally {
     await app.close();
   }
@@ -332,7 +333,7 @@ async function serveConsole(t, tokenAuth, overrides = {}, wait = unmeasured) {
     browser = launched;
     cleanup.push(() => launched.close());
   }
-  return prepared;
+  return { ...prepared, upstream: `http://127.0.0.1:${upstreamPort}` };
 }
 
 /**
@@ -767,5 +768,24 @@ test(
         );
       });
     }
+  },
+);
+
+// Run last because enabling SCIM takes over enrollment for this file's Installation.
+test(
+  "SCIM deactivation ends a provisioned Keycloak user's OCE session and blocks fresh sign-in",
+  { skip: requiresKeycloak },
+  async (t) => {
+    const prepared = await serveConsole(t, "client_secret_post", {
+      settings: { OCC_SCIM_SOURCE: "keycloak-test", OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only" },
+    });
+    const [carol] = keycloakRealmRows(
+      await keycloakAdmin(prepared, "GET", "/users?username=carol&exact=true"),
+    );
+    await assertScimLifecycle(prepared, text(carol.id), async () => {
+      const flow = await openPage(t, prepared);
+      await signInThroughKeycloak(flow, "carol");
+      return flow;
+    });
   },
 );
