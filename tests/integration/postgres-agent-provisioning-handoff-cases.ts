@@ -635,15 +635,21 @@ export function registerTransportCases() {
         assert.equal(cancelled.data.revisionId, undefined);
 
         // Stop names the in-flight attempt, even though the external write has yet to finish.
-        const linked = await fixture.pool.query<{ resource_id: string; request_id: string | null }>(
-          `SELECT cancellation.resource_id, cancellation.details->'__occAuditMetadata'->>'requestId' AS request_id
+        const linked = await waitFor("cancellation referencing its worker claim", async () => {
+          const observed = await fixture.pool.query<{
+            resource_id: string;
+            request_id: string | null;
+          }>(
+            `SELECT cancellation.resource_id, cancellation.details->'__occAuditMetadata'->>'requestId' AS request_id
            FROM occ.audit_events AS cancellation
            JOIN occ.audit_events AS claim ON claim.id = cancellation.details->>'attemptId'
            WHERE cancellation.action = 'openclaw.agents.provision.cancelled'
              AND cancellation.details->>'workId' = $1 AND claim.details->>'workId' = $1
              AND claim.action = 'openclaw.controller_work.claimed'`,
-          [workId],
-        );
+            [workId],
+          );
+          return observed.rows.length >= 1 ? observed : undefined;
+        });
         assert.deepEqual(linked.rows, [
           { resource_id: target.agentId, request_id: stopped.body.meta.requestId },
         ]);
@@ -1134,15 +1140,21 @@ export function registerDeploymentHandoffCases() {
           [deleting.body.meta.requestId],
         );
         assert.equal(requestAudit.rowCount, 0);
-        const linked = await fixture.pool.query<{ resource_id: string; request_id: string | null }>(
-          `SELECT cancellation.resource_id, cancellation.details->'__occAuditMetadata'->>'requestId' AS request_id
+        const linked = await waitFor("cancellation referencing its worker claim", async () => {
+          const observed = await fixture.pool.query<{
+            resource_id: string;
+            request_id: string | null;
+          }>(
+            `SELECT cancellation.resource_id, cancellation.details->'__occAuditMetadata'->>'requestId' AS request_id
            FROM occ.audit_events AS cancellation
            JOIN occ.audit_events AS claim ON claim.id = cancellation.details->>'attemptId'
            WHERE cancellation.action = 'openclaw.agents.provision.cancelled'
              AND cancellation.details->>'workId' = $1 AND claim.details->>'workId' = $1
              AND claim.action = 'openclaw.controller_work.claimed'`,
-          [workId],
-        );
+            [workId],
+          );
+          return observed.rows.length >= 1 ? observed : undefined;
+        });
         assert.deepEqual(linked.rows, [{ resource_id: target.agentId, request_id: null }]);
 
         // The write completes and records its receipt without the claim. The worker's next fence
