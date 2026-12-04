@@ -158,7 +158,9 @@ test("upgrade plans accept only equivalent Gateway conversions across both prote
   const old = {
     gatewayClassName: "eg",
     apiKeySecretName: "private-key",
-    envoyHttpsTargetPort: 10443,
+    // Helm --set-string stores these as text but renders numeric ports.
+    envoyHttpsTargetPort: "10443",
+    tenantGatewayPort: "8080",
     remoteNodeCidrs: ["192.0.2.0/28"],
     sandbox: {
       enabled: true,
@@ -180,6 +182,7 @@ test("upgrade plans accept only equivalent Gateway conversions across both prote
   });
   const proposed = {
     gatewayClassName: "eg",
+    tenantGatewayPort: 8080,
     private: {
       apiKeySecretName: old.apiKeySecretName,
       endpointPort: 9443,
@@ -223,6 +226,7 @@ test("upgrade plans accept only equivalent Gateway conversions across both prote
     { private: { ...proposed.private, endpointPort: 443 } },
     { private: { ...proposed.private, listenerPort: 9443 } },
     { private: { ...proposed.private, targetPort: 10443 } },
+    { tenantGatewayPort: 8081 },
     { private: { ...proposed.private, remoteNodeCidrs: ["192.0.2.0/24"] } },
   ]) {
     await save(values, { gatewayRouting: { ...proposed, ...change } });
@@ -241,6 +245,16 @@ test("upgrade plans accept only equivalent Gateway conversions across both prote
     drivers: drivers({ network, gatewayRouting: { ...routing, gatewayNamespace: "other" } }),
   });
   assert.match(plan().stderr, /old Gateway identity/);
+  await save(originalInstallation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  for (const tenantGatewayPort of ["08080", "+8080", "8080 ", true]) {
+    await save(originalValues, { gatewayRouting: { ...old, tenantGatewayPort } });
+    assert.match(plan().stderr, /tenantGatewayPort must be a decimal TCP port/);
+  }
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, {
+    drivers: drivers({ network: { gatewayPort: "8080" }, gatewayRouting: routing }),
+  });
+  assert.match(plan().stderr, /tenant port disagree/);
   // Even matching legacy overrides cannot be retained by the chart. The old
   // listener was always 443, so Envoy listens on 10443 during the conversion.
   await save(originalValues, { gatewayRouting: { ...old, envoyHttpsTargetPort: 11443 } });

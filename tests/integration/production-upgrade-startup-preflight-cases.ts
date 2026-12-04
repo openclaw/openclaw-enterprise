@@ -1691,7 +1691,8 @@ exec "$0.fixture" "$@"
           gatewayRouting: {
             gatewayClassName: "eg",
             apiKeySecretName: "occ-private-gateway-key",
-            envoyHttpsTargetPort: 10443,
+            envoyHttpsTargetPort: "10443",
+            tenantGatewayPort: "8080",
             sandbox: {
               enabled: true,
               domain: "preview.example.net",
@@ -1729,6 +1730,7 @@ exec "$0.fixture" "$@"
     const domains = [{ hostname: "*.preview.example.net", purpose: "sandbox" }];
     values.gatewayRouting = {
       gatewayClassName: "eg",
+      tenantGatewayPort: "8080",
       private: {
         apiKeySecretName: "occ-private-gateway-key",
         listenerPort: 443,
@@ -1779,6 +1781,7 @@ exec "$0.fixture" "$@"
       const effective = JSON.parse(input.value);
       assert.equal(effective.endpointPort, 4443);
       assert.equal(effective.envoyHttpsTargetPort, 10443);
+      assert.equal(effective.tenantGatewayPort, 8080);
       assert.deepEqual(effective.public, { externalPort: 7443, domains });
       assert.match(
         await f.readEvidence(`preflight-${component}.log`),

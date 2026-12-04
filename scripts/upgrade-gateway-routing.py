@@ -4,6 +4,7 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -30,6 +31,13 @@ def mapping(value):
 def equal(left, right):
     # A boolean does not authorize the corresponding integer, including in peer rules.
     return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
+
+
+def helm_port(value, name):
+    # Both charts accept --set-string for these ports. Keep Compute strictly typed.
+    require(re.fullmatch(r"[1-9][0-9]{0,4}", str(value)) and int(value) <= 65535,
+            f"gatewayRouting.{name} must be a decimal TCP port")
+    return int(value)
 
 
 def compute_driver(installation):
@@ -62,7 +70,7 @@ def convert(values, installation, namespace, release):
     private = {name: chart.pop(name) for name in PRIVATE_FIELDS.intersection(chart)}
     # The old private listener was fixed at 443. Envoy maps it to 10443.
     # The new chart derives this port, so it cannot retain a different override.
-    require(equal(chart.pop("envoyHttpsTargetPort", 10443), 10443),
+    require(helm_port(chart.pop("envoyHttpsTargetPort", 10443), "envoyHttpsTargetPort") == 10443,
             "cannot convert gatewayRouting.envoyHttpsTargetPort other than 10443")
     if private:
         chart["private"] = private
@@ -84,13 +92,14 @@ def convert(values, installation, namespace, release):
             "cannot convert Compute envoyHttpsTargetPort other than 10443")
     name = chart.get("gatewayName") or f"{release}-agent-gateways"[:63].removesuffix("-")
     envoy = chart.get("envoyNamespace", "envoy-gateway-system")
+    tenant_port = helm_port(chart.get("tenantGatewayPort", 8080), "tenantGatewayPort")
     suffix = hashlib.sha256(f"{namespace}/{name}".encode()).hexdigest()[:12]
     automatic = f"occ-gateway-{suffix}.{envoy}.svc"
     require(private.get("apiKeySecretName") and chart.get("gatewayClassName")
             and routing.get("gatewayName") == name and routing.get("gatewayNamespace") == namespace
             and routing.get("envoyNamespace") == envoy
             and (routing.get("hostname") or automatic) == (private.get("hostname") or automatic)
-            and equal(mapping(configuration.get("network")).get("gatewayPort"), chart.get("tenantGatewayPort", 8080)),
+            and equal(mapping(configuration.get("network")).get("gatewayPort"), tenant_port),
             "old Gateway identity, private settings or tenant port disagree")
     if "endpointPort" in routing:
         private["endpointPort"] = routing["endpointPort"]
@@ -114,6 +123,8 @@ def comparable(chart):
     # Permit spelling out unchanged defaults in either new section. Preserve
     # all other keys, including unknown keys, in the protected comparison.
     chart = deepcopy(mapping(chart))
+    if "tenantGatewayPort" in chart:
+        chart["tenantGatewayPort"] = helm_port(chart["tenantGatewayPort"], "tenantGatewayPort")
     private = mapping(chart.get("private", {}))
     chart["private"] = {
         "hostname": "", "apiKeySecretName": "", "tlsSecretName": "", "remoteNodeCidrs": [],
