@@ -5928,39 +5928,27 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             Reflect.deleteProperty(active.runtime.computeDriver, "bindAgent");
           });
           let revokedDeploy = false;
-          const baseDrivers = withInstallationSecret(active.runtime, driver);
+          // Let both admission and the staged repository check finish their IAM reads.
+          // Remove the real grant after checking this Source, before the Worker binds Compute.
+          const checkScope = OCCTokenServiceDriver.prototype.assertCurrentGitHubAppSourceScope;
+          t.mock.method(
+            OCCTokenServiceDriver.prototype,
+            "assertCurrentGitHubAppSourceScope",
+            async function (this: OCCTokenServiceDriver, source: Parameters<typeof checkScope>[0]) {
+              const result = await checkScope.call(this, source);
+              if (!revokedDeploy && source.id === sourceId) {
+                await bindDeployer.revoke();
+                revokedDeploy = true;
+              }
+              return result;
+            },
+          );
           const completed = callbackGate<{ drained: Promise<void>; code: unknown }>(
             "denied maintenance commit",
           );
           const maintenanceWorker = createControllerWorker({
             pool: new pg.Pool({ connectionString: databaseUrl }),
-            drivers: {
-              ...baseDrivers,
-              createIAMDriver: (iamState) => {
-                const iam = baseDrivers.createIAMDriver(iamState);
-                const authorize = iam.authorize.bind(iam);
-                t.mock.method(
-                  iam,
-                  "authorize",
-                  async (request: Parameters<typeof authorize>[0]) => {
-                    const decision = await authorize(request);
-                    if (
-                      !revokedDeploy &&
-                      decision.allowed &&
-                      request.principalId === bindDeployer.id &&
-                      request.action === "deploy" &&
-                      request.resource.kind === "agent" &&
-                      request.resource.id === agentId
-                    ) {
-                      revokedDeploy = true;
-                      await bindDeployer.revoke();
-                    }
-                    return decision;
-                  },
-                );
-                return iam;
-              },
-            },
+            drivers: withInstallationSecret(active.runtime, driver),
             githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock },
             pollIntervalMs: 15,
             maxAttempts: 5,
