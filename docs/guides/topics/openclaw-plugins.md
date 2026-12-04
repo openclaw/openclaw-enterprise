@@ -89,7 +89,7 @@ For Google Workspace, ask the Agent to run `gog --version`, then request only th
 gog --json --no-input api call gmail v1 gmail.users.messages.list --params '{"userId":"me","maxResults":1,"fields":"resultSizeEstimate"}'
 ```
 
-Check the tool result for a successful list response. An empty mailbox is valid. The version check alone only verifies installation. If you granted the subtree, verify a separate read with `gmail.users.messages.get` on a test message. Request only the fields you need.
+Check the tool result for a successful list response. An empty mailbox is valid. The version check alone only verifies installation. If you granted the subtree, verify a separate read with `gmail.users.messages.get` on a test message. Request only the fields you need. See the [Gmail checks for both TokenService Drivers](../../testing/plugins.md#verify-google-workspace-delivery).
 
 <a id="verify-slack-mcp"></a>
 
@@ -98,8 +98,8 @@ Check the actual MCP tool result. To verify enforcement, attempt an unselected
 tool through a direct script and inspect the Sandbox or Credential Proxy denial.
 Live [Slack OAuth qualification](https://github.com/openclaw/openclaw-enterprise/pull/4673)
 covered a successful selected search and an OpenShell denial for an unselected
-tool; it did not provide an upstream request counter. Static Slack MCP and
-Google OAuth live execution remain separately unverified.
+tool. The check had no upstream request counter. Static Slack MCP remains
+unverified.
 
 ## Related documentation
 

@@ -53,8 +53,8 @@ Dedicated OpenClaw reads bundled material from the controller and runtime images
 It resolves imported releases from the Agent’s Namespace by digest. Compute prepares the Google skill and worker CLI, or the Slack
 worker MCP server and selected tool filter. TokenService resolves each admitted
 Source and the selected Proxy supplies its credential under the Sandbox policy.
-Delivery through a running Plugin Agent still requires qualification. See
-[Credential Sources](../credential-sources.md).
+See [Credential Sources](../credential-sources.md) and the
+[Dedicated Agent Gmail checks](../../testing/plugins.md#verify-google-workspace-delivery).
 
 Kubernetes stores the native OpenClaw installation registry in the Agent-owned
 state database and serializes Gateway replacement. A confirmed embedded native

@@ -2203,10 +2203,11 @@ ${NATIVE_WORKER_ENTRYPOINT}
     rules: [{ allow: { method: "POST", path: "/v1/responses" } }],
     credential_binding: { provider },
   });
-  const compiledEndpoints = Object.values(policyRevision.network_policies).flatMap(
-    ({ endpoints }) => endpoints,
-  );
-  const gmailEndpoint = compiledEndpoints.find((endpoint) => endpoint.path === gmail.path);
+  const gmailEndpoints = Object.values(policyRevision.network_policies)
+    .flatMap(({ endpoints }) => endpoints)
+    .filter(({ host }) => host === googleRequest.host);
+  assert.equal(gmailEndpoints.length, 2, "only the messages grant and public discovery");
+  const gmailEndpoint = gmailEndpoints.find((endpoint) => endpoint.path === gmail.path);
   assert.ok(gmailEndpoint);
   const reads = [collection, gmail.path].map((path) => ({
     method: "GET",
@@ -2223,9 +2224,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     credential_binding: { provider: pluginProvider },
   });
   assert.deepEqual(
-    compiledEndpoints.find(
-      (endpoint) => endpoint.host === googleRequest.host && endpoint.path === "/$discovery/rest",
-    ),
+    gmailEndpoints.find((endpoint) => endpoint.path === "/$discovery/rest"),
     {
       host: googleRequest.host,
       ports: [443],
