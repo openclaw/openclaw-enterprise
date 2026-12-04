@@ -73,6 +73,7 @@ import {
 import { buildGitHubAppSource, buildOAuthSource, buildStaticSource } from "../source-metadata.ts";
 
 const maxSecretValueBytes: number = Reflect.get(SecretValue, "maxLength");
+const allClientScopes = Object.freeze(["installation", "namespace"] as const);
 const removedCredential = JSON.stringify({ removed: true });
 // An expired, newly versioned projection retires the old token without copying its bytes.
 const expiredGitHubProjection = "expired-github-app-credential";
@@ -200,8 +201,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   readonly capability = "token_service";
   readonly implementation = OCCTokenServiceDriver.implementation;
   readonly clientScopes: TokenServiceDriver["clientScopes"] = Object.freeze({
-    oauth2: Object.freeze(["installation", "namespace"] as const),
-    "github-app": Object.freeze(["installation", "namespace"] as const),
+    "oauth2-public": allClientScopes,
+    oauth2: allClientScopes,
+    "github-app": allClientScopes,
   });
   readonly id: string;
   private readonly installationId: string;
