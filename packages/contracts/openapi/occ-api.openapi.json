@@ -27163,6 +27163,7 @@
                                       "agent.model_response.observed",
                                       "agent.model_error.observed",
                                       "agent.tool_call.requested",
+                                      "agent.tool_call.result_observed",
                                       "agent.tool_attempt.authorized",
                                       "agent.tool_attempt.started",
                                       "agent.tool_attempt.completed",
@@ -27448,7 +27449,8 @@
                                           "llm_input_hook",
                                           "llm_output_hook",
                                           "message_received_hook",
-                                          "message_sent_hook"
+                                          "message_sent_hook",
+                                          "after_tool_call_hook"
                                         ]
                                       },
                                       "provider": {

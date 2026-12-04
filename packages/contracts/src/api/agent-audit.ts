@@ -192,7 +192,13 @@ const genericFields = {
   providerUpdateKind: Type.Optional(genericReference),
   sendSuccess: Type.Optional(Type.Boolean()),
   provenance: Type.Optional(
-    Type.Enum(["llm_input_hook", "llm_output_hook", "message_received_hook", "message_sent_hook"]),
+    Type.Enum([
+      "llm_input_hook",
+      "llm_output_hook",
+      "message_received_hook",
+      "message_sent_hook",
+      "after_tool_call_hook",
+    ]),
   ),
   turnId: Type.Optional(RuntimeAuditReference),
   messageId: Type.Optional(RuntimeAuditReference),
@@ -299,6 +305,7 @@ const actionSpecificFields: Record<string, readonly string[]> = {
     "agent.message.sent",
     "agent.channel_message.edited",
     "agent.channel_message.failed",
+    "agent.tool_call.result_observed",
   ],
   deletedAgentId: ["agent.deletion.completed"],
   accessBindingsRemoved: ["agent.deletion.completed"],

@@ -8,9 +8,11 @@ rfc: index.md
 
 Runtime content travels to OCC over the private authenticated HTTPS listener. Keep
 protected text out of the Gateway's metadata spool and plaintext retry queues; seal
-volatile buffers under a process-local key. Tool arguments and uniquely attributable
-results attach to the original signed request and completed attempt. v6 projects those
-facts as generic `agent.*` activity using the same event IDs; v5 remains unchanged.
+volatile buffers under a process-local key. Tool arguments attach to the original signed
+request. The public result hook identifies a logical call, not a native attempt;
+record its output as `agent.tool_call.result_observed` with that call ID. Never
+attach unqualified output to an attempt based on timing. v6 projects signed tool
+facts using the same event IDs; v5 remains unchanged.
 Unknown policy, unavailable hooks, transport drops, and ambiguous attempts are not
 captured content and cannot prevent execution.
 

@@ -288,7 +288,6 @@ export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEn
     }
     if (
       Array.isArray(row.content) &&
-      row.content.length &&
       (row.action === "openclaw.runtime.tool_call.requested" ||
         row.action === "openclaw.runtime.tool_attempt.completed")
     ) {

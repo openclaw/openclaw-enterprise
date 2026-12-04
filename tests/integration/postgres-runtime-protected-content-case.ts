@@ -133,7 +133,7 @@ export async function checkRuntimeProtectedContent(
     }
     await lock.query("COMMIT");
     await waitUntil(
-      "the request and completion sidecars",
+      "the request and call-level result sidecars",
       async () =>
         Number(
           (
@@ -175,7 +175,10 @@ export async function checkRuntimeProtectedContent(
     const completed = events.find(
       (e: { action: string }) => e.action === "agent.tool_attempt.completed",
     );
-    assert.ok(request && completed);
+    const result = events.find(
+      (e: { action: string }) => e.action === "agent.tool_call.result_observed",
+    );
+    assert.ok(request && completed && result);
     assert.ok(
       v5
         .json()
@@ -194,10 +197,12 @@ export async function checkRuntimeProtectedContent(
       assert.equal(record.details.attemptId, attemptId);
     }
     assert.equal(request.content[0].kind, "tool_arguments");
-    assert.equal(completed.content[0].kind, "tool_result");
+    assert.deepEqual(completed.content, []);
+    assert.equal(result.details.attemptId, undefined);
+    assert.equal(result.details.provenance, "after_tool_call_hook");
     const output = await fixture.inject(
       "GET",
-      `${base}/${completed.id}/content/${completed.content[0].ref}`,
+      `${base}/${result.id}/content/${result.content[0].ref}`,
     );
     assert.equal(output.statusCode, 200, output.body);
     assert.match(output.json().data.content, /runtime marker/u);

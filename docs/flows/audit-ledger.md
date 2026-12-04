@@ -130,7 +130,10 @@ required human approval, then invokes the node once. The recorder emits
 `agent.tool_attempt.authorized` only at that policy owner; started and completed
 remain distinct observations. `tools.ts` keeps the known-duplicate attempt
 guard while missing observation scope or failed delivery cannot block a new
-call. Legacy `openclaw.runtime.tool_attempt.admitted` records remain readable.
+call. The public result hook provides a call ID but no native attempt ID, so
+`tools.ts:afterToolCall` records `agent.tool_call.result_observed` at call scope.
+Late native attempts cannot receive that output. Legacy
+`openclaw.runtime.tool_attempt.admitted` records remain readable.
 
 `PreparedRepositoryGitStore` keeps durable Repository broker send receipts and their
 business fences. After a confirmed receipt transition it attempts a `repository_send`
@@ -156,6 +159,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 13:46: Record unqualified tool output at call scope. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - b7f58ae8)
 
 - 2026-12-04 13:40: Trace verified channel edits and failed sends. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - ed786fa9)
 

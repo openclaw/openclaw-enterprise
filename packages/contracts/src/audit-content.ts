@@ -78,6 +78,7 @@ export const AGENT_AUDIT_ACTIONS = [
   "agent.model_response.observed",
   "agent.model_error.observed",
   "agent.tool_call.requested",
+  "agent.tool_call.result_observed",
   "agent.tool_attempt.authorized",
   "agent.tool_attempt.started",
   "agent.tool_attempt.completed",

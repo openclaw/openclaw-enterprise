@@ -470,6 +470,14 @@ const hookSchemas = [
     sendSuccess: Type.Literal(false),
     outcome: Type.Literal("failed"),
   }),
+  runtimeEvent("agent.tool_call.result_observed", {
+    sessionId: reference,
+    turnId: reference,
+    ...toolFields,
+    messageId: Type.Optional(reference),
+    provenance: Type.Literal("after_tool_call_hook"),
+    coverage: Type.Literal("partial"),
+  }),
 ];
 export const GatewayRuntimeObservationSchema = schemaUnion([
   ...gatewayObservationSchemas.map((schema) => schema.observation),

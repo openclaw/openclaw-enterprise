@@ -36,7 +36,8 @@ export type ToolAuditAction =
 export type RuntimeToolRow = Record<string, unknown> & {
   action:
     | `openclaw.runtime.${Exclude<ToolAuditAction, "tool_attempt.authorized">}`
-    | "agent.tool_attempt.authorized";
+    | "agent.tool_attempt.authorized"
+    | "agent.tool_call.result_observed";
 };
 
 export type ToolAuditSink = {
@@ -44,6 +45,7 @@ export type ToolAuditSink = {
   revisionId?: string;
   emit(row: RuntimeToolRow): void;
   capture?(row: RuntimeToolRow, items: readonly RuntimeCaptureItem[]): void;
+  emitWithContent?(row: RuntimeToolRow, items: readonly RuntimeCaptureItem[]): void;
   prepareCapture?(items: readonly RuntimeCaptureItem[]): PreparedRuntimeCapture | undefined;
   submitCapture?(row: RuntimeToolRow, prepared: PreparedRuntimeCapture): void;
   discardCapture?(prepared: PreparedRuntimeCapture): void;

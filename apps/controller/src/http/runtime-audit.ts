@@ -73,6 +73,7 @@ const runtimeContentKinds: Partial<
 > = {
   "openclaw.runtime.tool_call.requested": ["tool_arguments"],
   "openclaw.runtime.tool_attempt.completed": ["tool_result"],
+  "agent.tool_call.result_observed": ["tool_result"],
   "agent.model_input.observed": ["model_request"],
   "agent.model_response.observed": ["model_response"],
   "agent.message.received": ["message_input", "attachment_details"],

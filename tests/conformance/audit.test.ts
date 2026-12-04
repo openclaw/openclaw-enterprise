@@ -1110,8 +1110,8 @@ test("runtime audit sink honors HTTP 429 Retry-After clamping and hashes empty r
 });
 
 test("an unqualified result cannot be assigned when a tool call has two native attempts", async () => {
-  const links: string[] = [];
-  for (const timing of ["before", "after"]) {
+  const links: unknown[] = [];
+  for (const timing of ["before", "after", "late"]) {
     const completed: unknown[] = [];
     const unavailable: unknown[] = [];
     const tracker = createToolAudit({
@@ -1127,17 +1127,13 @@ test("an unqualified result cannot be assigned when a tool call has two native a
           unavailable.push(row.attemptId);
         }
       },
-      prepareCapture(items) {
-        return {
-          id: items.some((item) => item.available !== false && item.value === "retry result")
-            ? "result"
-            : "empty",
-        };
-      },
-      submitCapture(row, prepared) {
-        if (prepared.id === "result") {
-          links.push(`${timing}: ${row.attemptId === first ? "first" : "other"} attempt`);
-        }
+      emitWithContent(row, items) {
+        links.push({
+          action: row.action,
+          attemptId: row.attemptId,
+          toolCallId: row.toolCallId,
+          value: items[0]?.value,
+        });
       },
     });
     const scope = { sessionId: randomUUID(), runId: randomUUID(), toolCallId: randomUUID() };
@@ -1161,6 +1157,10 @@ test("an unqualified result cannot be assigned when a tool call has two native a
     assert.equal(await tracker.beforeToolCall(tool, scope), undefined);
     native(first);
     native(first, "failed");
+    if (timing === "late") {
+      result();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     native(second);
     if (timing === "before") {
       result();
@@ -1176,8 +1176,14 @@ test("an unqualified result cannot be assigned when a tool call has two native a
       [first, second],
       "both attempts retain an honest unavailable descriptor",
     );
+    assert.deepEqual(links.at(-1), {
+      action: "agent.tool_call.result_observed",
+      attemptId: undefined,
+      toolCallId: scope.toolCallId,
+      value: "retry result",
+    });
   }
-  assert.deepEqual(links, [], "a call-level result has no verified attempt identity");
+  assert.equal(links.length, 3, "each result is observed once at call granularity");
 });
 
 test("runtime preparation keeps a short prompt when model history exceeds the serialized budget", () => {
