@@ -259,6 +259,13 @@ function toolSchemas() {
       detailConstraint,
     ),
     runtimeEvent(
+      "agent.tool_attempt.authorized",
+      { ...attempt, observedBy: Type.Literal("managed_mcp"), approvalId: Type.Optional(reference) },
+      obsConstraint,
+      undefined,
+      detailConstraint,
+    ),
+    runtimeEvent(
       "openclaw.runtime.tool_attempt.admitted",
       {
         ...attempt,

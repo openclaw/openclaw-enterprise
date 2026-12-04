@@ -15,7 +15,7 @@ import { remember, stableId } from "./util.mjs";
 type CallScope = { sessionId: string; runId: string; toolCallId: string };
 type ObservedBy = "runtime" | "gateway_hook";
 type ReviewerType = "auto" | "human";
-type NativeAttemptPhase = "pending" | "admitted" | "refused" | "started" | "completed";
+type NativeAttemptPhase = "pending" | "released" | "started" | "completed";
 type NativeAttempt = { toolName: string; phase: NativeAttemptPhase };
 type Approval = {
   approvalId: string;
@@ -37,8 +37,7 @@ type TrackedCall = {
   approvals: Map<string, Map<string, boolean>>;
   native?: boolean;
   attemptId?: string;
-  admissionRefused?: boolean;
-  auditDenyRecorded?: boolean;
+  duplicateRefused?: boolean;
   toolPolicyDenyRecorded?: boolean;
 };
 
@@ -159,19 +158,13 @@ const guardianDecisions = new Map<unknown, "allow-once" | "deny" | "expired" | "
   ["timedOut", "expired"],
   ["aborted", "cancelled"],
 ]);
-export const toolAdmissionBudgetMs = 4_000;
 export const toolAdmissionRefused = Object.freeze({
   block: true,
-  blockReason: "OpenClaw Control Plane could not record tool admission.",
+  blockReason: "Duplicate tool attempt.",
 });
 
-// A dedicated OpenClaw worker runs shell and file tools in its Sandbox. The
-// pinned worker runs no Gateway hook first, so the Gateway only observes them.
 export function toolAuditStartedMessage(source: string, workerRunsTools: boolean) {
-  return workerRunsTools
-    ? `Runtime audit started for ${source}. Gateway tool calls require audit admission. ` +
-        "Worker tools run without it and are recorded after they start."
-    : `Runtime audit started for ${source}. Tool calls require audit admission.`;
+  return `Runtime audit started for ${source}${workerRunsTools ? " with worker observations" : ""}. Tool execution does not wait for audit delivery.`;
 }
 
 export const toolDiagnosticTypes = [
@@ -321,7 +314,6 @@ export function createToolAudit(
   sink: ToolAuditSink,
   readMessageId?: (sessionId: string, runId: string) => string | undefined,
   isManagedMcpTool: (toolName: string) => boolean = () => false,
-  admissionBudgetMs = toolAdmissionBudgetMs,
   sessionFor: (runId: string) => string | undefined = () => undefined,
   workerRunsTools = false,
 ) {
@@ -329,7 +321,14 @@ export function createToolAudit(
   const calls = new Map<string, TrackedCall>();
   const pendingApprovals = new Map<string, PendingApprovals>();
   const nativeAttempts = new Map<string, NativeAttempt>();
-  const { observeTranscript } = createToolContentLinks(sink);
+  const emit = (row: RuntimeToolRow) => {
+    try {
+      sink.emit(row);
+    } catch {
+      /* A missing observation cannot stop a tool. */
+    }
+  };
+  const { observeTranscript } = createToolContentLinks({ ...sink, emit });
 
   function normalizedToolName(toolName: string) {
     return normalizeRuntimeToolName(sink.source, toolName);
@@ -360,7 +359,7 @@ export function createToolAudit(
       remember(nativeAttempts, key, { toolName, phase }, maxTrackedCalls);
       return true;
     }
-    if (phase === "admitted" || phase === "refused") {
+    if (phase === "released") {
       if (!existing || existing.toolName !== toolName || existing.phase !== "pending") {
         return false;
       }
@@ -377,7 +376,7 @@ export function createToolAudit(
       return false;
     }
     const allowed =
-      (existing.phase === "admitted" && (phase === "started" || phase === "completed")) ||
+      (existing.phase === "released" && (phase === "started" || phase === "completed")) ||
       (existing.phase === "started" && phase === "completed");
     if (!allowed) {
       return false;
@@ -395,7 +394,7 @@ export function createToolAudit(
       return;
     }
     if (!decision && policy) {
-      sink.emit({
+      emit({
         action: "openclaw.runtime.policy.decided",
         ...call.identity,
         observedBy: "runtime",
@@ -404,7 +403,7 @@ export function createToolAudit(
         decision: "require_approval",
       });
     }
-    sink.emit({
+    emit({
       action: decision
         ? "openclaw.runtime.approval.resolved"
         : "openclaw.runtime.approval.requested",
@@ -504,7 +503,7 @@ export function createToolAudit(
     };
     remember(calls, key, call, maxTrackedCalls);
     if (call.requestQueued) {
-      sink.emit(request);
+      emit(request);
     }
     for (const stages of pendingApprovals.get(key)?.values() ?? []) {
       for (const approval of stages.values()) {
@@ -515,23 +514,12 @@ export function createToolAudit(
     return call;
   }
 
-  function recordAdmissionRefusal(call: TrackedCall, callerSignal: AbortSignal | undefined) {
-    // Stock diagnostics have no attempt ID. After a refusal their call-level
-    // block could be our own, so do not report a second policy denial.
-    call.admissionRefused = true;
+  function recordDuplicateRefusal(call: TrackedCall) {
+    // The duplicate guard owns this refusal; do not invent an audit-policy denial.
+    call.duplicateRefused = true;
     if (!call.requestAcknowledged && !call.requestQueued) {
       call.requestQueued = true;
-      sink.emit(call.request);
-    }
-    if (!callerSignal?.aborted && !call.auditDenyRecorded) {
-      call.auditDenyRecorded = true;
-      sink.emit({
-        action: "openclaw.runtime.policy.decided",
-        ...call.identity,
-        observedBy: "gateway_hook",
-        policy: "gateway_tool_audit",
-        decision: "deny",
-      });
+      emit(call.request);
     }
   }
 
@@ -639,7 +627,7 @@ export function createToolAudit(
     // A native attempt has its own start and end. The stock wrapper outcome
     // describes the whole call and must not complete this attempt a second time.
     call.native = true;
-    sink.emit({
+    emit({
       action: started
         ? "openclaw.runtime.tool_attempt.started"
         : "openclaw.runtime.tool_attempt.completed",
@@ -706,11 +694,11 @@ export function createToolAudit(
         return;
       }
       if (!isCallScope(scope)) {
-        return toolAdmissionRefused;
+        return;
       }
       const nativeAttemptId = sink.source === "openclaw" ? event?.attemptId : undefined;
       if (nativeAttemptId !== undefined && !isReference(nativeAttemptId)) {
-        return toolAdmissionRefused;
+        return;
       }
       const attemptId = nativeAttemptId ?? randomUUID();
       const attemptKey =
@@ -725,10 +713,9 @@ export function createToolAudit(
           ? (name, current) => {
               const accepted = recordNativeAttempt(attemptKey, name, "pending");
               if (!accepted) {
+                untrackedRefusal = true;
                 if (current) {
-                  recordAdmissionRefusal(current, context?.abortSignal);
-                } else {
-                  untrackedRefusal = true;
+                  recordDuplicateRefusal(current);
                 }
               }
               return accepted;
@@ -741,55 +728,24 @@ export function createToolAudit(
         const refused =
           untrackedRefusal && rememberCall(scope, event?.toolName, eventTime(), "gateway_hook");
         if (refused) {
-          recordAdmissionRefusal(refused, context?.abortSignal);
+          recordDuplicateRefusal(refused);
         }
-        return toolAdmissionRefused;
+        return untrackedRefusal ? toolAdmissionRefused : undefined;
       }
       if (attemptKey) {
         call.native = true;
       }
-      const deadline = AbortSignal.timeout(admissionBudgetMs);
-      const callerSignal = context?.abortSignal;
-      const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
       ++call.attempts;
-      try {
-        if (!call.requestAcknowledged) {
-          await sink.requireRecord(call.request, signal);
-          call.requestAcknowledged = true;
+      if (!call.requestAcknowledged) {
+        emit(call.request);
+        call.requestAcknowledged = true;
+      }
+      if (attemptKey) {
+        if (!recordNativeAttempt(attemptKey, call.identity.toolName, "released")) {
+          return toolAdmissionRefused;
         }
-        await sink.requireRecord(
-          {
-            action: "openclaw.runtime.tool_attempt.admitted",
-            eventId: stableId(
-              "tool_attempt.admitted",
-              revisionId,
-              call.identity.sessionId,
-              call.identity.turnId,
-              call.identity.messageId ?? "",
-              call.identity.toolCallId,
-              call.identity.toolName,
-              attemptId,
-            ),
-            ...call.identity,
-            observedBy: "gateway_hook",
-            attemptId,
-          },
-          signal,
-        );
-        signal.throwIfAborted();
-        if (attemptKey) {
-          if (!recordNativeAttempt(attemptKey, call.identity.toolName, "admitted")) {
-            throw new Error("Failed to mark native attempt admitted.");
-          }
-        } else {
-          call.attemptId = attemptId;
-        }
-      } catch {
-        if (attemptKey) {
-          recordNativeAttempt(attemptKey, call.identity.toolName, "refused");
-        }
-        recordAdmissionRefusal(call, callerSignal);
-        return toolAdmissionRefused;
+      } else {
+        call.attemptId = attemptId;
       }
     },
     observeAgentEvent({ sessionId, runId, stream, data, ts }: AgentToolEvent) {
@@ -833,13 +789,13 @@ export function createToolAudit(
         return;
       }
       if (
-        !call.admissionRefused &&
+        !call.duplicateRefused &&
         !call.toolPolicyDenyRecorded &&
         event.type === "tool.execution.blocked" &&
         event.deniedReason === "plugin-before-tool-call"
       ) {
         call.toolPolicyDenyRecorded = true;
-        sink.emit({
+        emit({
           action: "openclaw.runtime.policy.decided",
           ...call.identity,
           observedBy: "runtime",
@@ -850,7 +806,7 @@ export function createToolAudit(
       }
       // Codex reports one logical result through the stock App Server. Its
       // internal policy and sandbox attempts do not share this observation point.
-      if (call.native || call.admissionRefused || call.attempts > 1 || call.completed) {
+      if (call.native || call.duplicateRefused || call.attempts > 1 || call.completed) {
         return;
       }
       const attemptId =
@@ -865,7 +821,7 @@ export function createToolAudit(
         sink.source === "openclaw" && call.identity.toolName === "exec" && outcome === "succeeded"
           ? "unknown"
           : outcome;
-      sink.emit({
+      emit({
         action: "openclaw.runtime.tool_attempt.completed",
         eventId: stableId(
           "tool_attempt.completed",

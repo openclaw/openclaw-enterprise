@@ -306,7 +306,6 @@ export function createAuditDelivery(destination, ca, token, directory) {
   let closePromise;
   const deferredScopes = new Map();
   const shutdown = new AbortController();
-  const admissionShutdown = new AbortController();
 
   function warnDelay() {
     if (!deliveryDelayed) {
@@ -487,35 +486,12 @@ export function createAuditDelivery(destination, ca, token, directory) {
         "The Gateway could not queue a runtime audit event. The record is missing.",
       );
     },
-    async requireRecord(event, signal) {
-      // An admission belongs to this waiting operation. Replaying it from the
-      // observation queue cannot release work after the original caller ends.
-      if (closing) {
-        throw new Error("Runtime audit delivery is closed.");
-      }
-      const body = encode(event);
-      if (Buffer.byteLength(body) > maxEventBytes) {
-        throw new Error("Runtime audit event is too large.");
-      }
-      const signals = [admissionShutdown.signal, AbortSignal.timeout(2000)];
-      if (signal) {
-        signals.push(signal);
-      }
-      const delivery = AbortSignal.any(signals);
-      delivery.throwIfAborted();
-      const { status } = await post(endpoint, headers, agent, body, delivery);
-      delivery.throwIfAborted();
-      if (status !== 204) {
-        throw new Error("The control plane did not acknowledge the runtime audit event.");
-      }
-    },
     close() {
       if (closePromise) {
         return closePromise;
       }
       closing = true;
       // Stop waiting admissions immediately while queued observations get a bounded flush.
-      admissionShutdown.abort();
       clearInterval(poll);
       clearTimeout(retryTimer);
       retryTimer = undefined;

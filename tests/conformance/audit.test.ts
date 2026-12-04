@@ -1091,18 +1091,14 @@ test("runtime audit sink honors HTTP 429 Retry-After clamping and hashes empty r
 
 test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamps timestamps, and guards guardian inputs", async () => {
   const emitted: Record<string, unknown>[] = [];
-  const required: Record<string, unknown>[] = [];
   const sink = {
     source: "openclaw",
     revisionId: "rev_tools_unit",
     emit(event: Record<string, unknown>) {
       emitted.push(event);
     },
-    async requireRecord(event: Record<string, unknown>) {
-      required.push(event);
-    },
   };
-  const tools = createToolAudit(sink, undefined, undefined, undefined, (runId) =>
+  const tools = createToolAudit(sink, undefined, undefined, (runId) =>
     runId === "run_resolved" ? "ses_from_run" : undefined,
   );
   const { recordApproval } = tools;
@@ -1148,22 +1144,16 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     Array.from({ length: 8 }, (_, i) => `apr_${i}`),
   );
 
-  // beforeToolCall ignores background callers without turn IDs, fails closed on incomplete turn IDs,
+  // beforeToolCall ignores background callers and incomplete observation scopes,
   // resolves sessionFor(runId), and accepts long/space session IDs (hashed by sink.mjs).
   assert.equal(await tools.beforeToolCall({ toolName: "read", toolCallId: "bg" }, {}), undefined);
   assert.equal(
-    (
-      await tools.beforeToolCall(
-        { toolName: "read", toolCallId: "c_no_sess" },
-        { runId: "unknown" },
-      )
-    )?.block,
-    true,
+    await tools.beforeToolCall({ toolName: "read", toolCallId: "c_no_sess" }, { runId: "unknown" }),
+    undefined,
   );
   assert.equal(
-    (await tools.beforeToolCall({ toolName: "read" }, { sessionId: "ses_1", runId: "run_1" }))
-      ?.block,
-    true,
+    await tools.beforeToolCall({ toolName: "read" }, { sessionId: "ses_1", runId: "run_1" }),
+    undefined,
   );
   assert.equal(
     await tools.beforeToolCall(
@@ -1173,7 +1163,7 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     undefined,
   );
   assert.ok(
-    required.some((row) => row.toolCallId === "c_resolved" && row.sessionId === "ses_from_run"),
+    emitted.some((row) => row.toolCallId === "c_resolved" && row.sessionId === "ses_from_run"),
   );
   const longSpaceSession = `session with spaces ${"x".repeat(280)}`;
   assert.equal(
@@ -1184,7 +1174,7 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     undefined,
   );
   assert.ok(
-    required.some((row) => row.toolCallId === "c_long_sess" && row.sessionId === longSpaceSession),
+    emitted.some((row) => row.toolCallId === "c_long_sess" && row.sessionId === longSpaceSession),
   );
 
   // Guardian subscription ignores missing data and clamps NaN, pre-2020, and far-future timestamps.
@@ -1497,7 +1487,7 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     servers: { srv: { ok_tool: "allow", blocked_tool: "deny" } },
   };
 
-  // Without a registered recorder, missing ctx.config must still fail closed when api.config enables audit.
+  // A missing or failing recorder cannot change the actual managed-tool policy.
   const failClosedPolicy = registerPolicy(auditEnabled);
   assert.equal(
     failClosedPolicy.allowLocalMcpTool({
@@ -1508,28 +1498,59 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     }),
     false,
   );
+  let effects = 0;
   assert.deepEqual(
     await failClosedPolicy.handle({
       nodeId: "node-1",
       params: { server: "srv", tool: "ok_tool" },
       pluginConfig,
-      invokeNode: async () => assert.fail("must not invoke when audit recorder is absent"),
+      invokeNode: async () => {
+        effects += 1;
+        return { ok: true, payload: { content: [] } };
+      },
     }),
     {
-      ok: false,
-      code: "AUDIT_UNAVAILABLE",
-      message: "The managed tool audit recorder is unavailable.",
+      ok: true,
+      payload: { content: [] },
     },
   );
+  const stopFailedRecorder = registerManagedMcpAudit(
+    {
+      emit() {
+        throw new Error("writer unavailable");
+      },
+    },
+    () => undefined,
+    () => undefined,
+  );
+  const outageAllow = await failClosedPolicy.handle({
+    nodeId: "node-1",
+    params: { server: "srv", tool: "ok_tool" },
+    pluginConfig,
+    invokeNode: async () => {
+      effects += 1;
+      return { ok: true, payload: { content: [] } };
+    },
+  });
+  assert.equal(outageAllow.ok, true);
+  const outageDeny = await failClosedPolicy.handle({
+    nodeId: "node-1",
+    params: { server: "srv", tool: "blocked_tool" },
+    pluginConfig,
+    invokeNode: async () => {
+      effects += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(outageDeny.code, "MCP_TOOL_DISABLED");
+  assert.equal(effects, 2);
+  stopFailedRecorder();
 
   // With recorder active, cover allow (succeeded, isError -> failed, missing content -> unknown, throw -> unknown) and deny.
   const events: Record<string, unknown>[] = [];
   const sink = {
     source: "openclaw",
     emit(event: Record<string, unknown>) {
-      events.push(event);
-    },
-    async requireRecord(event: Record<string, unknown>) {
       events.push(event);
     },
   };
@@ -1685,7 +1706,7 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
       });
       service.start();
       try {
-        // Missing toolCallId fails closed ONLY when beforeToolCall does NOT skip as managed MCP.
+        // Missing observation identity cannot block a call; enforcement remains with tool policy.
         return await beforeHook({ toolName }, { sessionId: "s1", runId: "r1" });
       } finally {
         await service.stop();
@@ -1701,18 +1722,11 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     undefined,
   );
   assert.equal(
-    (
-      (await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_blocked_tool")) as
-        { block?: boolean } | undefined
-    )?.block,
-    true,
+    await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_blocked_tool"),
+    undefined,
   );
   // When oce-managed-mcp-policy is excluded from plugins.allow, even "allow" tool is NOT skipped.
-  assert.equal(
-    ((await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool")) as { block?: boolean } | undefined)
-      ?.block,
-    true,
-  );
+  assert.equal(await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool"), undefined);
 });
 
 test("openclaw attempt subscriber tracks all three model APIs, suppresses ambiguous traceparents, and emits once per request", async (t) => {

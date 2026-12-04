@@ -170,6 +170,7 @@ export function auditEvidence(
     namespaceId: grant.namespaceId,
     kind: "runtime_activity",
     source: grant.runtimeSource,
+    ...(action.startsWith("agent.") ? { schemaVersion: 2 } : {}),
     action,
     actor: { unresolved: true },
     resource: {
