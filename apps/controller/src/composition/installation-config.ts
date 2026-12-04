@@ -1300,8 +1300,8 @@ async function composeInstallationConfiguration(
   );
   const sshCompute = computePackage === undefined && computeSelection.id === "compute-ssh";
   const kubernetesCompute = computePackage === undefined && !sshCompute;
-  // Select the delivery route before loading a Sandbox package. TokenService validation
-  // below enforces development mode and the matching Backend for OpenShell custody.
+  // Select the delivery route before loading a Sandbox package. We check the
+  // matching Backend and Gateway when we compose the Sandbox and TokenService.
   const tokenServiceId = asRecord(drivers.token_service)?.id;
   const stagedOpenShellGit =
     openShellBackend !== undefined &&

@@ -16,8 +16,8 @@ Each Source has its own **Provider**. For the implementation, see
 | GitHub App Client                     | One Workspace Secret for the App signing key                                               | OCC verifies the key. OpenShell uses it for subsequent tokens.                               |
 | GitHub installation Source            | One Provider per Source for the short-lived installation token                             | OpenShell signs with the shared key and renews for the saved repository IDs and permissions. |
 
-Template consent in this preview requires a manual Template and a confidential
-Namespace Client. Use OCC TokenService for public Clients and MCP-discovered
+Template consent requires a manual Template and a confidential Namespace
+Client. Use OCC TokenService for public Clients and MCP-discovered
 Templates. OCC currently checks that an MCP-discovered token endpoint resolves
 only to public addresses on each token request. The Gateway resolves the host
 independently during renewal, so it cannot apply that check.
@@ -38,7 +38,7 @@ on a credential it renews.
 Detaching a Sandbox keeps the stored credentials. Deleting a Source removes
 its [Provider and profile](provider.ts). Deleting the Client removes its
 [Workspace Secret](workspace-secret.ts).
-The [preview guide](../../../../../../docs/reference/credential-sources/openshell.md)
+The [OpenShell custody guide](../../../../../../docs/reference/credential-sources/openshell.md)
 covers access requirements and interrupted deletion.
 
 ## Where to change the Driver

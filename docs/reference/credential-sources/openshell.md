@@ -1,18 +1,24 @@
-# OpenShell credential custody preview
+# OpenShell credential custody
 
-Use this preview only in a disposable development Installation. OpenShell keeps
-each Source in a Workspace Provider and attaches that Provider to the Sandbox.
-OCC stores the Source metadata and the identities of the Gateway objects it owns.
+Select OpenShell TokenService when you want the Gateway to hold credentials
+and deliver them to Sandboxes. OpenShell keeps each Source in a Workspace
+Provider. OCC stores the Source metadata and the identities of the objects it owns.
 
-| Credential                            | What the preview supports                                                      |
+You can select this Driver in development or production, including with the
+standard Helm chart. **OCC must control each managed Workspace exclusively.**
+The paired Sandbox still needs [production isolation work](../drivers/openshell-sandbox.md#remaining-qualification-work).
+Keep Agent traffic separate from Gateway management RPCs and review the
+[verification limits](#verification-limits) before rollout.
+
+| Credential                            | Supported configuration                                                        |
 | ------------------------------------- | ------------------------------------------------------------------------------ |
 | [Static Source](#static-sources)      | A generic key, an OpenAI API key or a Codex PAT                                |
 | [Template OAuth](#oauth-accounts)     | A manual Template and a confidential Namespace Client with a controlled issuer |
 | [Codex device login](#oauth-accounts) | Enrollment and renewal with the built-in preset                                |
 | [GitHub App](#github-app-custody)     | A Namespace Client and short-lived repository tokens that OpenShell renews     |
 
-Use OCC TokenService for public OAuth Clients and Templates that use MCP
-discovery. OCC currently checks that an MCP-discovered token endpoint
+To connect accounts with public OAuth Clients or MCP-discovered Templates,
+use OCC TokenService. OCC checks that an MCP-discovered token endpoint
 resolves only to public addresses on each token request. The Gateway resolves the
 host independently during renewal and cannot apply that check.
 See [current support](../credential-sources.md#implementation-status) for Agent
@@ -20,27 +26,35 @@ and Plugin limits.
 
 ## Configure the Installation
 
-Use a separate development Installation. The stock Helm chart validates
-the Installation in production mode, which rejects OpenShell TokenService.
-The default `occ dev` configuration selects OCC TokenService. Configure
-the following settings for both the API and Worker.
+Start with Kubernetes Compute and the bundled OpenShell Sandbox. The Sandbox
+supplies the paired Credential Proxy automatically. Omit the legacy
+`drivers.credential_proxy` setting. Give the API and Worker the same Installation
+configuration.
 
-1. Select the bundled Kubernetes Compute, OpenShell Sandbox and OpenShell
-   Credential Proxy. Set `drivers.token_service` to
-   `{ id: openshell, configuration: {} }`. Add `token_service: openshell`
-   to `drivers` on the selected [OpenShell Backend](../backends.md#openshell-gateway).
-2. Use one fixed HTTPS Gateway endpoint with authenticated management access.
-   The management identity needs permission to read Gateway information and the
-   active built-in `default` Workspace. OCC checks that Workspace's UUID and
-   requires exactly one advertised credential driver, `openshell-driver-db-credstore`
-   of type `openshell/openshell-driver-db-credstore`.
-3. Never reuse a managed Workspace name. Some Gateway operations select by
-   name and a pending write can outlive the original object. See
-   [OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931).
+If you already have credentials, plan the switch first. Changing the selection
+does not move them. Existing registrations can prevent activation of another
+TokenService or store. Keep access to the original store for retirement.
 
-Give OCC exclusive control of the Workspace. Leave its member list empty. Do
-not add OCC itself as a member. Before accessing a Client Secret or setting up
-renewal, TokenService checks
+1. Set Installation `drivers.token_service` to `{ id: openshell, configuration: {} }`.
+2. In the [OpenShell Backend](../backends.md#openshell-gateway), keep
+   `drivers.sandbox` set to the selected Sandbox ID and add `drivers.token_service: openshell`.
+   Use a fixed HTTPS `endpoint` with management mTLS or a bearer token file.
+3. Give the management identity permission to read Gateway information and the
+   active built-in `default` Workspace. OCC uses that Workspace's UUID to identify
+   the store. The Gateway must advertise exactly one credential driver,
+   `openshell-driver-db-credstore` of type `openshell/openshell-driver-db-credstore`.
+
+### Protect each Namespace's Workspace
+
+Keep other writers out and never reuse managed names. OCC checks object IDs,
+but some Gateway writes still address objects by name. A concurrent or delayed
+write can modify or delete a replacement after the check.
+[OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931) tracks
+this risk for Providers. Do not deliver credentials through a Workspace that
+other writers can change, even when OCC stores the originals.
+
+Leave each Workspace's member list empty. Do not add OCC as a member.
+Before accessing a Client Secret or setting up renewal, TokenService checks
 [`ListWorkspaceMembers`](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/workspace.rs#L616-L657)
 and refuses the operation if it finds any explicit Workspace User or Workspace
 Admin. That check cannot prevent someone from adding a member later.
@@ -51,10 +65,37 @@ can administer the Workspace without a membership record. Restrict both forms
 of access separately. If the Gateway’s admin role is empty, it treats every
 authenticated user as a Platform Admin for Workspace access.
 
+### Supply the Gateway credentials
+
 Direct Provider attachment uses the management connection. Configure a separate
-`operatorTls` identity for Namespace Client registration and for reading Provider
-credentials, including PAT discovery in the Console and hosted Apps. For Namespace
-Clients, enable operator authentication and Workspace Secrets on the Gateway.
+`operatorTls` identity to register Namespace Clients (including GitHub Apps)
+or read Provider credentials, including PAT discovery in the Console and hosted
+Apps.
+
+For Helm with mTLS, create the Secrets in the release namespace and set these
+chart values. For direct attachment alone you can omit the operator Secret
+and `operatorTls`.
+
+```yaml
+backend:
+  openshell:
+    clientSecretName: gateway-management
+    operatorSecretName: gateway-operator
+```
+
+The chart mounts the management Secret (`ca.crt`, `tls.crt`, `tls.key`) at
+`/etc/openclaw/openshell` as in the [Backend example](../backends.md#openshell-gateway).
+It mounts the operator pair separately in the API and Worker. Add the following
+to the OpenShell Backend's `configuration` in the Installation file.
+
+```yaml
+operatorTls:
+  certificatePath: /etc/openclaw/openshell-operator/tls.crt
+  privateKeyPath: /etc/openclaw/openshell-operator/tls.key
+```
+
+For Namespace Clients, enable operator authentication and Workspace Secrets
+on the Gateway. Helm does not change Gateway settings.
 
 ```text
 --enable-operator-auth true --enable-workspace-secrets true
@@ -115,7 +156,7 @@ Secret can still indicate a pending write. Never remove a replacement by name.
 Use a controlled issuer that guarantees **the same account and the same granted
 scopes on every refresh**. OCC shows the original consent. The Gateway renews
 directly, so that record cannot establish which account or scopes a later token
-represents. If the issuer can change either, leave the account out of this preview.
+represents. If the issuer can change either, do not use this Driver for the account.
 
 Configure trusted TLS roots and direct outbound access from the Gateway. Remove
 HTTP, HTTPS and all-proxy settings from its environment.
@@ -237,6 +278,12 @@ replacement with the same name blocks cleanup. Earlier static Sources that
 recorded only the Workspace ID still require the original Workspace.
 
 ## Verification limits
+
+Helm validates the Installation in production mode. Verify Gateway permissions,
+delivery, rotation and withdrawal from a running Agent separately. Review the
+[native transport limits](../credential-sources.md#implementation-status).
+In particular, OpenShell 0.1.11 can substitute a credential on a matching
+plaintext request. Restrict outbound access accordingly.
 
 The [Gateway tests](../../testing/manual-tests.md) use PostgreSQL, OpenShell
 0.1.11 and controlled credentials. They cover Client recovery, Template consent,

@@ -6,8 +6,8 @@ For OAuth, [save the Template](#create-a-template) to get the [callback URL](#re
 Register it with the provider, then register a compatible Client in OCC. The
 account owner selects both at consent. With OCC TokenService, a Namespace can
 use an Installation Client or one registered for that Namespace.
-If you selected the [OpenShell custody preview](credential-sources/openshell.md#oauth-accounts),
-check its Namespace registration and consent limits first.
+For [OpenShell custody](credential-sources/openshell.md#oauth-accounts),
+check the Namespace registration and consent limits first.
 
 ## Register a client
 
@@ -185,9 +185,11 @@ URLs, authentication method and issuer reporting against fresh metadata.
 Renewal uses the original allowed token URL even if metadata becomes unavailable
 or the provider stops advertising it. Retire affected grants promptly if you stop trusting that URL.
 Reconnect accounts to use a new URL. For requests it sends, OCC verifies
-HTTPS, pins resolved addresses and rejects redirects. MCP requires every
-address to be public. In the [OpenShell preview](credential-sources/openshell.md#oauth-accounts),
-the Gateway sends renewal requests directly.
+HTTPS, pins resolved addresses and rejects redirects. MCP discovery and token
+requests require public addresses. To connect an account with an MCP-discovered
+Template, use OCC TokenService. With
+[OpenShell custody](credential-sources/openshell.md#oauth-accounts), the Gateway
+sends renewal requests directly.
 
 ## Connect an account
 
