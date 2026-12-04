@@ -156,7 +156,8 @@ export function createNetworkProxyFields({
       input.value = value?.url ?? "";
       picker.setCurrent(reference(value?.credentialSourceId));
     },
-    setDisabled(disabled: boolean) {
+    setDisabled(parentDisabled: boolean) {
+      const disabled = parentDisabled || enrolling;
       input.disabled = disabled;
       picker.setDisabled(disabled);
       remove.disabled = disabled;
