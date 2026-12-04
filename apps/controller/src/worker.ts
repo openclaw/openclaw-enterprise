@@ -101,6 +101,7 @@ import {
   ActivationFailedError,
   ComputePreparationFailedError,
   ActivationPendingError,
+  CredentialDeploymentAuthorizationError as BaseCredentialDeploymentAuthorizationError,
   CredentialDeploymentFailedError,
   CredentialSourceRevisionError,
   CredentialWithdrawalRefusedError,
@@ -762,7 +763,7 @@ function mergeSourceIds(
   return merged;
 }
 
-class CredentialDeploymentAuthorizationError extends Error {
+class CredentialDeploymentAuthorizationError extends BaseCredentialDeploymentAuthorizationError {
   readonly denial: RevisionDispatchResult;
 
   constructor(denial: RevisionDispatchResult) {

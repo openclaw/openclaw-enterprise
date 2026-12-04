@@ -3313,6 +3313,275 @@ test(
       },
     );
 
+    await t.test(
+      "OpenShell preserves Source operate IAM refusal during static Provider resolution and persists authorization_denial",
+      async (sub) => {
+        const retirementClients = Reflect.get(compute, "apiClients");
+        const { iamRevision, iamAgentId, directSourceId } = await (async () => {
+          assert.ok(Reflect.set(compute, "apiClients", admissionClients));
+          try {
+            const iamModelSource = await createStaticSource("OpenShell IAM refusal model Source", {
+              config: { provider_preset: "openai" },
+            });
+            const modelSourceId: string = iamModelSource.id;
+            const iamDirectTemplate = await request(
+              "POST",
+              "/connection-templates",
+              {
+                namespaceId,
+                displayName: "OpenShell IAM Refusal Direct API",
+                mode: "static",
+                destinations: [
+                  { host: "api.openai.com", port: 443, path: "/v1/files/**", method: "GET" },
+                ],
+              },
+              201,
+            );
+            const iamDirectSource = await createStaticSource(
+              "OpenShell IAM refusal direct Source",
+              {
+                connectionTemplateId: iamDirectTemplate.id,
+              },
+            );
+            const iamAgent = await request(
+              "POST",
+              `${base}/agents`,
+              {
+                name: `OpenShell IAM refusal Agent ${randomUUID()}`,
+                configurationId,
+                executionMode: "dedicated",
+                harnessAuth: { method: "credential_source", sourceId: modelSourceId },
+                credentialSources: [
+                  { sourceId: modelSourceId },
+                  { sourceId: iamDirectSource.id, environment: "DIRECT_IAM_FILES_TOKEN" },
+                ],
+              },
+              201,
+            );
+            await setNetworkingAdditions(
+              iamAgent.id,
+              [installation.sandboxNetworkPolicyCeiling[0]!],
+              1,
+              true,
+            );
+            const deployed = await request("POST", `${base}/agents/${iamAgent.id}/deploy`, {}, 202);
+            const revision = await state.read((view) =>
+              view.revisions.findRevision(namespaceId, iamAgent.id, deployed.id),
+            );
+            return {
+              iamRevision: revision,
+              iamAgentId: iamAgent.id as string,
+              directSourceId: iamDirectSource.id as string,
+            };
+          } finally {
+            assert.ok(Reflect.set(compute, "apiClients", retirementClients));
+          }
+        })();
+        assert.ok(iamRevision?.credentialDeployment);
+        const directBinding = iamRevision.credentialDeployment.bindings.find(
+          ({ consumer }) => consumer.kind === "credential_source",
+        );
+        assert.ok(directBinding);
+        const directProvider = openShellCredentialProviderName(directBinding);
+
+        const initialBindings = await state.read((view) =>
+          view.iamPolicy.listAccessBindings(namespaceId),
+        );
+        const directOperateBinding = initialBindings.find(
+          (binding) =>
+            binding.subjectKind === "identity" &&
+            binding.subjectId === iamRevision.servicePrincipalId &&
+            binding.resourceKind === "credential_source" &&
+            binding.resourceId === directSourceId,
+        );
+        assert.ok(
+          directOperateBinding,
+          "expected Native IAM operate binding for the Agent ServicePrincipal on directSource",
+        );
+
+        const iamSandboxId = "controlled-openshell-iam-refusal-sandbox";
+        const iamTargetName = `credential-target-${digest(iamAgentId)}-rev-${digest(iamRevision.id)}`;
+        stopTransport.objects.set(
+          stopTransport.key("ConfigMap", iamTargetName),
+          buildCredentialTarget(
+            iamRevision,
+            iamTargetName,
+            iamSandboxId,
+            "controlled-openshell-iam-refusal-target",
+          ),
+        );
+        const iamSandboxName = sandbox.harnessResource!({
+          namespace: placedNamespace,
+          revision: iamRevision,
+        }).resourceName;
+        nativeTransport.seedSandbox(iamRevision, iamSandboxName, iamSandboxId, []);
+        await activateRevisionDirectly(iamRevision);
+
+        const iamRuntime = await loadSelectedOpenShellAgentInstallation(sub, {
+          installation,
+          computeId: controller.selectedDriver("compute").id,
+          tokenServiceId: "occ",
+          core,
+          gatewayClient: nativeTransport.client,
+        });
+        assert.ok(Reflect.set(iamRuntime.computeDriver, "apiClients", retirementClients));
+
+        const k8sCompute = iamRuntime.computeDriver;
+        assert.ok(k8sCompute instanceof KubernetesComputeDriver);
+        sub.mock.method(k8sCompute, "preflight", async () => ({ warnings: [] }));
+        sub.mock.method(k8sCompute, "observeRevision", async () => ({
+          state: "running" as const,
+        }));
+        const activate = sub.mock.method(k8sCompute, "activateRevision", async () => {});
+
+        const resolvedSources: string[] = [];
+        const baseResolveCredential = OCCTokenServiceDriver.prototype.resolveCredential;
+        sub.mock.method(
+          OCCTokenServiceDriver.prototype,
+          "resolveCredential",
+          async function (
+            this: OCCTokenServiceDriver,
+            input: Parameters<typeof baseResolveCredential>[0],
+            signal: AbortSignal,
+          ) {
+            resolvedSources.push(input.sourceRef.id);
+            return baseResolveCredential.call(this, input, signal);
+          },
+        );
+
+        // Revoke the Agent's Source operate grant after configureDeployment starts and after
+        // the absent direct Provider imports its profile, immediately before resolveCredential.
+        const importProfile = nativeTransport.client.importProviderProfile.bind(
+          nativeTransport.client,
+        );
+        let revokedOperate = false;
+        sub.mock.method(
+          nativeTransport.client,
+          "importProviderProfile",
+          async (
+            workspace: string,
+            profile: Parameters<typeof importProfile>[1],
+            signal: AbortSignal,
+          ) => {
+            const imported = await importProfile(workspace, profile, signal);
+            if (!revokedOperate && profile.id === directProvider) {
+              revokedOperate = true;
+              await request(
+                "DELETE",
+                `${base}/iam/access-bindings/${directOperateBinding.id}`,
+                undefined,
+                204,
+              );
+            }
+            return imported;
+          },
+        );
+
+        sub.mock.method(
+          k8sCompute,
+          "prepareRevision",
+          async (candidate: Readonly<AgentRevision>, context?: ComputeRevisionContext) => {
+            assert.equal(candidate.id, iamRevision.id);
+            assert.ok(context?.configureCredentialDeployment);
+            await context.configureCredentialDeployment(
+              {
+                targetRef: {
+                  namespaceId,
+                  agentId: iamAgentId,
+                  revisionId: iamRevision.id,
+                  sandboxId: iamSandboxId,
+                },
+                configurationId: iamRevision.configurationId,
+              },
+              AbortSignal.timeout(10_000),
+            );
+            return {
+              namespaceId,
+              agentId: iamAgentId,
+              revisionId: iamRevision.id,
+              ready: true,
+            };
+          },
+        );
+
+        const reconcileKey = `agent_revision:${iamRevision.id}:reconcile`;
+        const passCompleted: Readonly<Record<string, unknown>>[] = [];
+        await withWorker(
+          iamRuntime,
+          async () => {
+            const settled = await waitFor(
+              "OpenShell static Provider resolution IAM denial",
+              async () => {
+                const { rows } = await pool.query<{ state: string; reason_code: string | null }>(
+                  "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3",
+                  [namespaceId, iamAgentId, reconcileKey],
+                );
+                return rows[0]?.state === "failed_permanent" ? rows[0] : undefined;
+              },
+            );
+            assert.ok(
+              revokedOperate,
+              "expected Source operate grant to be revoked before absent Provider resolution",
+            );
+            assert.equal(settled.state, "failed_permanent");
+            assert.equal(
+              settled.reason_code,
+              "AUTHORIZATION_DENIED",
+              "IAM refusal during OpenShell credential resolution must not be replaced by OpenShellCredentialDeliveryRefusedError",
+            );
+            const completed = passCompleted.find(
+              (event) => event.event === "worker.completed" && event.workId === reconcileKey,
+            );
+            assert.equal(completed?.outcome, "permanent");
+            assert.equal(completed?.code, "AUTHORIZATION_DENIED");
+            assert.equal(
+              resolvedSources.includes(directSourceId),
+              false,
+              "revoked direct Source must not read custody material",
+            );
+            assert.equal(
+              await nativeTransport.client.getProvider(
+                kubernetesNamespace,
+                directProvider,
+                sub.signal,
+              ),
+              undefined,
+              "refused direct Provider must not be created on OpenShell Gateway",
+            );
+            assert.equal(
+              (
+                (nativeTransport.sandbox(iamSandboxName)!.spec as Wire).providers as string[]
+              ).includes(directProvider),
+              false,
+              "refused direct Provider must not be attached to the Sandbox",
+            );
+            assert.equal(activate.mock.callCount(), 0);
+
+            const auditEvents = await state.transact((unit) => unit.audit.list());
+            const denial = auditEvents.find(
+              (event) =>
+                event.kind === "authorization_denial" &&
+                event.namespaceId === namespaceId &&
+                event.details?.revisionId === iamRevision.id &&
+                event.authorization?.principalId === iamRevision.servicePrincipalId &&
+                event.authorization?.action === "operate" &&
+                event.authorization?.resource.kind === "credential_source" &&
+                event.authorization?.resource.namespaceId === namespaceId &&
+                event.authorization?.resource.id === directSourceId,
+            );
+            assert.ok(
+              denial,
+              `expected persisted authorization_denial for ${iamRevision.servicePrincipalId} operate on ${directSourceId}`,
+            );
+          },
+          2,
+          (event) => {
+            passCompleted.push(event);
+          },
+        );
+      },
+    );
+
     type StockBoxGrant = {
       profile: "openai-responses";
       agentId: string;

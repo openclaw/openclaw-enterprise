@@ -79,11 +79,14 @@ import { openShellWorkspaceHarnessConfiguration } from "../integration/sandbox-d
 import { completeSandboxRevision } from "../integration/sandbox-driver-revision-fixture.ts";
 import {
   ActivationPendingError,
+  CredentialDeploymentAuthorizationError,
   CredentialDeploymentFailedError,
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
+  RepositoryCredentialAuthorityError,
   SandboxGatewayUnauthorizedError,
   TokenServiceSourceInputError,
+  WorkClaimLostError,
 } from "../../packages/occ/src/errors.ts";
 import { InstalledDriver } from "../../packages/occ/src/installed-driver.ts";
 import { repositoryAccessAuthorizesStagedRevision } from "../../packages/occ/src/index.ts";
@@ -6225,3 +6228,54 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
   ]);
   assert.deepEqual(f3.sandbox.spec.providers, [modelProviderName]);
 }
+
+test("staged OpenShell Proxy preserves typed resolver authorization and authority refusals", async (t) => {
+  for (const scenario of [
+    {
+      name: "CredentialDeploymentAuthorizationError",
+      error: new CredentialDeploymentAuthorizationError(),
+      expected: CredentialDeploymentAuthorizationError,
+    },
+    {
+      name: "RepositoryCredentialAuthorityError",
+      error: new RepositoryCredentialAuthorityError("AUTHORIZATION_DENIED"),
+      expected: RepositoryCredentialAuthorityError,
+    },
+    {
+      name: "WorkClaimLostError",
+      error: new WorkClaimLostError(),
+      expected: WorkClaimLostError,
+    },
+    {
+      name: "untyped resolver failure",
+      error: new Error("custody read failed"),
+      expected: OpenShellCredentialDeliveryRefusedError,
+    },
+  ]) {
+    await t.test(scenario.name, async (sub) => {
+      const f = await fixture(sub);
+      await assert.rejects(
+        f.configure({
+          bindings: [
+            {
+              binding,
+              resolveCredential: async () => {
+                throw scenario.error;
+              },
+            },
+          ],
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof scenario.expected);
+          if (scenario.expected !== OpenShellCredentialDeliveryRefusedError) {
+            assert.equal(error, scenario.error);
+          }
+          return true;
+        },
+      );
+      assert.equal(f.state.provider, undefined);
+      assert.equal(f.state.creates.length, 0);
+      assert.equal(f.state.attaches.length, 0);
+    });
+  }
+});
