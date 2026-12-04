@@ -316,7 +316,7 @@ test(
       worker?: ReturnType<typeof createControllerWorker>;
       workerPool?: InstanceType<typeof pg.Pool>;
     } = {};
-    let sourceRetired = true;
+    let sourcesRetired = true;
     context.after(async () => {
       if (lifecycle.worker !== undefined) {
         await lifecycle.worker.stop();
@@ -330,14 +330,14 @@ test(
       await deleteNamespaces(
         ...new Set([
           existingName,
-          ...(sourceRetired ? [installationSecretNamespace] : []),
+          ...(sourcesRetired ? [installationSecretNamespace] : []),
           ...placements.values(),
           ...namespaceIds.map(kubernetesNamespaceName),
         ]),
       );
-      if (!sourceRetired) {
+      if (!sourcesRetired) {
         throw new Error(
-          `Gateway Source cleanup did not settle; preserve private store Namespace ${installationSecretNamespace} and reset the disposable test database before reuse.`,
+          `Source cleanup did not settle; preserve private store Namespace ${installationSecretNamespace} and reset the disposable test database before reuse.`,
         );
       }
     });
@@ -627,6 +627,7 @@ test(
 
     // Static retirement must erase the usable value even while Kubernetes holds the object.
     const sourceCollection = `/namespaces/${primaryNamespaceId}/credential-sources`;
+    sourcesRetired = false;
     const registered = await request<CredentialSourceResponse>("POST", sourceCollection, {
       name: "held Source deletion",
       type: "static",
@@ -751,7 +752,6 @@ test(
       let gatewaySourceValue: string | undefined;
       if (options.gatewaySource === true) {
         gatewaySourceValue = `gateway-source-${randomUUID()}`;
-        sourceRetired = false;
         const registered = await request<CredentialSourceResponse>(
           "POST",
           `/namespaces/${namespaceId}/credential-sources`,
@@ -1773,6 +1773,11 @@ test(
     for (const name of embeddedCredentialSecrets) {
       assert.equal(await missing("secret", name, embeddedPlacement), true);
     }
+    const modelDeletion = await request(
+      "DELETE",
+      `/namespaces/${secondaryNamespaceId}/credential-sources/${embeddedDelete.modelRef.id}`,
+    );
+    assert.equal(modelDeletion.status, 204, JSON.stringify(modelDeletion.error));
     await assertReadyGateway(embeddedPlacement, separateTenant.id, secondaryNamespaceId);
     const adoptedWorkspace = await assertHarnessWorkspaceClaim(
       existingName,
@@ -2110,8 +2115,7 @@ test(
     assert.equal(survivingOwner.status, 200, JSON.stringify(survivingOwner.error));
     assert.equal(survivingOwner.data?.id, sourceBoundAgent.gatewaySource!.id);
 
-    // Retire only this fixture's Source before its installation-private store is removed.
-    // The next real-cluster case uses the same database with its own store identity.
+    // A later run can reuse this database with a different private store.
     const sourceAgentPath = `/namespaces/${primaryNamespaceId}/agents/${sourceBoundAgent.id}`;
     const sourceAgentDeletion = await request("DELETE", sourceAgentPath);
     assert.equal(sourceAgentDeletion.status, 202, JSON.stringify(sourceAgentDeletion.error));
@@ -2132,7 +2136,7 @@ test(
       `/namespaces/${primaryNamespaceId}/credential-sources/${sourceBoundAgent.gatewaySource!.id}`,
     );
     assert.equal(ownerDeletion.status, 204, JSON.stringify(ownerDeletion.error));
-    sourceRetired = true;
+    sourcesRetired = true;
 
     if (runtimeImage === undefined) {
       // Block the fixture's native readiness using the retained workspace, then

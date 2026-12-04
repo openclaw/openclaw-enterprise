@@ -2,22 +2,62 @@
 rfc: ../rfcs/20261126-credential-source-consolidation.md
 ---
 
-# Gateway delivery, guided provisioning and Channel proxy accounts
+# Replace public Namespace Secrets with Credential Sources
 
-[Gateway delivery](https://github.com/openclaw/openclaw-enterprise/pull/7486)
-extends the existing dedicated Gateway path. Public Namespace Secrets still
-serve other callers. The [storage amendment](https://github.com/openclaw/openclaw-enterprise/pull/7939)
-proposes a separate change to the Secret Driver contract.
+<a id="gateway-delivery-and-guided-provisioning"></a>
 
-## Deliver static Sources to embedded OpenClaw
+[Slack Channels](https://github.com/openclaw/openclaw-enterprise/pull/7478)
+use Credential Sources. [Dedicated Gateway startup](../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md)
+supports static Sources from both OCC and OpenShell. The Worker authorizes the
+read and Compute stages a copy for one revision. A managed redeploy picks up a
+replacement value.
 
-Apply the [embedded exception](../rfcs/20261126-credential-source-consolidation.md#embedded-openclaw-delivery)
-to Kubernetes Compute. Keep the model selection on the Agent. Show the
-direct access warning during setup. Refuse renewable Sources at admission.
-Verify the actual Worker stages the key, keeps the running revision pinned
-on rotation and retires its copy. Check a native turn separately.
+[Channel proxy accounts](../../docs/reference/agents/network-proxy.md) also use
+Sources from either owner ([#8150](https://github.com/openclaw/openclaw-enterprise/pull/8150)).
+Only Envoy receives the value for this binding.
 
-## Qualify OpenShell-owned Gateway credentials
+TokenService uses the [Secret Driver](../../docs/reference/drivers/secret.md)
+directly for Source and Client values ([#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190)).
+The [storage RFC](../rfcs/20261203-secret-driver-storage.md) keeps `resolve`
+until the last workload stops using public Secrets.
+
+[Embedded OpenClaw](../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
+uses a static model Source ([#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)).
+The shared test Pod can read the key. Verify a native model turn and restart separately.
+
+[Gateway Configuration bindings](../../docs/reference/configuration/secrets.md#secret-bindings)
+now select Sources in the [API contract](https://github.com/openclaw/openclaw-enterprise/pull/8194)
+and [Console, provisioning and deployment](https://github.com/openclaw/openclaw-enterprise/pull/8195).
+Keep ordinary Slack user and channel IDs in Configuration.
+
+## Remaining work
+
+Retire the public resource after the last caller moves.
+
+- [ ] **Dedicated models.** Require a Credential Proxy. Plain Kubernetes
+      Codex still uses a direct key. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
+      covers managed stock Strands Box. Its default receiver still needs a
+      replacement. Verify startup, denial and renewal. Refuse unsupported placements
+      before deployment.
+- [ ] **ServiceAccount references.** Track [#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347)
+      separately.
+- [ ] **Retirement.** Once no caller needs a public Secret, settle affected
+      revisions and remove obsolete values through their original Driver. Confirm
+      deletion before dropping ownership records. Retain enough state to retry if
+      deletion is uncertain. Remove public Secret controls, routes, permissions,
+      storage references, schema and `resolve`. Verify Namespace deletion and
+      Source management. Preserve private Source and Client values and any
+      revision copies still in use.
+
+## Gateway verification
+
+[#7486](https://github.com/openclaw/openclaw-enterprise/pull/7486) checked
+OpenShell export and Worker staging with a Kubernetes fixture. An earlier live
+Gateway run checked replacement on redeploy and cleanup. Workspace DNS blocked
+full Agent readiness. Verify the combined Helm installation with a real Gateway
+and an OpenShell-owned Source.
+
+### Qualify OpenShell-owned Gateway credentials
 
 Follow the [operator authority decision](../rfcs/20261126-credential-source-consolidation.md#openshell-owned-gateway-credentials)
 with Kubernetes Compute and the paired
@@ -58,7 +98,7 @@ Extend the existing OpenShell and Gateway integration workflows.
   key. Verify withdrawal blocks managed reuse. After the Pods exit, verify
   retirement or Stop removes their copy and leaves the Provider usable.
 
-## Guided provisioning
+### Guided provisioning
 
 Submit the Slack team Preset with its fixed model Source. Verify that OCC
 accepts the guided request and Worker admits a revision. If access or model
