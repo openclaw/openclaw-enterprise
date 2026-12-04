@@ -42,7 +42,10 @@ import {
   credentialWithdrawalOperationId,
   credentialWithdrawalWorkKey,
 } from "../controller-work.ts";
-import { REPOSITORY_CLEANUP_KEY_SEPARATOR } from "../repository-withdrawal.ts";
+import {
+  REPOSITORY_CLEANUP_KEY_SEPARATOR,
+  repositoryCleanupRevisionId,
+} from "../repository-withdrawal.ts";
 import type { PresetRepository } from "../ports/presets.ts";
 import type { AgentAuditSelection } from "../ports/agent-audit.ts";
 import { RepositoryTransactionLifetime } from "../ports/transaction.ts";
@@ -3189,9 +3192,10 @@ export class PostgresPlatformState implements PlatformStateStore {
         return;
       }
       const { work, action, reasonCode, outcome } = observation;
+      const revisionId = work.revisionId ?? repositoryCleanupRevisionId(work);
       const resource =
-        work.revisionId !== undefined
-          ? { kind: "agent_revision" as const, id: work.revisionId, namespaceId: work.namespaceId }
+        revisionId !== undefined
+          ? { kind: "agent_revision" as const, id: revisionId, namespaceId: work.namespaceId }
           : work.agentId !== undefined
             ? { kind: "agent" as const, id: work.agentId, namespaceId: work.namespaceId }
             : { kind: "namespace" as const, id: work.namespaceId, namespaceId: work.namespaceId };
@@ -3407,6 +3411,9 @@ export class PostgresPlatformState implements PlatformStateStore {
       committing = false;
       started = false;
       result = committedResult;
+      if (context.installationLoaded) {
+        this.knownInstallationId = context.installation?.id;
+      }
       committedAuditEvents = context.auditEvents;
     } catch (error) {
       discard ||= committing || transportError !== undefined || abandoned;
