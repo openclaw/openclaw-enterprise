@@ -84,16 +84,6 @@ export interface PostgresWorkQueueOptions {
   readonly random?: () => number;
   readonly workKind?: "all" | "namespace";
   readonly controlPlaneAuditEnabled?: boolean;
-  /**
-   * Selected staged Credential Proxy driver identity (`id`, `implementation`) that requires
-   * runtime retirement when a staged binding is withdrawn. When set, stale-lease recovery fails
-   * an activation-blocked published `:reconcile` as `CREDENTIAL_WITHDRAWN` and transfers
-   * terminal-runtime retirement atomically under the Namespace and Agent locks.
-   */
-  readonly stagedRetirementDriver?: Readonly<{
-    readonly id: string;
-    readonly implementation: string;
-  }>;
 }
 
 interface WorkRow {
@@ -242,7 +232,6 @@ function transferRepositoryCleanupSql(
   continuingRevision = "false",
   mayHaveReachedRepositoryDeadline = "false",
   recordAudit = false,
-  withdrawnStagedActivation = "false",
 ): string {
   return `
     cleanup_sources AS MATERIALIZED (
@@ -276,9 +265,6 @@ function transferRepositoryCleanupSql(
         -- Recovery has no observation: require the durable removal or database-clock deadline.
         -- Pending Stop owns runtime disposition; it cannot undo the active revision's removal.
         CASE WHEN source.revision_id = revision.id
-          AND (${withdrawnStagedActivation})
-        THEN 'retire'
-        WHEN source.revision_id = revision.id
           AND revision.admitted_spec->'repository_credentials' IS NOT NULL THEN
           CASE WHEN namespace.status='ready' AND agent.status='active'
             AND agent.active_revision_id=revision.id
@@ -372,11 +358,7 @@ function transferRepositoryCleanupSql(
 // worker lost the lease after publishing the active pointer: see
 // RECOVERING_ACTIVATIONS_SQL. `candidates` holds locked work keys; `$2` is
 // maxAttempts. Locks follow the cleanup transfer's order (Namespace, then Agent).
-function continuingMaintenanceSql(
-  candidates: string,
-  driverIdParam: string,
-  driverImplParam: string,
-): string {
+function continuingMaintenanceSql(candidates: string): string {
   return `
     continuing_sources AS MATERIALIZED (
       SELECT work.idempotency_key, work.namespace_id, work.agent_id, work.revision_id
@@ -402,37 +384,6 @@ function continuingMaintenanceSql(
       )
       ORDER BY agent.namespace_id, agent.id
       FOR UPDATE OF agent
-    ), withdrawn_staged_activations AS MATERIALIZED (
-      SELECT source.idempotency_key
-      FROM continuing_sources AS source
-      JOIN continuing_agents AS agent
-        ON agent.namespace_id = source.namespace_id AND agent.id = source.agent_id
-        AND agent.active_revision_id = source.revision_id
-      JOIN occ.agent_revisions AS revision
-        ON revision.namespace_id = agent.namespace_id AND revision.agent_id = agent.id
-        AND revision.id = agent.active_revision_id
-      JOIN continuing_namespaces AS namespace ON namespace.id = agent.namespace_id
-      WHERE ${driverIdParam}::text IS NOT NULL
-        AND ${driverImplParam}::text IS NOT NULL
-        AND source.idempotency_key = 'agent_revision:' || source.revision_id || ':reconcile'
-        AND agent.desired_runtime_state = 'running'
-        AND namespace.status = 'ready' AND namespace.deleted_at IS NULL
-        AND revision.admitted_spec->'credential_deployment' IS NOT NULL
-        AND revision.admitted_spec #>> '{credential_deployment,proxyDriverId}' = ${driverIdParam}::text
-        AND revision.admitted_spec #>> '{credential_deployment,driver,id}' = ${driverIdParam}::text
-        AND revision.admitted_spec #>> '{credential_deployment,driver,implementation}' = ${driverImplParam}::text
-        AND EXISTS (
-          SELECT 1
-          FROM occ.credential_withdrawals AS withdrawal
-          WHERE withdrawal.namespace_id = revision.namespace_id
-            AND withdrawal.revision_id = revision.id
-            AND withdrawal.state = 'pending'
-            AND EXISTS (
-              SELECT 1
-              FROM jsonb_array_elements(revision.admitted_spec->'credential_deployment'->'bindings') AS binding
-              WHERE binding #>> '{sourceRef,id}' = withdrawal.credential_source_id
-            )
-        )
     ), continuing_maintenance AS MATERIALIZED (
       SELECT source.idempotency_key
       FROM continuing_sources AS source
@@ -445,7 +396,6 @@ function continuingMaintenanceSql(
       JOIN continuing_namespaces AS namespace ON namespace.id = agent.namespace_id
       WHERE agent.desired_runtime_state = 'running'
         AND namespace.status = 'ready' AND namespace.deleted_at IS NULL
-        AND source.idempotency_key NOT IN (SELECT idempotency_key FROM withdrawn_staged_activations)
         AND (revision.admitted_spec->'repository_credentials' IS NULL OR
           revision.admitted_spec #>> '{repository_credentials,authorization}' = 'credential_source' OR
           occ.repository_standing_execution_is_current(revision.admitted_spec->'repository_credentials',revision.namespace_id,revision.agent_id,revision.id) OR
@@ -482,8 +432,6 @@ function continueMaintenanceSql(delayParameter: string, recordAudit: boolean): s
 
 const CONTINUING_MAINTENANCE_SOURCE_SQL =
   "source.idempotency_key IN (SELECT idempotency_key FROM continuing_maintenance)";
-const WITHDRAWN_STAGED_ACTIVATION_SOURCE_SQL =
-  "source.idempotency_key IN (SELECT idempotency_key FROM withdrawn_staged_activations)";
 
 // A deployment whose worker lost its lease on the last counted attempt after publishing the
 // active pointer has an active, running revision but has not activated it, retired its
@@ -861,8 +809,6 @@ export class PostgresWorkQueue {
   private readonly random: () => number;
   private readonly workKind: "all" | "namespace";
   private readonly controlPlaneAuditEnabled: boolean;
-  private readonly stagedRetirementDriver:
-    Readonly<{ readonly id: string; readonly implementation: string }> | undefined;
 
   constructor(client: PostgresQueryClient, options: PostgresWorkQueueOptions = {}) {
     this.client = client;
@@ -884,16 +830,6 @@ export class PostgresWorkQueue {
     if (this.workKind !== "all" && this.workKind !== "namespace") {
       throw new ScopeViolationError("The controller work kind must be all or namespace.");
     }
-    this.stagedRetirementDriver =
-      options.stagedRetirementDriver === undefined
-        ? undefined
-        : Object.freeze({
-            id: nonempty(options.stagedRetirementDriver.id, "Staged retirement driver ID"),
-            implementation: nonempty(
-              options.stagedRetirementDriver.implementation,
-              "Staged retirement driver implementation",
-            ),
-          });
   }
 
   /** A relative delay is measured by the same database clock that makes Work claimable. */
@@ -1752,15 +1688,11 @@ export class PostgresWorkQueue {
     }
     const recovering =
       "work.idempotency_key IN (SELECT idempotency_key FROM recovering_activations)";
-    const withdrawnActivation =
-      "work.idempotency_key IN (SELECT idempotency_key FROM withdrawn_staged_activations)";
     const refusedStop =
       "work.idempotency_key IN (SELECT idempotency_key FROM recovering_refused_stops)";
     const predecessorStop =
       "work.idempotency_key IN (SELECT idempotency_key FROM recovering_predecessor_stops)";
     const exhaustedClaim = `(work.attempt_count >= $2::integer AND NOT ${repositoryCleanupSql("work")} AND NOT ${recovering} AND NOT ${refusedStop} AND NOT ${predecessorStop})`;
-    const driverId = this.stagedRetirementDriver?.id ?? null;
-    const driverImpl = this.stagedRetirementDriver?.implementation ?? null;
     const stale = await this.client.query(
       `WITH candidates AS (
          SELECT idempotency_key
@@ -1771,12 +1703,11 @@ export class PostgresWorkQueue {
          ORDER BY lease_expires_at, idempotency_key
          FOR UPDATE SKIP LOCKED
          LIMIT $1::integer
-       ), ${continuingMaintenanceSql("candidates", "$8", "$9")} ${RECOVERING_ACTIVATIONS_SQL}
+       ), ${continuingMaintenanceSql("candidates")} ${RECOVERING_ACTIVATIONS_SQL}
        ${RECOVERING_REFUSED_STOPS_SQL} ${recoveringPredecessorStopsSql(
          "candidates",
          `work.idempotency_key NOT IN (SELECT idempotency_key FROM recovering_activations)
-          AND work.idempotency_key NOT IN (SELECT idempotency_key FROM recovering_refused_stops)
-          AND work.idempotency_key NOT IN (SELECT idempotency_key FROM withdrawn_staged_activations)`,
+          AND work.idempotency_key NOT IN (SELECT idempotency_key FROM recovering_refused_stops)`,
        )} transitioned AS (
          UPDATE occ.controller_work AS work
          SET state = CASE
@@ -1804,8 +1735,7 @@ export class PostgresWorkQueue {
                ELSE NULL
              END,
              reason_code = CASE
-               WHEN ${exhaustedClaim} THEN
-                 CASE WHEN ${withdrawnActivation} THEN 'CREDENTIAL_WITHDRAWN' ELSE $4::text END
+               WHEN ${exhaustedClaim} THEN $4::text
                ELSE NULL
              END,
              result_data = NULL,
@@ -1814,20 +1744,13 @@ export class PostgresWorkQueue {
          WHERE work.idempotency_key = candidates.idempotency_key
          RETURNING work.*
        ), ${continueMaintenanceSql("$5", this.controlPlaneAuditEnabled)} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
-       ${transferRepositoryCleanupSql(
-         CONTINUING_MAINTENANCE_SOURCE_SQL,
-         "true",
-         this.controlPlaneAuditEnabled,
-         WITHDRAWN_STAGED_ACTIVATION_SOURCE_SQL,
-       )}
+       ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true", this.controlPlaneAuditEnabled)}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${insertEvidenceCteSql({
          reasonCode: `CASE WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_activations)
             THEN '${ACTIVE_REVISION_RECOVERY}'
             WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM recovering_predecessor_stops)
-            THEN '${PREDECESSOR_STOP_RECOVERY}'
-            WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM withdrawn_staged_activations)
-            THEN 'CREDENTIAL_WITHDRAWN' ELSE $4::text END`,
+            THEN '${PREDECESSOR_STOP_RECOVERY}' ELSE $4::text END`,
          details: `COALESCE((SELECT jsonb_build_object('refusal', stop.refusal)
             FROM recovering_refused_stops AS stop
             WHERE stop.idempotency_key = transitioned.idempotency_key), '{}'::jsonb)`,
@@ -1841,8 +1764,6 @@ export class PostgresWorkQueue {
         MAX_BACKOFF_MS,
         INITIAL_BACKOFF_MS,
         this.nextRandom(),
-        driverId,
-        driverImpl,
       ],
     );
 
@@ -1857,9 +1778,9 @@ export class PostgresWorkQueue {
          ORDER BY available_at, created_at, idempotency_key
          FOR UPDATE SKIP LOCKED
          LIMIT $1::integer
-       ), ${continuingMaintenanceSql("candidates", "$6", "$7")} ${recoveringPredecessorStopsSql(
+       ), ${continuingMaintenanceSql("candidates")} ${recoveringPredecessorStopsSql(
          "candidates",
-         "work.idempotency_key NOT IN (SELECT idempotency_key FROM withdrawn_staged_activations)",
+         "true",
        )} transitioned AS (
          -- A requeued row keeps its available_at: it was already queued.
          UPDATE occ.controller_work AS work
@@ -1869,40 +1790,21 @@ export class PostgresWorkQueue {
                ELSE work.attempt_count
              END,
              completed_at = CASE WHEN ${predecessorStop} THEN NULL ELSE clock_timestamp() END,
-             reason_code = CASE
-               WHEN ${predecessorStop} THEN NULL
-               WHEN ${withdrawnActivation} THEN 'CREDENTIAL_WITHDRAWN'
-               ELSE $4::text
-             END,
+             reason_code = CASE WHEN ${predecessorStop} THEN NULL ELSE $4::text END,
              result_data = NULL,
              updated_at = clock_timestamp()
          FROM candidates
          WHERE work.idempotency_key = candidates.idempotency_key
          RETURNING work.*
        ), ${continueMaintenanceSql("$5", this.controlPlaneAuditEnabled)} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
-       ${transferRepositoryCleanupSql(
-         CONTINUING_MAINTENANCE_SOURCE_SQL,
-         "true",
-         this.controlPlaneAuditEnabled,
-         WITHDRAWN_STAGED_ACTIVATION_SOURCE_SQL,
-       )}
+       ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true", this.controlPlaneAuditEnabled)}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${insertEvidenceCteSql({
-         reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}'
-            WHEN transitioned.idempotency_key IN (SELECT idempotency_key FROM withdrawn_staged_activations)
-            THEN 'CREDENTIAL_WITHDRAWN' ELSE $4::text END`,
+         reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}' ELSE $4::text END`,
          correlatedAttempt: "NULL::uuid",
        })}
        SELECT transitioned.* FROM transitioned`,
-      [
-        requestedLimit,
-        this.maxAttempts,
-        "failure",
-        "MAX_ATTEMPTS_EXHAUSTED",
-        MAX_BACKOFF_MS,
-        driverId,
-        driverImpl,
-      ],
+      [requestedLimit, this.maxAttempts, "failure", "MAX_ATTEMPTS_EXHAUSTED", MAX_BACKOFF_MS],
     );
 
     const recovered = stale.rows.map(asWork);

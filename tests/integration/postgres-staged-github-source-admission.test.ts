@@ -4534,7 +4534,7 @@ const boxGitCases = [
     { kind: "activation-withdrawal" },
   ],
   [
-    "Strands Box with Repository access retires an activation-blocked revision when stale-lease recovery exhausts its claim",
+    "Strands Box with Repository access retires an activation-blocked revision after its final lease is lost",
     { kind: "activation-withdrawal-stale-lease" },
   ],
 ] as const;
@@ -5436,9 +5436,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         scenario.kind === "activation-withdrawal-stale-lease"
       ) {
         // A withdrawal submitted through the Agent API while first activation still waits for the
-        // Box execution blocks every later pass. Both normal retry exhaustion and PostgreSQL
-        // stale-lease recovery must fail the deployment CREDENTIAL_WITHDRAWN and queue
-        // terminal-runtime retirement so the Pod stops, the withdrawal settles, and the pointer clears.
+        // Box execution blocks every later pass. Normal retry exhaustion, and the one recovery
+        // pass that follows a lost final lease, must fail the deployment CREDENTIAL_WITHDRAWN and
+        // queue terminal-runtime retirement so the Pod stops, the withdrawal settles, and the
+        // pointer clears.
         const compute = active.runtime.computeDriver;
         assert.ok(compute instanceof KubernetesComputeDriver);
         const reconcileKey = `agent_revision:${revisionId}:reconcile`;
@@ -5478,8 +5479,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           });
           await withdrawViaApi(sourceId);
           if (scenario.kind === "activation-withdrawal-stale-lease") {
-            // Stop the worker, simulate a lost final lease on :reconcile, and let a fresh
-            // worker's recoverStale() recover and retire the blocked revision atomically.
+            // Stop the worker and simulate a lost final lease on :reconcile. Recovery requeues
+            // the published deployment once; that Worker pass names the withdrawal and retires.
             await activeWorker.stop();
             pendingActivation.mock.restore();
             const stale = await pool.query(
@@ -5504,6 +5505,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             return work?.state === "failed_permanent" ? work : undefined;
           });
           assert.equal(failed.reasonCode, "CREDENTIAL_WITHDRAWN");
+          assert.equal(
+            (await queue.findWorkAttempt(reconcileKey, "ACTIVE_REVISION_RECOVERY")) !== undefined,
+            scenario.kind === "activation-withdrawal-stale-lease",
+          );
           await waitFor("the withdrawn activation to retire", async () => {
             await due();
             const [agent, withdrawal] = await Promise.all([

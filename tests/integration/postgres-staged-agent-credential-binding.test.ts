@@ -54,6 +54,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import {
+  ActivationPendingError,
   CredentialDeploymentFailedError,
   DependencyUnavailableError,
   OpenClawController,
@@ -1773,12 +1774,14 @@ test(
       run: () => Promise<T>,
       maxAttempts = 1,
       workerPool = new pg.Pool({ connectionString: databaseUrl }),
+      convergenceTimeoutMs?: number,
     ): Promise<T> => {
       const worker = createControllerWorker({
         pool: workerPool,
         drivers: withCustody(drivers),
         pollIntervalMs: 15,
         maxAttempts,
+        ...(convergenceTimeoutMs !== undefined && { convergenceTimeoutMs }),
         emit() {},
       });
       try {
@@ -3994,25 +3997,105 @@ test(
           200,
           box.app,
         );
-        // Rotate after publication but before the first activation checks its held seed.
-        // The real Compute status failure must register retirement in the same commit as failure.
-        {
-          const candidate = await request("POST", `${directAgentPath}/deploy`, {}, 202, box.app);
-          const held = await box.controller.transact((unit) =>
-            unit.revisions.findRevision(namespaceId, directBoxAgent.id, candidate.id),
+        // Deploy the direct Agent's next revision and attach its Box fixture.
+        const deployDirectBox = async () => {
+          const deployed = await request("POST", `${directAgentPath}/deploy`, {}, 202, box.app);
+          const revision = await box.controller.transact((unit) =>
+            unit.revisions.findRevision(namespaceId, directBoxAgent.id, deployed.id),
           );
-          assert.ok(held);
-          assert.equal(held.repositoryCredentials, undefined);
-          const target = await attachStagedBoxKubernetesHarness(subtest, {
+          assert.ok(revision);
+          const harness = await attachStagedBoxKubernetesHarness(subtest, {
             box: box.drivers,
             namespaceId,
             kubernetesNamespace,
             namespaceObject,
             placedNamespace,
             agentId: directBoxAgent.id,
-            revision: held,
+            revision,
             core,
           });
+          return { revision, harness };
+        };
+        // A pending withdrawal keeps a first activation without Repository access waiting, so the
+        // deployment ends at its convergence deadline. It must name the withdrawal and retire the
+        // published Box in the same commit instead of leaving the Pod for a Stop.
+        {
+          const { revision: held, harness: target } = await deployDirectBox();
+          assert.equal(held.repositoryCredentials, undefined);
+          const compute = box.drivers.computeDriver as KubernetesComputeDriver;
+          const queue = new PostgresWorkQueue(pool);
+          const reconcileKey = `agent_revision:${held.id}:reconcile`;
+          const waiting = subtest.mock.method(compute, "activateRevision", async () => {
+            throw new ActivationPendingError(
+              "CREDENTIAL_ACTIVATION_PENDING",
+              "Awaiting the Box execution.",
+            );
+          });
+          try {
+            await withWorker(
+              box.drivers,
+              () =>
+                waitUntil(
+                  "the published activation to wait for the Box execution",
+                  async () =>
+                    (await queue.findWorkAttempt(reconcileKey, "CREDENTIAL_ACTIVATION_PENDING")) !==
+                      undefined &&
+                    (await request("GET", directAgentPath, undefined, 200, box.app))
+                      .activeRevisionId === held.id,
+                ),
+              5,
+            );
+          } finally {
+            waiting.mock.restore();
+          }
+          await request(
+            "POST",
+            `${withdrawalPath(directBoxAgent.id, stripeSource.id)}/withdraw`,
+            undefined,
+            202,
+            box.app,
+          );
+          await pool.query(
+            "UPDATE occ.controller_work SET available_at=clock_timestamp() WHERE idempotency_key=$1 AND state='queued'",
+            [reconcileKey],
+          );
+          // This Worker's deadline has already passed for the waiting deployment.
+          await withWorker(
+            box.drivers,
+            async () => {
+              const failed = await waitFor("the withdrawn activation to end", async () => {
+                const work = await queue.findWork(reconcileKey);
+                return work?.state === "failed_permanent" || work?.state === "succeeded"
+                  ? work
+                  : undefined;
+              });
+              assert.equal(failed.state, "failed_permanent");
+              assert.equal(failed.reasonCode, "CREDENTIAL_WITHDRAWN");
+              await waitUntil(
+                "the withdrawal-stopped Box to retire",
+                async () =>
+                  (await queue.findWork(repositoryRetirementWorkKey(held.id)))?.state ===
+                  "succeeded",
+              );
+            },
+            5,
+            undefined,
+            1,
+          );
+          const agent = await request("GET", directAgentPath, undefined, 200, box.app);
+          assert.equal(agent.activeRevisionId ?? undefined, undefined);
+          assert.equal(target.hasPod(), false);
+          const withdrawal = await state.read((view) =>
+            view.credentialSources.findCredentialWithdrawal(namespaceId, held.id, stripeSource.id),
+          );
+          assert.equal(withdrawal?.state, "revoked");
+          assert.equal(withdrawal.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+        }
+        // Rotate after publication but before the first activation checks its held seed.
+        // The real Compute status failure must register retirement in the same commit as failure.
+        {
+          const { revision: held, harness: target } = await deployDirectBox();
+          assert.equal(held.repositoryCredentials, undefined);
           const compute = box.drivers.computeDriver as KubernetesComputeDriver;
           const activate = compute.activateRevision.bind(compute);
           const queue = new PostgresWorkQueue(pool);
@@ -4474,6 +4557,17 @@ test(
             "succeeded",
           );
         };
+        // A Driver that ignores cancellation: its status stays unresolved until the test releases
+        // it, so only a Worker that stops waiting at the 5-second limit can record an outcome.
+        let releaseLateStatus = () => {};
+        let lateStatusReleased = false;
+        const lateStatus = new Promise<{ state: "failed"; code: string }>((resolve) => {
+          releaseLateStatus = () => {
+            lateStatusReleased = true;
+            resolve({ state: "failed", code: "CREDENTIAL_SOURCE_VERSION_CHANGED" });
+          };
+        });
+        subtest.after(releaseLateStatus);
         for (const [name, observe] of [
           ["valid-token", async () => ({ state: "pending" as const })],
           [
@@ -4482,23 +4576,7 @@ test(
               throw new Error("status unavailable");
             },
           ],
-          [
-            "deadline-timeout-discards-late-failure",
-            async (_revision: Readonly<AgentRevision>, signal: AbortSignal) => {
-              // Ignore cancellation until after the 5-second deadline, then return a late failed
-              // status. Worker must stop waiting at the deadline and discard the late result.
-              await new Promise<void>((resolve) => {
-                signal.addEventListener(
-                  "abort",
-                  () => {
-                    setTimeout(resolve, 100).unref();
-                  },
-                  { once: true },
-                );
-              });
-              return { state: "failed" as const, code: "CREDENTIAL_SOURCE_VERSION_CHANGED" };
-            },
-          ],
+          ["deadline-timeout-discards-late-failure", () => lateStatus],
         ] as const) {
           const { work } = await maintainBehindWithdrawal(
             name,
@@ -4507,6 +4585,12 @@ test(
           );
           // A numbered maintenance bucket records a pending pass as failed and continues the chain.
           assert.equal(work?.reasonCode, "CREDENTIAL_WITHDRAWAL_PENDING", name);
+          if (name === "deadline-timeout-discards-late-failure") {
+            assert.equal(lateStatusReleased, false, "the Worker settled while the Driver waited");
+            // The late failed status must leave the revision active (checked below).
+            releaseLateStatus();
+            await lateStatus;
+          }
           assert.equal(
             (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
             revision.id,
@@ -4700,27 +4784,7 @@ test(
           200,
           box.app,
         );
-        const unblockedDeployed = await request(
-          "POST",
-          `${directAgentPath}/deploy`,
-          {},
-          202,
-          box.app,
-        );
-        const unblockedRevision = await box.controller.transact((unit) =>
-          unit.revisions.findRevision(namespaceId, directBoxAgent.id, unblockedDeployed.id),
-        );
-        assert.ok(unblockedRevision);
-        const unblockedHarness = await attachStagedBoxKubernetesHarness(subtest, {
-          box: box.drivers,
-          namespaceId,
-          kubernetesNamespace,
-          namespaceObject,
-          placedNamespace,
-          agentId: directBoxAgent.id,
-          revision: unblockedRevision,
-          core,
-        });
+        const { revision: unblockedRevision, harness: unblockedHarness } = await deployDirectBox();
         await withWorker(
           box.drivers,
           async () => {
@@ -4771,25 +4835,11 @@ test(
           200,
           box.app,
         );
-        const staticDeployed = await request("POST", `${directAgentPath}/deploy`, {}, 202, box.app);
-        const staticRevision = await box.controller.transact((unit) =>
-          unit.revisions.findRevision(namespaceId, directBoxAgent.id, staticDeployed.id),
-        );
-        assert.ok(staticRevision);
+        const { revision: staticRevision, harness: staticHarness } = await deployDirectBox();
         assert.deepEqual(
           staticRevision.credentialDeployment?.bindings.map(({ consumer }) => consumer.kind),
           ["model", "credential_source"],
         );
-        const staticHarness = await attachStagedBoxKubernetesHarness(subtest, {
-          box: box.drivers,
-          namespaceId,
-          kubernetesNamespace,
-          namespaceObject,
-          placedNamespace,
-          agentId: directBoxAgent.id,
-          revision: staticRevision,
-          core,
-        });
         await withWorker(
           box.drivers,
           async () => {
@@ -4849,25 +4899,11 @@ test(
           200,
           box.app,
         );
-        const modelDeployed = await request("POST", `${directAgentPath}/deploy`, {}, 202, box.app);
-        const modelRevision = await box.controller.transact((unit) =>
-          unit.revisions.findRevision(namespaceId, directBoxAgent.id, modelDeployed.id),
-        );
-        assert.ok(modelRevision);
+        const { revision: modelRevision, harness: modelHarness } = await deployDirectBox();
         assert.deepEqual(
           modelRevision.credentialDeployment?.bindings.map(({ consumer }) => consumer.kind),
           ["model"],
         );
-        const modelHarness = await attachStagedBoxKubernetesHarness(subtest, {
-          box: box.drivers,
-          namespaceId,
-          kubernetesNamespace,
-          namespaceObject,
-          placedNamespace,
-          agentId: directBoxAgent.id,
-          revision: modelRevision,
-          core,
-        });
         await withWorker(
           box.drivers,
           async () => {
