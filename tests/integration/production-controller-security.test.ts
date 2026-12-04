@@ -752,6 +752,71 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
   );
 
   await t.test(
+    "reports a request-result overflow even when shutdown tracking is full",
+    async () => {
+      const scenario = await startDrainApp();
+      const held = Promise.withResolvers<void>();
+      const releaseHeld = Promise.withResolvers<void>();
+      scenario.setResultAppendGate(
+        (event) =>
+          event.action === API_REQUEST_AUDIT_ACTIONS.result && event.details?.statusCode === 401,
+        releaseHeld.promise,
+        () => held.resolve(),
+      );
+      assert.equal(
+        (await scenario.app.inject({ method: "GET", url: `/namespaces/${allowedNamespace}` }))
+          .statusCode,
+        401,
+      );
+      await held.promise;
+      const fill = await Promise.all(
+        Array.from({ length: 1023 }, () =>
+          scenario.app.inject({ method: "GET", url: `/namespaces/${allowedNamespace}` }),
+        ),
+      );
+      assert.ok(fill.every((r) => r.statusCode === 401));
+      const entered = Promise.withResolvers<void>();
+      const releaseFirst = Promise.withResolvers<void>();
+      const preEntered = Promise.withResolvers<void>();
+      const releasePre = Promise.withResolvers<void>();
+      scenario.setFirstHandlerGate(releaseFirst.promise, () => entered.resolve());
+      scenario.setSecondPreHandlerGate(releasePre.promise, () => preEntered.resolve());
+      for (const gate of [entered, preEntered]) {
+        const disconnect = scenario.expectDisconnect();
+        const abort = new AbortController();
+        const req = fetch(`${scenario.endpoint}/namespaces/${allowedNamespace}`, {
+          headers: authenticatedHeaders(scenario.session),
+          signal: abort.signal,
+        }).catch(() => {});
+        await gate.promise;
+        abort.abort();
+        await Promise.all([req, disconnect]);
+      }
+      const closing = scenario.app.close();
+      await waitFor("request drain start", () => scenario.drainEvents()[0], { timeoutMs: 5000 });
+      releasePre.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      releaseHeld.resolve();
+      await waitFor(
+        "earlier result deliveries",
+        () =>
+          scenario.recorded.filter(
+            (e) => e.action === API_REQUEST_AUDIT_ACTIONS.result && e.details?.statusCode === 401,
+          ).length === 1024
+            ? true
+            : undefined,
+        { timeoutMs: 10000 },
+      );
+      releaseFirst.resolve();
+      await closing;
+      const finished = scenario.drainEvents().at(-1);
+      assert.equal(finished?.code, "AUDIT_RESULT_LOST");
+      assert.equal(finished?.outcome, "reconcile");
+      assert.ok(typeof finished?.requestId === "string");
+    },
+  );
+
+  await t.test(
     "retains a terminal result drop while the request producer is still draining",
     async () => {
       const scenario = await startDrainApp({ reject503Result: true });

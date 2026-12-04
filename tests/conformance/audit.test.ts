@@ -2616,6 +2616,10 @@ test("nested attachments expose details only across message, model, and tool con
       assert.deepEqual(JSON.parse(cipher.open(scope, normalized.payload)), JSON.parse(opened));
     }
   }
+  const quoted = cipher.protect(scope, "message_input", '"hello"', policy);
+  assert.equal(quoted.descriptor.status, "captured");
+  assert.ok(quoted.payload);
+  assert.equal(cipher.open(scope, quoted.payload), '"hello"');
   const oversized = cipher.protect(
     scope,
     "tool_arguments",

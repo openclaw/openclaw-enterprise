@@ -161,6 +161,10 @@ export async function appendProtectedAuditContent(
           [ref, event.installationId, payload.keyId, payload.mediaType, sealed, payload.expiresAt],
         );
         if (same.rowCount !== 1) {
+          if (await matchingTerminalDescriptor(client, event, ordinal, descriptor, payload)) {
+            await client.query("RELEASE SAVEPOINT audit_content_item");
+            continue;
+          }
           throw new ResourceConflictError(
             "The content reference already identifies different evidence.",
           );

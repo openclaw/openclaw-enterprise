@@ -7960,7 +7960,9 @@ test(
     let state;
     let replayState;
     let staleState;
+    let raceState;
     context.after(async () => {
+      await raceState?.auditDelivery.close();
       await staleState?.auditDelivery.close();
       await replayState?.auditDelivery.close();
       await state?.close();
@@ -8121,6 +8123,65 @@ test(
         )
       ).rows[0].removal_reason,
       "expired",
+    );
+    const raceId = `aud_${randomUUID()}`;
+    const raceContent = cipher.protect(
+      { installationId, namespaceId, agentId, eventId: raceId },
+      "message_input",
+      "expiry race",
+      policy,
+    );
+    assert.ok(raceContent.payload);
+    raceContent.payload.expiresAt = new Date(Date.now() + 500).toISOString();
+    const raceEvent = { ...first.event, id: raceId, content: [raceContent.descriptor] };
+    raceState = new PostgresPlatformState(pool, { auditDelivery: { retryDelayMs: 5 } });
+    raceState.observeProtectedAudit(raceEvent, [raceContent.payload]);
+    await raceState.auditDelivery.close(2000);
+    const raceDelay = Date.parse(raceContent.payload.expiresAt) - Date.now() + 10;
+    if (raceDelay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, raceDelay));
+    }
+    await db.app.query("BEGIN");
+    let comparedAfterExpiry = false;
+    try {
+      const client = {
+        query: async (statement, parameters) => {
+          const result = await db.app.query(statement, parameters);
+          if (
+            typeof statement === "string" &&
+            statement.includes("INSERT INTO occ.audit_content_payloads")
+          ) {
+            comparedAfterExpiry = true;
+            await db.migrator.query("SET lock_timeout='1s'");
+            assert.equal(
+              (await db.migrator.query("SELECT occ.expire_audit_content(100) AS n")).rows[0].n,
+              1,
+            );
+          }
+          return result;
+        },
+      };
+      assert.equal(await appendProtectedAuditContent(client, raceEvent, [raceContent.payload]), 0);
+      await db.app.query("COMMIT");
+    } catch (error) {
+      await db.app.query("ROLLBACK");
+      throw error;
+    }
+    assert.equal(
+      comparedAfterExpiry,
+      true,
+      "expiry committed after the payload conflict/no-op and before comparison",
+    );
+    assert.equal(
+      Number(
+        (
+          await db.app.query(
+            "SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1",
+            [installationId],
+          )
+        ).rows[0].used_bytes,
+      ),
+      0,
     );
     await db.app.query(
       "UPDATE occ.installation_audit_capture_policy SET version=$2 WHERE installation_id=$1",

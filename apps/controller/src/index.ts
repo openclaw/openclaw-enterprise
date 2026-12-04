@@ -786,8 +786,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         onDisposition: (event, outcome) => {
           const result = pendingResults.get(event.id);
           pendingResults.delete(event.id);
-          if (drainingDeliveries && result && outcome !== "delivered") {
-            drainDisposition ??= { event: result, outcome };
+          if (
+            drainingDeliveries &&
+            event.action === API_REQUEST_AUDIT_ACTIONS.result &&
+            outcome !== "delivered"
+          ) {
+            drainDisposition ??= { event: result ?? event, outcome };
           }
         },
         report: (health) => {

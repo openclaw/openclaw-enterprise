@@ -182,34 +182,47 @@ function sanitize(
       return REDACTED;
     }
     const limit = Math.min(state.remaining, 1024 * 1024);
-    // Trim across the whole bounded decoding layer. A fixed-size prefix lets
-    // sufficiently long leading whitespace hide serialized media.
-    const prefix = value.slice(0, limit + 1).trimStart();
-    if (prefix.length === 0 && value.length > limit) {
-      state.redacted = true;
-      state.truncated = true;
-      return REDACTED;
-    }
-    if (prefix.startsWith("{") || prefix.startsWith("[") || prefix.startsWith('"')) {
-      if (value.length > limit || Buffer.byteLength(value) > limit) {
+    let candidate = value;
+    for (let layer = 0; layer <= 16 - depth; layer++) {
+      const prefix = candidate.slice(0, limit + 1).trimStart();
+      if (prefix.length === 0 && candidate.length > limit) {
         state.redacted = true;
         state.truncated = true;
         return REDACTED;
       }
+      if (!["{", "[", '"'].some((start) => prefix.startsWith(start))) {
+        break;
+      }
+      if (candidate.length > limit || Buffer.byteLength(candidate) > limit) {
+        state.redacted = true;
+        state.truncated = true;
+        return REDACTED;
+      }
+      let parsed: unknown;
       try {
-        const parsed: unknown = JSON.parse(value);
-        if ((typeof parsed === "object" && parsed !== null) || typeof parsed === "string") {
-          return sanitize(parsed, false, state, depth + 1);
-        }
+        parsed = JSON.parse(candidate);
       } catch {
-        // Text that advertises a serialized object but cannot be normalized
-        // cannot safely bypass the attachment filter.
         if (prefix.startsWith("{") || prefix.startsWith("[")) {
           state.redacted = true;
           return REDACTED;
         }
+        break;
+      }
+      if (typeof parsed === "object" && parsed !== null) {
+        return sanitize(parsed, false, state, depth + layer + 1);
+      }
+      if (typeof parsed !== "string") {
+        break;
+      }
+      candidate = parsed;
+      if (layer === 16 - depth) {
+        state.redacted = true;
+        state.truncated = true;
+        return REDACTED;
       }
     }
+    // A valid quoted ordinary message is still the original user text. Decode
+    // only when the complete chain terminates in structured media/arguments.
     return sanitizedText(value, state);
   }
   if (value === null || typeof value === "boolean" || typeof value === "number") {
