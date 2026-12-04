@@ -18,7 +18,9 @@ The permitted `llm_input` and `llm_output` hooks report turn-scoped model input 
 response, with hook provenance and partial coverage. They do not identify a physical
 request or retry. Received channel hooks report their actual run ID when supplied;
 outbound hooks may report only a session key and success, which cannot prove delivery
-or disambiguate concurrent turns. Attachment observations contain details only, never
+or disambiguate concurrent turns. Verified Telegram edit updates produce
+`agent.channel_message.edited` with `channel_message_edit`; explicit send failure
+produces `agent.channel_message.failed`. Attachment observations contain details only, never
 bytes, paths, or links. Dedicated OpenClaw worker hook coverage requires independent
 verification; do not infer it from Gateway hooks or saved assistant text.
 

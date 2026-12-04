@@ -117,6 +117,12 @@ its 204 confirms evidence persistence. Gateway and OpenShell capacity tiers
 still return retryable failures to their evidence producers. OpenShell network
 policy enforcement remains independent of this receiver.
 
+`hook-observations.mjs:observeChannelHook` reports only channel facts supplied by
+the public hooks. Telegram `edited_message` and `edited_channel_post` updates
+produce an edit observation; an explicit `success: false` produces a failed
+send observation. Neither outcome establishes downstream delivery. Protected
+content uses the effective capture policy and separate encrypted delivery.
+
 ### 7. Tool and send owners preserve their actual authority
 
 `deploy/runtime/managed-mcp-policy/index.mjs:mode` checks managed-tool policy and any
@@ -150,6 +156,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 13:40: Trace verified channel edits and failed sends. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - ed786fa9)
 
 - 2026-12-04 13:34: Trace bounded policy snapshots and committed descriptor replay. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 2c6107fa)
 

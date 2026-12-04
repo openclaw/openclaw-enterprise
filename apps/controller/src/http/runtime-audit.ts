@@ -75,8 +75,10 @@ const runtimeContentKinds: Partial<
   "openclaw.runtime.tool_attempt.completed": ["tool_result"],
   "agent.model_input.observed": ["model_request"],
   "agent.model_response.observed": ["model_response"],
-  "agent.message.received": ["message_input", "attachment_details", "channel_message_edit"],
+  "agent.message.received": ["message_input", "attachment_details"],
   "agent.message.sent": ["message_output"],
+  "agent.channel_message.edited": ["channel_message_edit", "attachment_details"],
+  "agent.channel_message.failed": ["message_output"],
 };
 
 const ReplayEnvelopeSchema = Type.Object(

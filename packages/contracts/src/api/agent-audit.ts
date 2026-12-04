@@ -278,15 +278,27 @@ const genericFields = {
   observedBy: Type.Optional(Type.Enum(["gateway_hook", "runtime", "managed_mcp"])),
 };
 const actionSpecificFields: Record<string, readonly string[]> = {
-  sessionKey: ["agent.message.received", "agent.message.sent"],
-  channelId: ["agent.message.received", "agent.message.sent"],
-  providerUpdateKind: ["agent.message.received"],
-  sendSuccess: ["agent.message.sent"],
+  sessionKey: [
+    "agent.message.received",
+    "agent.message.sent",
+    "agent.channel_message.edited",
+    "agent.channel_message.failed",
+  ],
+  channelId: [
+    "agent.message.received",
+    "agent.message.sent",
+    "agent.channel_message.edited",
+    "agent.channel_message.failed",
+  ],
+  providerUpdateKind: ["agent.message.received", "agent.channel_message.edited"],
+  sendSuccess: ["agent.message.sent", "agent.channel_message.failed"],
   provenance: [
     "agent.model_input.observed",
     "agent.model_response.observed",
     "agent.message.received",
     "agent.message.sent",
+    "agent.channel_message.edited",
+    "agent.channel_message.failed",
   ],
   deletedAgentId: ["agent.deletion.completed"],
   accessBindingsRemoved: ["agent.deletion.completed"],

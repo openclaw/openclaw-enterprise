@@ -53,8 +53,19 @@ export function observeChannelHook(sink, phase, event, context) {
   }
   const runId = event?.runId ?? context.runId;
   const messageId = event?.messageId ?? context.messageId;
+  const edited =
+    incoming &&
+    context.channelId === "telegram" &&
+    ["edited_message", "edited_channel_post"].includes(event?.providerUpdate?.kind);
+  const failed = !incoming && event.success === false;
   const row = {
-    action: incoming ? "agent.message.received" : "agent.message.sent",
+    action: edited
+      ? "agent.channel_message.edited"
+      : incoming
+        ? "agent.message.received"
+        : failed
+          ? "agent.channel_message.failed"
+          : "agent.message.sent",
     channelId: context.channelId,
     ...((event?.sessionKey ?? context.sessionKey)
       ? { sessionKey: event?.sessionKey ?? context.sessionKey }
@@ -65,12 +76,13 @@ export function observeChannelHook(sink, phase, event, context) {
       ? { providerUpdateKind: event.providerUpdate.kind }
       : {}),
     ...(!incoming ? { sendSuccess: event.success } : {}),
+    ...(failed ? { outcome: "failed" } : {}),
     provenance: incoming ? "message_received_hook" : "message_sent_hook",
     coverage: "partial",
   };
   const items = [
     {
-      kind: incoming ? "message_input" : "message_output",
+      kind: edited ? "channel_message_edit" : incoming ? "message_input" : "message_output",
       value: event?.content,
       available: typeof event?.content === "string",
     },

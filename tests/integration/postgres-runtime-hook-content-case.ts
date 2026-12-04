@@ -59,17 +59,39 @@ export async function checkRuntimeHookContent(
     { messageId: "message-2", content: "channel output marker", success: true },
     { channelId: "fixture", sessionKey: "channel:fixture" },
   );
+  for (const kind of ["edited_message", "edited_channel_post"]) {
+    observeChannelHook(
+      sink,
+      "received",
+      {
+        messageId: `edited-${kind}`,
+        content: `edit marker ${kind}`,
+        providerUpdate: { id: `update-${kind}`, kind },
+      },
+      { channelId: "telegram", sessionKey: "channel:telegram" },
+    );
+  }
+  observeChannelHook(
+    sink,
+    "sent",
+    {
+      messageId: "failed-message",
+      content: "attempted output marker",
+      success: false,
+    },
+    { channelId: "fixture" },
+  );
   await waitUntil(
     "model and channel hook descriptors",
     async () =>
       Number(
         (
           await fixture.pool.query(
-            "SELECT count(*) AS n FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.resource_id=$1 AND e.action IN ('agent.model_input.observed','agent.model_response.observed','agent.message.received','agent.message.sent')",
+            "SELECT count(*) AS n FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.resource_id=$1 AND e.action IN ('agent.model_input.observed','agent.model_response.observed','agent.message.received','agent.message.sent','agent.channel_message.edited','agent.channel_message.failed')",
             [agentId],
           )
         ).rows[0].n,
-      ) === 5,
+      ) === 8,
   );
   const page = await fixture.inject("GET", base + "?projectionVersion=6");
   assert.equal(page.statusCode, 200, page.body);
@@ -81,9 +103,11 @@ export async function checkRuntimeHookContent(
         "agent.model_response.observed",
         "agent.message.received",
         "agent.message.sent",
+        "agent.channel_message.edited",
+        "agent.channel_message.failed",
       ].includes(e.action),
     );
-  assert.equal(rows.length, 4);
+  assert.equal(rows.length, 7);
   assert.doesNotMatch(
     JSON.stringify(rows),
     /model input marker|model output marker|channel input marker|channel output marker|private\/image/u,
@@ -115,4 +139,22 @@ export async function checkRuntimeHookContent(
   const sent = rows.find((e: { action: string }) => e.action === "agent.message.sent");
   assert.equal(sent.details.turnId, undefined);
   assert.equal(sent.details.sendSuccess, true);
+  for (const row of rows.filter(
+    (e: { action: string }) => e.action === "agent.channel_message.edited",
+  )) {
+    assert.equal(row.details.channelId, "telegram");
+    assert.match(row.details.providerUpdateKind, /^edited_(message|channel_post)$/u);
+    const descriptor = row.content.find((d: { kind: string }) => d.kind === "channel_message_edit");
+    const read = await fixture.inject("GET", `${base}/${row.id}/content/${descriptor.ref}`);
+    assert.equal(read.statusCode, 200, read.body);
+    assert.equal(read.json().data.content, `edit marker ${row.details.providerUpdateKind}`);
+  }
+  const failed = rows.find((e: { action: string }) => e.action === "agent.channel_message.failed");
+  assert.equal(failed.outcome, "failure");
+  assert.equal(failed.details.sendSuccess, false);
+  assert.equal(failed.details.turnId, undefined);
+  const descriptor = failed.content.find((d: { kind: string }) => d.kind === "message_output");
+  const readFailed = await fixture.inject("GET", `${base}/${failed.id}/content/${descriptor.ref}`);
+  assert.equal(readFailed.statusCode, 200, readFailed.body);
+  assert.equal(readFailed.json().data.content, "attempted output marker");
 }

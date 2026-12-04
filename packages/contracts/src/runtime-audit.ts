@@ -456,7 +456,19 @@ const hookSchemas = [
   runtimeEvent("agent.message.sent", {
     ...hookMessage,
     provenance: Type.Literal("message_sent_hook"),
-    sendSuccess: Type.Boolean(),
+    sendSuccess: Type.Literal(true),
+  }),
+  runtimeEvent("agent.channel_message.edited", {
+    ...hookMessage,
+    channelId: Type.Literal("telegram"),
+    provenance: Type.Literal("message_received_hook"),
+    providerUpdateKind: Type.Enum(["edited_message", "edited_channel_post"]),
+  }),
+  runtimeEvent("agent.channel_message.failed", {
+    ...hookMessage,
+    provenance: Type.Literal("message_sent_hook"),
+    sendSuccess: Type.Literal(false),
+    outcome: Type.Literal("failed"),
   }),
 ];
 export const GatewayRuntimeObservationSchema = schemaUnion([
