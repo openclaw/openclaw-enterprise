@@ -25,11 +25,17 @@ export function isGitHubHttps({ host, ports }: DeploymentRequestMatch): boolean 
   );
 }
 
+function openShellGitBinaryMode(binary: string | undefined): "any" | "retained" | undefined {
+  if (binary === ANY_EXECUTABLE) {
+    return "any";
+  }
+  return binary !== undefined && RETAINED_OPEN_SHELL_GIT_BINARIES.has(binary)
+    ? "retained"
+    : undefined;
+}
+
 export function isAllowedOpenShellGitBinary(binary: string | undefined): boolean {
-  return (
-    binary === ANY_EXECUTABLE ||
-    (binary !== undefined && RETAINED_OPEN_SHELL_GIT_BINARIES.has(binary))
-  );
+  return openShellGitBinaryMode(binary) !== undefined;
 }
 
 /**
@@ -44,7 +50,7 @@ export function canonicalizeRepositoryRequests(
 ): readonly Readonly<Record<string, unknown>>[] | undefined {
   const seenExact: (DeploymentRequestMatch | CredentialInjectionRule)[] = [];
   const canonical: Record<string, unknown>[] = [];
-  let openShellGitMode: "any" | "retained" | undefined;
+  let gitMode: "any" | "retained" | undefined;
 
   for (const request of requests) {
     if (seenExact.some((existing) => isDeepStrictEqual(existing, request))) {
@@ -53,22 +59,11 @@ export function canonicalizeRepositoryRequests(
     seenExact.push(request);
 
     if (isGitHubHttps(request) && request.subject === undefined) {
-      if (request.binary === ANY_EXECUTABLE) {
-        if (openShellGitMode === "retained") {
-          return undefined;
-        }
-        openShellGitMode = "any";
-      } else if (
-        typeof request.binary === "string" &&
-        RETAINED_OPEN_SHELL_GIT_BINARIES.has(request.binary)
-      ) {
-        if (openShellGitMode === "any") {
-          return undefined;
-        }
-        openShellGitMode = "retained";
-      } else {
+      const mode = openShellGitBinaryMode(request.binary);
+      if (!mode || (gitMode !== undefined && gitMode !== mode)) {
         return undefined;
       }
+      gitMode = mode;
       const { binary: _binary, ...destination } = request;
       if (!canonical.some((existing) => isDeepStrictEqual(existing, destination))) {
         canonical.push(destination);

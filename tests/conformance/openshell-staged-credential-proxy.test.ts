@@ -16,7 +16,6 @@ import {
   resolveOpenShellRepositoryBinding,
   stagedRepositoryRequestsApproved,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
-import { frozenRepositoryRequestsApproved } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-requests.ts";
 import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
   githubPullRequestCreationRequest,
@@ -3495,95 +3494,8 @@ for (const [label, retained] of [
     checkRepositoryAuthority(t, retained));
 }
 
-// The Worker re-admits every deployed repository revision on configure and refresh.
-test("the Worker re-admits a retained repository revision by destination, not by executable", () => {
-  const grants = [
-    { repository: "fixture/repository", access: "read" },
-    { repository: "fixture/write", access: "write" },
-  ] as const;
-  const authorize = (request: DeploymentRequestMatch) => ({
-    ...request,
-    presentation: { header: "authorization" },
-  });
-  const publication = githubPullRequestCreationRequest("fixture/write");
-  const git = openShellRepositoryCredentialRequests(grants);
-  // Admitted before every process could use the Git routes: by grant, executable, then path.
-  const retained: DeploymentRequestMatch[] = [
-    ...grants.flatMap((grant) =>
-      RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
-        openShellRepositoryCredentialRequests([grant]).map(({ host, ports, requestPolicy }) => ({
-          binary,
-          host,
-          ports,
-          ...(requestPolicy && { requestPolicy }),
-        })),
-      ),
-    ),
-    publication,
-  ];
-  assert.equal(retained.length, 26);
-  const approved = (
-    frozen: readonly DeploymentRequestMatch[],
-    current: readonly DeploymentRequestMatch[] = [...git, publication],
-  ) => frozenRepositoryRequestsApproved(frozen.map(authorize), current.map(authorize));
-  assert.equal(approved([...git, publication]), true);
-  assert.equal(approved(retained), true);
-  // Newly eligible publication leaves an existing revision as it was deployed.
-  assert.equal(approved(retained.slice(0, -1)), true);
-  // Publication that is no longer eligible is refused.
-  assert.equal(approved(retained, git), false);
-  // A frozen list that misses a granted Git path no longer matches the admission.
-  assert.equal(
-    approved(
-      retained.filter(
-        ({ requestPolicy }) => requestPolicy?.path !== "/fixture/write.git/git-receive-pack",
-      ),
-    ),
-    false,
-  );
-  // Arbitrary Git executables, altered publication executables, mixed modes, duplicate
-  // exact entries, and subjectless requests are refused.
-  assert.equal(
-    approved([
-      ...git.map(({ host, ports, requestPolicy }) => ({
-        binary: "/bin/sh",
-        host,
-        ports,
-        ...(requestPolicy && { requestPolicy }),
-      })),
-      publication,
-    ]),
-    false,
-  );
-  assert.equal(approved([...git, { ...publication, binary: ANY_EXECUTABLE }]), false);
-  assert.equal(approved([retained[0]!, ...git, publication]), false);
-  assert.equal(approved([git[0]!, ...git, publication]), false);
-  assert.equal(
-    approved(
-      git.map(({ host, ports, requestPolicy }) => ({
-        host,
-        ports,
-        ...(requestPolicy && { requestPolicy }),
-      })) as unknown as readonly DeploymentRequestMatch[],
-    ),
-    false,
-  );
-  // A request shaped for a whole-Agent Sandbox is not the OpenShell request.
-  assert.equal(
-    approved(
-      retained.map(({ host, ports, requestPolicy }) => ({
-        subject: "agent" as const,
-        host,
-        ports,
-        ...(requestPolicy && { requestPolicy }),
-      })),
-    ),
-    false,
-  );
-});
-
 // The Worker and both GitHub App token renewal rechecks call the shared function.
-test("the shared repository re-check keeps a retained revision with one Git request per executable", async (t) => {
+test("the shared repository re-check keeps retained Git-executable revisions and refuses invalid shapes", async (t) => {
   const { grants, publish, repository, context } = await repositoryDelivery(t, true);
   const policy = context.revision.credentialDeployment!;
   const authorize = (request: DeploymentRequestMatch) => ({
@@ -3595,58 +3507,108 @@ test("the shared repository re-check keeps a retained revision with one Git requ
     candidate: typeof policy,
     current: readonly DeploymentRequestMatch[] = [...git, publish],
   ) => stagedRepositoryRequestsApproved(candidate, repository.bindingRef, current.map(authorize));
+  const frozenAs = (
+    map: (requests: readonly DeploymentRequestMatch[]) => DeploymentRequestMatch[],
+  ) => {
+    const nonRepoNetwork = policy.networkAccessPolicy.allowed.filter(
+      ({ host }) => host !== "github.com" && host !== "api.github.com",
+    );
+    const repoFrozen = policy.injectionPolicies
+      .find(({ bindingRef }) => bindingRef === repository.bindingRef)!
+      .allowedRequests.map(({ presentation: _presentation, ...request }) => request);
+    const nextRepo = map(repoFrozen);
+    return {
+      ...policy,
+      networkAccessPolicy: { allowed: [...nextRepo, ...nonRepoNetwork] },
+      injectionPolicies: policy.injectionPolicies.map((entry) =>
+        entry.bindingRef === repository.bindingRef
+          ? { ...entry, allowedRequests: nextRepo.map(authorize) }
+          : entry,
+      ),
+    };
+  };
+
+  // Five Git paths for each of the five retained Git executables, plus pull request creation.
   const frozen = policy.injectionPolicies.find(
     ({ bindingRef }) => bindingRef === repository.bindingRef,
   )!.allowedRequests;
-  // Five Git paths for each of the five Git executables, plus pull request creation.
   assert.equal(frozen.length, 26);
   assert.ok(frozen.every(({ binary }) => binary !== ANY_EXECUTABLE));
-  // The current admission names every Git path once, on every executable.
+
+  // Both retained (5 Git executables) and current (/**) revisions pass, and newly eligible
+  // publication leaves an existing revision without publication intact.
   assert.equal(approved(policy), true);
-  // A granted Git path missing from the current admission is refused.
+  assert.equal(approved(frozenAs(() => [...git, publish])), true);
+  assert.equal(
+    approved(frozenAs((requests) => requests.filter(({ host }) => host === "github.com"))),
+    true,
+  );
+  // Publication that is no longer eligible is refused.
+  assert.equal(approved(policy, git), false);
+
+  // Missing a granted Git path in either current admission or frozen policy is refused.
   const receivePack = "/fixture/write.git/git-receive-pack";
-  const withoutPath = <T extends DeploymentRequestMatch>(requests: readonly T[]) =>
+  const withoutReceivePack = (requests: readonly DeploymentRequestMatch[]) =>
     requests.filter(({ requestPolicy }) => requestPolicy?.path !== receivePack);
-  assert.equal(approved(policy, withoutPath([...git, publish])), false);
-  // A frozen list that drops one Git path no longer matches the admission.
-  const frozenAs = (
-    map: (requests: readonly DeploymentRequestMatch[]) => DeploymentRequestMatch[],
-  ) => ({
-    ...policy,
-    networkAccessPolicy: { allowed: map(policy.networkAccessPolicy.allowed) },
-    injectionPolicies: policy.injectionPolicies.map((entry) =>
-      entry.bindingRef === repository.bindingRef
-        ? { ...entry, allowedRequests: map(entry.allowedRequests).map(authorize) }
-        : entry,
-    ),
-  });
-  assert.equal(approved(frozenAs(withoutPath)), false);
+  assert.equal(approved(policy, withoutReceivePack([...git, publish])), false);
+  assert.equal(approved(frozenAs(withoutReceivePack)), false);
+
+  // Arbitrary Git executables, altered PR creation executables, mixed modes, duplicate exact
+  // rules, missing binary/subject, and Strands Box (whole-Agent) shapes are all refused.
+  const withBinary = (binary: string) =>
+    git.map(({ host, ports, requestPolicy }) => ({
+      binary,
+      host,
+      ports,
+      ...(requestPolicy && { requestPolicy }),
+    }));
+  for (const invalid of [
+    [...withBinary("/bin/sh"), publish],
+    [...git, { ...publish, binary: ANY_EXECUTABLE }],
+    [
+      {
+        binary: "/usr/bin/git",
+        host: git[0]!.host,
+        ports: git[0]!.ports,
+        ...(git[0]!.requestPolicy && { requestPolicy: git[0]!.requestPolicy }),
+      },
+      ...git,
+      publish,
+    ],
+    [git[0]!, ...git, publish],
+    git.map(({ host, ports, requestPolicy }) => ({
+      host,
+      ports,
+      ...(requestPolicy && { requestPolicy }),
+    })) as unknown as DeploymentRequestMatch[],
+    [...git, publish].map(({ host, ports, requestPolicy }) => ({
+      subject: "agent" as const,
+      host,
+      ports,
+      ...(requestPolicy && { requestPolicy }),
+    })),
+  ]) {
+    assert.equal(approved(frozenAs(() => invalid)), false);
+  }
+
   // An extra undeclared github.com route in the network policy is refused.
-  const undeclaredGitHub: DeploymentRequestMatch = {
-    binary: ANY_EXECUTABLE,
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: "/settings/profile" },
-  };
   assert.equal(
     approved({
       ...policy,
       networkAccessPolicy: {
-        allowed: [undeclaredGitHub, ...policy.networkAccessPolicy.allowed],
+        allowed: [
+          {
+            binary: ANY_EXECUTABLE,
+            host: "github.com",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy: { type: "http", method: "GET", path: "/settings/profile" },
+          },
+          ...policy.networkAccessPolicy.allowed,
+        ],
       },
     }),
     false,
   );
-  // A Strands Box (whole-Agent) list is not the OpenShell request.
-  const strandsBox = frozenAs((requests) =>
-    requests.map((request): DeploymentRequestMatch => {
-      const { host, ports, requestPolicy } = request;
-      return host !== "github.com" && host !== "api.github.com"
-        ? request
-        : { subject: "agent", host, ports, ...(requestPolicy && { requestPolicy }) };
-    }),
-  );
-  assert.equal(approved(strandsBox), false);
 });
 
 async function repositoryDelivery(t: TestContext, retained = false) {
