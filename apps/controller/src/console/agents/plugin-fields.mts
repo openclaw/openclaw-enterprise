@@ -511,12 +511,24 @@ export function createPluginFields({
     input,
   );
   input.setAttribute("aria-labelledby", `${input.id}-label`);
+  const heading = element("h2", { id: "plugin-heading" }, "Plugins");
+  const header = savedAgent
+    ? [
+        element(
+          "div",
+          { className: "plugin-fields-header" },
+          element("div", {}, heading, summary),
+          configure,
+        ),
+      ]
+    : [heading, summary, configure];
   const section = element(
     "section",
-    { className: "plugin-fields", "aria-labelledby": "plugin-heading" },
-    element("h2", { id: "plugin-heading" }, "Plugins"),
-    summary,
-    configure,
+    {
+      className: savedAgent ? "plugin-fields plugin-fields--saved" : "plugin-fields",
+      "aria-labelledby": "plugin-heading",
+    },
+    ...header,
     setupReminder,
     json,
     dialog,
