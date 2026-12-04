@@ -8,6 +8,10 @@ author: stevenlee-oai
 
 **RFC-20261126-credential-source-consolidation** · Created 2026-11-26 · Depends on [Gateway startup credentials](20261125-gateway-startup-credentials.md).
 
+The [Gateway amendment](../plans/20261126-credential-source-consolidation.md)
+covers OpenShell delivery and guided provisioning. The upstream channel proxy
+still uses Namespace Secrets. Its proposed migration below remains open.
+
 ## Decision
 
 OCC currently exposes Secret Driver storage as a top-level Namespace Secret resource alongside Credential Sources. Operators must choose between two ways to create, authorize, bind, and retire credentials. Direct Secret bindings also require consumers to implement a separate path outside the TokenService Source lifecycle.
@@ -24,8 +28,8 @@ Move Secret Driver out of the top-level credential resource model:
 
 ## Public resources and private storage
 
-- **Public Namespace Secret, removed:** A top-level OCC resource with its own ID, IAM, and CRUD API. Reads return metadata only.
-- **Private Secret, retained:** Storage used by OCC TokenService through `SecretDriver.privateSecrets`. Users manage its Source or Client, not a separate Secret resource.
+- **Public Namespace Secret, pending removal:** A top-level OCC resource with its own ID, IAM, and CRUD API. Reads return metadata only.
+- **Private Secret, retained:** Storage used by OCC TokenService. Users manage its Source or Client, not a separate Secret resource.
 - **Delivery copies, retained:** Compute owns workload copies; Credential Proxy owns its delivery copies. An OpenShell-owned Source can use its authoritative Provider directly instead of a copy.
 - **Platform secrets, retained:** Operators provision database, OCC signing, and TLS credentials separately. Kubernetes Deployments keep references to those Secrets across Pod restarts.
 
@@ -38,7 +42,7 @@ Public and private Secrets can both use Kubernetes Secrets as their physical sto
 | Slack bot/app, signing, user, relay credentials; other Gateway bindings | Explicit ready static Source in `Configuration.secretBindings`                        | Dedicated Gateway                            |
 | Slack preflight, directory, saved-ID hydration, Plugin approver lookup  | Authorized Source selected for the Channel operation                                  | OCC / Channel Driver                         |
 | Model authentication and guided provisioning                            | One model Source binding across supported providers and modes                         | Credential Proxy; Harness uses a placeholder |
-| Upstream channel proxy Basic authorization value                        | Static Source selected by `networkProxy`                                              | Envoy's proxy credential slot                |
+| Upstream channel proxy Basic authorization value                        | Selection under review                                                               | Envoy's proxy credential slot                |
 | Legacy Secret-backed issuer inputs                                      | Complete [approved legacy Sender retirement](20261124-credential-design-1-0/index.md) | Retired                                      |
 
 Dedicated OpenAI credentials and Codex PATs already support Sources. Remaining model paths must use that same selection and authorization interface; provider-specific routes and headers belong to model and Proxy admission. Existing Plugin OAuth and repository delivery already use Sources.
@@ -52,20 +56,42 @@ For every selection, OCC checks the caller's exact `credential_source:operate` a
 1. Alice binds a ready static Source to a Gateway environment variable. Explicit reuse is allowed; no Gateway-specific Source profile or field allowlist is required.
 2. Compute asks Worker to resolve the bound values. Worker authorizes and reads them through the selected TokenService, then returns them to Compute in memory.
 3. Kubernetes Compute stages one Secret per Agent revision. Before every managed start or retry, Compute calls Worker's authorization callback, including when reusing a staged copy. Only the Gateway container references the Secret and receives its values. The dedicated Harness receives no Gateway credential or Kubernetes Secret-read permission.
-4. A replacement Pod for the same revision reuses the Secret. On Stop, retirement, or candidate abandonment, Compute waits for that revision's Gateway Pods to stop, then deletes the copy. Embedded Source export remains unsupported.
+4. A replacement Pod for the same revision reuses the Secret. On Stop, retirement, or candidate abandonment, Compute waits for that revision's Gateway Pods to stop, then deletes the copy. This amendment covers dedicated Gateways. Direct delivery of static Sources in embedded test mode is separate work.
+
+### OpenShell-owned Gateway credentials
+
+Both TokenService drivers already implement `resolveCredential`. OCC checks
+the explicit binding, Source type, owner and permissions for either driver.
+For an OpenShell-owned static Source, the API can read the token for Slack
+validation and directory lookup. The Worker can read it for Gateway startup.
+The Provider remains the authoritative store.
+
+Use one OCC operator certificate for the API and Worker. When an operator sets
+`backend.openshell.operatorSecretName`, Helm mounts that Secret in both
+processes. **On upgrade, this gives the Worker the same cross-Workspace
+operator access as the API.** Rotate the shared key together. OpenShell sees
+one identity. Keep the management certificate separate.
+
+Use the Backend's `operatorTls` connection for `GetProviderCredentials`.
+Leave Workspace Secret reveal disabled unless another feature requires it.
+Without operator access, keep native Sandbox attachment available and refuse
+export. Also refuse the read if the Provider identity changes. Only the bound
+value reaches the Gateway. Namespace workload managers can access the
+revision copy. See the [qualification plan](../plans/20261126-credential-source-consolidation.md#qualify-openshell-owned-gateway-credentials).
 
 ### Other consumers
 
 - **Slack validation:** Channel Driver uses authorized values transiently. Bot validation calls Slack `auth.test`; directory requests use the bot token. App-token validation checks its role locally without opening a socket. Preserve named accounts and HTTP mode.
-- **Models:** Credential Proxy enforces the admitted destination and credential presentation. Gateway export must not deliver model credentials to Harness.
-- **Upstream proxy:** Compute calls Worker's authorization and resolution callbacks, supplies the Basic authorization value only to Envoy's credential slot, and clears it on withdrawal or retirement. It must not inject the value into Gateway or Harness.
+- **Dedicated models:** Credential Proxy enforces the admitted destination and credential presentation. Gateway export must not deliver model credentials to Harness.
+- **Upstream proxy:** The Worker passes the authorized Namespace Secret reference to Compute. Compute reads the Basic credential for Envoy and clears the slot on managed retirement. Source withdrawal remains an open design question.
+- **Guided provisioning:** A Preset can supply a fixed model Source. OCC checks the caller's exact access and the approved model policy again before resumed work creates resources.
 
 ## Interface changes
 
 ### APIs
 
 - Channel directory: `secretId` → `sourceId`; Namespace scope remains server-owned.
-- Upstream proxy: `networkProxy.credentialSecretId` → `credentialSourceId`.
+- Upstream proxy: Keep `networkProxy.credentialSecretId` pending the [proxy decision](#open-decisions).
 - Switch schemas, handlers, permission advice, Console callers, and generated API together.
 - At the removal gate, delete Secret Harness auth, Secret Configuration bindings, legacy issuer `secrets` inputs, the five Secret CRUD operations, and Secret permission endpoints. Give device-authorization sessions their own identifier schema before deleting `SecretId`.
 
@@ -82,8 +108,8 @@ Use Source IAM and existing target permissions. Remove the public Secret IAM cat
 ### Driver contracts
 
 - **Channel:** Change `ChannelCredentialReader` from a Secret Driver callback to transient TokenService Source use. Recheck target, Source, and owner around provider I/O, outside the write transaction.
-- **Compute:** Keep Gateway startup delivery. For the upstream proxy, pin the Source ID and TokenService instance in the revision. Worker supplies `authorize(signal): Promise<void>` and `resolve(signal): Promise<{ value: string; version: string }>` in Compute's revision context. Compute authorizes before reuse and resolves only for Envoy. Remove `secretEnvironment` after its callers have replacements.
-- **Secret:** Retain `SecretDriver.privateSecrets`. After public material is discarded and private storage and cleanup are qualified, remove the Namespace Secret methods.
+- **Compute:** Keep Gateway startup delivery. The [original Envoy proposal](https://github.com/openclaw/openclaw-enterprise/pull/7456) remains deferred. Remove `secretEnvironment` after its callers have replacements.
+- **Secret:** The [original proposal](https://github.com/openclaw/openclaw-enterprise/pull/7456) retained `SecretDriver.privateSecrets`. The [storage amendment](https://github.com/openclaw/openclaw-enterprise/pull/7939) proposes one top-level interface. Keep the public methods until their callers switch and cleanup succeeds.
 
 ## Delivery order
 
@@ -93,9 +119,7 @@ Use Source IAM and existing target permissions. Remove the public Secret IAM cat
 
 ## Open decisions
 
-- **Models:** Do embedded/direct-only profiles get an admitted Proxy path, or are they retired? Qualify remaining supported flows, including active revision replacement and Anthropic presentation, under the model contract.
-- **Envoy:** What access can namespace workload managers have to the proxy credential copy, and what are its freshness and withdrawal guarantees?
-- **OpenShell:** Can Gateway export an OpenShell-owned Source? Decide operator certificate custody, authority, and Provider identity handling, then qualify the path. Do not enable export or silently fall back before that decision.
+- **Envoy:** Should the Installation own a credential for each approved endpoint, or should Agents select a credential independently? If the proxy uses Sources, decide which owners it supports and how to handle workload access, rotation and withdrawal.
 
 ## Simplifications
 

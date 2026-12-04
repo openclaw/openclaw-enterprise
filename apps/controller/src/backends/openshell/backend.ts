@@ -76,8 +76,12 @@ export class OpenShellGateway {
     return created;
   }
 
+  get hasOperatorTls(): boolean {
+    return this.configuration.operatorTls !== undefined;
+  }
+
   get hasOperatorCredentials(): boolean {
-    return !!(this.configuration.operatorTls || this.injectedClient?.revealSecret);
+    return this.hasOperatorTls || this.injectedClient?.revealSecret !== undefined;
   }
 
   /** Export uses a distinct operator identity without broadening ordinary RPC authority. */

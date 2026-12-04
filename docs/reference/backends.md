@@ -166,12 +166,11 @@ below, set the Helm value `backend.openshell.clientSecretName` to an existing
 Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
 `/etc/openclaw/openshell`. If you use a bearer token, mount its file separately.
 
-For operator access, set `backend.openshell.operatorSecretName` to a separate
-existing Secret. The chart mounts its `tls.crt` and `tls.key` under
-`/etc/openclaw/openshell-operator` in the API. The API image upgrade
-preflight Job inherits that mount. Set
-`operatorTls.certificatePath` and `operatorTls.privateKeyPath` in the Backend
-configuration to the corresponding absolute paths.
+For [OpenShell TokenService](credential-sources/openshell.md#supply-the-gateway-credentials),
+set `backend.openshell.operatorSecretName` to a different existing Secret in the
+release namespace. Helm mounts the same operator key in the API, Worker and
+their upgrade preflight Jobs. Omit this setting and `operatorTls` for Sandbox
+attachment alone. The example below uses management access only.
 
 ```yaml
 backend:
@@ -222,8 +221,8 @@ Its closed `configuration` accepts:
   Secrets. Confidential Template OAuth also needs
   [Secret reveal](credential-sources/openshell.md#configure-the-installation)
   for code exchange. [Console-managed Git](credential-sources/openshell.md#manage-repositories-in-the-console)
-  needs reveal and separate API and Worker operator certificates to check access
-  with a stored App key. Configured GitHub Apps can leave reveal disabled.
+  needs reveal so the API and Worker can check access with a stored App key.
+  Configured GitHub Apps can leave reveal disabled.
   Other RPCs use the configured `auth` identity.
 - `insecureTransport: network-policy`: required when the connection lacks TLS or
   bearer/mTLS authentication, and rejected otherwise. It cannot enable plaintext
