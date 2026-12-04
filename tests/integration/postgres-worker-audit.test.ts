@@ -297,5 +297,6 @@ test(
     assert.equal(registration.length, 1);
     assert.equal(registration[0].actor_id, source.actor_id);
     assert.equal(registration[0].details.workId, successor);
+    assert.equal(registration[0].details.reasonCode, "MAINTENANCE_RECOVERY_QUEUED");
   },
 );

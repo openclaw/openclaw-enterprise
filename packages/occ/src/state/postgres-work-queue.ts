@@ -1601,15 +1601,24 @@ export class PostgresWorkQueue {
   }
 
   private observeSuccessors(row: unknown): void {
-    if (!this.controlPlaneAuditEnabled || typeof row !== "object" || row === null) return;
+    if (!this.controlPlaneAuditEnabled || typeof row !== "object" || row === null) {
+      return;
+    }
     const successors = row as { cleanup_successors?: unknown; maintenance_successors?: unknown };
     for (const [items, reason] of [
       [successors.cleanup_successors, "REPOSITORY_CLEANUP_QUEUED"],
-      [successors.maintenance_successors, "WORK_QUEUED"],
+      [successors.maintenance_successors, "MAINTENANCE_RECOVERY_QUEUED"],
     ] as const) {
-      if (!Array.isArray(items)) continue;
-      for (const item of items)
-        this.observe(asWork(item), CONTROLLER_WORK_AUDIT_ACTIONS.queued, reason, "success");
+      if (!Array.isArray(items)) {
+        continue;
+      }
+      for (const item of items) {
+        try {
+          this.observe(asWork(item), CONTROLLER_WORK_AUDIT_ACTIONS.queued, reason, "success");
+        } catch {
+          // Formatting an observation cannot change committed successor work.
+        }
+      }
     }
   }
 
@@ -1688,8 +1697,10 @@ export class PostgresWorkQueue {
             WHERE stop.idempotency_key = transitioned.idempotency_key), '{}'::jsonb)`,
        })}
        SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal,
-         ${cleanupSuccessorsSql} AS cleanup_successors, ${maintenanceSuccessorsSql} AS maintenance_successors
-       FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key`,
+         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${cleanupSuccessorsSql} END AS cleanup_successors,
+         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${maintenanceSuccessorsSql} END AS maintenance_successors
+       FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key
+       ORDER BY transitioned.idempotency_key`,
       [
         requestedLimit,
         this.maxAttempts,
@@ -1737,8 +1748,10 @@ export class PostgresWorkQueue {
          reasonCode: `CASE WHEN transitioned.state = 'queued' THEN '${PREDECESSOR_STOP_RECOVERY}' ELSE $4::text END`,
        })}
        SELECT transitioned.*, progress.reason_code AS progress_reason, progress.refusal AS progress_refusal,
-         ${cleanupSuccessorsSql} AS cleanup_successors, ${maintenanceSuccessorsSql} AS maintenance_successors
-       FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key`,
+         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${cleanupSuccessorsSql} END AS cleanup_successors,
+         CASE WHEN row_number() OVER (ORDER BY transitioned.idempotency_key)=1 THEN ${maintenanceSuccessorsSql} END AS maintenance_successors
+       FROM transitioned LEFT JOIN progress ON progress.work_id = transitioned.idempotency_key
+       ORDER BY transitioned.idempotency_key`,
       [requestedLimit, this.maxAttempts, "failure", "MAX_ATTEMPTS_EXHAUSTED", MAX_BACKOFF_MS],
     );
 
