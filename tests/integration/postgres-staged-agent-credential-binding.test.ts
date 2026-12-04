@@ -1328,7 +1328,7 @@ test(
     };
     assert.deepEqual(await deploymentEffects(), noDeploymentEffects);
 
-    // A deployer who loses exact source authority is denied before the staged-delivery refusal.
+    // A deployer who loses exact source authority is denied before the embedded delivery check.
     assert.equal(
       (await inject("DELETE", `${base}/iam/access-bindings/${authorGrant.json().data.id}`))
         .statusCode,
@@ -1340,10 +1340,7 @@ test(
     // the delivery refusal. That same transaction must roll back its Role, binding, and audit.
     const authorizedDeploy = await inject("POST", `${base}/agents/${agent.id}/deploy`, {});
     assert.equal(authorizedDeploy.statusCode, 409, authorizedDeploy.body);
-    assert.equal(
-      authorizedDeploy.json().error.message,
-      "The selected Sandbox and Credential Proxy have no qualified staged credential enforcement.",
-    );
+    assert.match(authorizedDeploy.json().error.message, /do not support Gateway Source delivery/);
     assert.deepEqual(await deploymentEffects(), noDeploymentEffects);
 
     const values = createHarnessConfiguration("openclaw", "gpt-4.1");
@@ -6445,14 +6442,14 @@ test(
           admissionApp,
         );
         assert.match(embeddedSandboxRefused.error.message, /only dedicated Harness execution/i);
-        const embeddedNoSandboxRefused = await directRequest(
+        const unsupportedGateway = await directRequest(
           "POST",
           `${directBase}/agents/${embeddedAgent.id}/deploy`,
           {},
           409,
           app,
         );
-        assert.match(embeddedNoSandboxRefused.error.message, /Sandbox/i);
+        assert.match(unsupportedGateway.error.message, /do not support Gateway Source delivery/);
         const noSandboxRefused = await directRequest(
           "POST",
           `${directBase}/agents/${openclawAgent.id}/deploy`,
