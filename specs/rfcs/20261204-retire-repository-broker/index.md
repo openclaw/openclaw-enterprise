@@ -8,13 +8,13 @@ author: stevenlee-oai
 
 **RFC-20261204-retire-repository-broker** · [Current callers, controls and test coverage](coverage.md)
 
-We propose retiring both modes of the standalone Repository broker.
-**We can retire the local GitHub token mode independently.** The production
-decision concerns private Git for Dedicated Codex without a Sandbox.
+**Only the local development change is approved for implementation.**
+The decision on retiring the installed GitHub App broker remains open.
 
-- **Local development.** An operator can supply a GitHub personal access
-  token (PAT) or the host `gh` token. Removing this tool leaves installed
-  GitHub App access and Codex model credentials unchanged.
+- **Local development.** Remove the `github-token` authority, which accepts
+  a GitHub personal access token (PAT) or the host `gh` token. Reject its
+  configuration and `--development-authority` flag before reading a token.
+  Keep installed GitHub App access, model credentials and ServiceAccount PATs.
 - **Prepared GitHub App access.** The [custom production Helm profile](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/docs/guides/deploy/installation-profiles.md#L88-L92)
   leaves the broker off by default. Operators can enable it for Dedicated
   Codex, which Kubernetes Compute runs in a separate Pod from the Gateway.
@@ -24,7 +24,7 @@ decision concerns private Git for Dedicated Codex without a Sandbox.
 Retiring the installed broker would end its standing approvals and require
 a supported Sandbox, Credential Proxy and TokenService for managed private Git.
 
-## Decisions for review
+## Open decisions
 
 **Can we give up the broker’s branch and draft limits?** A team can let an
 Agent push only `refs/heads/review/docs` and open one draft pull request (PR)
@@ -63,7 +63,7 @@ prepared Git in [RFC-0023](../0023-egress-proxy-credential-lifecycle/github-inst
 retired the separate protected Git sender. The standalone broker still uses
 prepared tokens.
 
-## What an operator would do
+## If we retire the installed broker
 
 1. **Choose explicitly.** An administrator can configure supported
    [Source-backed access](coverage.md#what-credential-design-10-covers)
@@ -160,7 +160,11 @@ compatibility mode.
 
 ## Acceptance Criteria
 
-These are requirements for subsequent implementation PRs. The [existing
+For local removal, verify that both the service and the configuration
+checker refuse the old settings without exposing credentials. Exercise
+prepared Git, the exact ref restriction, draft limits and session closure.
+
+The following criteria apply only to full retirement. The [existing
 evidence](coverage.md#what-the-tests-establish) predates retirement.
 
 - **AC-1.** On a fresh cluster, verify chat without a broker or Git grant.
@@ -192,6 +196,6 @@ evidence](coverage.md#what-the-tests-establish) predates retirement.
   limits without a Repository grant. Identify controlled peers, installed
   enforcement and live GitHub results separately.
 
-Review the losses above before implementation. A separate plan will link
-the approved changes and their verification. Update the current references,
+Review the losses above before implementing full retirement. A separate plan
+will link the approved changes and their verification. Update the current references,
 operator guides and release checks with the implementation.
