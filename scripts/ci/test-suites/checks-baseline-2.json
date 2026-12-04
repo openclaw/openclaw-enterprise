@@ -161,7 +161,8 @@
     "tests/integration/first-agent-sandbox-policy.test.ts",
     "tests/integration/staged-signin-proof.test.ts",
     "tests/integration/shared-session-cookie.test.ts",
-    "tests/integration/workspace-gateway-host-route.test.ts"
+    "tests/integration/workspace-gateway-host-route.test.ts",
+    "tests/integration/install-script.test.ts"
   ],
   "serialFiles": {
     "tests/conformance/postgres-auth-binding.test.ts": "tsc --build of a fixture project that references packages/occ; if that output is stale, it rebuilds workspace output that other files read",
@@ -937,6 +938,9 @@
         "Gateway Service mapping failure retains forwarder cleanup and reports shutdown failure",
         "Gateway relay rejects a malformed HTTPS Service target before starting a forwarder"
       ]
+    },
+    {
+      "path": "tests/integration/install-script.test.ts"
     }
   ]
 }

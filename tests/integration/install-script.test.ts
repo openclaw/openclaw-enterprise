@@ -1,0 +1,931 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { machine } from "node:os";
+import { join, resolve } from "node:path";
+import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { listen } from "../helpers/listen.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+
+const repoRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+const installScriptPath = join(repoRoot, "install.sh");
+const kubectlPinsPath = join(repoRoot, "scripts/ci/kubectl-pins.json");
+const setupToolsPath = join(repoRoot, "scripts/ci/setup-tools.sh");
+const bashPath = execFileSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).trim();
+
+interface CommandResult {
+  code: number | string;
+  stdout: string;
+  stderr: string;
+}
+
+interface Platform {
+  os: "linux" | "darwin";
+  arch: "amd64" | "arm64";
+}
+
+interface SyntheticArtifacts {
+  version: string;
+  occBytes: Buffer;
+  occSha: string;
+  kubectlBytes: Buffer;
+  kubectlSha: string;
+  k3dBytes: Buffer;
+  k3dSha: string;
+  helmBytes: Buffer;
+  helmArchiveBytes: Buffer;
+  helmArchiveSha: string;
+  sumsText: string;
+}
+
+function sha256(bytes: Buffer | string): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function currentPlatform(): Platform | null {
+  const os =
+    process.platform === "linux" ? "linux" : process.platform === "darwin" ? "darwin" : null;
+  const hw = machine();
+  const arch = hw === "x86_64" ? "amd64" : hw === "aarch64" || hw === "arm64" ? "arm64" : null;
+  return os && arch ? { os, arch } : null;
+}
+
+function runBash(
+  scriptPath: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = {},
+): Promise<CommandResult> {
+  return new Promise((resolveRun) => {
+    execFile(
+      bashPath,
+      [scriptPath, ...args],
+      {
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          HOME: process.env.HOME ?? "/tmp",
+          NO_PROXY: "127.0.0.1,::1",
+          no_proxy: "127.0.0.1,::1",
+          ...env,
+        },
+        timeout: 30_000,
+      },
+      (error, stdout, stderr) => {
+        resolveRun({
+          code: error ? (error.code ?? 1) : 0,
+          stdout,
+          stderr,
+        });
+      },
+    );
+  });
+}
+
+function patchScriptPins(
+  source: string,
+  platform: Platform,
+  pins: { kubectl: string; k3d: string; helm: string },
+): string {
+  let patched = source;
+  for (const [tool, digest] of Object.entries(pins)) {
+    const pattern = new RegExp(
+      `(${tool}:${platform.os}/${platform.arch}\\) printf ')[0-9a-f]{64}(\\\\n' ;;)`,
+    );
+    assert.match(
+      patched,
+      pattern,
+      `expected pin entry for ${tool}:${platform.os}/${platform.arch}`,
+    );
+    patched = patched.replace(pattern, `$1${digest}$2`);
+  }
+  return patched;
+}
+
+async function createHelmArchive(
+  workDir: string,
+  platform: Platform,
+  helmBinary: Buffer,
+  options: { asSymlink?: boolean } = {},
+): Promise<Buffer> {
+  const stage = join(workDir, `helm-stage-${Math.random().toString(16).slice(2)}`);
+  const memberDir = `${platform.os}-${platform.arch}`;
+  await mkdir(join(stage, memberDir), { recursive: true });
+  const helmPath = join(stage, memberDir, "helm");
+  if (options.asSymlink) {
+    await symlink("/bin/sh", helmPath);
+  } else {
+    await writeFile(helmPath, helmBinary, { mode: 0o755 });
+  }
+  const archivePath = join(stage, "helm.tar.gz");
+  execFileSync("tar", ["-czf", archivePath, "-C", stage, `${memberDir}/helm`]);
+  return readFile(archivePath);
+}
+
+async function createSyntheticArtifacts(
+  workDir: string,
+  platform: Platform,
+  options: { version?: string; occSupportsOpen?: boolean; helmSymlink?: boolean } = {},
+): Promise<SyntheticArtifacts> {
+  const version = options.version ?? "v0.1.0";
+  const helpLine = options.occSupportsOpen ? "  --open    Open browser\n" : "";
+  const occBytes = Buffer.from(
+    `#!/bin/sh
+if [ "$1" = "dev" ] && [ "$2" = "up" ] && [ "$3" = "--help" ]; then
+  printf 'Usage: occ dev up [flags]\\n${helpLine}'
+  exit 0
+fi
+if [ -n "\${OCC_LOG_FILE:-}" ]; then
+  printf 'ARGS:%s\\nPATH:%s\\n' "$*" "$PATH" > "\${OCC_LOG_FILE}"
+fi
+printf 'occ-ran:%s\\n' "$*"
+`,
+  );
+  const kubectlBytes = Buffer.from(
+    `#!/bin/sh
+if [ "$1" = "version" ]; then
+  printf 'Client Version: v1.35.0\\n'
+  exit 0
+fi
+exit 1
+`,
+  );
+  const k3dBytes = Buffer.from(
+    `#!/bin/sh
+if [ "$1" = "version" ]; then
+  printf 'k3d version v5.8.3\\n'
+  exit 0
+fi
+exit 1
+`,
+  );
+  const helmBytes = Buffer.from(
+    `#!/bin/sh
+if [ "$1" = "version" ]; then
+  printf 'v3.19.2+g8766e71\\n'
+  exit 0
+fi
+exit 1
+`,
+  );
+  const helmArchiveBytes = await createHelmArchive(workDir, platform, helmBytes, {
+    asSymlink: options.helmSymlink === true,
+  });
+  const occSha = sha256(occBytes);
+  const asset = `occ-${version}-${platform.os}-${platform.arch}`;
+  const sumsText = `${occSha}  ${asset}\n`;
+  return {
+    version,
+    occBytes,
+    occSha,
+    kubectlBytes,
+    kubectlSha: sha256(kubectlBytes),
+    k3dBytes,
+    k3dSha: sha256(k3dBytes),
+    helmBytes,
+    helmArchiveBytes,
+    helmArchiveSha: sha256(helmArchiveBytes),
+    sumsText,
+  };
+}
+
+async function startFixtureServer(
+  t: TestContext,
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+) {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url ?? "");
+    handler(req, res);
+  });
+  const port = await listen(t, server);
+  return { origin: `http://127.0.0.1:${port}`, requests };
+}
+
+function mirrorEnv(origin: string): NodeJS.ProcessEnv {
+  return {
+    OCC_INSTALL_RELEASES_URL: `${origin}/releases`,
+    OCC_INSTALL_KUBECTL_BASE_URL: `${origin}/kubectl`,
+    OCC_INSTALL_K3D_BASE_URL: `${origin}/k3d`,
+    OCC_INSTALL_HELM_BASE_URL: `${origin}/helm`,
+  };
+}
+
+function standardRoutes(
+  artifacts: SyntheticArtifacts,
+  platform: Platform,
+  overrides: Record<string, Buffer | string | { status: number; location?: string }> = {},
+) {
+  const asset = `occ-${artifacts.version}-${platform.os}-${platform.arch}`;
+  const routes: Record<string, Buffer | string | { status: number; location?: string }> = {
+    "/releases/latest": { status: 302, location: `/releases/tag/${artifacts.version}` },
+    [`/releases/tag/${artifacts.version}`]: "ok",
+    [`/releases/download/${artifacts.version}/SHA256SUMS`]: artifacts.sumsText,
+    [`/releases/download/${artifacts.version}/${asset}`]: artifacts.occBytes,
+    [`/kubectl/v1.35.0/bin/${platform.os}/${platform.arch}/kubectl`]: artifacts.kubectlBytes,
+    [`/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`]: artifacts.k3dBytes,
+    [`/helm/helm-v3.19.2-${platform.os}-${platform.arch}.tar.gz`]: artifacts.helmArchiveBytes,
+    ...overrides,
+  };
+  return (req: IncomingMessage, res: ServerResponse) => {
+    const entry = routes[req.url ?? ""];
+    if (entry === undefined) {
+      res.writeHead(404).end("not found");
+      return;
+    }
+    if (typeof entry === "string" || Buffer.isBuffer(entry)) {
+      const payload = typeof entry === "string" ? Buffer.from(entry) : entry;
+      res.writeHead(200, { "content-length": payload.length });
+      res.end(payload);
+      return;
+    }
+    const headers: Record<string, string> = {};
+    if (entry.location) {
+      headers.location = entry.location;
+    }
+    res.writeHead(entry.status, headers).end();
+  };
+}
+
+async function createMinimalToolPath(dir: string, extras: Record<string, string> = {}) {
+  const shimDir = join(dir, "path-bin");
+  await mkdir(shimDir, { recursive: true });
+  const required = [
+    "curl",
+    "tar",
+    "mktemp",
+    "uname",
+    "awk",
+    "grep",
+    "chmod",
+    "mv",
+    "mkdir",
+    "rm",
+    "cat",
+    "gzip",
+  ];
+  for (const name of required) {
+    if (Object.hasOwn(extras, name)) {
+      continue;
+    }
+    const resolved = execFileSync("bash", ["-c", 'command -v "$1"', "_", name], {
+      encoding: "utf8",
+    }).trim();
+    await symlink(resolved, join(shimDir, name));
+  }
+  const hasher = execFileSync("bash", ["-c", "command -v sha256sum || command -v shasum"], {
+    encoding: "utf8",
+  }).trim();
+  await symlink(hasher, join(shimDir, hasher.split("/").at(-1)!));
+  for (const [name, content] of Object.entries(extras)) {
+    await writeFile(join(shimDir, name), content, { mode: 0o755 });
+  }
+  return shimDir;
+}
+
+test("install.sh passes bash -n, is executable (0755), and wraps execution in main", async () => {
+  const info = await stat(installScriptPath);
+  assert.equal(info.mode & 0o777, 0o755);
+  execFileSync("bash", ["-n", installScriptPath]);
+  const source = await readFile(installScriptPath, "utf8");
+  assert.match(source, /^#!\/usr\/bin\/env bash\nset -euo pipefail\n/);
+  assert.match(source, /^main\(\) \{/m);
+  assert.match(source.trimEnd(), /\nmain "\$@"$/);
+  assert.match(source, /--proto '=https' --proto-redir '=https' --tlsv1\.2/);
+});
+
+test("install.sh tool versions and SHA-256 pins match repository manifests", async () => {
+  const source = await readFile(installScriptPath, "utf8");
+  const kubectlPins = JSON.parse(await readFile(kubectlPinsPath, "utf8")) as {
+    version: string;
+    linux: { amd64: string; arm64: string };
+    darwin: { amd64: string; arm64: string };
+  };
+  const setupTools = await readFile(setupToolsPath, "utf8");
+
+  const scriptVersion = (name: string) =>
+    source.match(new RegExp(`^${name}_VERSION="(v[0-9]+\\.[0-9]+\\.[0-9]+)"$`, "m"))?.[1];
+  const scriptPin = (tool: string, os: string, arch: string) =>
+    source.match(
+      new RegExp(`^\\s*${tool}:${os}/${arch}\\) printf '([0-9a-f]{64})\\\\n' ;;$`, "m"),
+    )?.[1];
+
+  assert.equal(scriptVersion("KUBECTL"), `v${kubectlPins.version}`);
+  for (const os of ["linux", "darwin"] as const) {
+    for (const arch of ["amd64", "arm64"] as const) {
+      assert.equal(scriptPin("kubectl", os, arch), kubectlPins[os][arch]);
+    }
+  }
+
+  for (const tool of ["k3d", "helm"] as const) {
+    const fnBody = setupTools.match(
+      new RegExp(`^install_${tool}\\(\\) \\{\\n[\\s\\S]*?^\\}$`, "m"),
+    )?.[0];
+    assert.ok(fnBody, `missing install_${tool} in scripts/ci/setup-tools.sh`);
+    const setupVersion = fnBody.match(/local version="([0-9]+\.[0-9]+\.[0-9]+)"/)?.[1];
+    assert.ok(setupVersion, `missing version for ${tool} in setup-tools.sh`);
+    assert.equal(scriptVersion(tool.toUpperCase()), `v${setupVersion}`);
+    for (const arch of ["amd64", "arm64"] as const) {
+      const setupPin: string | undefined = fnBody.match(
+        new RegExp(`"${arch} ([0-9a-f]{64})"`),
+      )?.[1];
+      assert.ok(setupPin, `missing ${tool} linux/${arch} pin in setup-tools.sh`);
+      assert.equal(scriptPin(tool, "linux", arch), setupPin);
+    }
+    for (const arch of ["amd64", "arm64"] as const) {
+      assert.match(scriptPin(tool, "darwin", arch) ?? "", /^[0-9a-f]{64}$/);
+    }
+  }
+
+  const allPins = new Set<string>();
+  for (const tool of ["kubectl", "k3d", "helm"]) {
+    for (const os of ["linux", "darwin"]) {
+      for (const arch of ["amd64", "arm64"]) {
+        const digest = scriptPin(tool, os, arch);
+        assert.ok(digest, `missing pin for ${tool}:${os}/${arch}`);
+        allPins.add(digest);
+      }
+    }
+  }
+  assert.equal(allPins.size, 12);
+});
+
+test("end-to-end download verifies checksums for explicit version and latest redirect", async (t) => {
+  const platform = currentPlatform();
+  if (!platform) {
+    t.skip("unsupported test host platform");
+    return;
+  }
+  const dir = await temporaryDirectory(t, "install-script-e2e-");
+  const artifacts = await createSyntheticArtifacts(dir, platform, { version: "v0.1.0" });
+  const patchedScript = join(dir, "install.sh");
+  const source = await readFile(installScriptPath, "utf8");
+  await writeFile(
+    patchedScript,
+    patchScriptPins(source, platform, {
+      kubectl: artifacts.kubectlSha,
+      k3d: artifacts.k3dSha,
+      helm: artifacts.helmArchiveSha,
+    }),
+    { mode: 0o755 },
+  );
+
+  let observedStageDirMode: number | undefined;
+  let observedStageFileMode: number | undefined;
+  const binExplicit = join(dir, "bin-explicit");
+  const route = standardRoutes(artifacts, platform);
+  const { origin, requests } = await startFixtureServer(t, async (req, res) => {
+    if (req.url?.includes("/occ-v0.1.0-") && observedStageDirMode === undefined) {
+      const entries = await readdir(binExplicit).catch(() => []);
+      const stageDir = entries.find((name) => name.startsWith(".occ-install."));
+      if (stageDir) {
+        const fullDir = join(binExplicit, stageDir);
+        observedStageDirMode = (await stat(fullDir)).mode & 0o777;
+        const stagedFiles = await readdir(fullDir);
+        const occFile = stagedFiles.find((name) => name.startsWith("occ-v0.1.0-"));
+        if (occFile) {
+          observedStageFileMode = (await stat(join(fullDir, occFile))).mode & 0o777;
+        }
+      }
+    }
+    route(req, res);
+  });
+  const minimalPath = await createMinimalToolPath(dir);
+
+  const explicit = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binExplicit, "--no-start"],
+    { ...mirrorEnv(origin), PATH: minimalPath },
+  );
+  assert.equal(explicit.code, 0, explicit.stderr);
+  assert.equal(observedStageDirMode, 0o700);
+  assert.equal(observedStageFileMode, 0o600);
+  assert.match(explicit.stdout, new RegExp(`export PATH="${binExplicit}:\\$PATH"`));
+  assert.match(explicit.stdout, /^Next step: occ dev up$/m);
+  assert.deepEqual((await readdir(binExplicit)).sort(), ["helm", "k3d", "kubectl", "occ"]);
+  assert.deepEqual(await readFile(join(binExplicit, "occ")), artifacts.occBytes);
+  assert.deepEqual(await readFile(join(binExplicit, "kubectl")), artifacts.kubectlBytes);
+  assert.deepEqual(await readFile(join(binExplicit, "k3d")), artifacts.k3dBytes);
+  assert.deepEqual(await readFile(join(binExplicit, "helm")), artifacts.helmBytes);
+  for (const name of ["occ", "kubectl", "k3d", "helm"]) {
+    assert.equal((await stat(join(binExplicit, name))).mode & 0o777, 0o755);
+  }
+
+  // Resolve `latest` via 302 redirect -> /releases/tag/v0.1.0 (with trailing slash in override URL).
+  requests.length = 0;
+  const binLatest = join(dir, "bin-latest");
+  const latest = await runBash(patchedScript, ["--bin-dir", binLatest, "--no-start"], {
+    OCC_INSTALL_RELEASES_URL: `${origin}/releases/`,
+    OCC_INSTALL_KUBECTL_BASE_URL: `${origin}/kubectl/`,
+    OCC_INSTALL_K3D_BASE_URL: `${origin}/k3d/`,
+    OCC_INSTALL_HELM_BASE_URL: `${origin}/helm/`,
+    PATH: `${binLatest}:${minimalPath}`,
+  });
+  assert.equal(latest.code, 0, latest.stderr);
+  assert.ok(requests.includes("/releases/latest"));
+  assert.ok(requests.includes("/releases/tag/v0.1.0"));
+  assert.doesNotMatch(latest.stdout, /export PATH=/);
+  assert.deepEqual((await readdir(binLatest)).sort(), ["helm", "k3d", "kubectl", "occ"]);
+});
+
+test("tool reuse, --force-tools, and --skip-tools control pinned tool downloads", async (t) => {
+  const platform = currentPlatform();
+  if (!platform) {
+    t.skip("unsupported test host platform");
+    return;
+  }
+  const dir = await temporaryDirectory(t, "install-script-reuse-");
+  const artifacts = await createSyntheticArtifacts(dir, platform);
+  const patchedScript = join(dir, "install.sh");
+  await writeFile(
+    patchedScript,
+    patchScriptPins(await readFile(installScriptPath, "utf8"), platform, {
+      kubectl: artifacts.kubectlSha,
+      k3d: artifacts.k3dSha,
+      helm: artifacts.helmArchiveSha,
+    }),
+    { mode: 0o755 },
+  );
+  const { origin, requests } = await startFixtureServer(t, standardRoutes(artifacts, platform));
+  const minimalPath = await createMinimalToolPath(dir);
+  const binDir = join(dir, "bin");
+  const baseEnv = { ...mirrorEnv(origin), PATH: minimalPath };
+
+  const first = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+    baseEnv,
+  );
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(requests.filter((u) => !u.startsWith("/releases/")).length, 3);
+
+  // Re-running reuses all three exact-version tools with zero tool downloads.
+  requests.length = 0;
+  const second = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+    baseEnv,
+  );
+  assert.equal(second.code, 0, second.stderr);
+  assert.deepEqual(
+    requests.filter((u) => !u.startsWith("/releases/")),
+    [],
+  );
+  assert.match(second.stdout, /Reusing kubectl v1\.35\.0/);
+  assert.match(second.stdout, /Reusing k3d v5\.8\.3/);
+  assert.match(second.stdout, /Reusing helm v3\.19\.2/);
+
+  // --force-tools re-downloads all three pinned tools even when matching versions exist.
+  requests.length = 0;
+  const forced = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--force-tools", "--no-start"],
+    baseEnv,
+  );
+  assert.equal(forced.code, 0, forced.stderr);
+  assert.equal(requests.filter((u) => !u.startsWith("/releases/")).length, 3);
+
+  // --skip-tools installs only occ.
+  requests.length = 0;
+  const binSkip = join(dir, "bin-skip");
+  const skipped = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binSkip, "--skip-tools", "--no-start"],
+    baseEnv,
+  );
+  assert.equal(skipped.code, 0, skipped.stderr);
+  assert.deepEqual(await readdir(binSkip), ["occ"]);
+  assert.deepEqual(
+    requests.filter((u) => !u.startsWith("/releases/")),
+    [],
+  );
+
+  // A stale version in bin-dir is replaced even if a matching version exists on PATH.
+  requests.length = 0;
+  const binStale = join(dir, "bin-stale");
+  await mkdir(binStale, { recursive: true });
+  await writeFile(join(binStale, "k3d"), "#!/bin/sh\nprintf 'k3d version v5.0.0\\n'\n", {
+    mode: 0o755,
+  });
+  const replaced = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binStale, "--no-start"],
+    { ...mirrorEnv(origin), PATH: `${binDir}:${minimalPath}` },
+  );
+  assert.equal(replaced.code, 0, replaced.stderr);
+  assert.deepEqual(
+    requests.filter((u) => !u.startsWith("/releases/")),
+    [`/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`],
+  );
+  assert.deepEqual(await readFile(join(binStale, "k3d")), artifacts.k3dBytes);
+});
+
+test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed without temp debris", async (t) => {
+  const platform = currentPlatform();
+  if (!platform) {
+    t.skip("unsupported test host platform");
+    return;
+  }
+  const dir = await temporaryDirectory(t, "install-script-verify-");
+  const artifacts = await createSyntheticArtifacts(dir, platform);
+  const patchedScript = join(dir, "install.sh");
+  await writeFile(
+    patchedScript,
+    patchScriptPins(await readFile(installScriptPath, "utf8"), platform, {
+      kubectl: artifacts.kubectlSha,
+      k3d: artifacts.k3dSha,
+      helm: artifacts.helmArchiveSha,
+    }),
+    { mode: 0o755 },
+  );
+  const asset = `occ-v0.1.0-${platform.os}-${platform.arch}`;
+  const minimalPath = await createMinimalToolPath(dir);
+  let overrides: Record<string, Buffer | string | { status: number; location?: string }> = {};
+  const { origin } = await startFixtureServer(t, (req, res) =>
+    standardRoutes(artifacts, platform, overrides)(req, res),
+  );
+  const env = { ...mirrorEnv(origin), PATH: minimalPath };
+
+  const binDir = join(dir, "bin");
+  await mkdir(binDir, { recursive: true });
+  const prevOcc = Buffer.from("#!/bin/sh\necho previous-occ\n");
+  const prevK3d = Buffer.from("#!/bin/sh\necho 'k3d version v5.0.0'\n");
+  const prevHelm = Buffer.from("#!/bin/sh\necho 'v3.10.0+old'\n");
+  await writeFile(join(binDir, "occ"), prevOcc, { mode: 0o755 });
+  await writeFile(join(binDir, "k3d"), prevK3d, { mode: 0o755 });
+  await writeFile(join(binDir, "helm"), prevHelm, { mode: 0o755 });
+
+  // occ checksum mismatch preserves existing occ and leaves no temp files.
+  overrides = { [`/releases/download/v0.1.0/${asset}`]: "tampered-occ-bytes" };
+  const badOcc = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--skip-tools", "--no-start"],
+    env,
+  );
+  assert.notEqual(badOcc.code, 0);
+  assert.match(badOcc.stderr, /SHA-256 mismatch/);
+  assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
+  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+
+  // Missing entry in SHA256SUMS.
+  overrides = {
+    "/releases/download/v0.1.0/SHA256SUMS": `${"a".repeat(64)}  occ-v0.1.0-other-arch\n`,
+  };
+  const missingEntry = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--skip-tools", "--no-start"],
+    env,
+  );
+  assert.notEqual(missingEntry.code, 0);
+  assert.match(missingEntry.stderr, /Missing SHA-256 entry/);
+  assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
+  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+
+  // Duplicate entries in SHA256SUMS.
+  overrides = {
+    "/releases/download/v0.1.0/SHA256SUMS": `${artifacts.sumsText}${artifacts.sumsText}`,
+  };
+  const dupEntry = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--skip-tools", "--no-start"],
+    env,
+  );
+  assert.notEqual(dupEntry.code, 0);
+  assert.match(dupEntry.stderr, /Duplicate SHA-256 entries/);
+  assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
+  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+
+  // k3d checksum mismatch preserves existing k3d and leaves no temp files.
+  overrides = { [`/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`]: "tampered-k3d" };
+  const badK3d = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+    env,
+  );
+  assert.notEqual(badK3d.code, 0);
+  assert.match(badK3d.stderr, /SHA-256 mismatch for k3d/);
+  assert.deepEqual(await readFile(join(binDir, "k3d")), prevK3d);
+  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "kubectl", "occ"]);
+
+  // helm archive checksum mismatch preserves existing helm and leaves no temp files.
+  overrides = { [`/helm/helm-v3.19.2-${platform.os}-${platform.arch}.tar.gz`]: "tampered-helm" };
+  const badHelm = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+    env,
+  );
+  assert.notEqual(badHelm.code, 0);
+  assert.match(badHelm.stderr, /SHA-256 mismatch for helm/);
+  assert.deepEqual(await readFile(join(binDir, "helm")), prevHelm);
+  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "kubectl", "occ"]);
+
+  // Symlink target at destination is refused without overwriting its target file.
+  overrides = {};
+  const binLink = join(dir, "bin-link");
+  await mkdir(binLink, { recursive: true });
+  const target = join(dir, "sentinel");
+  await writeFile(target, "untouched");
+  await symlink(target, join(binLink, "occ"));
+  const symlinkRes = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", binLink, "--skip-tools", "--no-start"],
+    env,
+  );
+  assert.notEqual(symlinkRes.code, 0);
+  assert.match(symlinkRes.stderr, /Refusing to overwrite symlink/);
+  assert.equal(await readFile(target, "utf8"), "untouched");
+  assert.deepEqual(await readdir(binLink), ["occ"]);
+
+  // Helm archive containing a symlink binary is rejected even with matching archive SHA-256.
+  const symlinkArtifacts = await createSyntheticArtifacts(dir, platform, { helmSymlink: true });
+  const symlinkScript = join(dir, "install-symlink-helm.sh");
+  await writeFile(
+    symlinkScript,
+    patchScriptPins(await readFile(installScriptPath, "utf8"), platform, {
+      kubectl: symlinkArtifacts.kubectlSha,
+      k3d: symlinkArtifacts.k3dSha,
+      helm: symlinkArtifacts.helmArchiveSha,
+    }),
+    { mode: 0o755 },
+  );
+  const { origin: symOrigin } = await startFixtureServer(
+    t,
+    standardRoutes(symlinkArtifacts, platform),
+  );
+  const binSymHelm = join(dir, "bin-sym-helm");
+  const symHelmRes = await runBash(
+    symlinkScript,
+    ["--version", "v0.1.0", "--bin-dir", binSymHelm, "--no-start"],
+    { ...mirrorEnv(symOrigin), PATH: minimalPath },
+  );
+  assert.notEqual(symHelmRes.code, 0);
+  assert.match(symHelmRes.stderr, /not a regular file/);
+  assert.deepEqual((await readdir(binSymHelm)).sort(), ["k3d", "kubectl", "occ"]);
+});
+
+test("security validations reject invalid URLs, versions, bin-dirs, flags, and platforms", async (t) => {
+  const dir = await temporaryDirectory(t, "install-script-validate-");
+  const binDir = join(dir, "bin");
+
+  const help = await runBash(installScriptPath, ["--help"]);
+  assert.equal(help.code, 0);
+  assert.match(help.stdout, /^Usage: install\.sh \[options\]/m);
+
+  for (const args of [["--unknown-flag"], ["unexpected-arg"], ["--version"], ["--bin-dir"]]) {
+    const res = await runBash(installScriptPath, args);
+    assert.equal(res.code, 2, `expected exit 2 for ${args.join(" ")}, got ${String(res.code)}`);
+  }
+
+  for (const badUrl of [
+    "http://example.com/releases",
+    "http://127.0.0.1:@evil.example/releases",
+    "http://127.0.0.1/releases",
+    "ftp://example.com/releases",
+  ]) {
+    const res = await runBash(
+      installScriptPath,
+      ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+      { OCC_INSTALL_RELEASES_URL: badUrl },
+    );
+    assert.notEqual(res.code, 0, `expected rejection for ${badUrl}`);
+    assert.match(res.stderr, /must use https:\/\//);
+  }
+
+  for (const badVersion of ["../evil", "v01.0.0", "1.0.0", "v1.0", "v1.0.0-rc1", ""]) {
+    const res = await runBash(installScriptPath, [
+      "--version",
+      badVersion,
+      "--bin-dir",
+      binDir,
+      "--no-start",
+    ]);
+    assert.notEqual(res.code, 0, `expected rejection for version '${badVersion}'`);
+    assert.match(res.stderr, /Invalid version/);
+  }
+
+  for (const badBin of ["relative/path", "/tmp/../tmp/occ-bin", "/tmp/occ-bin/..", ""]) {
+    const res = await runBash(installScriptPath, [
+      "--version",
+      "v0.1.0",
+      "--bin-dir",
+      badBin,
+      "--no-start",
+    ]);
+    assert.notEqual(res.code, 0, `expected rejection for bin-dir '${badBin}'`);
+    assert.match(res.stderr, /Install directory/);
+  }
+
+  const badOsPath = await createMinimalToolPath(join(dir, "os"), {
+    uname: '#!/bin/sh\nif [ "$1" = "-s" ]; then echo FreeBSD; else echo x86_64; fi\n',
+  });
+  const badOs = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+    { PATH: badOsPath },
+  );
+  assert.notEqual(badOs.code, 0);
+  assert.match(badOs.stderr, /Unsupported operating system: FreeBSD/);
+
+  const badArchPath = await createMinimalToolPath(join(dir, "arch"), {
+    uname: '#!/bin/sh\nif [ "$1" = "-s" ]; then echo Linux; else echo riscv64; fi\n',
+  });
+  const badArch = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+    { PATH: badArchPath },
+  );
+  assert.notEqual(badArch.code, 0);
+  assert.match(badArch.stderr, /Unsupported CPU architecture: riscv64/);
+
+  // Verify HTTPS URLs pass strict TLS/protocol lock flags to curl.
+  const curlLog = join(dir, "curl.args");
+  const spyPath = await createMinimalToolPath(join(dir, "curl-spy"), {
+    curl: `#!/bin/sh\nprintf '%s\\n' "$@" > "${curlLog}"\nexit 99\n`,
+  });
+  const spy = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+    { PATH: spyPath },
+  );
+  assert.equal(spy.code, 99);
+  const curlArgs = (await readFile(curlLog, "utf8")).trim().split("\n");
+  assert.ok(curlArgs.includes("--tlsv1.2"));
+  assert.equal(curlArgs[curlArgs.indexOf("--proto") + 1], "=https");
+  assert.equal(curlArgs[curlArgs.indexOf("--proto-redir") + 1], "=https");
+
+  // Verify IPv6 loopback http://[::1]:<port> is accepted and uses --proto =http without --tlsv1.2.
+  const v6Spy = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+    { PATH: spyPath, OCC_INSTALL_RELEASES_URL: "http://[::1]:12345/releases" },
+  );
+  assert.equal(v6Spy.code, 99);
+  const v6Args = (await readFile(curlLog, "utf8")).trim().split("\n");
+  assert.ok(!v6Args.includes("--tlsv1.2"));
+  assert.equal(v6Args[v6Args.indexOf("--proto") + 1], "=http");
+  assert.equal(v6Args[v6Args.indexOf("--proto-redir") + 1], "=http");
+});
+
+test("start behavior handles --no-start, container engine detection, podman shim, and --open", async (t) => {
+  const platform = currentPlatform();
+  if (!platform) {
+    t.skip("unsupported test host platform");
+    return;
+  }
+  const dir = await temporaryDirectory(t, "install-script-start-");
+  const withOpen = await createSyntheticArtifacts(dir, platform, { occSupportsOpen: true });
+  const withoutOpen = await createSyntheticArtifacts(dir, platform, { occSupportsOpen: false });
+
+  const { origin: openOrigin } = await startFixtureServer(t, standardRoutes(withOpen, platform));
+  const { origin: plainOrigin } = await startFixtureServer(
+    t,
+    standardRoutes(withoutOpen, platform),
+  );
+
+  // --no-start skips container engine check and never runs occ dev up.
+  const noEnginePath = await createMinimalToolPath(join(dir, "no-engine"));
+  const noStartLog = join(dir, "no-start.log");
+  const noStartBin = join(dir, "bin-no-start");
+  const noStart = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", noStartBin, "--skip-tools", "--no-start"],
+    { ...mirrorEnv(openOrigin), PATH: noEnginePath, OCC_LOG_FILE: noStartLog },
+  );
+  assert.equal(noStart.code, 0, noStart.stderr);
+  assert.match(noStart.stdout, /^Next step: occ dev up$/m);
+  await assert.rejects(stat(noStartLog), { code: "ENOENT" });
+
+  // Missing container engine exits non-zero with OS-specific guidance after installing occ.
+  const missingBin = join(dir, "bin-missing");
+  const missing = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", missingBin, "--skip-tools"],
+    { ...mirrorEnv(openOrigin), PATH: noEnginePath },
+  );
+  assert.notEqual(missing.code, 0);
+  assert.match(missing.stderr, /occ is already installed/);
+  assert.match(
+    missing.stderr,
+    platform.os === "darwin" ? /Docker Desktop, OrbStack, or Colima/ : /Docker Engine/,
+  );
+  assert.deepEqual(await readdir(missingBin), ["occ"]);
+
+  // Simulated Darwin host prints macOS engine guidance.
+  const darwinArtifacts = await createSyntheticArtifacts(dir, { os: "darwin", arch: "arm64" });
+  const { origin: darwinOrigin } = await startFixtureServer(
+    t,
+    standardRoutes(darwinArtifacts, { os: "darwin", arch: "arm64" }),
+  );
+  const darwinPath = await createMinimalToolPath(join(dir, "darwin-no-engine"), {
+    uname: '#!/bin/sh\nif [ "$1" = "-s" ]; then echo Darwin; else echo arm64; fi\n',
+  });
+  const darwinMissing = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-darwin"), "--skip-tools"],
+    { ...mirrorEnv(darwinOrigin), PATH: darwinPath },
+  );
+  assert.notEqual(darwinMissing.code, 0);
+  assert.match(darwinMissing.stderr, /Docker Desktop, OrbStack, or Colima/);
+
+  // Ready fake docker invokes `occ dev up --open` when supported and cleans temp dir before exec.
+  const dockerPath = await createMinimalToolPath(join(dir, "docker-ready"), {
+    docker:
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo \'Docker version 27.5.0\'; exit 0; fi\nif [ "$1" = "info" ]; then exit 0; fi\nexit 1\n',
+  });
+  const openBin = join(dir, "bin-open");
+  const openLog = join(dir, "open.log");
+  const openRun = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", openBin, "--skip-tools"],
+    { ...mirrorEnv(openOrigin), PATH: dockerPath, OCC_LOG_FILE: openLog },
+  );
+  assert.equal(openRun.code, 0, openRun.stderr);
+  const openRecorded = await readFile(openLog, "utf8");
+  assert.match(openRecorded, /^ARGS:dev up --open$/m);
+  assert.match(openRecorded, new RegExp(`^PATH:${openBin}:`, "m"));
+  assert.deepEqual(await readdir(openBin), ["occ"]);
+
+  // --no-open omits --open even when occ supports it.
+  const noOpenLog = join(dir, "no-open.log");
+  const noOpenRun = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", openBin, "--skip-tools", "--no-open"],
+    { ...mirrorEnv(openOrigin), PATH: dockerPath, OCC_LOG_FILE: noOpenLog },
+  );
+  assert.equal(noOpenRun.code, 0, noOpenRun.stderr);
+  assert.match(await readFile(noOpenLog, "utf8"), /^ARGS:dev up$/m);
+
+  // When occ dev up --help does not advertise --open, --open is omitted.
+  const plainLog = join(dir, "plain.log");
+  const plainRun = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-plain"), "--skip-tools"],
+    { ...mirrorEnv(plainOrigin), PATH: dockerPath, OCC_LOG_FILE: plainLog },
+  );
+  assert.equal(plainRun.code, 0, plainRun.stderr);
+  assert.match(await readFile(plainLog, "utf8"), /^ARGS:dev up$/m);
+
+  // podman-docker shim without working podman info fails cleanly even if docker info exits 0.
+  const brokenShimPath = await createMinimalToolPath(join(dir, "podman-shim-broken"), {
+    docker:
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo \'Emulate Docker CLI using podman.\'; exit 0; fi\nexit 0\n',
+    podman: "#!/bin/sh\nexit 1\n",
+  });
+  const brokenShim = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-shim-broken"), "--skip-tools"],
+    { ...mirrorEnv(openOrigin), PATH: brokenShimPath },
+  );
+  assert.notEqual(brokenShim.code, 0);
+  assert.match(brokenShim.stderr, /No running container engine/);
+
+  // podman-docker shim with working podman info succeeds.
+  const okShimPath = await createMinimalToolPath(join(dir, "podman-shim-ok"), {
+    docker:
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo \'Emulate Docker CLI using podman.\'; exit 0; fi\nexit 1\n',
+    podman: '#!/bin/sh\nif [ "$1" = "info" ]; then exit 0; fi\nexit 1\n',
+  });
+  const shimLog = join(dir, "shim.log");
+  const okShim = await runBash(
+    installScriptPath,
+    ["--version", "v0.1.0", "--bin-dir", join(dir, "bin-shim-ok"), "--skip-tools"],
+    { ...mirrorEnv(openOrigin), PATH: okShimPath, OCC_LOG_FILE: shimLog },
+  );
+  assert.equal(okShim.code, 0, okShim.stderr);
+  assert.match(await readFile(shimLog, "utf8"), /^ARGS:dev up --open$/m);
+});
+
+test("404 or non-tag redirect on /releases/latest reports a friendly no-published-release error", async (t) => {
+  const dir = await temporaryDirectory(t, "install-script-404-");
+  const missingBin = join(dir, "never-created");
+  let mode: "404" | "index" = "404";
+  const { origin } = await startFixtureServer(t, (req, res) => {
+    if (req.url === "/releases/latest" && mode === "index") {
+      res.writeHead(302, { location: "/releases" }).end();
+      return;
+    }
+    if (req.url === "/releases" && mode === "index") {
+      res.writeHead(200).end("no releases yet");
+      return;
+    }
+    res.writeHead(404).end("not found");
+  });
+
+  const notFound = await runBash(installScriptPath, ["--bin-dir", missingBin, "--no-start"], {
+    ...mirrorEnv(origin),
+  });
+  assert.notEqual(notFound.code, 0);
+  assert.match(notFound.stderr, /No published occ CLI release was found yet/);
+  await assert.rejects(stat(missingBin), { code: "ENOENT" });
+
+  mode = "index";
+  const redirectedToIndex = await runBash(
+    installScriptPath,
+    ["--bin-dir", missingBin, "--no-start"],
+    { ...mirrorEnv(origin) },
+  );
+  assert.notEqual(redirectedToIndex.code, 0);
+  assert.match(redirectedToIndex.stderr, /No published occ CLI release was found yet/);
+  await assert.rejects(stat(missingBin), { code: "ENOENT" });
+});
