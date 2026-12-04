@@ -3254,7 +3254,7 @@ function renderAgentForm(
   const usesExistingModelSource = () => usesModelSourcePicker() && !modelSourcePicker.creating;
   const hasCredentialSources = () =>
     presetNonDirectSources.length > 0 || directCredentialSources.hasRows();
-  // TokenService enrollment, direct Credential Sources, and per-repository GitHub access use the draft path.
+  // CredentialService enrollment, direct Credential Sources, and per-repository GitHub access use the draft path.
   const shouldProvision = () =>
     !repositories.scoped() &&
     !usesManagedStatic() &&

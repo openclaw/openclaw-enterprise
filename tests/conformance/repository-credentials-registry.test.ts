@@ -407,7 +407,7 @@ test("registry refuses ambiguous repositories, wildcard policy, unsupported prof
     "unsafe installation ID": (value) => {
       value.githubInstallationId = "9007199254740992";
     },
-    "missing repository ID outside TokenService delivery": (value) => {
+    "missing repository ID outside CredentialService delivery": (value) => {
       Reflect.deleteProperty(value.repositories[0], "repositoryId");
     },
     "zero repository ID": (value) => {
@@ -698,7 +698,7 @@ test("selected repository standing approval binds permissions and rechecks deliv
   );
 });
 
-test("TokenService GitHub App Source scope drops unreachable permissions and tracks PR creation eligibility", () => {
+test("CredentialService GitHub App Source scope drops unreachable permissions and tracks PR creation eligibility", () => {
   const buildRegistry = (
     repos: readonly {
       repositoryRef: string;
@@ -829,8 +829,8 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     name: "Shared GitHub",
     type: "github-app-installation" as const,
     credentialClientId: "ccr_00000000-0000-4000-8000-000000000001",
-    ownerCapability: "token_service" as const,
-    tokenServiceInstanceId: "ts-instance",
+    ownerCapability: "credential_service" as const,
+    credentialServiceInstanceId: "ts-instance",
     state: "ready" as const,
     scope: {
       appId: registry.appId,

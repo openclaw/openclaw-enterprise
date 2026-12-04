@@ -61,28 +61,28 @@ use [`integration-qa-pr`](configuration.md#environments).
 The [QA matrix](../../../scripts/ci/test-suites/qa-matrix.json) preserves clusters
 and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 
-| Setup and action                                                                                               | Expected outcome                                                                                              | Test source                                                                                |
-| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Run `model-ui` after sign-in and redeployment with a provider alias, existing Secret, and `OCE_MODEL_API_KEY`. | The browser displays real model replies.                                                                      | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
-| Try admitted, missing, and wrong-UID claims in `scratch-volume`.                                               | File writes read back. The binding stays fixed. Invalid claims fail.                                          | [Scratch](../../../tests/helpers/qa-openshell-workflow.mjs)                                |
-| Sign in new and returning Keycloak users and chat with an owned Agent in `oidc-agent-chat`.                    | Enrollment, signed admission, and chat succeed. Administrative and sibling requests fail.                     | [OIDC chat](../../../tests/integration/oidc-agent-chat-k3d-real.test.ts)                   |
-| Manage draft Secrets and attempt Namespace deletion in `console-secrets`.                                      | The Namespace deletion is refused. Its dialog identifies the Agent and links cleanup.                         | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
-| Read `agent-audit` with an exact Agent grant.                                                                  | Queue, claim, result, and read records link to the Agent.                                                     | [Audit](../../../tests/helpers/qa-agent-audit.ts)                                          |
-| Deploy with and without Source `operate`, grant Agent use, then Stop in `gateway-startup-credentials`.         | Unauthorized deployment fails. The Gateway receives a revision Secret with the Source value. Stop removes it. | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
-| Push to the granted branch in `git-write`. Try one other branch in `git-push-denied`.                          | GitHub shows the granted commit and no denied ref. The broker disposes both sessions.                         | [Repository](../../../tests/helpers/qa-repository.ts)                                      |
-| Send a threaded reply and root message in `slack`.                                                             | Both appear in Slack.                                                                                         | [Slack](../../../tests/helpers/qa-slack.mjs)                                               |
-| Upgrade an installation with legacy Slack and a channel-free Agent.                                            | Legacy Slack stops. The channel-free Agent cannot use the Slack proxy but still chats.                        | [`channel-egress-upgrade`](../../../scripts/ci/test-suites/channel-egress-upgrade.json)    |
-| Install Linear and run `openshell-linear-read`.                                                                | The native tool returns the expected Linear data.                                                             | [Linear](../../../tests/integration/openshell-linear-read-real.test.ts)                    |
-| Omit search, set false and true, then redeploy in `codex-search-config`.                                       | True adds the TOML entry. It survives Pod replacement.                                                        | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
-| Exercise each workspace mode in `openshell-template-resources`.                                                | Sizing, workspace access, and model turns succeed.                                                            | [Templates](../../../tests/helpers/openshell-template-resources.mjs)                       |
-| Withdraw Slack in `openshell-optional-plugin-withdrawal`.                                                      | Slack routes disappear. Model and Google routes, independent policy and Source custody persist.               | [Withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts) |
-| Prompt the Agent, replace the key and withdraw access in `openshell-token-service-agent`.                      | The Provider version advances and withdrawal detaches it without replacing the Sandbox.                       | [TokenService](../../../tests/integration/openshell-token-service-agent-real.test.ts)      |
+| Setup and action                                                                                               | Expected outcome                                                                                              | Test source                                                                                     |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Run `model-ui` after sign-in and redeployment with a provider alias, existing Secret, and `OCE_MODEL_API_KEY`. | The browser displays real model replies.                                                                      | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                                    |
+| Try admitted, missing, and wrong-UID claims in `scratch-volume`.                                               | File writes read back. The binding stays fixed. Invalid claims fail.                                          | [Scratch](../../../tests/helpers/qa-openshell-workflow.mjs)                                     |
+| Sign in new and returning Keycloak users and chat with an owned Agent in `oidc-agent-chat`.                    | Enrollment, signed admission, and chat succeed. Administrative and sibling requests fail.                     | [OIDC chat](../../../tests/integration/oidc-agent-chat-k3d-real.test.ts)                        |
+| Manage draft Secrets and attempt Namespace deletion in `console-secrets`.                                      | The Namespace deletion is refused. Its dialog identifies the Agent and links cleanup.                         | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                                    |
+| Read `agent-audit` with an exact Agent grant.                                                                  | Queue, claim, result, and read records link to the Agent.                                                     | [Audit](../../../tests/helpers/qa-agent-audit.ts)                                               |
+| Deploy with and without Source `operate`, grant Agent use, then Stop in `gateway-startup-credentials`.         | Unauthorized deployment fails. The Gateway receives a revision Secret with the Source value. Stop removes it. | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                                    |
+| Push to the granted branch in `git-write`. Try one other branch in `git-push-denied`.                          | GitHub shows the granted commit and no denied ref. The broker disposes both sessions.                         | [Repository](../../../tests/helpers/qa-repository.ts)                                           |
+| Send a threaded reply and root message in `slack`.                                                             | Both appear in Slack.                                                                                         | [Slack](../../../tests/helpers/qa-slack.mjs)                                                    |
+| Upgrade an installation with legacy Slack and a channel-free Agent.                                            | Legacy Slack stops. The channel-free Agent cannot use the Slack proxy but still chats.                        | [`channel-egress-upgrade`](../../../scripts/ci/test-suites/channel-egress-upgrade.json)         |
+| Install Linear and run `openshell-linear-read`.                                                                | The native tool returns the expected Linear data.                                                             | [Linear](../../../tests/integration/openshell-linear-read-real.test.ts)                         |
+| Omit search, set false and true, then redeploy in `codex-search-config`.                                       | True adds the TOML entry. It survives Pod replacement.                                                        | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                                    |
+| Exercise each workspace mode in `openshell-template-resources`.                                                | Sizing, workspace access, and model turns succeed.                                                            | [Templates](../../../tests/helpers/openshell-template-resources.mjs)                            |
+| Withdraw Slack in `openshell-optional-plugin-withdrawal`.                                                      | Slack routes disappear. Model and Google routes, independent policy and Source custody persist.               | [Withdrawal](../../../tests/integration/openshell-optional-plugin-withdrawal-real.test.ts)      |
+| Prompt the Agent, replace the key and withdraw access in `openshell-credential-service-agent`.                 | The Provider version advances and withdrawal detaches it without replacing the Sandbox.                       | [CredentialService](../../../tests/integration/openshell-credential-service-agent-real.test.ts) |
 
 [HTTP chat verification](../agent-http-chat.md).
 
 ### Scenario details
 
-Use the [scratch fixture](../openshell.md#openshell-sandbox). TokenService deletes the
+Use the [scratch fixture](../openshell.md#openshell-sandbox). CredentialService deletes the
 [disposable Source](../manual-tests.md).
 
 ### Harness destination overrides
@@ -160,7 +160,7 @@ For suites outside the **QA matrix**, use
 ### Select scenarios
 
 The [selector](../../../tests/helpers/qa-selection.mjs) lists supported Presets.
-`model-ui`, OIDC Agent chat, optional Plugin withdrawal and TokenService Agent use OpenClaw.
+`model-ui`, OIDC Agent chat, optional Plugin withdrawal and CredentialService Agent use OpenClaw.
 Both Presets support `console-secrets`, `http-chat` and `harness-overrides`.
 The other matrix scenarios in the table use Codex.
 
@@ -192,7 +192,7 @@ for inputs, execution and limits.
 Select `scratch-volume` with `kubernetes` and `Codex`. Its fixture uses an OpenAI
 API key for `https://api.openai.com/v1`. NVMe and node-loss recovery need separate proof.
 
-Select optional Plugin withdrawal or TokenService Agent alone with `kubernetes` and
+Select optional Plugin withdrawal or CredentialService Agent alone with `kubernetes` and
 `OpenClaw`. Plugin withdrawal requires `OCC_TEST_OPENSHELL_HARNESS=openclaw`,
 `OCC_TEST_OPENSHELL_K3D_REAL=1`, `OPENAI_API_KEY`, `OCC_TEST_OPENAI_MODEL`,
 and the selector’s database, context, image, chart, and Gateway CA inputs.

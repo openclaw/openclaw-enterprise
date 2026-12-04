@@ -69,8 +69,8 @@ import {
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
   StoredCredentialSourceConfigError,
-  TokenServiceSourceInputError,
-  type TokenServiceSourceInputReason,
+  CredentialServiceSourceInputError,
+  type CredentialServiceSourceInputReason,
 } from "../../packages/occ/src/index.ts";
 import {
   AGENT_DELETING,
@@ -570,8 +570,8 @@ const cases = [
     { status: 400, code: "INVALID_REQUEST", message: "The supplied configuration is invalid." },
   ],
   [
-    "TokenService source input rejection keeps fixed guidance without leaking driver text",
-    new TokenServiceSourceInputError(INTERNAL),
+    "CredentialService source input rejection keeps fixed guidance without leaking driver text",
+    new CredentialServiceSourceInputError(INTERNAL),
     {
       status: 400,
       code: "INVALID_REQUEST",
@@ -580,18 +580,18 @@ const cases = [
     },
   ],
   [
-    "TokenService line-break rejection names CR and LF without leaking driver text",
-    new TokenServiceSourceInputError(INTERNAL, "line_break_not_allowed"),
+    "CredentialService line-break rejection names CR and LF without leaking driver text",
+    new CredentialServiceSourceInputError(INTERNAL, "line_break_not_allowed"),
     {
       status: 400,
       code: "INVALID_REQUEST",
       message:
-        "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF).",
+        "Static credentials for this CredentialService must not contain carriage returns (CR) or line feeds (LF).",
     },
   ],
   [
-    "TokenService source input rejection ignores unrecognized reasons",
-    new TokenServiceSourceInputError(INTERNAL, INTERNAL as TokenServiceSourceInputReason),
+    "CredentialService source input rejection ignores unrecognized reasons",
+    new CredentialServiceSourceInputError(INTERNAL, INTERNAL as CredentialServiceSourceInputReason),
     {
       status: 400,
       code: "INVALID_REQUEST",
@@ -1426,11 +1426,11 @@ test("the console shows a named denial unless the view names the grant itself", 
   assert.equal(message({ ...denial(named), refusal: "View refusal." }), "View refusal.");
 });
 
-test("driverOperation keeps the fixed static-update refusals and redacts other TokenService state conflicts", async () => {
+test("driverOperation keeps the fixed static-update refusals and redacts other CredentialService state conflicts", async () => {
   const refused = (message: string) =>
     driverOperation(async () => {
       throw new ResourceStateConflictError(message);
-    }, "TokenService").then(
+    }, "CredentialService").then(
       () => assert.fail("expected a refusal"),
       (error: unknown) => {
         assert.ok(error instanceof ResourceStateConflictError);
@@ -1445,18 +1445,18 @@ test("driverOperation keeps the fixed static-update refusals and redacts other T
   }
   assert.equal(
     await refused(`Stop the approved Agent before replacing this static credential. ${INTERNAL}`),
-    "The TokenService cannot complete this source operation.",
+    "The CredentialService cannot complete this source operation.",
   );
 });
 
-test("driverOperation preserves allowlisted TokenService input reasons while redacting driver text", async () => {
+test("driverOperation preserves allowlisted CredentialService input reasons while redacting driver text", async () => {
   await assert.rejects(
     driverOperation(async () => {
-      throw new TokenServiceSourceInputError(INTERNAL, "line_break_not_allowed");
-    }, "TokenService"),
+      throw new CredentialServiceSourceInputError(INTERNAL, "line_break_not_allowed");
+    }, "CredentialService"),
     (error: unknown) => {
-      assert.ok(error instanceof TokenServiceSourceInputError);
-      assert.equal(error.message, "The TokenService rejected the source input.");
+      assert.ok(error instanceof CredentialServiceSourceInputError);
+      assert.equal(error.message, "The CredentialService rejected the source input.");
       assert.equal(error.reason, "line_break_not_allowed");
       assert.equal(error.message.includes(INTERNAL), false);
       return true;
@@ -1465,11 +1465,14 @@ test("driverOperation preserves allowlisted TokenService input reasons while red
 
   await assert.rejects(
     driverOperation(async () => {
-      throw new TokenServiceSourceInputError(INTERNAL, INTERNAL as TokenServiceSourceInputReason);
-    }, "TokenService"),
+      throw new CredentialServiceSourceInputError(
+        INTERNAL,
+        INTERNAL as CredentialServiceSourceInputReason,
+      );
+    }, "CredentialService"),
     (error: unknown) => {
-      assert.ok(error instanceof TokenServiceSourceInputError);
-      assert.equal(error.message, "The TokenService rejected the source input.");
+      assert.ok(error instanceof CredentialServiceSourceInputError);
+      assert.equal(error.message, "The CredentialService rejected the source input.");
       assert.equal(error.reason, undefined);
       assert.equal(error.message.includes(INTERNAL), false);
       return true;

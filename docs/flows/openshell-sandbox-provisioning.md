@@ -355,7 +355,7 @@ Compute deletes the Kubernetes namespace only after cleanup succeeds.
 ### 6. Withdraw Git without retiring the execution
 
 `apps/controller/src/worker.ts:ControllerWorker.withdrawStagedRepositoryAccess`
-resolves the Repository binding's exact TokenService Source and rechecks its owner.
+resolves the Repository binding's exact CredentialService Source and rechecks its owner.
 Compute asks the native Credential Proxy to remove delivery for that binding.
 
 [`withdrawRepositoryDeploymentRoute`](../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts)

@@ -41,7 +41,7 @@ Compute Driver (Kubernetes here).
 
 ## Model and Git on the same Agent
 
-Use the [prepared TokenService Git Agent lane](manual-tests.md) to deploy a
+Use the [prepared CredentialService Git Agent lane](manual-tests.md) to deploy a
 Dedicated Codex Agent with both its model Source and a scoped GitHub grant.
 The case checks the active revision, native policy readback, a model turn, and
 stock Git access to one approved repository while refusing the other.
@@ -129,7 +129,7 @@ upstream outage case still requires the pre-cutover Credential Gateway.
 
 <a id="external-chatgpt-authentication-boundary"></a>
 
-For device login, see [TokenService Codex account verification](openshell-oauth.md#tokenservice-codex-account-verification).
+For device login, see [CredentialService Codex account verification](openshell-oauth.md#credentialservice-codex-account-verification).
 Its controlled-issuer tests exercise the API and persistence. A real account grant,
 model turn, and credential renewal require separate qualification.
 
@@ -180,7 +180,7 @@ with preparation `--selected-file` and execution `--file`. Both require
 `OPENAI_API_KEY`, and `OCC_TEST_OPENAI_MODEL`.
 The case checks writes, frozen selection, and claim refusals. NVMe and node loss are separate.
 
-The [prepared TokenService Git Agent lane](manual-tests.md) checks a model turn and scoped Git on the same Agent.
+The [prepared CredentialService Git Agent lane](manual-tests.md) checks a model turn and scoped Git on the same Agent.
 
 Codex Sandbox and staged native OpenClaw first-Agent tests use production
 Drivers. Neither qualifies a production installation. Run the separate native
@@ -197,7 +197,7 @@ the only image the dedicated Gateway accepts. It needs no OpenClaw checkout.
 ./scripts/k3d demo --harness openclaw
 ```
 
-The native lifecycle test uses TokenService and verifies the selected model Source
+The native lifecycle test uses CredentialService and verifies the selected model Source
 binding. Both commands first run the Gateway tool-policy test, which currently
 requires the built-in OpenAI endpoint.
 
@@ -217,7 +217,7 @@ bootstrap and its selected native test use `OPENAI_API_KEY`, not `CODEX_ACCESS_T
 Full OpenShell lane preparation still requires a token for its dedicated PAT cases.
 The local helper retains its destination through resource preparation and reset.
 The staged first-Agent, model Source withdrawal, and Gateway tool-policy tests use the
-built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The historical
+built-in CredentialService OpenAI preset at `https://api.openai.com/v1`. The historical
 upstream outage test accepts custom endpoints on a matching pre-cutover release.
 Whole-lane CI preparation rejects endpoint overrides before setup.
 
@@ -260,7 +260,7 @@ revision, Namespace, and model. [CI results](ci/openshell-execution.md#interpret
 retain stage timings.
 
 After checking Local Setup's ready default Namespace, the test runs distinct
-Codex and native Agents concurrently with separate static TokenService Sources
+Codex and native Agents concurrently with separate static CredentialService Sources
 using the `openai` preset and `OPENAI_API_KEY`. Native OpenClaw uses the pinned
 runtime and production Drivers. A test-owned Installation authorizes the pinned
 OpenClaw Node executable to reach `api.openai.com:443`. If the test uses an
@@ -288,7 +288,7 @@ for the merged images, guided Codex, or ChatGPT OAuth.
 
 For interactive native testing, choose OpenAI, OpenClaw and Dedicated in
 [Create Agent](../reference/console/create-and-deploy.md#create-an-agent) and select
-a TokenService API-key Source for the native Agent.
+a CredentialService API-key Source for the native Agent.
 
 <a id="managed-compute-prototype"></a>
 <a id="provider-replacement"></a>

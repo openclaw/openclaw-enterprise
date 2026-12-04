@@ -190,7 +190,7 @@ omit `repositoryNetworkPolicyCeiling`. Use Namespace grants. Keep the Sandbox ne
 
 For configured Git, the Installation’s `repositoryNetworkPolicyCeiling` allows
 up to 32 repositories with `read` or `write` access. Use lowercase `owner/name`
-without `.git`. TokenService Git also accepts short names. An absent or empty
+without `.git`. CredentialService Git also accepts short names. An absent or empty
 ceiling grants nothing. Policy reads return the Namespace’s approved subset.
 
 ### Source-backed native Git
@@ -204,8 +204,8 @@ policy update retains the saved list. To remove it, follow the
 [withdrawal and reset steps](#separately-saved-repository-grants).
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
-Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
-A dedicated Agent with only standalone TokenService model revisions can add
+Native Git requires a supported CredentialService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
+A dedicated Agent with only standalone CredentialService model revisions can add
 native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
 Clear the Agent's repository selections to request withdrawal on its running
 revision. [GitHub App setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)

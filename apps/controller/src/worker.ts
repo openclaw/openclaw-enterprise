@@ -9,8 +9,8 @@ import {
   stagedRepositoryRequestsApproved,
 } from "./composition/openshell-credential-admission.ts";
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
-import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
-import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
+import { OpenShellCredentialServiceDriver } from "./drivers/credential-service/openshell/driver.ts";
+import { OCCCredentialServiceDriver } from "./drivers/credential-service/occ/driver.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
 import {
@@ -85,7 +85,7 @@ import type {
   SecretDriver,
   RuntimeFailureEvidence,
   SecretReference,
-  TokenServiceDriver,
+  CredentialServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import {
   NativeIAMDriver,
@@ -155,10 +155,10 @@ import {
 import type { GitHubAppIssuerOptions } from "./connections/github-app-issuer.ts";
 import type { InstallationRuntimeDrivers } from "./composition/installation-config.ts";
 import {
-  installTokenServiceDriver,
-  oauthIssuerForTokenService,
+  installCredentialServiceDriver,
+  oauthIssuerForCredentialService,
   gatewayStartupSourceDelivery,
-} from "./composition/token-service.ts";
+} from "./composition/credential-service.ts";
 import { resolveApprovedHarness } from "./composition/production-harness.ts";
 import { ComputeCleanupFailedError } from "./drivers/compute/cleanup-failure.ts";
 import { ConfigurationFailure as ComputeConfigurationFailure } from "./drivers/compute/configuration-failure.ts";
@@ -1413,7 +1413,7 @@ export class ControllerWorker {
   private readonly nativeWorkerSupport: NativeWorkerSupport | undefined;
   private readonly secretDriver: SecretDriver | undefined;
   private provisioningController: OpenClawController | undefined;
-  private gatewayStartupOwner: TokenServiceDriver | undefined;
+  private gatewayStartupOwner: CredentialServiceDriver | undefined;
   private readonly sandbox: SandboxDriver | undefined;
   private connectionRevocationCursor: string | undefined;
   private connectionRevocationScanAfter = 0;
@@ -1424,7 +1424,7 @@ export class ControllerWorker {
     return this.credentialDeliveryRegistration?.require("credential_proxy");
   }
   private readonly githubAppIssuerOptions: GitHubAppIssuerOptions | undefined;
-  private readonly tokenServiceDrivers: InstallationRuntimeDrivers | undefined;
+  private readonly credentialServiceDrivers: InstallationRuntimeDrivers | undefined;
   private readonly backends: readonly BackendDefinition[];
   private readonly backendMap: ReadonlyMap<string, BackendDefinition>;
   private readonly requireComputePreflight: boolean;
@@ -1574,7 +1574,7 @@ export class ControllerWorker {
     }
     this.credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
     this.githubAppIssuerOptions = options.githubAppIssuerOptions;
-    this.tokenServiceDrivers = drivers;
+    this.credentialServiceDrivers = drivers;
     this.sandbox =
       this.credentialDeliveryRegistration?.require("sandbox") ??
       drivers?.sandboxDriver ??
@@ -1702,11 +1702,11 @@ export class ControllerWorker {
     this.startedAt = this.healthClock();
     validatePersistedNativeIAMState(await this.loadIAMState());
     this.attachLifecycleDrivers(this.iam);
-    const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
+    const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.credentialServiceDrivers);
     const provisioningOptions = {
-      oauthIssuer: oauthIssuerForTokenService(this.tokenServiceDrivers),
+      oauthIssuer: oauthIssuerForCredentialService(this.credentialServiceDrivers),
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
-      credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
+      credentialSourceDelivery: credentialSourceDeliveryBinding(this.credentialServiceDrivers),
       gatewayStartupSourceDelivery: qualifyGatewayDelivery,
       state: this.state,
       sandboxNetworkPolicyCeiling: this.policyCeiling,
@@ -1755,9 +1755,9 @@ export class ControllerWorker {
       }
     }
     provisioning.installPluginDrivers(this.pluginDrivers);
-    const installedExportOwner = await installTokenServiceDriver(
+    const installedExportOwner = await installCredentialServiceDriver(
       provisioning,
-      this.tokenServiceDrivers,
+      this.credentialServiceDrivers,
       this.state,
       {
         role: "worker",
@@ -1765,7 +1765,7 @@ export class ControllerWorker {
       },
     );
     this.gatewayStartupOwner =
-      installedExportOwner instanceof OCCTokenServiceDriver &&
+      installedExportOwner instanceof OCCCredentialServiceDriver &&
       qualifyGatewayDelivery(this.compute, installedExportOwner)
         ? installedExportOwner
         : undefined;
@@ -2004,7 +2004,7 @@ export class ControllerWorker {
   /** Retire one account per maintenance pass, then wait before rescanning the same IDs. */
   private async sweepConnectionRevocation(): Promise<void> {
     if (
-      !this.tokenServiceDrivers?.installation.drivers.token_service ||
+      !this.credentialServiceDrivers?.installation.drivers.credential_service ||
       !this.provisioningController ||
       this.connectionRevocationScanAfter > Date.now()
     ) {
@@ -2107,8 +2107,8 @@ export class ControllerWorker {
   private get revisionHarnessCredentialDependencies() {
     return {
       secretDriverId: this.secretDriverId,
-      currentTokenServiceInstanceId: () =>
-        this.provisioningController?.currentTokenServiceInstanceId(),
+      currentCredentialServiceInstanceId: () =>
+        this.provisioningController?.currentCredentialServiceInstanceId(),
     };
   }
 
@@ -3132,7 +3132,7 @@ export class ControllerWorker {
         view.credentialSources.findCredentialSource(revision.namespaceId, binding.sourceRef.id),
       );
       if (
-        source?.ownerCapability !== "token_service" ||
+        source?.ownerCapability !== "credential_service" ||
         source.type !== "github-app-installation"
       ) {
         return "retire-runtime";
@@ -5042,10 +5042,10 @@ export class ControllerWorker {
   private assertCredentialWithdrawalOwner(revision: AgentRevision, source: CredentialSource): void {
     const snapshot = revisionCredentialSourceSnapshot(revision, source.id);
     const ownerMatches =
-      source.ownerCapability === "token_service" &&
-      source.tokenServiceInstanceId !== undefined &&
-      source.tokenServiceInstanceId ===
-        this.provisioningController?.currentTokenServiceInstanceId();
+      source.ownerCapability === "credential_service" &&
+      source.credentialServiceInstanceId !== undefined &&
+      source.credentialServiceInstanceId ===
+        this.provisioningController?.currentCredentialServiceInstanceId();
     if (!ownerMatches || !credentialSourceMatchesSnapshot(source, snapshot)) {
       throw new CredentialWithdrawalRefusedError(
         "CREDENTIAL_WITHDRAWAL_OWNERSHIP_CONFLICT",
@@ -6386,7 +6386,7 @@ export class ControllerWorker {
             let resolved: ResolvedCredential;
             try {
               resolved = await current.owner.resolveCredential(
-                { sourceRef: source, tokenServiceInstanceId: current.instanceId },
+                { sourceRef: source, credentialServiceInstanceId: current.instanceId },
                 signal,
               );
             } catch (error) {
@@ -6435,17 +6435,18 @@ export class ControllerWorker {
     context: ComputeRevisionContext,
     signal: AbortSignal,
     exactSource?: CredentialSourceReference,
-  ): Promise<{ readonly owner: TokenServiceDriver; readonly instanceId: string }> {
+  ): Promise<{ readonly owner: CredentialServiceDriver; readonly instanceId: string }> {
     signal.throwIfAborted();
     if (
       claim.namespaceId !== revision.namespaceId ||
       claim.agentId !== revision.agentId ||
       claim.revisionId !== revision.id ||
-      !revision.gatewayTokenServiceInstanceId ||
+      !revision.gatewayCredentialServiceInstanceId ||
       !this.gatewayStartupOwner ||
-      this.provisioningController?.selectedDriver("token_service") !== this.gatewayStartupOwner ||
-      this.provisioningController.currentTokenServiceInstanceId() !==
-        revision.gatewayTokenServiceInstanceId
+      this.provisioningController?.selectedDriver("credential_service") !==
+        this.gatewayStartupOwner ||
+      this.provisioningController.currentCredentialServiceInstanceId() !==
+        revision.gatewayCredentialServiceInstanceId
     ) {
       throw new DependencyUnavailableError(
         "The Gateway credential owner or work does not match the revision.",
@@ -6473,7 +6474,7 @@ export class ControllerWorker {
         agent.servicePrincipalId !== revision.servicePrincipalId ||
         (newest?.id !== revision.id && agent.activeRevisionId !== revision.id) ||
         stored?.configurationId !== revision.configurationId ||
-        stored.gatewayTokenServiceInstanceId !== revision.gatewayTokenServiceInstanceId ||
+        stored.gatewayCredentialServiceInstanceId !== revision.gatewayCredentialServiceInstanceId ||
         !isDeepStrictEqual(stored.secretBindings, revision.secretBindings)
       ) {
         return undefined;
@@ -6514,8 +6515,8 @@ export class ControllerWorker {
           if (
             value?.state !== "ready" ||
             value.type !== "static" ||
-            value.ownerCapability !== "token_service" ||
-            value.tokenServiceInstanceId !== revision.gatewayTokenServiceInstanceId ||
+            value.ownerCapability !== "credential_service" ||
+            value.credentialServiceInstanceId !== revision.gatewayCredentialServiceInstanceId ||
             withdrawal !== undefined
           ) {
             return undefined;
@@ -6560,7 +6561,10 @@ export class ControllerWorker {
       throw new CredentialDeploymentAuthorizationError(denied);
     }
     signal.throwIfAborted();
-    return { owner: this.gatewayStartupOwner, instanceId: revision.gatewayTokenServiceInstanceId };
+    return {
+      owner: this.gatewayStartupOwner,
+      instanceId: revision.gatewayCredentialServiceInstanceId,
+    };
   }
 
   private async authorizeGatewaySource(
@@ -6654,8 +6658,8 @@ export class ControllerWorker {
     if (denied) {
       throw new CredentialDeploymentAuthorizationError(denied);
     }
-    const owner = this.provisioningController.selectedDriver("token_service");
-    const instanceId = this.provisioningController.currentTokenServiceInstanceId();
+    const owner = this.provisioningController.selectedDriver("credential_service");
+    const instanceId = this.provisioningController.currentCredentialServiceInstanceId();
     const sources = new Map<string, Readonly<CredentialSource>>();
     for (const { sourceRef, consumer } of policy.bindings) {
       if (
@@ -6670,9 +6674,9 @@ export class ControllerWorker {
         continue;
       }
       const snapshot = revisionCredentialSourceSnapshot(revision, sourceRef.id);
-      if (!snapshot || snapshot.tokenServiceInstanceId !== instanceId) {
+      if (!snapshot || snapshot.credentialServiceInstanceId !== instanceId) {
         throw new DependencyUnavailableError(
-          "The staged source does not belong to the selected TokenService instance.",
+          "The staged source does not belong to the selected CredentialService instance.",
         );
       }
       const { source, withdrawal } = await resolveRevisionCredentialSource(
@@ -6691,8 +6695,8 @@ export class ControllerWorker {
       if (
         withdrawal !== undefined ||
         !source ||
-        source.ownerCapability !== "token_service" ||
-        source.tokenServiceInstanceId !== instanceId
+        source.ownerCapability !== "credential_service" ||
+        source.credentialServiceInstanceId !== instanceId
       ) {
         throw new DependencyUnavailableError("The staged source is unavailable or withdrawn.");
       }
@@ -6705,7 +6709,7 @@ export class ControllerWorker {
       agent: current,
       sandbox: this.sandbox,
       harness: current.harness,
-      source: model?.ownerCapability === "token_service" ? model : undefined,
+      source: model?.ownerCapability === "credential_service" ? model : undefined,
     });
     const usesAgentSubject =
       policy.networkAccessPolicy.allowed.some(({ subject }) => subject === "agent") ||
@@ -6736,9 +6740,12 @@ export class ControllerWorker {
         !isNativeStagedRepositoryRevision(revision) ||
         !repository ||
         !grants ||
-        source?.ownerCapability !== "token_service" ||
+        source?.ownerCapability !== "credential_service" ||
         source.type !== "github-app-installation" ||
-        !(owner instanceof OCCTokenServiceDriver || owner instanceof OpenShellTokenServiceDriver)
+        !(
+          owner instanceof OCCCredentialServiceDriver ||
+          owner instanceof OpenShellCredentialServiceDriver
+        )
       ) {
         throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
       }
@@ -6821,7 +6828,7 @@ export class ControllerWorker {
         grants,
         ceiling:
           live?.repositoryNetworkPolicyCeiling ??
-          this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ??
+          this.credentialServiceDrivers?.installation.repositoryNetworkPolicyCeiling ??
           [],
         sandbox: this.sandbox,
       };
@@ -6832,7 +6839,7 @@ export class ControllerWorker {
       const matches = (
         live
           ? live.admit(repositoryInput)
-          : configured(this.tokenServiceDrivers?.repositoryRegistry, repositoryInput)
+          : configured(this.credentialServiceDrivers?.repositoryRegistry, repositoryInput)
       )?.credentialRequests;
       if (!stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches)) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
@@ -6885,8 +6892,8 @@ export class ControllerWorker {
         const source = current.sources.get(binding.sourceRef.id);
         if (
           !source ||
-          source.ownerCapability !== "token_service" ||
-          source.tokenServiceInstanceId !== current.instanceId
+          source.ownerCapability !== "credential_service" ||
+          source.credentialServiceInstanceId !== current.instanceId
         ) {
           throw new DependencyUnavailableError("The authorized staged source is unavailable.");
         }
@@ -6895,7 +6902,7 @@ export class ControllerWorker {
           value = current.owner.resolveCredential(
             {
               sourceRef: binding.sourceRef,
-              tokenServiceInstanceId: current.instanceId,
+              credentialServiceInstanceId: current.instanceId,
             },
             signal,
           );
@@ -6911,7 +6918,7 @@ export class ControllerWorker {
       // Other Proxies can reuse a copy, so first verify the OAuth grant is still usable.
       for (const binding of bindings) {
         if (
-          current.owner instanceof OpenShellTokenServiceDriver ||
+          current.owner instanceof OpenShellCredentialServiceDriver ||
           current.sources.get(binding.binding.sourceRef.id)?.type !== "oauth2-refresh-token"
         ) {
           continue;
@@ -6966,7 +6973,7 @@ export class ControllerWorker {
           }
           const account =
             binding.consumer.kind === "model" &&
-            source.ownerCapability === "token_service" &&
+            source.ownerCapability === "credential_service" &&
             source.type === "oauth2-refresh-token" &&
             source.consent.kind === "builtin_codex"
               ? source.consent.account

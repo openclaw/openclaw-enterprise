@@ -2,7 +2,7 @@
 
 The [Sandbox](../../drivers/sandbox/openshell/driver.ts),
 [Credential Proxy](../../drivers/credential-proxy/openshell/driver.ts) and
-[TokenService](../../drivers/token-service/openshell/README.md) use the same
+[CredentialService](../../drivers/credential-service/openshell/README.md) use the same
 Gateway client. Start in the Driver for decisions about a Sandbox, credential
 delivery or Source ownership. Start here for how OCC talks to OpenShell.
 
@@ -14,7 +14,7 @@ delivery or Source ownership. Start here for how OCC talks to OpenShell.
 | [service-transport.ts](service-transport.ts) | Connects to services through the Gateway over HTTP or WebSocket.                             |
 
 `clientForNamespace` reuses an ordinary client for each resolved endpoint.
-To read a [Provider credential](../../drivers/token-service/openshell/provider.ts)
-or reveal a [Workspace Secret](../../drivers/token-service/openshell/workspace-secret.ts),
-TokenService calls `credentialClientForNamespace`. It uses the operator's TLS
+To read a [Provider credential](../../drivers/credential-service/openshell/provider.ts)
+or reveal a [Workspace Secret](../../drivers/credential-service/openshell/workspace-secret.ts),
+CredentialService calls `credentialClientForNamespace`. It uses the operator's TLS
 identity and a separate cache. `OpenShellGateway.close()` closes both sets of clients.

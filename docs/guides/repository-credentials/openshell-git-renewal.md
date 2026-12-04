@@ -41,14 +41,14 @@ request POST "$base/credential-sources/${gitSource:?}/rotate"
 ```
 
 Repeat both reads from the same active Agent. To verify **scheduled** renewal,
-let the selected TokenService renew a due token without calling the rotation endpoint.
+let the selected CredentialService renew a due token without calling the rotation endpoint.
 A successful read before the original token expires could still use that token.
 Check that the running Sandbox applied the new Provider version, or repeat
 the allowed read after the original token expires. The Source API omits the
 material version.
 
 The [manual tests](../../testing/manual-tests.md) include
-`openshell-token-service-git-renewal-agent`. It checks scheduled renewal
+`openshell-credential-service-git-renewal-agent`. It checks scheduled renewal
 and withdrawal on a Dedicated OpenClaw Agent with OpenShell custody.
 
 For the separate prepared Git path, see

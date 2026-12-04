@@ -948,15 +948,19 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   };
 
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const credentialServiceInstanceId = staged.revision.harnessAuth.credentialServiceInstanceId!;
   const repoContext: Context = {
     ...staged,
     revision: {
       ...staged.revision,
       credentialDeployment: repoDeployment,
       credentialSources: [
-        { sourceId, sourceType: "static", tokenServiceInstanceId },
-        { sourceId: repoSourceId, sourceType: "github-app-installation", tokenServiceInstanceId },
+        { sourceId, sourceType: "static", credentialServiceInstanceId },
+        {
+          sourceId: repoSourceId,
+          sourceType: "github-app-installation",
+          credentialServiceInstanceId,
+        },
       ],
     },
     requirements: {
@@ -1818,7 +1822,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   };
 
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const credentialServiceInstanceId = staged.revision.harnessAuth.credentialServiceInstanceId!;
 
   // Static-only direct Source: renders credsd://api_0 + secret.type = "token" + secret.env,
   // enables secret-sources = true, grants /usr/bin/curl without git/gh, and mounts NO stock-refresh Secret.
@@ -1845,11 +1849,11 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
       ...staged.revision,
       credentialDeployment: staticOnlyDeployment,
       credentialSources: [
-        { sourceId, sourceType: "static", tokenServiceInstanceId },
+        { sourceId, sourceType: "static", credentialServiceInstanceId },
         {
           sourceId: staticDirectId,
           sourceType: "static",
-          tokenServiceInstanceId,
+          credentialServiceInstanceId,
           connectionTemplate: { id: "tpl_stripe", version: 1 },
         },
       ],
@@ -1949,7 +1953,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
         {
           sourceId: oauthDirectId,
           sourceType: "oauth2-refresh-token",
-          tokenServiceInstanceId,
+          credentialServiceInstanceId,
           connectionTemplate: { id: "tpl_linear", version: 2 },
         },
       ],
@@ -2241,9 +2245,9 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
       routing: gatewayRouting,
     },
   );
-  const tokenServiceInstanceId =
+  const credentialServiceInstanceId =
     staged.revision.harnessAuth.method === "credential_source"
-      ? staged.revision.harnessAuth.tokenServiceInstanceId!
+      ? staged.revision.harnessAuth.credentialServiceInstanceId!
       : "ts";
   const dupRevision = {
     ...staged.revision,
@@ -2267,12 +2271,12 @@ test("strands-box-model rejects duplicate sourceId entries in revision.credentia
       {
         sourceId: modelSourceId,
         sourceType: "static" as const,
-        tokenServiceInstanceId,
+        credentialServiceInstanceId,
       },
       {
         sourceId: modelSourceId,
         sourceType: "static" as const,
-        tokenServiceInstanceId,
+        credentialServiceInstanceId,
       },
     ],
   };

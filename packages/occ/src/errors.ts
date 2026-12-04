@@ -211,7 +211,9 @@ export class GitHubDiscoveryUnavailableError extends DependencyUnavailableError 
 /** Only for a definitive refusal before any Client material could be written, even later. */
 export class ClientRegistrationRefusedError extends DependencyUnavailableError {
   constructor() {
-    super("The selected TokenService refused Client registration before writing any material.");
+    super(
+      "The selected CredentialService refused Client registration before writing any material.",
+    );
     this.name = "ClientRegistrationRefusedError";
   }
 }
@@ -505,21 +507,21 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
   }
 }
 
-export type TokenServiceSourceInputReason =
+export type CredentialServiceSourceInputReason =
   "line_break_not_allowed" | "client_secret_invalid" | "client_endpoints_invalid";
 
-/** A submitted source field failed validation by the selected TokenService. */
-export class TokenServiceSourceInputError extends ScopeViolationError {
-  readonly reason: TokenServiceSourceInputReason | undefined;
+/** A submitted source field failed validation by the selected CredentialService. */
+export class CredentialServiceSourceInputError extends ScopeViolationError {
+  readonly reason: CredentialServiceSourceInputReason | undefined;
 
-  constructor(message: string, reason?: TokenServiceSourceInputReason) {
+  constructor(message: string, reason?: CredentialServiceSourceInputReason) {
     super(message);
-    this.name = "TokenServiceSourceInputError";
+    this.name = "CredentialServiceSourceInputError";
     this.reason = reason;
   }
 }
 
-/** This registration was refused before the TokenService attempted any material write. */
+/** This registration was refused before the CredentialService attempted any material write. */
 
 /** A device login's private binding does not match the admitted request scope. */
 export class DeviceAuthorizationScopeMismatchError extends ScopeViolationError {

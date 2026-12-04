@@ -8,7 +8,7 @@ through revision Providers and exposes the dedicated Codex app-server.
 ## Managed credential delivery
 
 The paired [Credential Proxy](../credential-proxy.md) configures the admitted
-Source bindings before Compute releases the Harness. With OCC TokenService,
+Source bindings before Compute releases the Harness. With OCC CredentialService,
 Proxy prepares a Provider with the delivery copy. With
 [OpenShell custody](../../credential-sources/openshell.md), Proxy attaches
 the Source's existing Provider. The Harness receives

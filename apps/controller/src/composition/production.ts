@@ -12,11 +12,11 @@ import {
   installationControllerOptions,
 } from "./installation-config.ts";
 import {
-  installTokenServiceDriver,
-  oauthIssuerForTokenService,
-  scheduleTokenServiceMaintenance,
+  installCredentialServiceDriver,
+  oauthIssuerForCredentialService,
+  scheduleCredentialServiceMaintenance,
   gatewayStartupSourceDelivery,
-} from "./token-service.ts";
+} from "./credential-service.ts";
 import { installSelectedSandboxDrivers } from "./sandbox-drivers.ts";
 import { validatePersistedNativeIAMState } from "@openclaw-enterprise/iam";
 import {
@@ -216,7 +216,7 @@ export async function composeProduction(
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
-        oauthIssuer: oauthIssuerForTokenService(config.drivers),
+        oauthIssuer: oauthIssuerForCredentialService(config.drivers),
         authenticationStateEncryptionSecret: config.authSecret,
         ...installationControllerOptions(
           config.drivers.installation,
@@ -246,12 +246,17 @@ export async function composeProduction(
       config.drivers.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
     );
     installSelectedSandboxDrivers(controller, config.drivers);
-    const tokenService = await installTokenServiceDriver(controller, config.drivers, state, {
-      ...(dependencies.githubAppIssuerOptions === undefined
-        ? {}
-        : { githubAppIssuerOptions: dependencies.githubAppIssuerOptions }),
-      ...(config.logger === undefined ? {} : { logger: config.logger }),
-    });
+    const credentialService = await installCredentialServiceDriver(
+      controller,
+      config.drivers,
+      state,
+      {
+        ...(dependencies.githubAppIssuerOptions === undefined
+          ? {}
+          : { githubAppIssuerOptions: dependencies.githubAppIssuerOptions }),
+        ...(config.logger === undefined ? {} : { logger: config.logger }),
+      },
+    );
     controller.registerDriver(configurationDriver);
     controller.selectDriver("configuration", configurationDriver.id);
     config.serviceAccountDriverFactory?.(controller, state);
@@ -398,8 +403,8 @@ export async function composeProduction(
       await checkDatabaseReadiness();
       return { status: "ready" };
     });
-    const stopTokenMaintenance = tokenService
-      ? scheduleTokenServiceMaintenance(app, tokenService, controller, config.logger)
+    const stopTokenMaintenance = credentialService
+      ? scheduleCredentialServiceMaintenance(app, credentialService, controller, config.logger)
       : undefined;
     app.addHook("onClose", async () => {
       await stopTokenMaintenance?.();

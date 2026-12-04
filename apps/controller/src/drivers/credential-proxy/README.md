@@ -8,13 +8,13 @@ execution. The Proxy delivers credentials to it and checks delivery.
 ## OpenShell
 
 The [OpenShell Proxy](openshell/driver.ts) attaches Providers to the Sandbox.
-The selected [TokenService](../token-service/README.md) determines who owns
+The selected [CredentialService](../credential-service/README.md) determines who owns
 the Provider and when the Proxy can remove it.
 
-| TokenService | What happens on delivery and withdrawal                                                                                                                                                  |
+| CredentialService | What happens on delivery and withdrawal                                                                                                                                                  |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | OCC          | The Proxy creates a [delivery copy](openshell/pushed-provider.ts) in the Gateway. It checks ownership before updating or retiring that copy.                                             |
-| OpenShell    | The Proxy attaches the [Source's existing Provider](../token-service/openshell/provider.ts). Detaching it leaves the Provider available to other Agents. TokenService owns its lifetime. |
+| OpenShell    | The Proxy attaches the [Source's existing Provider](../credential-service/openshell/provider.ts). Detaching it leaves the Provider available to other Agents. CredentialService owns its lifetime. |
 
 For repository access, start with [repository-policy.ts](openshell/repository-policy.ts).
 [Admission](../../composition/openshell-credential-admission.ts) derives the

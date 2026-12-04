@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import { OpenClawController, ResourceStateConflictError } from "../../packages/occ/src/index.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import {
   editStoredRepositoryGrants,
   rejectStaleRepositoryPolicySave,
@@ -26,7 +26,7 @@ import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { registerSandboxPolicyWorkerRecovery } from "./postgres-agent-sandbox-policy-worker-recovery-cases.ts";
 
-// These app instances share one durable TokenService owner, so they must share its custody store.
+// These app instances share one durable CredentialService owner, so they must share its custody store.
 const channelSourceSecretDriver = createTestSecretDriver({ id: "sandbox-policy-pg-secret" });
 
 async function createPolicyApp(
@@ -119,7 +119,8 @@ async function createPolicyApp(
       ...(channelSources
         ? {
             gatewayStartupSourceDelivery: (compute, owner) =>
-              compute.id === "sandbox-policy-pg-compute" && owner instanceof OCCTokenServiceDriver,
+              compute.id === "sandbox-policy-pg-compute" &&
+              owner instanceof OCCCredentialServiceDriver,
           }
         : {}),
       driverConfigurations: [

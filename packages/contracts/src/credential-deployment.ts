@@ -201,7 +201,7 @@ export function isNativeStagedRepositoryRevision(
     binding.projection.environment !== "GITHUB_TOKEN" ||
     revision.harnessAuth.method !== "credential_source" ||
     revision.harnessAuth.sourceId !== model.sourceRef.id ||
-    revision.harnessAuth.tokenServiceInstanceId === undefined ||
+    revision.harnessAuth.credentialServiceInstanceId === undefined ||
     !bindingUsesHeader(deployment, binding.bindingRef, "authorization") ||
     deployment.networkAccessPolicy.allowed.length === 0
   ) {
@@ -212,6 +212,6 @@ export function isNativeStagedRepositoryRevision(
   );
   return (
     snapshot?.sourceType === "github-app-installation" &&
-    snapshot.tokenServiceInstanceId === revision.harnessAuth.tokenServiceInstanceId
+    snapshot.credentialServiceInstanceId === revision.harnessAuth.credentialServiceInstanceId
   );
 }

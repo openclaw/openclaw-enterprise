@@ -29,6 +29,18 @@ For each managed credential, we need to answer three questions.
    requests. When the operator selects app and bot tokens for a Slack Channel, the OpenClaw Gateway
    receives a copy of each at startup.
 
+## Amendment: name the custody owner CredentialService
+
+Rename TokenService to CredentialService, its contract to `CredentialServiceDriver`, and serialized
+capability/configuration key `token_service` to `credential_service`. Operations, custody,
+authorization, issuance, renewal, and Proxy delivery remain unchanged.
+
+One migration converts current schema and persisted identifiers while preserving Source and Client
+IDs, credential contents, Secret references, installations, historical migrations, hashes, and
+receipts. OpenShell Providers retain exact label `openclaw.dev/token-service`, every profile
+annotation key and value, and configured Driver ID. Gateway-owned data stays unchanged. External
+configuration and generated clients use the new names without aliases.
+
 <a id="credential-resources-and-ownership"></a>
 
 ## How do we describe a connection?

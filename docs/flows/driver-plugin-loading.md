@@ -154,8 +154,8 @@ environment and file reads past construction.
 
 `apps/controller/src/composition/driver-packages.ts:createExternalSandboxDriver`
 calls the package factory once. The factory can return a Sandbox Driver. With
-OCC TokenService, it can also return one registration for `sandbox` and
-`credential_proxy`. The Sandbox selection configures the package. TokenService
+OCC CredentialService, it can also return one registration for `sandbox` and
+`credential_proxy`. The Sandbox selection configures the package. CredentialService
 selects credential delivery through that registration.
 
 `packages/occ/src/installed-driver.ts:InstalledDriver` checks capability

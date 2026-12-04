@@ -30,7 +30,7 @@ revision, even while the Worker is offline. The Worker cannot remove a single
 binding from the running Pod. Stop the Agent and confirm retirement to
 complete withdrawal.
 
-For a staged TokenService Source with OpenShell, the Worker rechecks the requester's exact `agent:operate`
+For a staged CredentialService Source with OpenShell, the Worker rechecks the requester's exact `agent:operate`
 authority. Compute asks the selected native Credential Proxy to remove the binding from the saved
 Sandbox target. Sandbox removes the binding's injection rule and exclusive network access while preserving independent, non-overlapping credential-free grants. An overlapping retained grant prevents confirmed native reduction. Proxy detaches the Provider and checks its native receipt. The Worker
 records `revoked` after that receipt reaches `REVOKED`, or after Proxy independently confirms that the Sandbox is absent. An unconfirmed policy, receipt, or absence leaves
@@ -139,7 +139,7 @@ version has maintenance (see below). Send the withdraw request again to queue
 another attempt, with its own series.
 
 A withdrawn Source never reattaches to that Agent revision. For managed
-TokenService delivery, complete [Stop](../agents/deployment.md#stop-and-resume)
+CredentialService delivery, complete [Stop](../agents/deployment.md#stop-and-resume)
 and deploy a new revision to replace a lost Sandbox or restore a withdrawn
 binding. The new revision can attach a Source that is still selected and
 authorized. A running revision can receive a replacement for a binding that

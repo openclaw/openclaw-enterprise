@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
-import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { OAuthGrantStore } from "../../apps/controller/src/backends/credential-service/oauth-connection.ts";
 import type {
   OAuthConnectionClient,
   OAuthConnectionGrant,

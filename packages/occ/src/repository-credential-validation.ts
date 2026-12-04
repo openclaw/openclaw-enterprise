@@ -242,7 +242,7 @@ export function repositoryAccessAuthorizesStagedRevision(
     repositoryCredentials?.authorization !== "credential_source" ||
     repositoryCredentials.bindings.length === 0 ||
     !grants?.length ||
-    source?.ownerCapability !== "token_service" ||
+    source?.ownerCapability !== "credential_service" ||
     source.type !== "github-app-installation" ||
     source.namespaceId !== revision.namespaceId ||
     source.id !== repositoryBinding.sourceRef.id ||
@@ -251,7 +251,7 @@ export function repositoryAccessAuthorizesStagedRevision(
     (access.githubInstallationId !== undefined &&
       source.scope.installationId !== access.githubInstallationId) ||
     revision.harnessAuth.method !== "credential_source" ||
-    source.tokenServiceInstanceId !== revision.harnessAuth.tokenServiceInstanceId
+    source.credentialServiceInstanceId !== revision.harnessAuth.credentialServiceInstanceId
   ) {
     return false;
   }

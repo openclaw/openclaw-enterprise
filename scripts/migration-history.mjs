@@ -223,6 +223,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 114 && completedCount > 114) {
     return "preLegacyProxySourceRetirement";
   }
+  if (count === 115 && completedCount > 115) {
+    return "preCredentialServiceRename";
+  }
   if (count === completedCount) {
     return "completed";
   }

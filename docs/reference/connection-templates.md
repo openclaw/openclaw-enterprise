@@ -4,7 +4,7 @@ Installation administrators can create a Connection Template for the Installatio
 
 For OAuth, [save the Template](#create-a-template) to get the [callback URL](#register-the-callback).
 Register it with the provider, then register a compatible Client in OCC. The
-account owner selects both at consent. With OCC TokenService, a Namespace can
+account owner selects both at consent. With OCC CredentialService, a Namespace can
 use an Installation Client or one registered for that Namespace.
 For [OpenShell custody](credential-sources/openshell.md#oauth-accounts),
 check the Namespace registration and consent limits first.
@@ -32,8 +32,8 @@ For an MCP Template, use a method the issuer advertises. If metadata omits
 that list, use `client_secret_basic`.
 
 A public client uses `none`. For `client_secret_basic` or `client_secret_post`,
-enter the write-only secret. The selected TokenService keeps the private value.
-With OCC TokenService, an Installation administrator can register either Client kind for the Installation
+enter the write-only secret. The selected CredentialService keeps the private value.
+With OCC CredentialService, an Installation administrator can register either Client kind for the Installation
 or one Namespace. In the Console, choose **Availability**. With
 `POST /credential-clients`, supply `kind: "oauth2"` or `kind: "github-app"` and the
 fields for that kind. Include `allowedTokenUrls` for OAuth. Include `namespaceId` for a Namespace Client. Omit it for
@@ -198,7 +198,7 @@ or the provider stops advertising it. Retire affected grants promptly if you sto
 Reconnect accounts to use a new URL. For requests it sends, OCC verifies
 HTTPS, pins resolved addresses and rejects redirects. MCP discovery and token
 requests require public addresses. To connect an account with an MCP-discovered
-Template, use OCC TokenService. With
+Template, use OCC CredentialService. With
 [OpenShell custody](credential-sources/openshell.md#oauth-accounts), the Gateway
 sends renewal requests directly.
 
@@ -207,9 +207,9 @@ sends renewal requests directly.
 Open **Credentials → Create Credential Source**. Select a configured OAuth
 Template, choose a compatible Client and sign in on the new tab. OCC lists
 Clients that match the issuer exactly, allow the Template's token URL and meet
-the availability, authentication and TokenService requirements.
+the availability, authentication and CredentialService requirements.
 
-During the callback, TokenService creates the OAuth Source and stores the grant.
+During the callback, CredentialService creates the OAuth Source and stores the grant.
 OCC generates the Source name. If setup stops, check for an [interrupted OpenShell enrollment](credential-sources/openshell.md#if-enrollment-stops).
 Eligible Plugin selections can use a ready Source at Agent admission. See
 [current support limits](credential-sources.md#implementation-status) for verified delivery paths.
@@ -232,7 +232,7 @@ To connect through the API, follow these steps.
    `authorizationUrl` in the same browser and approve the request. The initial
    response has no Source ID. OCC begins enrollment during the callback.
 3. After the redirect, find the OAuth Source with
-   `GET /namespaces/{namespaceId}/credential-sources`. The list requires Namespace read and includes only Sources the caller can read. Use its ID with `GET /namespaces/{namespaceId}/credential-sources/{credentialSourceId}` to inspect all nonsecret OAuth metadata with exact Source read. The Source records the original consent version, client, principal, and requested and granted scopes. TokenService keeps the tokens private and uses the original consent settings for renewal.
+   `GET /namespaces/{namespaceId}/credential-sources`. The list requires Namespace read and includes only Sources the caller can read. Use its ID with `GET /namespaces/{namespaceId}/credential-sources/{credentialSourceId}` to inspect all nonsecret OAuth metadata with exact Source read. The Source records the original consent version, client, principal, and requested and granted scopes. CredentialService keeps the tokens private and uses the original consent settings for renewal.
 
 The native Namespace role API currently rejects `create` permissions. Installation
 administrators can connect with the built-in administrator role. See
@@ -253,7 +253,7 @@ renewal because reusing the old token can invalidate the grant.
 
 Disconnect the OAuth Source with the [Source DELETE operation](credential-sources.md#delete-a-source).
 With OCC custody, OCC records the request and retires Proxy delivery copies
-before TokenService removes the grant. With OpenShell custody, follow the
+before CredentialService removes the grant. With OpenShell custody, follow the
 [account retirement steps](credential-sources/openshell.md#retire-an-account)
 to stop local renewal and revoke the grant at the issuer.
 

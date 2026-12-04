@@ -37,7 +37,7 @@
     "tests/integration/postgres-namespace-iam-policy.test.ts",
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
-    "tests/integration/postgres-static-token-service-lifecycle.test.ts",
+    "tests/integration/postgres-static-credential-service-lifecycle.test.ts",
     "tests/integration/postgres-staged-agent-credential-binding.test.ts",
     "tests/integration/postgres-staged-github-source-admission.test.ts",
     "tests/integration/workspace-setup-worker.test.ts",
@@ -118,7 +118,7 @@
     {
       "path": "tests/integration/postgres-codex-pat-source.test.ts",
       "expectedTests": [
-        "a new TokenService PAT Source admits a Dedicated Codex Agent through the normal API"
+        "a new CredentialService PAT Source admits a Dedicated Codex Agent through the normal API"
       ]
     },
     {
@@ -196,9 +196,9 @@
       "expectedTests": ["PostgreSQL controller work requires exactly one complete target shape"]
     },
     {
-      "path": "tests/integration/postgres-static-token-service-lifecycle.test.ts",
+      "path": "tests/integration/postgres-static-credential-service-lifecycle.test.ts",
       "expectedTests": [
-        "staged TokenService lifecycle keeps private custody, audit, and exact update authority"
+        "staged CredentialService lifecycle keeps private custody, audit, and exact update authority"
       ]
     },
     {
@@ -297,7 +297,7 @@
     {
       "path": "tests/integration/postgres-service-account-compensation.test.ts",
       "expectedTests": [
-        "fresh issued ServiceAccount PAT uses TokenService custody and preserves independent Source lifecycle"
+        "fresh issued ServiceAccount PAT uses CredentialService custody and preserves independent Source lifecycle"
       ]
     },
     {

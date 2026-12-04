@@ -367,7 +367,7 @@
     "tests/integration/postgres-readiness-capacity.test.ts": 3500,
     "tests/integration/postgres-staged-agent-credential-binding.test.ts": 10400,
     "tests/integration/postgres-staged-github-source-admission.test.ts": 44900,
-    "tests/integration/postgres-static-token-service-lifecycle.test.ts": 5700,
+    "tests/integration/postgres-static-credential-service-lifecycle.test.ts": 5700,
     "tests/integration/postgres-worker-audit.test.ts": 5600
   }
 }

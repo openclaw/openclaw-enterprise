@@ -10,7 +10,7 @@ import {
   type PlatformUnitOfWork,
   repositoryNetworkLimitForSelection,
   ResourceStateConflictError,
-  TokenServiceSourceInputError,
+  CredentialServiceSourceInputError,
 } from "@openclaw-enterprise/occ";
 
 import {
@@ -101,7 +101,7 @@ export async function requireCurrentGitHubScope(
   const current = await currentPolicy(view, policy, source);
   if (
     !current ||
-    source.tokenServiceInstanceId !== instanceId ||
+    source.credentialServiceInstanceId !== instanceId ||
     source.state !== "ready" ||
     !isGitHubAppSourceScopeCurrent(source, current.registry, current.repositoryNetworkPolicyCeiling)
   ) {
@@ -147,7 +147,7 @@ export function admitGitHubAppSourceScope(
   try {
     approved = resolveGitHubRepositorySourceScope(registry, namespaceId, selection);
   } catch {
-    throw new TokenServiceSourceInputError(
+    throw new CredentialServiceSourceInputError(
       "The GitHub App repository selection is unavailable in this Namespace.",
     );
   }
@@ -204,7 +204,7 @@ function checkedGitHubScope(
       approved.repositories.some((entry) => matchesRepository(entry, requested)),
     )
   ) {
-    throw new TokenServiceSourceInputError(
+    throw new CredentialServiceSourceInputError(
       "The GitHub App scope does not match the approved selection.",
     );
   }

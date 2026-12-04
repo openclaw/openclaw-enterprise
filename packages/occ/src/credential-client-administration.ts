@@ -6,7 +6,7 @@ import {
   type CredentialClient,
   type GitHubAppInstallation,
   type OAuthClient,
-  type TokenServiceDriver,
+  type CredentialServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 
@@ -56,7 +56,7 @@ export type RotateCredentialClientInput =
 export function clientMetadata(client: StoredCredentialClient & OAuthClient): OAuthClient;
 export function clientMetadata(client: StoredCredentialClient): CredentialClient;
 export function clientMetadata({
-  tokenServiceInstanceId: _owner,
+  credentialServiceInstanceId: _owner,
   githubOrigin: _origin,
   fixedTokenUrls: _fixedTokenUrls,
   registrationRef: _registrationRef,
@@ -75,9 +75,9 @@ interface CredentialClientAdministrationDependencies {
   readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly liveGitHub: () => boolean;
   readonly githubApp: (instanceId?: string) => GitHubAppIntegration;
-  readonly tokenServiceDriver: (expectedInstanceId?: string) => TokenServiceDriver;
-  readonly tokenServiceInstanceId: () => string;
-  readonly tokenServiceTimeoutMs: number;
+  readonly credentialServiceDriver: (expectedInstanceId?: string) => CredentialServiceDriver;
+  readonly credentialServiceInstanceId: () => string;
+  readonly credentialServiceTimeoutMs: number;
   readonly now: () => Date;
   readonly timestamp: () => string;
 }
@@ -88,9 +88,9 @@ export function createCredentialClientAdministration({
   transactions,
   authority,
   githubApp,
-  tokenServiceDriver,
-  tokenServiceInstanceId,
-  tokenServiceTimeoutMs,
+  credentialServiceDriver,
+  credentialServiceInstanceId,
+  credentialServiceTimeoutMs,
   now,
   timestamp,
 }: CredentialClientAdministrationDependencies) {
@@ -110,18 +110,18 @@ export function createCredentialClientAdministration({
   }
 
   function selectedClientOwner(kind: CredentialClient["kind"], namespaceId?: string) {
-    const driver = tokenServiceDriver();
+    const driver = credentialServiceDriver();
     const scope = namespaceId === undefined ? "installation" : "namespace";
     if (!driver.clientScopes[kind]?.includes(scope)) {
       throw new DependencyUnavailableError(
-        `The selected TokenService does not support ${kind} clients at ${scope} scope.`,
+        `The selected CredentialService does not support ${kind} clients at ${scope} scope.`,
       );
     }
     return driver;
   }
 
   function signal() {
-    return AbortSignal.timeout(tokenServiceTimeoutMs);
+    return AbortSignal.timeout(credentialServiceTimeoutMs);
   }
 
   async function authorizeDiscovery(
@@ -329,7 +329,7 @@ export function createCredentialClientAdministration({
         ? client
         : {
             ...client,
-            tokenServiceInstanceId: tokenServiceInstanceId(),
+            credentialServiceInstanceId: credentialServiceInstanceId(),
             ...githubSettings,
           };
     let outcome: "no_write" | "unknown" | undefined;
@@ -358,11 +358,13 @@ export function createCredentialClientAdministration({
       const registrationRef = prepare
         ? await driverOperation(
             () => prepare(clientRegistration(registration), secret, signal(), namespace),
-            "TokenService",
+            "CredentialService",
           )
         : undefined;
       if (prepare && !registrationRef) {
-        throw new DependencyUnavailableError("The TokenService did not identify the Client store.");
+        throw new DependencyUnavailableError(
+          "The CredentialService did not identify the Client store.",
+        );
       }
       const cleanupAfter = new Date(now().getTime() + 5 * 60_000).toISOString();
       await state.credentialClients.create(
@@ -386,11 +388,11 @@ export function createCredentialClientAdministration({
             );
           }
           const instance = clientRegistration(reserved);
-          const owner = tokenServiceDriver(instance.tokenServiceInstanceId);
+          const owner = credentialServiceDriver(instance.credentialServiceInstanceId);
           outcome = "unknown";
           const receipt = await driverOperation(
             () => owner.registerClientSecret(instance, secret, signal()),
-            "TokenService",
+            "CredentialService",
           ).catch((error: unknown) => {
             // Only the registration call can establish that no write occurred.
             // A later publication or audit failure cannot make that guarantee.
@@ -470,7 +472,7 @@ export function createCredentialClientAdministration({
     return transact(async (state) => {
       const client = await lockClient(state);
       const instance = clientInstance(client);
-      const owner = tokenServiceDriver(instance.tokenServiceInstanceId);
+      const owner = credentialServiceDriver(instance.credentialServiceInstanceId);
       const material = input.kind === "github-app" ? input.privateKey : input.clientSecret;
       if (client.kind === "github-app") {
         // A configured Client pins its origin through its sole installation URL.
@@ -481,7 +483,7 @@ export function createCredentialClientAdministration({
           );
         }
         const origin = new URL(endpoint).origin;
-        const app = githubApp(instance.tokenServiceInstanceId);
+        const app = githubApp(instance.credentialServiceInstanceId);
         app.validateKeyForStorage(material);
         await app.verifySigningKey({ appId: client.appId, origin }, material, signal());
         await authorizeAdministration(principalId);
@@ -489,7 +491,7 @@ export function createCredentialClientAdministration({
       }
       await driverOperation(
         () => owner.updateClientSecret(instance, material, signal()),
-        "TokenService",
+        "CredentialService",
       );
       if (audit) {
         await state.audit.append({ ...audit, occurredAt: timestamp() });
@@ -513,7 +515,10 @@ export function createCredentialClientAdministration({
         throw new ScopeViolationError("The client does not exist.");
       }
       if (
-        !(await state.credentialClients.delete(id, client.tokenServiceInstanceId !== undefined))
+        !(await state.credentialClients.delete(
+          id,
+          client.credentialServiceInstanceId !== undefined,
+        ))
       ) {
         throw new ResourceStateConflictError(
           client.kind === "github-app"
@@ -546,8 +551,11 @@ export function createCredentialClientAdministration({
         return undefined;
       }
       const instance = oauthClientInstance(current);
-      const owner = tokenServiceDriver(instance.tokenServiceInstanceId);
-      return driverOperation(() => owner.resolveClientSecret(instance, signal()), "TokenService");
+      const owner = credentialServiceDriver(instance.credentialServiceInstanceId);
+      return driverOperation(
+        () => owner.resolveClientSecret(instance, signal()),
+        "CredentialService",
+      );
     });
     return use(secret);
   }
@@ -566,11 +574,16 @@ export function createCredentialClientAdministration({
     createCredentialClient,
     rotateCredentialClient,
     deleteCredentialClient,
-    ...createCredentialClientCleanup(transactions, tokenServiceDriver, tokenServiceTimeoutMs, {
-      installationId,
-      now,
-      timestamp,
-    }),
+    ...createCredentialClientCleanup(
+      transactions,
+      credentialServiceDriver,
+      credentialServiceTimeoutMs,
+      {
+        installationId,
+        now,
+        timestamp,
+      },
+    ),
     withOAuthClientSecret,
   };
 }

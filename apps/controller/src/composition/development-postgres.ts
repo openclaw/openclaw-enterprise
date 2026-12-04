@@ -5,11 +5,11 @@ import {
   installationControllerOptions,
 } from "./installation-config.ts";
 import {
-  installTokenServiceDriver,
-  oauthIssuerForTokenService,
-  scheduleTokenServiceMaintenance,
+  installCredentialServiceDriver,
+  oauthIssuerForCredentialService,
+  scheduleCredentialServiceMaintenance,
   gatewayStartupSourceDelivery,
-} from "./token-service.ts";
+} from "./credential-service.ts";
 import { installSelectedSandboxDrivers } from "./sandbox-drivers.ts";
 import {
   CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
@@ -194,7 +194,7 @@ export async function composePostgresDevelopment(
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
-        oauthIssuer: oauthIssuerForTokenService(drivers),
+        oauthIssuer: oauthIssuerForCredentialService(drivers),
         authenticationStateEncryptionSecret: config.authSecret,
         ...installationControllerOptions(drivers?.installation, drivers?.repositoryRegistry),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
@@ -229,7 +229,7 @@ export async function composePostgresDevelopment(
       controller.registerDriver(drivers.secretDriver);
       controller.selectDriver("secret", drivers.secretDriver.id);
     }
-    const tokenService = await installTokenServiceDriver(
+    const credentialService = await installCredentialServiceDriver(
       controller,
       drivers,
       state,
@@ -378,8 +378,8 @@ export async function composePostgresDevelopment(
       await checkDatabaseReadiness();
       return { status: "ready" };
     });
-    const stopTokenMaintenance = tokenService
-      ? scheduleTokenServiceMaintenance(app, tokenService, controller, config.logger)
+    const stopTokenMaintenance = credentialService
+      ? scheduleCredentialServiceMaintenance(app, credentialService, controller, config.logger)
       : undefined;
     app.addHook("onClose", async () => {
       await stopTokenMaintenance?.();

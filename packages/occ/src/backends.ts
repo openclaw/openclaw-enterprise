@@ -97,7 +97,7 @@ function validateBackendDefinition(value: unknown, index: number): BackendDefini
   if (Object.hasOwn(drivers, "conduit")) {
     throw new ScopeViolationError(
       path(id, "drivers.conduit") +
-        " is retired. Configure TokenService with the bundled OpenShell Sandbox for credential delivery.",
+        " is retired. Configure CredentialService with the bundled OpenShell Sandbox for credential delivery.",
     );
   }
   if (candidate.type === "openshell") {
@@ -403,7 +403,7 @@ function validateOpenShellBackend(
     );
   }
   for (const key of Object.keys(drivers)) {
-    if (key !== "sandbox" && key !== "token_service") {
+    if (key !== "sandbox" && key !== "credential_service") {
       throw new ScopeViolationError(path(id, `drivers.${key}`) + " is unsupported.");
     }
   }
@@ -428,9 +428,14 @@ function validateOpenShellBackend(
     },
     drivers: {
       sandbox: drivers.sandbox,
-      ...(drivers.token_service === undefined
+      ...(drivers.credential_service === undefined
         ? {}
-        : { token_service: backendId(drivers.token_service, "TokenService Driver ID") }),
+        : {
+            credential_service: backendId(
+              drivers.credential_service,
+              "CredentialService Driver ID",
+            ),
+          }),
     },
   });
 }
@@ -444,9 +449,9 @@ function backendMembers(backend: BackendDefinition): readonly string[] {
   }
   return [
     `sandbox:${backend.drivers.sandbox}`,
-    ...(backend.drivers.token_service === undefined
+    ...(backend.drivers.credential_service === undefined
       ? []
-      : [`token_service:${backend.drivers.token_service}`]),
+      : [`credential_service:${backend.drivers.credential_service}`]),
   ];
 }
 
@@ -532,8 +537,12 @@ export function validateSelectedBackendDrivers(
       requires("service_account", backend.drivers.service_account, "ServiceAccount Driver");
     } else {
       requires("sandbox", backend.drivers.sandbox, "Sandbox Driver");
-      if (backend.drivers.token_service !== undefined) {
-        requires("token_service", backend.drivers.token_service, "TokenService Driver");
+      if (backend.drivers.credential_service !== undefined) {
+        requires(
+          "credential_service",
+          backend.drivers.credential_service,
+          "CredentialService Driver",
+        );
       }
     }
   }

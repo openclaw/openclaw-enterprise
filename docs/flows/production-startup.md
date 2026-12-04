@@ -154,7 +154,7 @@ For [OpenShell custody](../reference/credential-sources/openshell.md),
 requires Kubernetes Compute, the paired Sandbox and Proxy, and a matching Backend
 with a fixed authenticated HTTPS endpoint. The chart's `deployments.yaml` mounts
 optional operator credentials only in the API. At activation,
-[`token-service.ts`](../../apps/controller/src/composition/token-service.ts)
+[`credential-service.ts`](../../apps/controller/src/composition/credential-service.ts)
 checks the Gateway store identity.
 
 `openclaw.listenerEnv` passes routing settings to the hook, API and worker.
@@ -183,7 +183,7 @@ Cleanup ignores repeated signals and releases the lock and client.
 
 The migrator takes an advisory lock and checks [history](../reference/settings/operations.md#migration-history),
 roles, catalogs and grants against native or reviewed restore digests before DDL or bootstrap.
-Unfinished managed TokenService registrations block check and apply on 0085
+Unfinished managed CredentialService registrations block check and apply on 0085
 (`MIGRATION_REGISTRATION_PENDING`, enforced in SQL).
 
 [Upgrade preflight](coordinated-production-upgrade.md) runs before shutdown.
@@ -245,7 +245,7 @@ or `shutdown.failed` (exit 1). Only `shutdown.started` means an interrupted drai
 
 The [production](../../apps/controller/src/composition/production.ts) and
 [development](../../apps/controller/src/composition/development-postgres.ts) APIs
-stop TokenService maintenance before closing the exchange binding,
+stop CredentialService maintenance before closing the exchange binding,
 protected Driver, and database in order. Resource cleanup continues after an
 error and reports the first failure. Failed startup preserves its original error.
 

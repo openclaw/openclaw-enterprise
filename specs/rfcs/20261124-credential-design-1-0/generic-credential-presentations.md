@@ -138,7 +138,7 @@ names case-insensitively.
   Never broaden the profile, drop a rule or copy a native credential to make
   the binding work.
 
-The [native OpenShell Driver](../../../apps/controller/src/drivers/token-service/openshell/driver.ts)
+The [native OpenShell Driver](https://github.com/openclaw/openclaw-enterprise/blob/959313b14f17aefa311491610b5e9c7bf1248816/apps/controller/src/drivers/token-service/openshell/driver.ts)
 currently creates an Authorization profile when it enrolls a static Source.
 An `x-api-key` rule needs a compatible Provider profile. Bind a native Source
 only once per Sandbox until the runtime can isolate multiple bindings.

@@ -141,12 +141,12 @@ export function registerSandboxDriverStartupWiringCases() {
     );
   });
 
-  test("startup selects native credential delivery with TokenService", async (t) => {
+  test("startup selects native credential delivery with CredentialService", async (t) => {
     const configuration = sandboxInstallation();
-    Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+    Object.assign(configuration.drivers, { credential_service: { id: "occ", configuration: {} } });
     const runtime = await loadInstallationFile(t, configuration);
     assert.ok(runtime);
-    assert.equal(runtime.installation.drivers.token_service?.id, "occ");
+    assert.equal(runtime.installation.drivers.credential_service?.id, "occ");
     const owner = runtime.credentialDeliveryRegistration!;
     const proxy = owner.require("credential_proxy");
 
@@ -169,15 +169,15 @@ export function registerSandboxDriverStartupWiringCases() {
     for (const [key, message] of [
       [
         "credential_gateway",
-        /drivers\.credential_gateway is retired\. Select TokenService and a Sandbox/,
+        /drivers\.credential_gateway is retired\. Select CredentialService and a Sandbox/,
       ],
       [
         "credential_refresh",
-        /drivers\.credential_refresh is retired\. Select TokenService and a Sandbox/,
+        /drivers\.credential_refresh is retired\. Select CredentialService and a Sandbox/,
       ],
       [
         "credential_proxy",
-        /legacy drivers\.credential_proxy startup setting is retired\. Select TokenService and a Sandbox/,
+        /legacy drivers\.credential_proxy startup setting is retired\. Select CredentialService and a Sandbox/,
       ],
     ] as const) {
       await rejectsAtStartup(

@@ -32,7 +32,7 @@
     {
       "path": "tests/integration/postgres-saved-oauth-connections.test.ts",
       "expectedTests": [
-        "OAuth consent creates an owner-bound Source and refreshes it through the TokenService",
+        "OAuth consent creates an owner-bound Source and refreshes it through the CredentialService",
         "manual consent and renewal use the configured HTTPS endpoints",
         "OAuth renewal retries before dispatch and requires new consent after a lost response",
         "competing OAuth renewals send one refresh POST even when the issuer returns HTTP 421",

@@ -132,7 +132,7 @@
         "private Envoy Gateway routing defaults on with automatic CA and deterministic hostnames",
         "private Envoy Gateway routing preserves explicit hostnames and external CA trust",
         "Collector exporter ports preserve decimal meaning in Kubernetes YAML",
-        "TokenService Git mounts the finite registry without legacy Git components",
+        "CredentialService Git mounts the finite registry without legacy Git components",
         "prepared Git broker Helm selection omits App credentials and preserves TLS/control",
         "the production chart refuses retired credential delivery settings"
       ]

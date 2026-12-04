@@ -4,9 +4,9 @@ import { createServer } from "node:https";
 import test, { type TestContext } from "node:test";
 import type { Locator, Page, Route } from "playwright";
 
-import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
+import { bindGitHubApp } from "../../apps/controller/src/composition/credential-service.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
+import { OpenShellCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/openshell/driver.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import type { GitHubAppIssuerOptions } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
@@ -147,7 +147,10 @@ async function clientConsoleFixture(
   assert.ok(state);
   const store = controller.selectedDriver("secret").privateSecrets;
   assert.ok(store);
-  const instance = await controller.activateTokenServiceInstance("console-clients", randomUUID());
+  const instance = await controller.activateCredentialServiceInstance(
+    "console-clients",
+    randomUUID(),
+  );
   const enrollment = {
     registry: {
       version: 1,
@@ -167,16 +170,16 @@ async function clientConsoleFixture(
     const backend = createOpenShellBackend({
       id: "console-gateway",
       type: "openshell",
-      drivers: { sandbox: "console-sandbox", token_service: "console-clients" },
+      drivers: { sandbox: "console-sandbox", credential_service: "console-clients" },
       configuration: {
         endpoint: "https://gateway.example.test",
         operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
       },
     });
     t.after(() => backend.client.close());
-    owner = new OpenShellTokenServiceDriver({
+    owner = new OpenShellCredentialServiceDriver({
       driverId: "console-clients",
-      tokenServiceInstanceId: instance,
+      credentialServiceInstanceId: instance,
       backend,
       storeIdentity: "console-gateway",
       state,
@@ -184,7 +187,7 @@ async function clientConsoleFixture(
       githubApp: enrollment,
     });
   } else {
-    owner = new OCCTokenServiceDriver(
+    owner = new OCCCredentialServiceDriver(
       "console-clients",
       controller.installation.id,
       store,
@@ -197,7 +200,7 @@ async function clientConsoleFixture(
     );
   }
   controller.registerDriver(owner);
-  controller.selectDriver("token_service", owner.id);
+  controller.selectDriver("credential_service", owner.id);
   bindGitHubApp(
     controller,
     owner,
@@ -992,7 +995,7 @@ test("OpenShell GitHub registration offers only ready Namespace scopes", async (
 });
 
 test("an administrator registers a GitHub App, rotates its key and sees a pending Source", async (t) => {
-  // Exercise the real TokenService verifier against the existing signed TLS issuer fixture.
+  // Exercise the real CredentialService verifier against the existing signed TLS issuer fixture.
   const clock = createControlledClock();
   const tls = await createTlsMaterial(t);
   const github = createGitHubProtocol({ clock });
@@ -1113,8 +1116,8 @@ test("an administrator registers a GitHub App, rotates its key and sees a pendin
       name: "Repository access",
       type: "github-app-installation",
       state: "registering",
-      ownerCapability: "token_service",
-      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+      ownerCapability: "credential_service",
+      credentialServiceInstanceId: controller.currentCredentialServiceInstanceId(),
       createdAt: new Date().toISOString(),
       credentialClientId: client.id,
       scope: {

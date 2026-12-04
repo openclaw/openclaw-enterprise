@@ -16,7 +16,7 @@ import { waitForAppliedProvider } from "./openshell-applied-provider.ts";
 /** An anonymous or still-valid original token would make a successful Git read ambiguous. */
 async function requirePrivateRepository(repository: string) {
   // A local issuer can forward the same TLS name through a loopback port.
-  const port = process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_GITHUB_LOOPBACK_PORT;
+  const port = process.env.OCC_TEST_OPENSHELL_CREDENTIAL_SERVICE_GIT_AGENT_GITHUB_LOOPBACK_PORT;
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     get(
       {

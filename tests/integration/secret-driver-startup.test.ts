@@ -16,15 +16,15 @@ import {
 import { createBootstrapAdministratorSeed, NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import {
   bindGitHubApp,
-  installTokenServiceDriver,
-} from "../../apps/controller/src/composition/token-service.ts";
+  installCredentialServiceDriver,
+} from "../../apps/controller/src/composition/credential-service.ts";
 import { createGitHubDiscovery } from "../../apps/controller/src/connections/github-app-discovery.ts";
 import {
   KubernetesSecretDriver,
   SecretBackendUnavailableError,
 } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
 import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
@@ -109,11 +109,11 @@ test("secret-driver-startup requires one bundled SecretDriver selection and vali
   });
 });
 
-test("TokenService startup keeps marker ownership with the selected private Secret Driver", async (t) => {
+test("CredentialService startup keeps marker ownership with the selected private Secret Driver", async (t) => {
   const core = new FakeSecretCoreV1Api();
   const state = new InMemoryPlatformState();
   const createdAt = new Date().toISOString();
-  const installation = { id: `ins_${randomUUID()}`, name: "TokenService startup", createdAt };
+  const installation = { id: `ins_${randomUUID()}`, name: "CredentialService startup", createdAt };
   await state.transact((unit) => unit.installations.createInstallation(installation));
   let deliveredCredential: string | undefined;
   let initialDrivers: Awaited<ReturnType<typeof loadInstallationFile>>;
@@ -129,7 +129,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     base.drivers.secret.id = secretId;
     const configuration = {
       ...base,
-      drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
+      drivers: { ...base.drivers, credential_service: { id: "occ", configuration: {} } },
     };
     const drivers = await loadInstallationFile(t, configuration);
     assert.ok(drivers);
@@ -145,7 +145,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     // before the controller has selected its Sandbox or delivery capability.
     assert.equal(Reflect.set(proxy, "notifyCredentialUpdated", notify), true);
     const controller = new OpenClawController(installation, { state });
-    await installTokenServiceDriver(controller, drivers, state, { role });
+    await installCredentialServiceDriver(controller, drivers, state, { role });
     return controller;
   }
 
@@ -153,14 +153,14 @@ test("TokenService startup keeps marker ownership with the selected private Secr
   await assert.rejects(start("secret-a", "worker"), SecretBackendUnavailableError);
   assert.equal(core.secrets.size, 0);
   const initial = await start("secret-a");
-  const initialInstance = initial.currentTokenServiceInstanceId();
+  const initialInstance = initial.currentCredentialServiceInstanceId();
   // An API restart can reuse the same loaded native registration and replace its resolver.
   assert.ok(initialDrivers);
   const restartedApi = new OpenClawController(installation, { state });
-  await installTokenServiceDriver(restartedApi, initialDrivers, state);
-  assert.equal(restartedApi.currentTokenServiceInstanceId(), initialInstance);
+  await installCredentialServiceDriver(restartedApi, initialDrivers, state);
+  assert.equal(restartedApi.currentCredentialServiceInstanceId(), initialInstance);
   assert.equal(
-    (await start("secret-a", "worker")).currentTokenServiceInstanceId(),
+    (await start("secret-a", "worker")).currentCredentialServiceInstanceId(),
     initialInstance,
   );
   assert.equal(core.secrets.size, 1);
@@ -177,7 +177,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
   await state.transact((unit) =>
     unit.namespaces.transitionNamespaceStatus(namespaceId, "provisioning", "ready"),
   );
-  const owner = initial.selectedDriver("token_service");
+  const owner = initial.selectedDriver("credential_service");
   const missingClientOperation = Object.create(owner);
   Object.defineProperties(missingClientOperation, {
     id: { value: "missing-client-operation" },
@@ -198,7 +198,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     kind: "oauth2" as const,
     namespaceId,
     id: `ccr_${randomUUID()}`,
-    tokenServiceInstanceId: initialInstance,
+    credentialServiceInstanceId: initialInstance,
     issuer: "https://issuer.example.org",
   };
   const firstClientSecret = randomUUID();
@@ -212,7 +212,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     firstClientSecret,
   );
 
-  // TokenService custody is scoped to the exact selected owner, Namespace and issuer.
+  // CredentialService custody is scoped to the exact selected owner, Namespace and issuer.
   await assert.rejects(
     owner.resolveClientSecret(
       { ...client, issuer: "https://other.example.org" },
@@ -227,7 +227,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
   );
   await assert.rejects(
     owner.resolveClientSecret(
-      { ...client, tokenServiceInstanceId: randomUUID() },
+      { ...client, credentialServiceInstanceId: randomUUID() },
       AbortSignal.timeout(5_000),
     ),
     ScopeViolationError,
@@ -252,7 +252,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
   );
   const sourceInstance = {
     sourceRef: { kind: "credential_source" as const, namespaceId, id: source.id },
-    tokenServiceInstanceId: initialInstance,
+    credentialServiceInstanceId: initialInstance,
   };
   const refreshedCredential = randomUUID();
   await owner.updateSource(
@@ -263,7 +263,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
   assert.equal(deliveredCredential, refreshedCredential);
 
   // A new private owner can establish its own marker, but live source custody
-  // still prevents selecting a replacement TokenService instance.
+  // still prevents selecting a replacement CredentialService instance.
   await assert.rejects(start("secret-b"), /still has registrations/);
   await state.transact(({ credentialSources }) =>
     credentialSources.markCredentialSourceDeleting(namespaceId, source.id),
@@ -271,10 +271,10 @@ test("TokenService startup keeps marker ownership with the selected private Secr
   await owner.removeSource(sourceInstance, AbortSignal.timeout(5_000));
 
   const replacement = await start("secret-b");
-  assert.notEqual(replacement.currentTokenServiceInstanceId(), initialInstance);
+  assert.notEqual(replacement.currentCredentialServiceInstanceId(), initialInstance);
   assert.equal(
-    (await start("secret-b")).currentTokenServiceInstanceId(),
-    replacement.currentTokenServiceInstanceId(),
+    (await start("secret-b")).currentCredentialServiceInstanceId(),
+    replacement.currentCredentialServiceInstanceId(),
   );
   assert.equal(core.secrets.size, 2);
   assert.deepEqual(
@@ -295,9 +295,9 @@ async function githubOwner(gh: GitHubFixture) {
   await state.transact((unit) => unit.installations.createInstallation(installation));
   const controller = new OpenClawController(installation, { state });
   const { core, driver } = useInstallationSecretDriver(controller);
-  const instanceId = await controller.activateTokenServiceInstance("occ", randomUUID());
+  const instanceId = await controller.activateCredentialServiceInstance("occ", randomUUID());
   const options = { apiOrigin: gh.origin, ca: gh.tls.ca };
-  const owner = new OCCTokenServiceDriver(
+  const owner = new OCCCredentialServiceDriver(
     "occ",
     installation.id,
     driver.privateSecrets,
@@ -415,7 +415,7 @@ test("OCC verifies the configured GitHub App before storing or rotating the Clie
   // The OAuth resolution operation must never disclose a GitHub App signing key.
   await assert.rejects(
     Reflect.apply(owner.resolveClientSecret, owner, [
-      { ...client, tokenServiceInstanceId: instanceId },
+      { ...client, credentialServiceInstanceId: instanceId },
       t.signal,
     ]),
     ScopeViolationError,
@@ -434,7 +434,7 @@ async function githubDiscovery(gh: GitHubFixture) {
   const client = {
     kind: "github-app" as const,
     id: `ccr_${randomUUID()}`,
-    tokenServiceInstanceId: instanceId,
+    credentialServiceInstanceId: instanceId,
     appId: fixtureAppId,
   };
   return { owner, core, client, discovery };

@@ -6,7 +6,7 @@ import type { GitHubAppIntegration } from "./ports/github-app.ts";
 import type {
   GitHubAppInstallation,
   RepositoryNetworkGrant,
-  TokenServiceDriver,
+  CredentialServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import {
   createControllerComposition,
@@ -736,24 +736,25 @@ export class OpenClawController {
       registrationSource,
     );
   }
-  async refreshTokenServiceSource(
+  async refreshCredentialServiceSource(
     namespaceId: string,
     sourceId: string,
   ): Promise<CredentialRefreshStatus> {
     const source = await this.composition.transactions.read((state) =>
       state.credentialSources.findCredentialSource(namespaceId, sourceId),
     );
-    if (source?.ownerCapability !== "token_service" || source.type === "static") {
+    if (source?.ownerCapability !== "credential_service" || source.type === "static") {
       throw new ScopeViolationError("The renewable Source is unavailable.");
     }
-    const driver = this.composition.credentials.managedCredentialSources.ownedTokenServiceDriver(
-      source.tokenServiceInstanceId,
-    );
+    const driver =
+      this.composition.credentials.managedCredentialSources.ownedCredentialServiceDriver(
+        source.credentialServiceInstanceId,
+      );
     const signal = AbortSignal.timeout(30_000);
     const operation = await driver.forceRefresh(
       {
         sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
-        tokenServiceInstanceId: source.tokenServiceInstanceId,
+        credentialServiceInstanceId: source.credentialServiceInstanceId,
       },
       signal,
     );
@@ -853,7 +854,7 @@ export class OpenClawController {
     );
   }
 
-  bindGitHubApp(owner: TokenServiceDriver, integration: GitHubAppIntegration) {
+  bindGitHubApp(owner: CredentialServiceDriver, integration: GitHubAppIntegration) {
     this.composition.credentials.managedCredentialSources.bindGitHubApp(owner, integration);
   }
 
@@ -879,8 +880,8 @@ export class OpenClawController {
       await this.composition.credentials.credentialClientAdministration.listCredentialClients(
         principalId,
       );
-    const driver = this.composition.drivers.hasSelection("token_service")
-      ? this.selectedDriver("token_service")
+    const driver = this.composition.drivers.hasSelection("credential_service")
+      ? this.selectedDriver("credential_service")
       : undefined;
     return {
       clients,
@@ -1294,15 +1295,18 @@ export class OpenClawController {
   }
 
   /** Bind the configured adapter to the actual durable credential store before use. */
-  async activateTokenServiceInstance(driverId: string, storeIdentity: string): Promise<string> {
-    return this.composition.credentials.managedCredentialSources.activateTokenServiceInstance(
+  async activateCredentialServiceInstance(
+    driverId: string,
+    storeIdentity: string,
+  ): Promise<string> {
+    return this.composition.credentials.managedCredentialSources.activateCredentialServiceInstance(
       driverId,
       storeIdentity,
     );
   }
 
-  currentTokenServiceInstanceId(): string {
-    return this.composition.credentials.managedCredentialSources.currentTokenServiceInstanceId();
+  currentCredentialServiceInstanceId(): string {
+    return this.composition.credentials.managedCredentialSources.currentCredentialServiceInstanceId();
   }
 
   async createManagedCredentialSource(

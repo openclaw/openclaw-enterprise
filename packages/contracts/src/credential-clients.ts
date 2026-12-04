@@ -25,7 +25,7 @@ export interface GitHubAppRegistration {
   readonly tokenUrl: string;
 }
 
-/** Verified facts shown at review. TokenService derives the URL from the trusted origin. */
+/** Verified facts shown at review. CredentialService derives the URL from the trusted origin. */
 export interface GitHubAppInstallation {
   readonly installationId: string;
   readonly accountId: string;
@@ -80,7 +80,7 @@ export interface GitHubRepositoryPolicy {
   readonly repositories: readonly GitHubRepositoryLimit[];
 }
 
-/** The signing key is used only within the selected TokenService. */
+/** The signing key is used only within the selected CredentialService. */
 export interface GitHubAppClient extends CredentialClientRegistration {
   readonly kind: "github-app";
   readonly appId: string;

@@ -12,7 +12,7 @@ Run Agent plugin tests for API, Driver, persistence, and runtime behavior from t
 
 ## Verify Google Workspace delivery
 
-Use a disposable Installation and test mailbox. Repeat with each TokenService
+Use a disposable Installation and test mailbox. Repeat with each CredentialService
 Driver. Record the commit, image digests, actual OpenClaw, OpenShell and
 `gog` versions and the selected owner. Keep mail, account identifiers,
 placeholders and credentials out of evidence.

@@ -7,7 +7,7 @@ last_verified: "2026-11-02"
 # Push a Git branch from an OpenShell Agent
 
 Use the Source-backed Git path to push an empty commit from a dedicated Codex
-Agent to an approved test repository. TokenService holds the GitHub App signing
+Agent to an approved test repository. CredentialService holds the GitHub App signing
 key and installation token. OpenShell Credential Proxy injects the token for
 requests allowed by the Agent's saved repository policy.
 
@@ -22,7 +22,7 @@ with OpenShell custody remains unverified.
   [configure managed credential delivery](../integrations/drivers.md#configure-managed-credential-delivery).
   For OpenShell custody, follow the
   [Workspace setup](../../reference/credential-sources/openshell.md#configure-the-installation)
-  and keep OpenShell selected as TokenService. OCC registers the Sandbox's
+  and keep OpenShell selected as CredentialService. OCC registers the Sandbox's
   paired Credential Proxy with either custody option.
 - Use a dedicated Codex Agent draft in a ready Namespace. Set up the
   [managed model Source](../deploy/deploy-first-agent.md#1-select-or-register-the-model-credential)
@@ -60,7 +60,7 @@ Start the API and Worker with the same registry.
 As Installation administrator, open **Credentials → Credential clients → Register
 client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
 you can also choose **Installation-wide**. Check the App ID and installation
-token URL from the registry, then select the PEM signing key. TokenService
+token URL from the registry, then select the PEM signing key. CredentialService
 verifies the key and saves the approved URL on the Client.
 
 Use **Rotate GitHub App key** to replace the key for the same App and installation.
@@ -83,7 +83,7 @@ registry. Run `gh api repos/OWNER/REPO --jq .id` to find it. OCC custody also
 supports short names. Grant the Namespace access. In the
 Namespace entry, use `github-repository` with `nativeGit: "v1"`, `contents: write`,
 and `metadata: read`. Set `access: write` in the
-[Installation ceiling](../../reference/repository-credentials/access-levels.md#tokenservice-registry-example).
+[Installation ceiling](../../reference/repository-credentials/access-levels.md#credentialservice-registry-example).
 
 If you changed the registry or ceiling, restart the API and Worker to load the settings.
 You can keep the same Client.

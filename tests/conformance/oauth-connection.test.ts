@@ -119,7 +119,7 @@ test("OAuth renewal starts ten minutes before expiry, or halfway through a short
     assert.equal(Date.parse(schedule.nextRefreshAt), Date.parse(expiresAt) - leadMs);
   }
 });
-test("the Token Service keeps the first access token in custody and serializes rotation", async (t) => {
+test("the CredentialService keeps the first access token in custody and serializes rotation", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
   const provider = await controlledOAuthIssuer(t);
   const { requests } = provider;

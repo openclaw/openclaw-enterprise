@@ -208,7 +208,7 @@ export {
   SandboxWorkspaceSetupRefusedError,
   RepositorySessionWithdrawnError,
   ScopeViolationError,
-  TokenServiceSourceInputError,
+  CredentialServiceSourceInputError,
   SecretBindingDriverError,
   ServiceAccountBackendBindingError,
   ServiceAccountCredentialSecretExistsError,
@@ -229,7 +229,7 @@ export {
 export type {
   CodexPermissionDenial,
   RuntimeLogsErrorCode,
-  TokenServiceSourceInputReason,
+  CredentialServiceSourceInputReason,
 } from "./errors.ts";
 export {
   createRuntimeLogCursorCodec,

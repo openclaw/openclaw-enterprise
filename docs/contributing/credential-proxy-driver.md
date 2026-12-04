@@ -4,8 +4,8 @@
 
 For changes to native credential delivery, start with the
 [CredentialProxyDriver contract](../reference/drivers/credential-proxy.md#interface).
-When OCC selects TokenService with the bundled OpenShell Sandbox, both Sandbox
-and `credential_proxy` come from one registration. TokenService owns the
+When OCC selects CredentialService with the bundled OpenShell Sandbox, both Sandbox
+and `credential_proxy` come from one registration. CredentialService owns the
 credential lifecycle, and Sandbox enforces network policy.
 
 <a id="1-choose-the-enforcement-boundary"></a>

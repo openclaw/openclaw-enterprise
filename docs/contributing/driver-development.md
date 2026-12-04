@@ -19,7 +19,7 @@ enforce, and which failures must stop the operation:
 
 Installed npm packages can implement **Compute, Configuration, IAM, or Sandbox**.
 The bundled OpenShell Sandbox supplies Credential Proxy through the same
-registration when TokenService is selected. See
+registration when CredentialService is selected. See
 [develop a Credential Proxy Driver](credential-proxy-driver.md). Secret, Plugin,
 and ServiceAccount have bundled selections only. To change one of those
 capabilities, update its bundled implementation.

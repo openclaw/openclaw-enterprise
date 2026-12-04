@@ -85,8 +85,8 @@ exact Agent or Configuration. For admission, it checks the caller's permission
 to create or deploy the Agent. Both operations require `operate` on the exact
 Credential Source in the same Namespace.
 
-OCC requires a ready static Source and a supported TokenService and Compute
-pair. The bundled path uses OCC TokenService and Kubernetes Compute. Deployment
+OCC requires a ready static Source and a supported CredentialService and Compute
+pair. The bundled path uses OCC CredentialService and Kubernetes Compute. Deployment
 requires a Dedicated Agent for this delivery path. OCC checks authority before
 resolution and checks it again with Source ownership, readiness, and delivery
 eligibility before provider access. A failed check stops the request.

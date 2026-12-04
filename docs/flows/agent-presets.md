@@ -255,7 +255,7 @@ creation. The form keeps bindings internally and exposes channel-specific creden
 rather than a raw bindings editor.
 Model Secret references survive navigation, Agent conflicts and grant retries; passwords
 do not. Changing provider or authentication clears the selection. Existing bindings are
-reused. An unbound password enrolls a static Credential Source through TokenService when
+reused. An unbound password enrolls a static Credential Source through CredentialService when
 Dedicated OpenAI API-key or Codex-token capabilities require it; otherwise it creates
 a same-Namespace Secret. Confirmed credentials survive failures. Unknown writes clear the
 input and lock creation; check the relevant store before acting. Values never enter Agent

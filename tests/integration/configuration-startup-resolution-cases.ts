@@ -684,7 +684,7 @@ export function registerStartupDriverResolutionCases(
     const drivers = {
       ...base.drivers,
       sandbox: { id, package: id, configuration: {} },
-      token_service: { id: "occ", configuration: {} },
+      credential_service: { id: "occ", configuration: {} },
     };
     await t.test("missing ServiceAccount admin key", async (t) => {
       const chatgpt = createChatGPTInstallation(installation);
@@ -724,7 +724,7 @@ export function registerStartupDriverResolutionCases(
     });
   });
 
-  test("OpenShell TokenService requires its paired Sandbox, Proxy and Gateway in production", async (t) => {
+  test("OpenShell CredentialService requires its paired Sandbox, Proxy and Gateway in production", async (t) => {
     const registry = {
       version: 1,
       backendId: "github",
@@ -758,7 +758,7 @@ export function registerStartupDriverResolutionCases(
         ...base.backend[0].configuration,
         operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
       },
-      drivers: { sandbox: sandbox.id, token_service: "openshell" },
+      drivers: { sandbox: sandbox.id, credential_service: "openshell" },
     };
     const github = {
       id: "github",
@@ -770,7 +770,7 @@ export function registerStartupDriverResolutionCases(
       occ: base.occ,
       drivers: {
         ...base.drivers,
-        token_service: { id: "openshell", configuration: {} },
+        credential_service: { id: "openshell", configuration: {} },
       },
       backend: [gateway, github],
       repository: { id: github.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
@@ -798,7 +798,7 @@ export function registerStartupDriverResolutionCases(
       const loaded = await load(mode);
       assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repositoryId, "123");
       assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "example/project");
-      assert.ok(loaded?.openShellTokenServiceBackend?.client.hasOperatorCredentials);
+      assert.ok(loaded?.openShellCredentialServiceBackend?.client.hasOperatorCredentials);
       const delivery = loaded.credentialDeliveryRegistration;
       assert.ok(delivery);
       assert.equal(delivery.require("sandbox"), loaded.sandboxDriver);
@@ -812,7 +812,7 @@ export function registerStartupDriverResolutionCases(
     };
     await assert.rejects(
       loadWithGateway({ ...gateway, drivers: { sandbox: sandbox.id } }),
-      /token_service member must match/,
+      /credential_service member must match/,
     );
     await assert.rejects(
       loadWithGateway({

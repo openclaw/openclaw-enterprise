@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { OAuthAccountTokens } from "../../apps/controller/src/backends/credential-service/oauth-connection.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import type { PrivateSecretRef } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { OpenClawController, PostgresPlatformState } from "../../packages/occ/src/index.ts";
@@ -78,7 +78,7 @@ async function assertRenewalStopped(pool: pg.Pool, namespaceId: string, sourceId
   assert.deepEqual(rows, [{ next_refresh_at: null }]);
 }
 
-/** Exercise the upgraded account through the same controller and TokenService used after restart. */
+/** Exercise the upgraded account through the same controller and CredentialService used after restart. */
 export async function assertRetiredOAuthGrantRequiresConsent({
   applicationUrl,
   installationId,
@@ -116,7 +116,8 @@ export async function assertRetiredOAuthGrantRequiresConsent({
     await store.create(secretRef, saved);
     await store.create(device.secret_ref, privateGrant(device, new Date(0)));
     const renewedDeviceToken = randomUUID();
-    const owner = new OCCTokenServiceDriver(
+    const owner = new OCCCredentialServiceDriver(
+      // The upgrade must reuse the predecessor's configured Driver ID.
       "occ-token-service",
       installationId,
       store,
@@ -139,11 +140,11 @@ export async function assertRetiredOAuthGrantRequiresConsent({
       ),
     );
     assert.equal(
-      await controller.activateTokenServiceInstance(owner.id, "fixture-store"),
+      await controller.activateCredentialServiceInstance(owner.id, "fixture-store"),
       instanceId,
     );
     controller.registerDriver(owner);
-    controller.selectDriver("token_service", owner.id);
+    controller.selectDriver("credential_service", owner.id);
 
     const source = await controller.readCredentialSource(actorId, namespaceId, sourceId);
     assert.deepEqual(source.status, {
@@ -158,7 +159,7 @@ export async function assertRetiredOAuthGrantRequiresConsent({
     assert.deepEqual(listed.find(({ id }) => id === sourceId)?.status, source.status);
     await assert.rejects(
       owner.resolveCredential(
-        { sourceRef, tokenServiceInstanceId: instanceId },
+        { sourceRef, credentialServiceInstanceId: instanceId },
         AbortSignal.timeout(5000),
       ),
       /OAuth credential is unavailable/,
@@ -182,7 +183,7 @@ export async function assertRetiredOAuthGrantRequiresConsent({
     const renewed = await owner.resolveCredential(
       {
         sourceRef: { ...sourceRef, id: device.credential_source_id },
-        tokenServiceInstanceId: instanceId,
+        credentialServiceInstanceId: instanceId,
       },
       AbortSignal.timeout(5000),
     );

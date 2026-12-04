@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import type { OAuthAccountRef } from "../../packages/contracts/src/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { OAuthAccountTokens } from "../../apps/controller/src/backends/credential-service/oauth-connection.ts";
 import {
   discoverMcpAuthorization,
   type OAuthTransportOptions,
 } from "../../apps/controller/src/connections/mcp-discovery.ts";
-import { installDeviceTokenService } from "./device-token-service.ts";
+import { installDeviceCredentialService } from "./device-credential-service.ts";
 import type { oauthIssuerWithTransport } from "./oauth-issuer.ts";
 import { createPostgresAgentApp } from "./postgres-agent-app.mjs";
 import { createTestSecretDriver } from "./secret-driver.ts";
@@ -35,7 +35,7 @@ export async function consentFixture(
     controllerOptions: { oauthIssuer },
   });
   const { controller, state, principal, inject, pool } = context;
-  const { owner, instanceId } = await installDeviceTokenService(
+  const { owner, instanceId } = await installDeviceCredentialService(
     controller,
     state,
     secrets,

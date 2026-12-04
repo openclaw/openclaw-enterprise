@@ -19,7 +19,7 @@ import {
   type DeploymentCredentialBinding,
   type Namespace,
   type ResolvedCredential,
-  type TokenServiceSourceInstance,
+  type CredentialServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
 import {
   ActivationPendingError,
@@ -51,7 +51,7 @@ type ProjectionStatus = {
 };
 type ProjectionResult = ProjectionStatus | ProjectionFailure | "binding-changed";
 type VerifyProjection = (
-  source: TokenServiceSourceInstance,
+  source: CredentialServiceSourceInstance,
   projected: Projection,
   signal: AbortSignal,
 ) => Promise<ProjectionCheck>;
@@ -560,16 +560,16 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     if (
       !verify ||
       auth.method !== "credential_source" ||
-      !auth.tokenServiceInstanceId ||
+      !auth.credentialServiceInstanceId ||
       !modelSource ||
       auth.sourceId !== modelSource.id ||
       !bindingExists ||
       source.namespaceId !== context.namespace.id
     ) {
-      return { unavailable: "Strands Box needs the recorded TokenService and Source." };
+      return { unavailable: "Strands Box needs the recorded CredentialService and Source." };
     }
     const check = await verify(
-      { sourceRef: source, tokenServiceInstanceId: auth.tokenServiceInstanceId },
+      { sourceRef: source, credentialServiceInstanceId: auth.credentialServiceInstanceId },
       projected,
       context.signal,
     );

@@ -919,7 +919,7 @@ function narrowNativeGitPermissions(
   });
 }
 
-/** Narrow TokenService Source permissions to capabilities reachable through staged OpenShell policy. */
+/** Narrow CredentialService Source permissions to capabilities reachable through staged OpenShell policy. */
 function narrowGitHubRepositorySourcePermissions(
   selected: readonly NonNullable<ReturnType<typeof resolveRepositoryNamespacePolicy>>[],
   permissions: Readonly<Record<string, string>>,

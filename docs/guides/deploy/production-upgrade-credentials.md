@@ -6,7 +6,7 @@ Source type and ID, Agent binding, active revision, retained Agent revisions wit
 Repository credentials, and pending operation. Omit credential values. A retained standalone v8 Agent
 revision blocks migration if it has Repository credentials without Source-backed
 authorization, even after Stop. Legacy Gateway OAuth client-credentials tool
-Sources are dropped and have no TokenService
+Sources are dropped and have no CredentialService
 successor. Obtain an approved disposition for retained revisions and a replacement
 workflow for those tools before starting the cutover. Keep the inventory for
 the OpenShell operator. Existing OAuth grant or confidential Client custody
@@ -17,8 +17,8 @@ This includes protected Git tokens that the issuer still needs to retire.
 [Upgrade preflight](../../flows/coordinated-production-upgrade.md#1-prepare-the-candidate)
 checks for unsettled legacy Proxy work before shutdown. The migration checks again.
 
-If OpenShell registered both the legacy Proxy and TokenService, stop all Agents
-on that registration, including those that used only TokenService. Removing
+If OpenShell registered both the legacy Proxy and CredentialService, stop all Agents
+on that registration, including those that used only CredentialService. Removing
 the legacy settings changes the registration. Keep the Sandbox Driver ID and
 implementation for cleanup, then deploy new revisions after the upgrade.
 
@@ -32,12 +32,12 @@ changes. Review and rehearse a coordinated upgrade with the target chart,
 controller, and Installation settings. Use the [Installation-change guide](production-installation-changes.md)
 for Secret and checksum handling only; do not apply its old-controller upgrade
 unchanged. Follow the [controller upgrade safeguards](production-upgrade.md#upgrade-the-control-plane).
-Select [TokenService and a Sandbox that provides Credential Proxy](../../reference/drivers/selection.md#supported-selections),
+Select [CredentialService and a Sandbox that provides Credential Proxy](../../reference/drivers/selection.md#supported-selections),
 such as OpenShell or Strands Box. OCC registers the paired proxy automatically.
 Include the required model provider endpoints (such as `api.openai.com:443`) for each
 exact Harness binary (for example, the architecture-specific Codex binary or
 `/usr/local/bin/node` for OpenClaw) in [`sandboxNetworkPolicyCeiling`](../../reference/sandbox-policies.md);
-otherwise Agent deployments using TokenService and the native Credential Proxy fail
+otherwise Agent deployments using CredentialService and the native Credential Proxy fail
 with `409`. For Codex, automatic first-deploy admission requires exactly one
 ceiling-qualified Codex executable for the preset requests; if a mixed-architecture
 ceiling permits both stock Codex binaries, save an exact Agent grant for the

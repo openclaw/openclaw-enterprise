@@ -79,6 +79,7 @@ export const RegisterGoogleOAuthClient = story("credentialsRegisterGoogleClient"
 export const RegisterMcpOAuthClient = story("credentialsRegisterFromMcp");
 export const MissingPublicOrigin = story("credentialsCallbackUnavailable");
 export const RegisterGitHubApp = story("credentialsRegisterGitHubApp");
+export const GitHubAppRegistrationUnavailable = story("credentialsGitHubRegistrationUnavailable");
 export const DiscoverGitHubApp = story("credentialsDiscoverGitHubApp");
 export const NoGitHubInstallations = story("credentialsDiscoverEmpty");
 export const GitHubPreviewFailed = story("credentialsDiscoverFailed");

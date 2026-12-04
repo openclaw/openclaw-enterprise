@@ -51,7 +51,7 @@ deploy a new revision. This also applies to Agents without Google.
 
 Dedicated OpenClaw reads bundled material from the controller and runtime images.
 It resolves imported releases from the Agent’s Namespace by digest. Compute prepares the Google skill and worker CLI, or the Slack
-worker MCP server and selected tool filter. TokenService resolves each admitted
+worker MCP server and selected tool filter. CredentialService resolves each admitted
 Source and the selected Proxy supplies its credential under the Sandbox policy.
 See [Credential Sources](../credential-sources.md) and the
 [Dedicated Agent Gmail checks](../../testing/plugins.md#verify-google-workspace-delivery).
@@ -121,7 +121,7 @@ and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 ### Google Workspace requests
 
 Select a Google OAuth Source in the Plugin account slot. Either OCC or OpenShell
-TokenService can hold the grant. OCC admits the intersection of reviewed Plugin
+CredentialService can hold the grant. OCC admits the intersection of reviewed Plugin
 requests and the current Connection Template, subject to the deployment policy.
 The Dedicated OpenClaw worker passes the selected account's placeholder to
 `gog`. The OpenShell Credential Proxy supplies the bearer. Public API discovery

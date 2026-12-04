@@ -7,13 +7,13 @@ import { ResourceStateConflictError } from "./errors.ts";
 import type { StoredCredentialClient } from "./ports/credential-clients.ts";
 
 function owner(client: StoredCredentialClient) {
-  const tokenServiceInstanceId = client.tokenServiceInstanceId;
-  if (!tokenServiceInstanceId) {
+  const credentialServiceInstanceId = client.credentialServiceInstanceId;
+  if (!credentialServiceInstanceId) {
     throw new ResourceStateConflictError("This client has no private material.");
   }
   return {
     id: client.id,
-    tokenServiceInstanceId,
+    credentialServiceInstanceId,
     ...(client.namespaceId !== undefined && { namespaceId: client.namespaceId }),
     ...(client.registrationRef !== undefined && { registrationRef: client.registrationRef }),
     ...(client.backendRef !== undefined && { backendRef: client.backendRef }),

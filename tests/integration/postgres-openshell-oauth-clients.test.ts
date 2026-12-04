@@ -7,7 +7,7 @@ import {
   openShellSourceCredentialEnvironment,
 } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import { supportsOpenShellRenewal } from "../../apps/controller/src/drivers/token-service/openshell/refresh.ts";
+import { supportsOpenShellRenewal } from "../../apps/controller/src/drivers/credential-service/openshell/refresh.ts";
 import {
   ActivationPendingError,
   CredentialDeploymentFailedError,
@@ -16,15 +16,15 @@ import { controlledOAuthIssuer, type ControlledTokenRequest } from "../helpers/o
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import {
   checkWorkspaceMembership,
-  createPostgresOpenShellTokenService,
-} from "../helpers/postgres-openshell-token-service.ts";
+  createPostgresOpenShellCredentialService,
+} from "../helpers/postgres-openshell-credential-service.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
 const publicOrigin = "https://occ-connections.test";
 type ConfidentialMethod = "client_secret_basic" | "client_secret_post";
 
 function required(name: string): string {
-  const path = process.env[`OCC_TEST_OPENSHELL_TOKEN_SERVICE_${name}`];
+  const path = process.env[`OCC_TEST_OPENSHELL_CREDENTIAL_SERVICE_${name}`];
   assert.ok(path, `Missing OpenShell OAuth input ${name}`);
   return path;
 }
@@ -133,7 +133,7 @@ function registerTestClient(
 
 const options = {
   skip:
-    process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_RENEWABLE === "1"
+    process.env.OCC_TEST_OPENSHELL_CREDENTIAL_SERVICE_RENEWABLE === "1"
       ? false
       : "requires a disposable PostgreSQL database, loopback OpenShell Gateway and trusted issuer",
   timeout: 180_000,
@@ -145,7 +145,10 @@ async function createFixture(t: TestContext) {
     certPath: required("ISSUER_CERT_FILE"),
     keyPath: required("ISSUER_KEY_FILE"),
   });
-  const setup = await createPostgresOpenShellTokenService(t, { publicOrigin, operatorTls: true });
+  const setup = await createPostgresOpenShellCredentialService(t, {
+    publicOrigin,
+    operatorTls: true,
+  });
   const { client, namespaceId } = setup;
   assert.ok(client instanceof GrpcOpenShellGatewayClient);
   const base = `/namespaces/${namespaceId}`;
@@ -223,7 +226,7 @@ async function rejectUnsupportedClients(fixture: Fixture) {
     oauthClientId: publicClient.json().data.id,
   });
   assert.equal(denied.statusCode, 409, denied.body);
-  assert.match(denied.body, /selected TokenService cannot renew OAuth grants/);
+  assert.match(denied.body, /selected CredentialService cannot renew OAuth grants/);
   const unknown = await inject("POST", base + "/connections", {
     connectionTemplateId: externalId,
     oauthClientId: `ccr_${randomUUID()}`,
@@ -333,10 +336,10 @@ async function checkUnpublishedSource(fixture: Fixture, location: URL, refreshCo
   );
   assert.equal(sources.length, 1);
   const pending = sources[0]!;
-  assert.ok(pending.ownerCapability === "token_service");
+  assert.ok(pending.ownerCapability === "credential_service");
   const source = {
     sourceRef: { kind: "credential_source" as const, id: pending.id, namespaceId },
-    tokenServiceInstanceId: pending.tokenServiceInstanceId,
+    credentialServiceInstanceId: pending.credentialServiceInstanceId,
   };
   assert.equal(pending.state, "registering");
   const listed = await inject("GET", sourcePath + "/" + pending.id);
@@ -609,7 +612,9 @@ async function checkPublicRecords({ pool, namespaceId }: Fixture, registration: 
   );
   visible.push(JSON.stringify(audit.rows));
   const responses = visible.join("\n");
-  assert.ok(!responses.includes("backendRef") && !responses.includes("tokenServiceInstanceId"));
+  assert.ok(
+    !responses.includes("backendRef") && !responses.includes("credentialServiceInstanceId"),
+  );
   for (const value of [...privateValues, ...Object.values(backendRef)]) {
     assert.ok(
       !responses.includes(value),
@@ -651,7 +656,7 @@ async function exerciseConfidentialClient(
   if (method === "client_secret_basic") {
     await checkWorkspaceMembership(t, fixture, {
       sourceRef: { kind: "credential_source", namespaceId: fixture.namespaceId, id: first.id },
-      tokenServiceInstanceId: fixture.controller.currentTokenServiceInstanceId(),
+      credentialServiceInstanceId: fixture.controller.currentCredentialServiceInstanceId(),
     });
     // Two accounts share one Client secret but must rotate their grants independently.
     const second = await connectAccount(fixture, registration);
@@ -702,7 +707,7 @@ test(
     const account = await connectAccount(fixture, registration);
     const instance = {
       sourceRef: { kind: "credential_source", namespaceId, id: account.id },
-      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+      credentialServiceInstanceId: controller.currentCredentialServiceInstanceId(),
     } as const;
     const path = `${sourcePath}/${account.id}`;
 
@@ -747,7 +752,7 @@ test("OpenShell retires an OAuth Source while its Workspace is terminating", opt
 
   const instance = {
     sourceRef: { kind: "credential_source", namespaceId, id: account.id },
-    tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+    credentialServiceInstanceId: controller.currentCredentialServiceInstanceId(),
   } as const;
   await assert.rejects(owner.resolveNativeProvider(instance, signal), /Workspace/);
   const provider = await owner.resolveNativeProvider(instance, signal, "withdrawal");

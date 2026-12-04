@@ -3,7 +3,7 @@
 OpenClaw Control Plane (OCC) freezes HTTPS grants on each Agent revision.
 See [setup](../guides/repository-credentials.md) and [credential delivery](../design/credential-proxy-architecture.md).
 
-## Native OpenShell Git with TokenService
+## Native OpenShell Git with CredentialService
 
 Dedicated Codex and Dedicated OpenClaw (service mode) can share a short-lived
 token. The Credential Proxy enforces [each Agent’s operations](repository-credentials/access-levels.md).
@@ -52,7 +52,7 @@ by ID in `drivers.repo`. Its [contract](../../packages/contracts/src/drivers/rep
 - `listOptions` lists approved repositories and profiles for the Namespace.
 - `resolve` checks the selection against Namespace policy and returns the bindings and duration.
 
-For native OpenShell Git, select `repository` with the TokenService and paired
+For native OpenShell Git, select `repository` with the CredentialService and paired
 Sandbox and native Credential Proxy. For the prepared sender, select
 `repository.nativeSender` with `repository.preparedGitHub`. Controller startup
 rejects the legacy Installation-level `drivers.repo` setting. Drain accepted
@@ -127,7 +127,7 @@ The API, worker and service share an immutable, versioned ConfigMap at
 
 Use platform Namespace IDs. All repositories share one numeric App ID and
 installation ID. OCC uses the installation ID to set the Client's token URL.
-Only TokenService with `github-repository` and `nativeGit: "v1"` accepts short
+Only CredentialService with `github-repository` and `nativeGit: "v1"` accepts short
 names. Otherwise supply `owner/repo` and numeric IDs. Keep references, names
 and IDs unique. Limits are 1,000 repositories, 128 Namespace policies per
 repository and 4,096 policies total.
@@ -193,7 +193,7 @@ Keep the App key there and retain the existing approval scope. The development
 `github-token` backend requires both its configuration opt-in and
 `--development-authority`. See [development token authority](repository-credentials/development-token.md).
 
-## Token Service lifecycle
+## CredentialService lifecycle
 
 For native Git, OCC chooses an authorized Source with the same Client,
 installation, repository set and required permissions, or creates one.

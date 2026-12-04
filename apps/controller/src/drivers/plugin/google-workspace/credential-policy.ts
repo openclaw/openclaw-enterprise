@@ -85,7 +85,7 @@ export const googleWorkspaceCredentialPolicy = {
     template?: ConnectionTemplateVersion,
   ): boolean {
     return (
-      source.ownerCapability === "token_service" &&
+      source.ownerCapability === "credential_service" &&
       source.state === "ready" &&
       source.type === "oauth2-refresh-token" &&
       source.consent.kind === "connection_template" &&

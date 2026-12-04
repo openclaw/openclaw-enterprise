@@ -151,10 +151,10 @@ key with a fresh key from the Secret. Neither proof nor key enters the release
 ConfigMap. Verify procfs masks separately.
 
 Credential Proxy checks CREATE replies, rereads the Secret even after lost
-replies and preserves it on adoption. TokenService verifies values and versions.
+replies and preserves it on adoption. CredentialService verifies values and versions.
 The Worker rechecks authority. Immediately before each Secret or release CREATE,
 it rechecks the selected Drivers, verifier and observer. For first release it
-matches staged Git expiry against TokenService and checks the earliest deadline.
+matches staged Git expiry against CredentialService and checks the earliest deadline.
 Expiry blocks CREATE (`CREDENTIAL_ACTIVATION_PENDING`). Persistent delay fails
 at the convergence deadline (normally 15 minutes). Static credentials have no
 staged deadline. Validity can change during the write.
@@ -165,7 +165,7 @@ confirms Pod and credential removal before settling withdrawal.
 
 ### Git renewal after release
 
-TokenService saves the replacement before the Proxy writes the refresh Secret.
+CredentialService saves the replacement before the Proxy writes the refresh Secret.
 The Worker checks custody before and after reading it. Version, value and effective
 expiry must match. The local issuer checks the clock before serving the token.
 

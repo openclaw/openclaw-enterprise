@@ -7,12 +7,12 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
 import {
   InMemoryPlatformState,
   OpenClawController,
-  TokenServiceSourceInputError,
+  CredentialServiceSourceInputError,
   type ControllerOptions,
 } from "../../packages/occ/src/index.ts";
 import {
@@ -1237,11 +1237,11 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     });
     const namespace = await bootstrapNamespace(fixture);
     const controller = fixture.controller();
-    const instanceId = await controller.activateTokenServiceInstance(
+    const instanceId = await controller.activateCredentialServiceInstance(
       "gateway-source-owner",
       randomUUID(),
     );
-    const owner = new OCCTokenServiceDriver(
+    const owner = new OCCCredentialServiceDriver(
       "gateway-source-owner",
       controller.installation.id,
       fixture.secretDriver.privateSecrets,
@@ -1249,7 +1249,7 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
       fixture.platformState,
     );
     controller.registerDriver(owner);
-    controller.selectDriver("token_service", owner.id);
+    controller.selectDriver("credential_service", owner.id);
     const sources = `/namespaces/${namespace.id}/credential-sources`;
     const source = await request(fixture.app, "POST", sources, {
       schema: CredentialSourceResponse,
@@ -1414,12 +1414,12 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
   });
   const admitted = await deploy();
   assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
-  assert.equal(JSON.stringify(admitted.body).includes("gatewayTokenServiceInstanceId"), false);
+  assert.equal(JSON.stringify(admitted.body).includes("gatewayCredentialServiceInstanceId"), false);
   const revisionId = asRecord(admitted.data)?.id;
   const revision = await fixture
     .controller()
     .getRevision(fixture.principal.id, namespace.id, agent.id, revisionId as string);
-  assert.equal(revision.gatewayTokenServiceInstanceId, active.instanceId);
+  assert.equal(revision.gatewayCredentialServiceInstanceId, active.instanceId);
   assert.equal(
     revision.secretDriverId,
     undefined,
@@ -1571,8 +1571,11 @@ test("credential source writes commit one value-free audit row each", async (t) 
   const namespace = await bootstrapNamespace(fixture);
   const controller = fixture.controller();
   const store = fixture.secretDriver.privateSecrets;
-  const instanceId = await controller.activateTokenServiceInstance("audit-owner", randomUUID());
-  const owner = new OCCTokenServiceDriver(
+  const instanceId = await controller.activateCredentialServiceInstance(
+    "audit-owner",
+    randomUUID(),
+  );
+  const owner = new OCCCredentialServiceDriver(
     "audit-owner",
     controller.installation.id,
     store,
@@ -1580,7 +1583,7 @@ test("credential source writes commit one value-free audit row each", async (t) 
     fixture.platformState,
   );
   controller.registerDriver(owner);
-  controller.selectDriver("token_service", owner.id);
+  controller.selectDriver("credential_service", owner.id);
   // Observe the real private store reference so deletion proves custody is removed, not merely
   // that the public Source record has disappeared.
   const storeCreate = t.mock.method(store, "create");
@@ -1596,7 +1599,7 @@ test("credential source writes commit one value-free audit row each", async (t) 
   const custodyRef = storeCreate.mock.calls[0]!.arguments[0];
   const source = {
     sourceRef: created.data.ref,
-    tokenServiceInstanceId: instanceId,
+    credentialServiceInstanceId: instanceId,
   };
   const resolve = async () =>
     (await owner.resolveCredential(source, AbortSignal.timeout(5_000))).credential;
@@ -1637,9 +1640,9 @@ test("credential source writes commit one value-free audit row each", async (t) 
   assert.equal(audit.includes(rotated), false);
 });
 
-test("HTTP static source POST and PATCH surface TokenService CR/LF refusals while redacting driver text and preserving OCC multiline support", async () => {
+test("HTTP static source POST and PATCH surface CredentialService CR/LF refusals while redacting driver text and preserving OCC multiline support", async () => {
   const lineBreakMessage =
-    "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF).";
+    "Static credentials for this CredentialService must not contain carriage returns (CR) or line feeds (LF).";
   const defaultInputMessage =
     "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.";
   const leakedDriverDetail = `internal-driver-detail-${randomUUID()}`;
@@ -1647,11 +1650,11 @@ test("HTTP static source POST and PATCH surface TokenService CR/LF refusals whil
   const singleLineFixture = await createFixture();
   const singleLineNamespace = await bootstrapNamespace(singleLineFixture);
   const singleLineController = singleLineFixture.controller();
-  const singleLineInstanceId = await singleLineController.activateTokenServiceInstance(
+  const singleLineInstanceId = await singleLineController.activateCredentialServiceInstance(
     "single-line-owner",
     randomUUID(),
   );
-  const baseOwner = new OCCTokenServiceDriver(
+  const baseOwner = new OCCCredentialServiceDriver(
     "single-line-owner",
     singleLineController.installation.id,
     singleLineFixture.secretDriver.privateSecrets,
@@ -1660,39 +1663,39 @@ test("HTTP static source POST and PATCH surface TokenService CR/LF refusals whil
   );
   const singleLineOwner = Object.assign(Object.create(baseOwner), {
     async createSource(
-      input: Parameters<OCCTokenServiceDriver["createSource"]>[0],
+      input: Parameters<OCCCredentialServiceDriver["createSource"]>[0],
       signal: AbortSignal,
     ) {
       if (input.type === "static" && /[\r\n]/.test(input.secret)) {
-        throw new TokenServiceSourceInputError(
+        throw new CredentialServiceSourceInputError(
           `${leakedDriverDetail}:${input.secret}`,
           "line_break_not_allowed",
         );
       }
       if (input.type === "static" && input.secret === "oversized-sentinel") {
-        throw new TokenServiceSourceInputError(`${leakedDriverDetail}:${input.secret}`);
+        throw new CredentialServiceSourceInputError(`${leakedDriverDetail}:${input.secret}`);
       }
       return baseOwner.createSource(input, signal);
     },
     async updateSource(
-      instance: Parameters<OCCTokenServiceDriver["updateSource"]>[0],
-      update: Parameters<OCCTokenServiceDriver["updateSource"]>[1],
+      instance: Parameters<OCCCredentialServiceDriver["updateSource"]>[0],
+      update: Parameters<OCCCredentialServiceDriver["updateSource"]>[1],
       signal: AbortSignal,
     ) {
       if (update.secret !== undefined && /[\r\n]/.test(update.secret)) {
-        throw new TokenServiceSourceInputError(
+        throw new CredentialServiceSourceInputError(
           `${leakedDriverDetail}:${update.secret}`,
           "line_break_not_allowed",
         );
       }
       if (update.secret === "oversized-sentinel") {
-        throw new TokenServiceSourceInputError(`${leakedDriverDetail}:${update.secret}`);
+        throw new CredentialServiceSourceInputError(`${leakedDriverDetail}:${update.secret}`);
       }
       return baseOwner.updateSource(instance, update, signal);
     },
   });
   singleLineController.registerDriver(singleLineOwner);
-  singleLineController.selectDriver("token_service", singleLineOwner.id);
+  singleLineController.selectDriver("credential_service", singleLineOwner.id);
 
   const singleLineSources = `/namespaces/${singleLineNamespace.id}/credential-sources`;
   for (const rejectedSecret of ["synthetic-token\n", "synthetic-token\r", "line1\r\nline2"]) {
@@ -1732,11 +1735,11 @@ test("HTTP static source POST and PATCH surface TokenService CR/LF refusals whil
   const occFixture = await createFixture();
   const occNamespace = await bootstrapNamespace(occFixture);
   const occController = occFixture.controller();
-  const occInstanceId = await occController.activateTokenServiceInstance(
+  const occInstanceId = await occController.activateCredentialServiceInstance(
     "occ-multiline",
     randomUUID(),
   );
-  const occOwner = new OCCTokenServiceDriver(
+  const occOwner = new OCCCredentialServiceDriver(
     "occ-multiline",
     occController.installation.id,
     occFixture.secretDriver.privateSecrets,
@@ -1744,7 +1747,7 @@ test("HTTP static source POST and PATCH surface TokenService CR/LF refusals whil
     occFixture.platformState,
   );
   occController.registerDriver(occOwner);
-  occController.selectDriver("token_service", occOwner.id);
+  occController.selectDriver("credential_service", occOwner.id);
   const occSources = `/namespaces/${occNamespace.id}/credential-sources`;
   const multilineInitial = "-----BEGIN TEST KEY-----\nline-1\r\n-----END TEST KEY-----\n";
   const multilineRotated = "-----BEGIN TEST KEY-----\nline-2\n-----END TEST KEY-----\n";
@@ -1755,7 +1758,7 @@ test("HTTP static source POST and PATCH surface TokenService CR/LF refusals whil
   assert.equal(occCreated.status, 201, JSON.stringify(occCreated.body));
   const occSourceInstance = {
     sourceRef: occCreated.data.ref,
-    tokenServiceInstanceId: occInstanceId,
+    credentialServiceInstanceId: occInstanceId,
   };
   assert.equal(
     (await occOwner.resolveCredential(occSourceInstance, AbortSignal.timeout(5_000))).credential,

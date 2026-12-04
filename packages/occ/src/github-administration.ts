@@ -162,7 +162,7 @@ export function createGitHubAdministration(
       const store = state.credentialClients;
       const client = await store.lockForGitHubReview(id);
       requireLiveClient(client);
-      integration(client.tokenServiceInstanceId);
+      integration(client.credentialServiceInstanceId);
       if ((await store.lockGitHubPolicy()) !== input.version) {
         throw changed();
       }

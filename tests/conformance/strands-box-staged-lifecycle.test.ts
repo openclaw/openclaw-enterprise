@@ -20,13 +20,13 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
-import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { OAuthGrantStore } from "../../apps/controller/src/backends/credential-service/oauth-connection.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
+import { installCredentialServiceDriver } from "../../apps/controller/src/composition/credential-service.ts";
 import { SandboxNetworkPolicyConfiguration } from "../../packages/contracts/src/index.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import {
@@ -97,14 +97,14 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   const base = createInstallationDriverConfiguration();
   const drivers = await loadInstallationFile(t, {
     ...base,
-    drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
+    drivers: { ...base.drivers, credential_service: { id: "occ", configuration: {} } },
   });
   assert.ok(drivers);
   const runtime = { ...drivers, secretDriver };
   const bootstrap = new OpenClawController(installation, { state: store });
-  await installTokenServiceDriver(bootstrap, runtime, store);
-  const owner = bootstrap.selectedDriver("token_service");
-  const instanceId = bootstrap.currentTokenServiceInstanceId();
+  await installCredentialServiceDriver(bootstrap, runtime, store);
+  const owner = bootstrap.selectedDriver("credential_service");
+  const instanceId = bootstrap.currentCredentialServiceInstanceId();
   const creation = t.mock.method(privateSecrets, "create");
   const observerBinding = t.mock.method(StrandsBoxSandboxDriver.prototype, "bindMaterialObserver");
   const {
@@ -139,7 +139,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   const transportToken = randomUUID();
   const sourceInstance = {
     sourceRef: deployment.bindings[0]!.sourceRef,
-    tokenServiceInstanceId: instanceId,
+    credentialServiceInstanceId: instanceId,
   };
   const { version } = await owner.resolveCredential(sourceInstance, t.signal);
   assert.ok(version);
@@ -308,12 +308,12 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       })),
     });
     controller.installDriver(registration, ["sandbox", "credential_proxy"]);
-    await installTokenServiceDriver(
+    await installCredentialServiceDriver(
       controller,
       { ...runtime, credentialDeliveryRegistration: registration },
       store,
     );
-    assert.equal(controller.currentTokenServiceInstanceId(), instanceId);
+    assert.equal(controller.currentCredentialServiceInstanceId(), instanceId);
     return controller;
   }
   const verifierBinding = t.mock.method(proxy, "bindProjectionVerifier");
@@ -412,7 +412,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     },
   );
   assert.equal(resources.has(materialKey), false);
-  const replacement = new OCCTokenServiceDriver(
+  const replacement = new OCCCredentialServiceDriver(
     "other-owner",
     installationId,
     privateSecrets,
@@ -436,17 +436,17 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       {
         action: "sandbox only",
         change: () => {
-          const tokenService = controller.selectedDriver("token_service");
+          const credentialService = controller.selectedDriver("credential_service");
           controller.selectDriver("sandbox", otherSandbox.id);
           assert.equal(controller.selectedDriver("sandbox"), otherSandbox);
           assert.equal(controller.selectedDriver("credential_proxy"), proxy);
-          assert.equal(controller.selectedDriver("token_service"), tokenService);
+          assert.equal(controller.selectedDriver("credential_service"), credentialService);
         },
         error: DependencyUnavailableError,
       },
       {
         action: "owner change",
-        change: () => controller.selectDriver("token_service", replacement.id),
+        change: () => controller.selectDriver("credential_service", replacement.id),
         error: DependencyUnavailableError,
       },
       {
@@ -477,7 +477,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         const abort = new AbortController();
         t.after(() => {
           controller.selectDriver("sandbox", driver.id);
-          controller.selectDriver("token_service", owner.id);
+          controller.selectDriver("credential_service", owner.id);
           controller.selectDriver("credential_proxy", proxy.id);
           proxy.bindProjectionVerifier(verify);
           driver.bindMaterialObserver(observer);
@@ -494,7 +494,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         };
         t.mock.method(controller, "selectedDriver", (capability: Parameters<typeof select>[0]) => {
           const selected = select(capability);
-          if (capability === "token_service" && ++checks === 2) {
+          if (capability === "credential_service" && ++checks === 2) {
             queueMicrotask(late ? () => queueMicrotask(apply) : apply);
           }
           return selected;
@@ -649,7 +649,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   await checkDispatch(releaseKey, (signal) => driver.activateStagedHarness({ ...context, signal }));
   await t.test("an owner change during verification blocks release", async (t) => {
-    const replacement = new OCCTokenServiceDriver(
+    const replacement = new OCCCredentialServiceDriver(
       "replacement",
       installationId,
       privateSecrets,
@@ -658,17 +658,17 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     );
     controller.registerDriver(replacement);
     t.after(() => {
-      controller.selectDriver("token_service", owner.id);
+      controller.selectDriver("credential_service", owner.id);
     });
     const read = privateSecrets.withValue.bind(privateSecrets);
     const changeSelection: typeof read = async (ref, use) => {
       const result = await read(ref, use);
-      controller.selectDriver("token_service", replacement.id);
+      controller.selectDriver("credential_service", replacement.id);
       return result;
     };
     const reads = t.mock.method(privateSecrets, "withValue", changeSelection);
     await assert.rejects(driver.activateStagedHarness(context), DependencyUnavailableError);
-    assert.equal(controller.selectedDriver("token_service"), replacement);
+    assert.equal(controller.selectedDriver("credential_service"), replacement);
     assert.equal(resources.has(releaseKey), false);
     await assert.rejects(proxy.getDeploymentStatus(context, expected), DependencyUnavailableError);
     assert.equal(reads.mock.callCount(), 1);
@@ -689,7 +689,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     await privateSecrets.update(sourceStorage, "{" + randomUUID());
     const conflict = {
       name: "ResourceStateConflictError",
-      message: "The stored TokenService credential is invalid.",
+      message: "The stored CredentialService credential is invalid.",
     };
     await assert.rejects(owner.resolveCredential(sourceInstance, t.signal), conflict);
     await assert.rejects(driver.activateStagedHarness(context), conflict);
@@ -799,11 +799,11 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), /Release reply lost/);
   lostRelease.mock.restore();
   receipt = { ...report, released: true };
-  // A fresh TokenService can verify the held material from durable inputs.
+  // A fresh CredentialService can verify the held material from durable inputs.
   // Recovery must not depend on remembering the key used during creation.
   const recovered = await startController();
-  const recoveredOwner = recovered.selectedDriver("token_service");
-  assert.ok(recoveredOwner instanceof OCCTokenServiceDriver);
+  const recoveredOwner = recovered.selectedDriver("credential_service");
+  assert.ok(recoveredOwner instanceof OCCCredentialServiceDriver);
   const recoveryChecks = t.mock.method(recoveredOwner, "verifyStaticProjection");
   const committed = resources.get(releaseKey);
   assert.ok(committed);
@@ -916,7 +916,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const secondRotatingSourceId = "cs_" + randomUUID();
   const namespaceId = staged.revision.namespaceId;
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const credentialServiceInstanceId = staged.revision.harnessAuth.credentialServiceInstanceId!;
   const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
   const multiOptions = {
     ...stagedOptions,
@@ -1013,11 +1013,11 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       ...staged.revision,
       credentialDeployment: multiDeployment,
       credentialSources: [
-        { sourceId, sourceType: "static" as const, tokenServiceInstanceId },
+        { sourceId, sourceType: "static" as const, credentialServiceInstanceId },
         {
           sourceId: repoSourceId,
           sourceType: "github-app-installation" as const,
-          tokenServiceInstanceId,
+          credentialServiceInstanceId,
         },
       ],
     },
@@ -1792,12 +1792,12 @@ test("Strands Box staged repository revision skips OpenShell inspectedWorkspace 
       {
         sourceId,
         sourceType: "static" as const,
-        tokenServiceInstanceId: "issuer",
+        credentialServiceInstanceId: "issuer",
       },
       {
         sourceId: repoSourceId,
         sourceType: "github-app-installation" as const,
-        tokenServiceInstanceId: "issuer",
+        credentialServiceInstanceId: "issuer",
         scope: {
           installationId: "12345",
           appId: "67890",
@@ -1971,7 +1971,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
     },
   };
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
-  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const credentialServiceInstanceId = staged.revision.harnessAuth.credentialServiceInstanceId!;
 
   const driver = new StrandsBoxSandboxDriver(options, {
     id: deployment.driver.id,
@@ -1989,17 +1989,17 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
       ...staged.revision,
       credentialDeployment: directDeployment,
       credentialSources: [
-        { sourceId, sourceType: "static" as const, tokenServiceInstanceId },
+        { sourceId, sourceType: "static" as const, credentialServiceInstanceId },
         {
           sourceId: staticDirectId,
           sourceType: "static" as const,
-          tokenServiceInstanceId,
+          credentialServiceInstanceId,
           connectionTemplate: { id: "tpl_stripe", version: 1 },
         },
         ...oauth.map(({ binding }, i) => ({
           sourceId: binding.sourceRef.id,
           sourceType: "oauth2-refresh-token" as const,
-          tokenServiceInstanceId,
+          credentialServiceInstanceId,
           connectionTemplate: { id: i === 0 ? "tpl_linear" : `tpl_linear_${i}`, version: 1 },
         })),
       ],
@@ -2673,14 +2673,14 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
   const base = createInstallationDriverConfiguration();
   const drivers = await loadInstallationFile(t, {
     ...base,
-    drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
+    drivers: { ...base.drivers, credential_service: { id: "occ", configuration: {} } },
   });
   assert.ok(drivers);
   const runtime = { ...drivers, secretDriver };
   const bootstrap = new OpenClawController(installation, { state: store });
-  await installTokenServiceDriver(bootstrap, runtime, store);
-  const owner = bootstrap.selectedDriver("token_service");
-  const instanceId = bootstrap.currentTokenServiceInstanceId();
+  await installCredentialServiceDriver(bootstrap, runtime, store);
+  const owner = bootstrap.selectedDriver("credential_service");
+  const instanceId = bootstrap.currentCredentialServiceInstanceId();
 
   const {
     staged,
@@ -2736,7 +2736,7 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       displayName: "GitHub App Client",
       appId: "12345",
       allowedTokenUrls: ["https://api.github.com/app/installations/67890/access_tokens"],
-      tokenServiceInstanceId: instanceId,
+      credentialServiceInstanceId: instanceId,
       createdAt: now,
     });
     await unit.connectionTemplates.createConnectionTemplate({
@@ -2763,9 +2763,9 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       id: oauthSourceId,
       namespaceId,
       name: "Direct OAuth",
-      ownerCapability: "token_service",
+      ownerCapability: "credential_service",
       type: "oauth2-refresh-token",
-      tokenServiceInstanceId: instanceId,
+      credentialServiceInstanceId: instanceId,
       connectionTemplateId: templateId,
       credentialClientId: oauthClientId,
       consent: {
@@ -2783,9 +2783,9 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       id: githubSourceId,
       namespaceId,
       name: "GitHub App",
-      ownerCapability: "token_service",
+      ownerCapability: "credential_service",
       type: "github-app-installation",
-      tokenServiceInstanceId: instanceId,
+      credentialServiceInstanceId: instanceId,
       credentialClientId: githubClientId,
       scope: {
         appId: "12345",
@@ -2905,17 +2905,17 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       {
         sourceId: modelSourceId,
         sourceType: "static" as const,
-        tokenServiceInstanceId: instanceId,
+        credentialServiceInstanceId: instanceId,
       },
       {
         sourceId: githubSourceId,
         sourceType: "github-app-installation" as const,
-        tokenServiceInstanceId: instanceId,
+        credentialServiceInstanceId: instanceId,
       },
       {
         sourceId: oauthSourceId,
         sourceType: "oauth2-refresh-token" as const,
-        tokenServiceInstanceId: instanceId,
+        credentialServiceInstanceId: instanceId,
         connectionTemplate: { id: templateId, version: 1 },
       },
     ],
@@ -3013,7 +3013,7 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
     ["iam"],
   );
   controller.installDriver(registration, ["sandbox", "credential_proxy"]);
-  await installTokenServiceDriver(
+  await installCredentialServiceDriver(
     controller,
     { ...runtime, credentialDeliveryRegistration: registration },
     store,

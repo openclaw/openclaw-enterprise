@@ -33,8 +33,8 @@ Set the following Helm values for this profile.
 Remove the retired `egressAuthority` and `openshellGit` keys from the Helm values.
 The chart rejects either key even when disabled.
 
-In the Installation configuration, select a TokenService under
-`drivers.token_service` and use the bundled Kubernetes Compute, Configuration,
+In the Installation configuration, select a CredentialService under
+`drivers.credential_service` and use the bundled Kubernetes Compute, Configuration,
 and OpenShell Sandbox Drivers. Set `gatewayRouting` in the Compute Driver
 configuration and omit `executionCluster`. Configure a fixed HTTPS endpoint on
 the [OpenShell Backend](../../backends.md#openshell-gateway) with `auth.mode` set

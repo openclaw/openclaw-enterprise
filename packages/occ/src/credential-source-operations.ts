@@ -12,7 +12,7 @@ import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   credentialSourceMetadata,
   githubAppCredentialSourceMetadata,
-  isManagedTokenServiceSource,
+  isManagedCredentialServiceSource,
   oauthCredentialSourceMetadata,
   type CredentialSourceManagementMetadata,
 } from "./credential-source-metadata.ts";
@@ -39,7 +39,7 @@ interface CredentialSourceDependencies {
     namespaceId: string,
     sourceId: string,
   ) => Promise<OAuthConnectionStatus>;
-  readonly refreshTokenServiceSource: (
+  readonly refreshCredentialServiceSource: (
     namespaceId: string,
     sourceId: string,
   ) => Promise<CredentialRefreshStatus>;
@@ -87,7 +87,7 @@ function assertRefreshMinted(status: CredentialRefreshStatus): void {
     return;
   }
   const code = status.failureCode === undefined ? "" : ` (${status.failureCode})`;
-  throw new DependencyUnavailableError(`TokenService did not mint a token${code}.`);
+  throw new DependencyUnavailableError(`CredentialService did not mint a token${code}.`);
 }
 
 export function createCredentialSourceOperations(dependencies: CredentialSourceDependencies) {
@@ -118,18 +118,21 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
         );
       }
       if (
-        !isManagedTokenServiceSource(source) ||
+        !isManagedCredentialServiceSource(source) ||
         source.type === "static" ||
         source.state !== "ready"
       ) {
         throw new ResourceStateConflictError(
-          "Only a ready TokenService OAuth or GitHub App installation Source can be renewed.",
+          "Only a ready CredentialService OAuth or GitHub App installation Source can be renewed.",
         );
       }
       return source;
     });
     try {
-      const refresh = await dependencies.refreshTokenServiceSource(source.namespaceId, source.id);
+      const refresh = await dependencies.refreshCredentialServiceSource(
+        source.namespaceId,
+        source.id,
+      );
       assertRefreshMinted(refresh);
       if (audit) {
         await dependencies.transactions.transact((state) => state.audit.append(audit));
@@ -140,7 +143,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
           source.id,
         );
         if (
-          !isManagedTokenServiceSource(current) ||
+          !isManagedCredentialServiceSource(current) ||
           current.type !== source.type ||
           current.state !== "ready"
         ) {
@@ -195,8 +198,8 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
       }
       return source;
     });
-    if (!isManagedTokenServiceSource(source)) {
-      throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
+    if (!isManagedCredentialServiceSource(source)) {
+      throw new ResourceStateConflictError("Re-enroll this credential with CredentialService.");
     }
     if (source.type === "static") {
       return credentialSourceMetadata(source);
@@ -237,7 +240,7 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
     const sources: Readonly<CredentialSource>[] = [];
     for (const source of catalog) {
       if (
-        isManagedTokenServiceSource(source) &&
+        isManagedCredentialServiceSource(source) &&
         (await dependencies.authority.canRead(principalId, {
           kind: "credential_source",
           id: source.id,

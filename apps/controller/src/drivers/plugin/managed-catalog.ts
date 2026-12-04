@@ -689,7 +689,7 @@ export function managedMcpSlotAcceptsSource(
   template?: ConnectionTemplateVersion,
 ): boolean {
   if (
-    source.ownerCapability !== "token_service" ||
+    source.ownerCapability !== "credential_service" ||
     source.state !== "ready" ||
     !source.connectionTemplateId ||
     template?.templateId !== source.connectionTemplateId

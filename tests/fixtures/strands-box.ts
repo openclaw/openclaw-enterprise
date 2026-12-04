@@ -131,7 +131,7 @@ export async function stagedStockFixture(issuer?: {
       method: "credential_source",
       sourceType: "static",
       sourceId,
-      tokenServiceInstanceId: issuer?.instanceId ?? "issuer",
+      credentialServiceInstanceId: issuer?.instanceId ?? "issuer",
     },
     credentialDeployment: deployment,
   } satisfies Context["revision"];

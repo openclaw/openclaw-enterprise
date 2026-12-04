@@ -1,6 +1,6 @@
 # OpenShell credential custody
 
-Select OpenShell TokenService when you want the Gateway to hold credentials
+Select OpenShell CredentialService when you want the Gateway to hold credentials
 and deliver them to Sandboxes. OpenShell keeps each Source in a Workspace
 Provider. OCC stores the Source metadata and the identities of the objects it owns.
 
@@ -18,11 +18,11 @@ Keep Agent traffic separate from Gateway management RPCs and review the
 | [GitHub App](#github-app-custody)     | A Namespace Client and short-lived repository tokens that OpenShell renews     |
 
 To connect accounts with public OAuth Clients or MCP-discovered Templates,
-use OCC TokenService. OCC checks that an MCP-discovered token endpoint
+use OCC CredentialService. OCC checks that an MCP-discovered token endpoint
 resolves only to public addresses on each token request. The Gateway resolves the
 host independently during renewal and cannot apply that check.
 
-Use OCC TokenService if the Agent's Gateway needs a
+Use OCC CredentialService if the Agent's Gateway needs a
 [Secret binding](../configuration/secrets.md#secret-bindings) to load a
 Credential Source at startup, such as a Slack Channel bot token.
 See [current support](../credential-sources.md#implementation-status) for Agent
@@ -37,11 +37,11 @@ configuration.
 
 If you already have credentials, plan the switch first. Changing the selection
 does not move them. Existing registrations can prevent activation of another
-TokenService or store. Keep access to the original store for retirement.
+CredentialService or store. Keep access to the original store for retirement.
 
-1. Set Installation `drivers.token_service` to `{ id: openshell, configuration: {} }`.
+1. Set Installation `drivers.credential_service` to `{ id: openshell, configuration: {} }`.
 2. In the [OpenShell Backend](../backends.md#openshell-gateway), keep
-   `drivers.sandbox` set to the selected Sandbox ID and add `drivers.token_service: openshell`.
+   `drivers.sandbox` set to the selected Sandbox ID and add `drivers.credential_service: openshell`.
    Use a fixed HTTPS `endpoint` with management mTLS or a bearer token file.
 3. Give the management identity permission to read Gateway information and the
    active built-in `default` Workspace. OCC uses that Workspace's UUID to identify
@@ -58,7 +58,7 @@ this risk for Providers. Do not deliver credentials through a Workspace that
 other writers can change, even when OCC stores the originals.
 
 Leave each Workspace's member list empty. Do not add OCC as a member.
-Before accessing a Client Secret or setting up renewal, TokenService checks
+Before accessing a Client Secret or setting up renewal, CredentialService checks
 [`ListWorkspaceMembers`](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/workspace.rs#L616-L657)
 and refuses the operation if it finds any explicit Workspace User or Workspace
 Admin. That check cannot prevent someone from adding a member later.
@@ -231,7 +231,7 @@ concerns editing them in place.
 **Only enable discovery if you trust both the API and Worker as Gateway operators.**
 Set `--enable-secret-reveal true` on the Gateway. This lets authorized operators
 read all accessible Workspace Secrets. OCC never enables it. For discovery
-with a saved key, TokenService checks the Client, placement
+with a saved key, CredentialService checks the Client, placement
 and Secret ownership and calls `RevealSecret` over operator mTLS. The long-lived
 key enters OCC memory to sign a short-lived App JWT. OCC keeps no second copy.
 The JWT carries App-wide authority beyond the approved Provider URLs. OCC uses
@@ -271,7 +271,7 @@ or installation changes, or if an existing Client has no approved URL.
 ### Deployment and renewal
 
 At deployment OCC checks the selected policy, Installation limits and Agent grants.
-It reuses an authorized Source in the same Namespace and TokenService instance
+It reuses an authorized Source in the same Namespace and CredentialService instance
 only for the same Client, App, installation, repository set and token permissions.
 Two readers can share. A writer needs a separate token. For a mixed selection,
 GitHub applies one permission map across all repositories. Each Sandbox still

@@ -11,7 +11,7 @@ last_updated_session: authoring-run/8b94b609-1688-4ddd-b14f-8cde6d792762
 An authorized caller searches users or channels with a ready static Credential
 Source. OpenClaw Control Plane (OCC) checks the caller's exact access, selects
 the ChannelDriver installed for the named provider, resolves the Source through
-its TokenService owner, and gives the token in memory to that Driver. The Driver
+its CredentialService owner, and gives the token in memory to that Driver. The Driver
 returns names, stable IDs, and workspace identity. The Agent or Configuration
 stores only the selected IDs.
 
@@ -21,7 +21,7 @@ stores only the selected IDs.
   Namespace channel directory route with `sourceId`.
 - Assumptions: the caller can create an Agent or update the exact Agent or
   Configuration, and can operate the selected same-Namespace Source. Its owner
-  and Compute must be the qualified OCC TokenService and Kubernetes Compute pair.
+  and Compute must be the qualified OCC CredentialService and Kubernetes Compute pair.
 - Source: `apps/controller/src/console/agents/slack-directory.mts:createSlackDirectoryField`,
   `packages/occ/src/setup-discovery.ts:SetupDiscovery.lookupChannelDirectory`,
   `packages/occ/src/driver-registry.ts:DriverRegistry.channelDriver`,
@@ -37,7 +37,7 @@ graph TD
   B --> C["<b>Qualification</b><br/>Ready static Source<br/>OCC + Kubernetes"]
   C --> P["<b>Provider Driver</b><br/>Installed Driver<br/>and its context schema"]
   P -->|no Driver: 501<br/>bad context: 400| R["<b>Refused</b><br/>before resolution"]
-  P --> D["<b>TokenService</b><br/>Resolve current token"]
+  P --> D["<b>CredentialService</b><br/>Resolve current token"]
   D --> E["<b>OCC recheck</b><br/>Authority, owner, readiness"]
   E --> F["<b>ChannelDriver</b><br/>Provider via OCC listener"]
   F --> G["<b>Safe result</b><br/>Workspace, names, IDs"]
@@ -56,7 +56,7 @@ The request names `sourceId`, the channel `provider`, optional provider-owned
 treats a request without `provider` as a Slack lookup, so clients written before
 provider selection keep working. OCC checks Agent create or exact target update
 and `operate` on that same-Namespace Credential Source. It requires a ready
-static TokenService Source and the qualified OCC TokenService/Kubernetes Compute
+static CredentialService Source and the qualified OCC CredentialService/Kubernetes Compute
 pair. A missing, foreign, or unsupported Source is rejected before credential
 resolution or provider I/O.
 

@@ -326,7 +326,7 @@ It sets the transport Secret prefix, Gateway storage class, and memory limits
 of 4 GiB per Gateway and 6 GiB per Harness.
 
 With OpenShell, `internal/occdev/up.go:Up` writes the kubeconfig, then creates
-`oce-installation-secrets` for the OCC TokenService custody marker before API
+`oce-installation-secrets` for the OCC CredentialService custody marker before API
 startup. Creation failure aborts startup; deleting the owned cluster removes it.
 
 Compose installs OpenShell in k3d operator workspace mode; see the

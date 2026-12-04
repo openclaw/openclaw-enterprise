@@ -13,7 +13,7 @@ import type { RepositoryPolicyDriver } from "./repo/index.ts";
 import type { SandboxDriver } from "./sandbox/index.ts";
 import type { SecretDriver } from "./secret/index.ts";
 import type { ServiceAccountDriver } from "./service-account/index.ts";
-import type { TokenServiceDriver } from "./token-service/index.ts";
+import type { CredentialServiceDriver } from "./credential-service/index.ts";
 
 export const DRIVER_CAPABILITIES = Object.freeze([
   "iam",
@@ -26,7 +26,7 @@ export const DRIVER_CAPABILITIES = Object.freeze([
   "channel",
   "repo",
   "credential_proxy",
-  "token_service",
+  "credential_service",
 ] as const);
 
 export type DriverCapability = (typeof DRIVER_CAPABILITIES)[number];
@@ -56,7 +56,7 @@ export type DriverByCapability = {
   channel: ChannelDriver;
   repo: RepositoryPolicyDriver;
   credential_proxy: CredentialProxyDriver;
-  token_service: TokenServiceDriver;
+  credential_service: CredentialServiceDriver;
 };
 
 /** A package returns the capabilities of this instance and one lifecycle, never support flags. */

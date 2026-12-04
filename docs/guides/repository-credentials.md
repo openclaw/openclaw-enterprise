@@ -1,7 +1,7 @@
 # Give an Agent repository access
 
 For Dedicated Codex with an OpenShell Sandbox, use [native GitHub App access](repository-credentials/openshell-git-push.md).
-TokenService owns the Source. Sandbox installs each Agent's approved Repository
+CredentialService owns the Source. Sandbox installs each Agent's approved Repository
 network rules, and Credential Proxy prepares the token Provider. Choose an
 [access level](../reference/repository-credentials/access-levels.md) for the task.
 
@@ -14,13 +14,13 @@ and do not require the legacy egress proxy.
 ## Set GitHub App access for an OpenShell Agent
 
 Use the [native Git walkthrough](repository-credentials/openshell-git-push.md) to
-set up TokenService, the paired Sandbox and Credential Proxy, and the GitHub Backend.
+set up CredentialService, the paired Sandbox and Credential Proxy, and the GitHub Backend.
 Install the App on the GitHub accounts that own your repositories.
 
 ### Register the App
 
 An Installation administrator opens **Credentials → Credential clients → Register client**.
-Select **GitHub App**. The available scopes depend on TokenService. OpenShell custody
+Select **GitHub App**. The available scopes depend on CredentialService. OpenShell custody
 requires a ready Namespace.
 
 With OpenShell custody, [review operator access](../reference/credential-sources/openshell.md#github-app-custody)

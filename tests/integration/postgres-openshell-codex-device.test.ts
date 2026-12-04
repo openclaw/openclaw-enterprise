@@ -12,12 +12,12 @@ import {
   DEVICE_ACCOUNT_ID,
   DEVICE_OAUTH_ACCESS_TOKEN,
   DEVICE_OAUTH_REFRESH_TOKEN,
-} from "../helpers/device-token-service.ts";
-import { createPostgresOpenShellTokenService } from "../helpers/postgres-openshell-token-service.ts";
+} from "../helpers/device-credential-service.ts";
+import { createPostgresOpenShellCredentialService } from "../helpers/postgres-openshell-credential-service.ts";
 
 async function expireBeforePublication(
   t: TestContext,
-  fixture: Awaited<ReturnType<typeof createPostgresOpenShellTokenService>>,
+  fixture: Awaited<ReturnType<typeof createPostgresOpenShellCredentialService>>,
   clock: ReturnType<typeof createControlledClock>,
 ) {
   const { inject, namespaceId, state, pool, owner, client, workspace } = fixture;
@@ -58,7 +58,7 @@ async function expireBeforePublication(
   assert.equal(loginState.sourceId, undefined);
   assert.equal(sources.length, 1);
   const source = sources[0]!;
-  assert.ok(source.ownerCapability === "token_service");
+  assert.ok(source.ownerCapability === "credential_service");
   assert.equal(source.state, "registering");
   const bindings = await pool.query(
     "SELECT 1 FROM occ.iam_access_bindings WHERE namespace_id=$1 AND resource_kind='credential_source' AND resource_id=$2",
@@ -73,7 +73,7 @@ async function expireBeforePublication(
     owner.resolveNativeProvider(
       {
         sourceRef: { kind: "credential_source", namespaceId, id: source.id },
-        tokenServiceInstanceId: source.tokenServiceInstanceId,
+        credentialServiceInstanceId: source.credentialServiceInstanceId,
       },
       t.signal,
     ),
@@ -97,14 +97,14 @@ test(
   "OpenShell enrolls the built-in Codex account through device authorization without a Client Secret",
   {
     skip:
-      process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_RENEWABLE === "1"
+      process.env.OCC_TEST_OPENSHELL_CREDENTIAL_SERVICE_RENEWABLE === "1"
         ? false
         : "requires an exclusive loopback OpenShell Gateway and PostgreSQL",
     timeout: 120_000,
   },
   async (t) => {
     const clock = createControlledClock();
-    const fixture = await createPostgresOpenShellTokenService(t, {
+    const fixture = await createPostgresOpenShellCredentialService(t, {
       now: () => new Date(clock.wallNow()),
     });
     const { inject, namespaceId, client, workspace, verifier, pool } = fixture;

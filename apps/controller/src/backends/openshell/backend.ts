@@ -40,7 +40,7 @@ export interface OpenShellGatewaySelection {
 }
 
 /**
- * The Sandbox, Credential Proxy and TokenService Drivers share this Gateway.
+ * The Sandbox, Credential Proxy and CredentialService Drivers share this Gateway.
  * A bare Service name resolves in each Sandbox namespace, so clients are cached per endpoint.
  */
 export class OpenShellGateway {

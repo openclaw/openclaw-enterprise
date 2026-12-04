@@ -17,7 +17,7 @@ import type {
   ProtectedEgressSource,
   ProxyPlan,
 } from "./drivers/credential-proxy/index.ts";
-import type { CredentialRefreshStatus } from "./drivers/token-service/index.ts";
+import type { CredentialRefreshStatus } from "./drivers/credential-service/index.ts";
 
 export type { NetworkDestinationRule } from "./network-destination.ts";
 export type { AgentNetworkProxy } from "./agent-network-proxy.ts";
@@ -98,7 +98,7 @@ export type {
   PreparedTokenRegistration,
   PreparedTokenRef,
   TokenResolveOptions,
-  TokenService,
+  CredentialService,
 } from "./prepared-token.ts";
 export type {
   GitHubMetadataGrant,
@@ -369,7 +369,7 @@ export interface OpenShellBackendDefinition {
   readonly configuration: OpenShellBackendConfiguration;
   readonly drivers: {
     readonly sandbox: string;
-    readonly token_service?: string;
+    readonly credential_service?: string;
   };
 }
 
@@ -387,9 +387,9 @@ export interface InstallationCapabilities {
   /** The API can configure Agent browser access during creation or provisioning. */
   readonly nativeAdmin?: true;
   readonly agentProvisioning?: ComputeAgentProvisioningCapabilities;
-  /** The selected TokenService supports Codex device authorization. */
+  /** The selected CredentialService supports Codex device authorization. */
   readonly deviceAuthorization?: true;
-  /** Model presets that enroll credentials through the selected TokenService and native delivery. */
+  /** Model presets that enroll credentials through the selected CredentialService and native delivery. */
   readonly modelCredentialSourcePresets?: readonly import("./model-providers.ts").SourceProviderPresetId[];
   /** Plugin catalogs by Harness. */
   readonly pluginCatalogs?: readonly {
@@ -644,18 +644,18 @@ export interface OAuthBuiltinCodexSourceConsent extends OAuthSourceConsentBase {
 /** The original, nonsecret authorization attached to an OAuth Source. */
 export type OAuthSourceConsent = OAuthTemplateSourceConsent | OAuthBuiltinCodexSourceConsent;
 
-interface TokenServiceCredentialSource {
+interface CredentialServiceCredentialSource {
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
-  readonly ownerCapability: "token_service";
-  readonly tokenServiceInstanceId: string;
-  /** Private, nonsecret reference interpreted by the selected TokenService. */
+  readonly ownerCapability: "credential_service";
+  readonly credentialServiceInstanceId: string;
+  /** Private, nonsecret reference interpreted by the selected CredentialService. */
   readonly backendRef?: Readonly<Record<string, string>>;
   readonly createdAt: string;
 }
 
-export interface StaticCredentialSource extends TokenServiceCredentialSource {
+export interface StaticCredentialSource extends CredentialServiceCredentialSource {
   readonly credentialClientId?: never;
   readonly state: "ready" | "deleting";
   readonly type: "static";
@@ -663,7 +663,7 @@ export interface StaticCredentialSource extends TokenServiceCredentialSource {
   readonly config: Readonly<Record<string, string>>;
 }
 
-interface OAuthCredentialSourceBase extends TokenServiceCredentialSource {
+interface OAuthCredentialSourceBase extends CredentialServiceCredentialSource {
   readonly state: CredentialSourceState;
   readonly type: "oauth2-refresh-token";
 }
@@ -695,7 +695,7 @@ export interface GitHubAppInstallationScope extends GitHubAppRepositorySelection
   readonly repositories: readonly Readonly<{ repositoryId: string; repository: string }>[];
 }
 
-export interface GitHubAppInstallationCredentialSource extends TokenServiceCredentialSource {
+export interface GitHubAppInstallationCredentialSource extends CredentialServiceCredentialSource {
   readonly state: CredentialSourceState;
   readonly type: "github-app-installation";
   readonly connectionTemplateId?: never;
@@ -703,7 +703,7 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
   readonly scope: GitHubAppInstallationScope;
 }
 
-/** The selected TokenService creates and owns managed Sources. */
+/** The selected CredentialService creates and owns managed Sources. */
 export type CredentialSource =
   StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
 
@@ -841,19 +841,19 @@ type CredentialSourceIdentity = {
 type GatewaySourceSnapshot = CredentialSourceIdentity & {
   readonly credentialGatewayId: string;
   readonly credentialProxyId?: never;
-  readonly tokenServiceInstanceId?: never;
+  readonly credentialServiceInstanceId?: never;
   readonly connectionTemplate?: never;
 };
 
 type ProxySourceSnapshot = CredentialSourceIdentity & {
   readonly credentialProxyId: string;
   readonly credentialGatewayId?: never;
-  readonly tokenServiceInstanceId?: never;
+  readonly credentialServiceInstanceId?: never;
   readonly connectionTemplate?: never;
 };
 
-type TokenServiceSourceSnapshot = CredentialSourceIdentity & {
-  readonly tokenServiceInstanceId: string;
+type CredentialServiceSourceSnapshot = CredentialSourceIdentity & {
+  readonly credentialServiceInstanceId: string;
   /** The Template version used to admit this Source for a Plugin. */
   readonly connectionTemplate?: { readonly id: string; readonly version: number };
   readonly credentialGatewayId?: never;
@@ -862,7 +862,7 @@ type TokenServiceSourceSnapshot = CredentialSourceIdentity & {
 
 /** Private admission metadata for a credential Source frozen into a revision. */
 export type CredentialSourceSnapshot =
-  GatewaySourceSnapshot | ProxySourceSnapshot | TokenServiceSourceSnapshot;
+  GatewaySourceSnapshot | ProxySourceSnapshot | CredentialServiceSourceSnapshot;
 
 /** Match the source owner recorded at admission, including for pre-Proxy Gateway snapshots. */
 export function credentialSourceMatchesSnapshot(
@@ -873,22 +873,22 @@ export function credentialSourceMatchesSnapshot(
     return false;
   }
   switch (source.ownerCapability) {
-    case "token_service":
+    case "credential_service":
       return (
         snapshot.credentialGatewayId === undefined &&
         snapshot.credentialProxyId === undefined &&
-        source.tokenServiceInstanceId !== undefined &&
-        snapshot.tokenServiceInstanceId === source.tokenServiceInstanceId
+        source.credentialServiceInstanceId !== undefined &&
+        snapshot.credentialServiceInstanceId === source.credentialServiceInstanceId
       );
     case "credential_gateway":
       return (
-        snapshot.tokenServiceInstanceId === undefined &&
+        snapshot.credentialServiceInstanceId === undefined &&
         snapshot.credentialProxyId === undefined &&
         snapshot.credentialGatewayId === source.driverId
       );
     case "credential_proxy":
       return (
-        snapshot.tokenServiceInstanceId === undefined &&
+        snapshot.credentialServiceInstanceId === undefined &&
         snapshot.credentialGatewayId === undefined &&
         snapshot.credentialProxyId === source.driverId
       );
@@ -951,12 +951,12 @@ type GatewayAuthSnapshot = CredentialSourceIdentity & {
   readonly method: "credential_source";
   readonly credentialGatewayId: string;
   readonly loginMode: CredentialSourceLoginMode;
-  readonly tokenServiceInstanceId?: never;
+  readonly credentialServiceInstanceId?: never;
 };
 
-type TokenServiceAuthSnapshot = CredentialSourceIdentity & {
+type CredentialServiceAuthSnapshot = CredentialSourceIdentity & {
   readonly method: "credential_source";
-  readonly tokenServiceInstanceId: string;
+  readonly credentialServiceInstanceId: string;
   readonly credentialGatewayId?: never;
   readonly loginMode?: never;
 };
@@ -968,7 +968,7 @@ export type HarnessAuthSnapshot =
   | CodexPatAuthSnapshot
   | ServiceAccountAuthSnapshot
   | GatewayAuthSnapshot
-  | TokenServiceAuthSnapshot;
+  | CredentialServiceAuthSnapshot;
 
 type ResolvedSecretAuth = (ApiKeyAuthSnapshot | CodexPatAuthSnapshot) & {
   readonly backendRef: SecretBackendRef;
@@ -978,13 +978,13 @@ type ResolvedGatewayAuth = GatewayAuthSnapshot & {
   readonly source: Readonly<LegacyCredentialSource>;
 };
 
-type ResolvedTokenServiceAuth = TokenServiceAuthSnapshot & { readonly source?: never };
+type ResolvedCredentialServiceAuth = CredentialServiceAuthSnapshot & { readonly source?: never };
 
 /** Authoritative delivery references, resolved again at dispatch; never secret values. */
 export type ResolvedHarnessAuth =
   | ResolvedSecretAuth
   | ResolvedGatewayAuth
-  | ResolvedTokenServiceAuth
+  | ResolvedCredentialServiceAuth
   | RuntimeAuthSnapshot
   | ServiceAccountAuthSnapshot;
 
@@ -1500,7 +1500,7 @@ export interface AgentRevision extends Scope {
   readonly secretDriverId?: string;
   readonly secretBindings?: SecretBindings;
   /** Private selected owner for this revision's Gateway Source bindings. */
-  readonly gatewayTokenServiceInstanceId?: string;
+  readonly gatewayCredentialServiceInstanceId?: string;
   readonly plugins?: PluginRevisionState;
   readonly pluginApprovers?: PluginApprovers;
   readonly repositoryCredentials?: RepositoryRevisionState | SourceBackedRepositoryRevisionState;
@@ -1985,10 +1985,10 @@ export {
 } from "./api/connection-templates.ts";
 export { ModelProviderSchema, ModelProviderModelSchema } from "./api/model-providers.ts";
 export {
-  RegisterGitHubAppTokenServiceSourceBody,
-  RegisterTokenServiceSourceBody,
-  UpdateTokenServiceSourceBody,
-} from "./api/token-service-sources.ts";
+  RegisterGitHubAppCredentialServiceSourceBody,
+  RegisterCredentialServiceSourceBody,
+  UpdateCredentialServiceSourceBody,
+} from "./api/credential-service-sources.ts";
 export {
   PushAgentCredentialsBody,
   PushAgentCredentialsResponse,
@@ -2086,13 +2086,13 @@ export type {
 export type {
   CredentialClientPurpose,
   CredentialClientScope,
-  TokenServiceClientScopes,
+  CredentialServiceClientScopes,
   OAuthClientSecretInstance,
   GitHubAppClientSecretInstance,
   CredentialClientSecretInstance,
   CredentialClientSecretRegistration,
   CredentialClientRecoveryMode,
-  TokenServiceSourceInstance,
+  CredentialServiceSourceInstance,
   SourceLifecycleConfig,
   SourceRegistrationInput,
   StaticSourceRegistrationInput,
@@ -2103,10 +2103,10 @@ export type {
   CredentialRefreshStatus,
   SourceRefreshOperation,
   CredentialSourceDeviceAuthorization,
-  TokenServiceDeviceAuthorizationContext,
-  TokenServiceDeviceAuthorizationResult,
-  TokenServiceDriver,
-} from "./drivers/token-service/index.ts";
+  CredentialServiceDeviceAuthorizationContext,
+  CredentialServiceDeviceAuthorizationResult,
+  CredentialServiceDriver,
+} from "./drivers/credential-service/index.ts";
 
 export {
   ANY_EXECUTABLE,

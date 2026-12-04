@@ -88,7 +88,7 @@ Missing, conflicting, or unselected members reject configuration.
 ### GitHub repository credentials
 
 To manage GitHub Apps in the Console, select the built-in GitHub Backend on
-the API and Worker. Keep the TokenService, Sandbox, Credential Proxy and
+the API and Worker. Keep the CredentialService, Sandbox, Credential Proxy and
 Sandbox network ceiling for your deployment.
 
 ```yaml
@@ -217,7 +217,7 @@ Its closed `configuration` accepts:
   certificate must carry that IP address.
 - `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
   paths. Use HTTPS and enable operator authentication on the Gateway. Authorized
-  OpenShell TokenService callers use this separate mTLS identity to read Provider
+  OpenShell CredentialService callers use this separate mTLS identity to read Provider
   credentials. Namespace Client registration requires this identity and Workspace
   Secrets. Confidential Template OAuth also needs
   [Secret reveal](credential-sources/openshell.md#configure-the-installation)
@@ -234,17 +234,17 @@ Its closed `configuration` accepts:
 
 Set either `endpoint` or `serviceName`. The Backend's `drivers.sandbox` must
 match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md),
-which supplies native Credential Proxy delivery with either TokenService.
+which supplies native Credential Proxy delivery with either CredentialService.
 For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
 `endpoint` with authenticated management access and set the Backend's
-`drivers.token_service` to `openshell`. Only one OpenShell Backend is supported.
+`drivers.credential_service` to `openshell`. Only one OpenShell Backend is supported.
 
 Mount management credentials in both the API and Worker. After rotating a
 certificate, restart each process that uses it to replace cached TLS connections.
 
 The Sandbox registration provides the `credential_proxy` capability. The
 Backend configuration needs only its Sandbox member and, when selected, its
-OpenShell TokenService member.
+OpenShell CredentialService member.
 
 For native OpenShell mTLS, a verified client certificate's CN becomes the User
 subject and OU values become roles. Without an OIDC administrator role configured,

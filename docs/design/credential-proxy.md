@@ -8,7 +8,7 @@ verified_by: stevenlee-oai
 
 # How Agent credentials work
 
-[TokenService](../reference/drivers/selection.md#supported-selections) keeps each
+[CredentialService](../reference/drivers/selection.md#supported-selections) keeps each
 managed credential. A **[Credential Source](../reference/credential-sources.md)**
 identifies it in a Namespace. For each Source, decide two things.
 
@@ -91,7 +91,7 @@ checks permissions and branch rules.
 
 ### Example 2. A Slack connection at startup
 
-For Slack Socket Mode, select two ready static Sources held by OCC TokenService.
+For Slack Socket Mode, select two ready static Sources held by OCC CredentialService.
 Kubernetes gives the dedicated Gateway the app token to connect and the bot token
 to reply. To let the Harness call Slack tools, configure the Slack Plugin
 separately.
@@ -100,7 +100,7 @@ separately.
 
 ## When to redeploy
 
-TokenService can renew eligible tokens. You replace static credentials yourself.
+CredentialService can renew eligible tokens. You replace static credentials yourself.
 In either case, rotation changes the value and preserves the Agent’s saved rules.
 
 - **Credential Proxy.** On runtimes that support live updates, the Proxy can

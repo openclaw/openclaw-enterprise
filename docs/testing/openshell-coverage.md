@@ -7,8 +7,8 @@ last_verified: "2026-11-04"
 # What the OpenShell Sandbox suite proves
 
 The [OpenShell workflow fixture](../../tests/helpers/openshell-sandbox-workflows.mjs)
-uses OCC TokenService for Gateway tool policy, Scratch, and model Source withdrawal.
-Namespace bootstrap also uses OCC TokenService. The upstream outage scenario still uses the retired
+uses OCC CredentialService for Gateway tool policy, Scratch, and model Source withdrawal.
+Namespace bootstrap also uses OCC CredentialService. The upstream outage scenario still uses the retired
 Credential Gateway Driver and requires a matching pre-cutover release.
 The [archived scenarios](https://github.com/openclaw/openclaw-enterprise/blob/bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db/docs/testing/openshell-coverage.md)
 describe the former Gateway OAuth refresh, generic credential injection, and
@@ -104,7 +104,7 @@ After both checkpoints, the test creates a native OpenClaw Agent in each Namespa
 through the API, deploys it through the same worker and OpenShell gateway, and
 checks a real model reply through authenticated Agent routing. It deletes each
 Agent through the API before Namespace cleanup. Each Agent uses a static OpenAI Source in its own Namespace. The API and worker
-use separate grants on the private TokenService store. This case does not exercise
+use separate grants on the private CredentialService store. This case does not exercise
 projected workload identity.
 
 The selected file requires `OPENAI_API_KEY` and `OCC_TEST_OPENAI_MODEL`. The QA

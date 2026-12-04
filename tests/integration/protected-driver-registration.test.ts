@@ -58,7 +58,7 @@ test("an external raw Sandbox can define its own capabilities field", async (t) 
   const { directory } = await installedDriverPackage(t, id, "external-sandbox-driver", ["index"]);
   const base = createInstallationDriverConfiguration();
   const path = join(directory, "installation.json");
-  const load = async (tokenService: boolean, legacyProxy = false) => {
+  const load = async (credentialService: boolean, legacyProxy = false) => {
     await writeFile(
       path,
       JSON.stringify({
@@ -67,7 +67,7 @@ test("an external raw Sandbox can define its own capabilities field", async (t) 
         drivers: {
           ...base.drivers,
           sandbox: { id, package: id, configuration: { malformed: { capabilities: {} } } },
-          ...(tokenService && { token_service: { id: "occ", configuration: {} } }),
+          ...(credentialService && { credential_service: { id: "occ", configuration: {} } }),
           ...(legacyProxy && { credential_proxy: { id, configuration: {} } }),
         },
       }),
@@ -79,17 +79,20 @@ test("an external raw Sandbox can define its own capabilities field", async (t) 
     });
   };
 
-  for (const tokenService of [false, true]) {
-    await t.test(tokenService ? "with TokenService" : "without TokenService", async () => {
-      const runtime = await load(tokenService);
-      assert.ok(runtime);
-      const sandbox = runtime.sandboxDriver;
-      assert.ok(sandbox && "capabilities" in sandbox);
-      assert.equal(sandbox.id, id);
-      assert.equal(sandbox.capability, "sandbox");
-      assert.deepEqual(sandbox.capabilities, {});
-      assert.equal(runtime.credentialDeliveryRegistration, undefined);
-    });
+  for (const credentialService of [false, true]) {
+    await t.test(
+      credentialService ? "with CredentialService" : "without CredentialService",
+      async () => {
+        const runtime = await load(credentialService);
+        assert.ok(runtime);
+        const sandbox = runtime.sandboxDriver;
+        assert.ok(sandbox && "capabilities" in sandbox);
+        assert.equal(sandbox.id, id);
+        assert.equal(sandbox.capability, "sandbox");
+        assert.deepEqual(sandbox.capabilities, {});
+        assert.equal(runtime.credentialDeliveryRegistration, undefined);
+      },
+    );
   }
   await assert.rejects(load(true, true), {
     message: /legacy drivers.credential_proxy startup setting is retired/,
@@ -108,7 +111,7 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
   const path = join(directory, "installation.json");
   const load = async (
     options: {
-      tokenService?: boolean;
+      credentialService?: boolean;
       legacyProxy?: boolean;
       contract?: "complete" | "missing-method" | "foreign-identity" | "raw-no-cleanup";
     } = {},
@@ -121,8 +124,8 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
         drivers: {
           ...base.drivers,
           sandbox: { id, package: id, configuration: { contract: options.contract } },
-          ...((options.tokenService ?? true) && {
-            token_service: { id: "occ", configuration: {} },
+          ...((options.credentialService ?? true) && {
+            credential_service: { id: "occ", configuration: {} },
           }),
           ...(options.legacyProxy && { credential_proxy: { id, configuration: {} } }),
         },
@@ -220,7 +223,7 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
   await worker.stop();
   assert.equal(observations.closed, 1, "Worker shutdown closes its selected delivery package");
 
-  await assert.rejects(load({ tokenService: false }), /requires drivers.token_service/);
+  await assert.rejects(load({ credentialService: false }), /requires drivers.credential_service/);
   // A requested legacy capability cannot be silently replaced by delivery.
   await assert.rejects(
     load({ legacyProxy: true }),

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createServer } from "node:https";
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
@@ -48,7 +49,25 @@ import {
 } from "../../scripts/migration-catalog.ts";
 import { migrateWithHistory } from "../../scripts/migration-history.mjs";
 import { createPostgresPool } from "../../packages/occ/src/state/postgres-pool.ts";
-import { PostgresWorkQueue } from "../../packages/occ/src/index.ts";
+import { PostgresPlatformState, PostgresWorkQueue } from "../../packages/occ/src/index.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
+import { OpenShellCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/openshell/driver.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { grpc, loader, openShellService } from "../helpers/openshell-grpc-sdk.ts";
+import { bindWireServer } from "../conformance/openshell-gateway-wire-fixture.ts";
+import { OAuthAccountTokens } from "../../apps/controller/src/backends/credential-service/oauth-connection.ts";
+import { composeLiveRepositoryPolicy } from "../../apps/controller/src/composition/live-repository-policy.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
+import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
+import {
+  createGitHubProtocol,
+  fixtureAppId,
+  fixtureInstallationId,
+  fixtureRepository,
+  fixtureRepositoryId,
+} from "../fixtures/repository-credentials/github/protocol.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import {
   assertReleasedControllerCompatibility,
@@ -1566,6 +1585,21 @@ async function assertSignInResultStorage(app) {
 
 const legacyExecutionAdmission = { version: 2, mode: "unprotected" };
 
+function renamedCredentialSpec(original) {
+  const spec = structuredClone(original);
+  if (Object.hasOwn(spec, "gateway_token_service_instance_id")) {
+    spec.gateway_credential_service_instance_id = spec.gateway_token_service_instance_id;
+    delete spec.gateway_token_service_instance_id;
+  }
+  for (const source of [spec.harness_auth, ...(spec.credential_sources ?? [])]) {
+    if (source && Object.hasOwn(source, "tokenServiceInstanceId")) {
+      source.credentialServiceInstanceId = source.tokenServiceInstanceId;
+      delete source.tokenServiceInstanceId;
+    }
+  }
+  return spec;
+}
+
 // A revision admitted before 0060 carries no execution admission. The upgrade records
 // the unprotected decision it was admitted under. Existing revisions have no first-deployment
 // recovery binding; every other stored field stays identical.
@@ -1590,12 +1624,14 @@ function upgradedCanonicalData(data) {
         network_proxy_secret_id: value.network_proxy_secret_id ?? null,
         network_proxy_admission: value.network_proxy_admission ?? null,
         first_deployment_digest: null,
-        admitted_spec: Object.hasOwn(value.admitted_spec, "execution_admission")
-          ? withRequestHeaders(value.admitted_spec)
-          : {
-              ...value.admitted_spec,
-              execution_admission: legacyExecutionAdmission,
-            },
+        admitted_spec: renamedCredentialSpec(
+          Object.hasOwn(value.admitted_spec, "execution_admission")
+            ? withRequestHeaders(value.admitted_spec)
+            : {
+                ...value.admitted_spec,
+                execution_admission: legacyExecutionAdmission,
+              },
+        ),
       },
     })),
   };
@@ -1859,6 +1895,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preCredentialServiceRename"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2123,11 +2160,22 @@ test(
         ])
       ).rows[0].document;
     const readStatic = async (database = db) => ({
-      instances: (await database.app.query("SELECT * FROM occ.token_service_instances")).rows,
+      instances: (
+        await database.app.query(
+          (
+            await database.app.query(
+              "SELECT to_regclass('occ.credential_service_instances') IS NOT NULL AS current",
+            )
+          ).rows[0].current
+            ? "SELECT * FROM occ.credential_service_instances"
+            : "SELECT * FROM occ.token_service_instances",
+        )
+      ).rows,
       sources: (
         await database.app.query(
           `SELECT id, namespace_id, name, type, config, driver_id, state, created_at,
-                  owner_capability, egress, token_service_instance_id,
+                  CASE WHEN owner_capability='token_service' THEN 'credential_service' ELSE owner_capability END AS owner_capability,
+                  egress, COALESCE(to_jsonb(source)->'credential_service_instance_id', to_jsonb(source)->'token_service_instance_id') AS credential_service_instance_id,
                   to_jsonb(source)->'backend_ref' AS backend_ref
              FROM occ.credential_sources AS source`,
         )
@@ -2138,8 +2186,8 @@ test(
     const staticMetadata = await readStatic();
     assert.equal(staticMetadata.instances.length, 1);
     assert.equal(staticMetadata.sources.length, 1);
-    assert.equal(staticMetadata.sources[0].token_service_instance_id, instance);
-    assert.equal(staticMetadata.sources[0].owner_capability, "token_service");
+    assert.equal(staticMetadata.sources[0].credential_service_instance_id, instance);
+    assert.equal(staticMetadata.sources[0].owner_capability, "credential_service");
     assert.equal(staticMetadata.sources[0].driver_id, null);
     assert.equal(staticMetadata.sources[0].backend_ref, null);
     const before = await historySnapshot(db);
@@ -2311,7 +2359,7 @@ async function assertAgentSubjectUpgrade(spec, insert, upgrade) {
     });
   await refused(withSubjects(agent, agent));
   await upgrade();
-  spec = withRequestHeaders(spec);
+  spec = renamedCredentialSpec(withRequestHeaders(spec));
   const admitted = withSubjects(agent, agent);
   for (const invalid of [{}, { subject: null }, { subject: "all" }, { ...agent, ...executable }]) {
     await refused(withSubjects(invalid, invalid));
@@ -2355,12 +2403,13 @@ async function assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade) {
     "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','fixture',$1)",
     [actor],
   );
+  let renamed = false;
   const insertOAuth = (id, state) =>
     db.app.query(
       `INSERT INTO occ.credential_sources
-       (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id,
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,${renamed ? "credential_service_instance_id" : "token_service_instance_id"},
         oauth_owner_principal_id,oauth_provenance,oauth_account,oauth_requested_scopes,oauth_granted_scopes)
-       VALUES($1,$2,$1,'oauth2-refresh-token','{}','token_service',$3,now(),$4,
+       VALUES($1,$2,$1,'oauth2-refresh-token','{}','${renamed ? "credential_service" : "token_service"}',$3,now(),$4,
               $5,'builtin_codex','{"accountId":"account","planType":"team","isFedramp":false}','{}','{}')`,
       [id, namespaceId, state, instanceId, actor],
     );
@@ -2371,6 +2420,7 @@ async function assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade) {
   await insertOAuth(existing, "ready");
   await assert.rejects(insertOAuth(publishing, "registering"), refused);
   await upgrade();
+  renamed = true;
 
   // Pending publication can complete or be retired. Neither path may reopen registration.
   await insertOAuth(publishing, "registering");
@@ -2387,8 +2437,8 @@ async function assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade) {
   await assert.rejects(
     db.app.query(
       `INSERT INTO occ.credential_sources
-       (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
-       VALUES($1,$2,'Static','static','{}','token_service','registering',now(),$3)`,
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,credential_service_instance_id)
+       VALUES($1,$2,'Static','static','{}','credential_service','registering',now(),$3)`,
       [`cs_${randomUUID()}`, namespaceId, instanceId],
     ),
     refused,
@@ -2396,7 +2446,7 @@ async function assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade) {
   const clientId = `ccr_${randomUUID()}`;
   await db.app.query(
     `INSERT INTO occ.oauth_clients
-       (id,kind,namespace_id,display_name,app_id,token_service_instance_id,created_at)
+       (id,kind,namespace_id,display_name,app_id,credential_service_instance_id,created_at)
      VALUES($1,'github-app',$2,'GitHub App','12345',$3,now())`,
     [clientId, namespaceId, instanceId],
   );
@@ -2405,8 +2455,8 @@ async function assertOAuthSourcePublicationUpgrade(db, namespaceId, upgrade) {
   await db.app.query(
     `INSERT INTO occ.credential_sources
        (id,namespace_id,name,type,config,owner_capability,state,created_at,
-        token_service_instance_id,github_app_client_id,github_app_scope)
-       VALUES($1,$2,'GitHub','github-app-installation','{}','token_service','registering',
+        credential_service_instance_id,github_app_client_id,github_app_scope)
+       VALUES($1,$2,'GitHub','github-app-installation','{}','credential_service','registering',
               now(),$3,$4,$5::jsonb)`,
     [
       gitId,
@@ -2684,7 +2734,8 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
       withRequestHeaders(historical).credential_deployment,
     );
 
-    const currentSpec = (options) => withRequestHeaders(makeGitHubPrSpec(options));
+    const currentSpec = (options) =>
+      renamedCredentialSpec(withRequestHeaders(makeGitHubPrSpec(options)));
     const agentPrSpec = currentSpec({ subjectKind: "agent", version: policyVersion });
     const refused = (candidate, number = 6) =>
       assert.rejects(insert(candidate, number), {
@@ -2770,6 +2821,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
 
   // A GitHub Source with the narrowed 0105 grant must keep its exact scope across 0111.
   const { repoSourceId, scope } = await seedGitHubRepoSource(db, namespaceId, instanceId);
+  let renamed = false;
   // 0111 replaces the validator for every consumer kind; repository bindings stay valid.
   const repositoryDeploymentValid = async () =>
     Promise.all(
@@ -2789,7 +2841,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
         }
         const { rows } = await db.app.query(
           "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
-          [JSON.stringify(spec), namespaceId],
+          [JSON.stringify(renamed ? renamedCredentialSpec(spec) : spec), namespaceId],
         );
         return rows[0].valid;
       }),
@@ -2945,7 +2997,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
         },
       ],
     };
-    return candidate;
+    return renamed ? renamedCredentialSpec(candidate) : candidate;
   };
 
   // Confirm the predecessor rejects each shape that the upgrade enables.
@@ -2979,6 +3031,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
   );
 
   await upgrade();
+  renamed = true;
 
   assert.deepEqual(
     (
@@ -3314,6 +3367,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preCredentialServiceRename"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3578,18 +3632,23 @@ test(
           ).rows[0];
           const sourceId = `cs_${randomUUID()}`;
           const instanceId = randomUUID();
-          const source = { sourceId, sourceType: "static", tokenServiceInstanceId: instanceId };
+          const beforeRename = seedStandalone;
+          const source = {
+            sourceId,
+            sourceType: "static",
+            [beforeRename ? "tokenServiceInstanceId" : "credentialServiceInstanceId"]: instanceId,
+          };
           await db.app.query(
-            `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
+            `INSERT INTO occ.${beforeRename ? "token_service_instances" : "credential_service_instances"}(installation_id,id,driver_id,store_identity)
              SELECT id,$1,'fixture-token-service','fixture-store' FROM occ.installation`,
             [instanceId],
           );
           await db.app.query(
             `INSERT INTO occ.credential_sources
-             (id,namespace_id,name,type,config,owner_capability,token_service_instance_id,
+             (id,namespace_id,name,type,config,owner_capability,${beforeRename ? "token_service_instance_id" : "credential_service_instance_id"},
               state,created_at)
              VALUES($1,$2,'Model key','static','{"provider_preset":"openai"}',
-                    'token_service',$3,'ready',now())`,
+                    '${beforeRename ? "token_service" : "credential_service"}',$3,'ready',now())`,
             [sourceId, namespaceId, instanceId],
           );
           await db.app.query(
@@ -3661,8 +3720,8 @@ test(
                 code: "23514",
                 constraint: "agent_revisions_execution_admission",
               });
-            await refused(historical);
-            const current = withRequestHeaders(spec);
+            await refused(renamedCredentialSpec(historical));
+            const current = renamedCredentialSpec(withRequestHeaders(spec));
             const rule = current.credential_deployment.injectionPolicies[0].allowedRequests[0];
             for (const invalid of [
               undefined,
@@ -3897,6 +3956,618 @@ test(
   },
 );
 
+async function assertOpenShellSourceUpgrade(context, fixture) {
+  const db = await historyDatabase(context, fixture, "credential_service_openshell", {
+    prefix: 115,
+  });
+  const installationId = `ins_${randomUUID()}`;
+  const namespaceId = `ns_${randomUUID()}`;
+  const sourceId = `cs_${randomUUID()}`;
+  const instanceId = randomUUID();
+  const storeIdentity = randomUUID();
+  const workspaceId = randomUUID();
+  const providerId = randomUUID();
+  const driverId = "openshell";
+  const backendId = "openshell-gateway";
+  const registeredStoreIdentity = `openshell:${backendId}:${storeIdentity}`;
+  const workspace = "ns-upgrade";
+  // Freeze the names and ownership data emitted by the predecessor, independently of the
+  // renamed Driver. The peer retains these objects throughout the database migration.
+  const digest = createHash("sha256").update(sourceId).digest("hex").slice(0, 24);
+  const providerName = `oce-cs-${digest}`;
+  const environment = `OCE_SOURCE_${digest.toUpperCase()}`;
+  const labels = {
+    "app.kubernetes.io/managed-by": "openclaw-enterprise",
+    "openclaw.dev/credential-source-id": sourceId,
+    "openclaw.dev/namespace-id": namespaceId,
+    "openclaw.dev/token-service": driverId,
+  };
+  const profile = {
+    id: providerName,
+    resource_version: "4",
+    annotations: labels,
+    credentials: [
+      {
+        name: environment,
+        env_vars: [environment],
+        required: true,
+        auth_style: "bearer",
+        header_name: "authorization",
+        stable_placeholder: true,
+      },
+    ],
+  };
+  const provider = {
+    metadata: { id: providerId, name: providerName, workspace, resource_version: "7", labels },
+    type: providerName,
+    profile_workspace: workspace,
+  };
+  const options = { keepCase: true, longs: String, enums: String, defaults: false, oneofs: true };
+  const serviceFrom = (path) =>
+    openShellService(grpc.loadPackageDefinition(loader.loadSync(path, options)));
+  const wire = serviceFrom(join(repositoryRoot, "tests/fixtures/openshell-v0.1.5-wire.proto"));
+  const production = serviceFrom(
+    join(repositoryRoot, "apps/controller/src/backends/openshell/proto/gateway.proto"),
+  );
+  const server = new grpc.Server();
+  // The independent supplier fixture owns Workspace, Provider and profile messages. Gateway
+  // extension negotiation is absent from that fixture, so use its production descriptor only
+  // for GetGatewayInfo; this is controlled protocol proof, not a live Gateway qualification.
+  server.addService(
+    {
+      GetWorkspace: wire.GetWorkspace,
+      GetProvider: wire.GetProvider,
+      GetProviderProfile: wire.GetProviderProfile,
+      GetGatewayInfo: production.GetGatewayInfo,
+    },
+    {
+      GetWorkspace: (call, done) => {
+        const name = call.request.name;
+        if (name === "default") {
+          return done(null, {
+            workspace: {
+              metadata: { id: storeIdentity, name },
+              status: { phase: "WORKSPACE_PHASE_ACTIVE" },
+            },
+          });
+        }
+        assert.equal(name, workspace);
+        return done(null, {
+          workspace: {
+            metadata: {
+              id: workspaceId,
+              name,
+              labels: {
+                "app.kubernetes.io/managed-by": "openclaw-enterprise",
+                "openclaw.dev/namespace-id": namespaceId,
+              },
+            },
+            status: { phase: "WORKSPACE_PHASE_ACTIVE" },
+          },
+        });
+      },
+      GetGatewayInfo: (_call, done) =>
+        done(null, {
+          extensions: [
+            {
+              kind: 2,
+              configured_name: "openshell-driver-db-credstore",
+              implementation_name: "openshell/openshell-driver-db-credstore",
+            },
+          ],
+        }),
+      GetProvider: (call, done) => {
+        assert.equal(call.request.name, providerName);
+        assert.equal(call.request.workspace_scope.workspace, workspace);
+        done(null, { provider });
+      },
+      GetProviderProfile: (call, done) => {
+        assert.equal(call.request.id, providerName);
+        assert.equal(call.request.workspace_scope.workspace, workspace);
+        done(null, { profile });
+      },
+    },
+  );
+  const port = await bindWireServer(server);
+  const client = new GrpcOpenShellGatewayClient({ endpoint: `127.0.0.1:${port}` });
+  context.after(() => {
+    client.close();
+    server.forceShutdown();
+  });
+  // The predecessor database points at the already-enrolled Provider; it does not contain
+  // the Provider credential or own the Gateway's label/profile annotation.
+  await db.app.query(
+    "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'OpenShell upgrade',now())",
+    [installationId],
+  );
+  await db.app.query(
+    "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'OpenShell upgrade','ready',now())",
+    [namespaceId],
+  );
+  await db.app.query(
+    "INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity) VALUES($1,$2,$3,$4)",
+    [installationId, instanceId, driverId, registeredStoreIdentity],
+  );
+  await db.app.query(
+    "INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id,backend_ref) VALUES($1,$2,'OpenShell static','static','{}','token_service','ready',now(),$3,$4::jsonb)",
+    [sourceId, namespaceId, instanceId, JSON.stringify({ workspaceId, providerId })],
+  );
+  const receipts = await historyReceipts(db.migrator);
+  assert.deepEqual(await runHistoryMigration(db, "production"), {
+    ok: true,
+    history: "preCredentialServiceRename",
+  });
+  await assertCompletedHistory(db, receipts);
+  assert.deepEqual(
+    (await db.app.query("SELECT id,driver_id,store_identity FROM occ.credential_service_instances"))
+      .rows,
+    [{ id: instanceId, driver_id: driverId, store_identity: registeredStoreIdentity }],
+  );
+  const pool = await createPostgresPool(db.applicationUrl, { max: 1 });
+  try {
+    const state = new PostgresPlatformState(pool);
+    // Startup offers a fresh candidate, but matching the unchanged configured Driver and store
+    // must select the predecessor instance instead of creating a new custody identity.
+    const selected = await state.transact(({ installations }) =>
+      installations.selectCredentialServiceInstance({
+        id: randomUUID(),
+        driverId,
+        storeIdentity: registeredStoreIdentity,
+      }),
+    );
+    assert.deepEqual(selected, {
+      id: instanceId,
+      driverId,
+      storeIdentity: registeredStoreIdentity,
+    });
+    const source = await state.read((view) =>
+      view.credentialSources.findCredentialSource(namespaceId, sourceId),
+    );
+    assert.equal(source?.ownerCapability, "credential_service");
+    assert.equal(source?.credentialServiceInstanceId, instanceId);
+    assert.deepEqual(source?.backendRef, { workspaceId, providerId });
+    const owner = new OpenShellCredentialServiceDriver({
+      driverId,
+      credentialServiceInstanceId: selected.id,
+      storeIdentity,
+      state,
+      backend: {
+        id: backendId,
+        client: new OpenShellGateway({ serviceName: "openshell" }, { gatewayClient: client }),
+        drivers: { credential_service: driverId },
+      },
+      resolveNamespace: async (namespace) => ({ ...namespace, name: workspace }),
+    });
+    const resolved = await owner.resolveNativeProvider(
+      {
+        sourceRef: { kind: "credential_source", id: sourceId, namespaceId },
+        credentialServiceInstanceId: selected.id,
+      },
+      AbortSignal.timeout(5_000),
+    );
+    assert.deepEqual(resolved, {
+      workspace,
+      workspaceId,
+      name: providerName,
+      id: providerId,
+      resourceVersion: "7",
+      profileVersion: "4",
+    });
+  } finally {
+    await pool.end();
+  }
+}
+
+test(
+  "Canonical CredentialService rename preserves predecessor identities, snapshots, and credential resolution",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "credential_service_rename", {
+      prefix: 115,
+    });
+    const installationId = `ins_${randomUUID()}`;
+    const namespaceId = `ns_${randomUUID()}`;
+    const instanceId = randomUUID();
+    const storeIdentity = randomUUID();
+    const staticId = `cs_${randomUUID()}`;
+    const oauthId = `cs_${randomUUID()}`;
+    const gitId = `cs_${randomUUID()}`;
+    const clientId = `ccr_${randomUUID()}`;
+    const oauthClientId = `ccr_${randomUUID()}`;
+    const actorId = `migration-principal-${randomUUID()}`;
+    const deviceId = `sec_${randomUUID()}`;
+    const credential = randomUUID();
+    const version = randomUUID();
+    const oauthCredential = randomUUID();
+    const oauthClientSecret = randomUUID();
+    const gitCredential = randomUUID();
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+    const secretDriver = createTestSecretDriver();
+    assert.ok(secretDriver.privateSecrets);
+    const clock = createControlledClock();
+    const github = createGitHubProtocol({
+      clock,
+      additionalPermissions: [{ metadata: "read", contents: "read" }],
+    });
+    const tls = await createTlsMaterial(context);
+    const apiOrigin = await listen(context, createServer(tls, github.handleRequest));
+    const registrationId = randomUUID();
+    const tokenUrl = `${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`;
+    const approval = {
+      installationId: fixtureInstallationId,
+      accountId: "40001",
+      accountLogin: "fixture",
+      accountType: "Organization",
+      permissions: { metadata: "read", contents: "read" },
+      suspended: false,
+      tokenUrl,
+    };
+
+    await db.app.query(
+      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Credential rename',now())",
+      [installationId],
+    );
+    const { agent, revision } = await seedCanonicalAgent(db, namespaceId, {
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    await db.app.query(
+      "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','migration','subject')",
+      [actorId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity) VALUES($1,$2,'occ',$3)",
+      [installationId, instanceId, storeIdentity],
+    );
+    await db.app.query(
+      `INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
+      VALUES($1,$2,'Static','static','{"provider_preset":"openai"}','token_service','ready',now(),$3)`,
+      [staticId, namespaceId, instanceId],
+    );
+    await db.app.query(
+      `INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id,oauth_provenance,oauth_account,oauth_owner_principal_id,oauth_requested_scopes,oauth_granted_scopes)
+      VALUES($1,$2,'OAuth','oauth2-refresh-token','{}','token_service','ready',now(),$3,'builtin_codex','{"accountId":"fixture","planType":"fixture","isFedramp":false}',$4,ARRAY['read'],ARRAY['read'])`,
+      [oauthId, namespaceId, instanceId, actorId],
+    );
+    await db.app.query(
+      `INSERT INTO occ.oauth_clients(id,kind,display_name,app_id,token_service_instance_id,allowed_token_urls,github_registration_id,github_origin,created_at)
+      VALUES($1,'github-app','GitHub App',$2,$3,$4::text[],$5,$6,now())`,
+      [clientId, fixtureAppId, instanceId, [tokenUrl], registrationId, apiOrigin],
+    );
+    // The actual 0117 predecessor can already contain a reviewed GitHub installation and
+    // Namespace assignment. Renaming the owner must retain that discovery authority.
+    await db.app.query(
+      "INSERT INTO occ.github_installations(client_id,installation_id,approval) VALUES($1,$2,$3::jsonb)",
+      [clientId, fixtureInstallationId, JSON.stringify(approval)],
+    );
+    await db.app.query(
+      "INSERT INTO occ.github_repository_limits(repository_id,repository,access) VALUES($1,$2,'read')",
+      [fixtureRepositoryId, fixtureRepository],
+    );
+    await db.app.query(
+      `INSERT INTO occ.github_repository_assignments(client_id,installation_id,repository_id,repository,namespace_id,access,publish_pull_request)
+       VALUES($1,$2,$3,$4,$5,'read',false)`,
+      [clientId, fixtureInstallationId, fixtureRepositoryId, fixtureRepository, namespaceId],
+    );
+    const policyVersion = (await db.app.query("SELECT github_policy_version FROM occ.installation"))
+      .rows[0].github_policy_version;
+    await db.app.query(
+      `INSERT INTO occ.oauth_clients(id,kind,namespace_id,display_name,issuer,client_id,token_endpoint_auth_method,token_service_instance_id,created_at)
+      VALUES($1,'oauth2',$2,'Confidential OAuth','https://issuer.example.test','client','client_secret_post',$3,now())`,
+      [oauthClientId, namespaceId, instanceId],
+    );
+    const scope = {
+      appId: fixtureAppId,
+      installationId: fixtureInstallationId,
+      repositories: [{ repositoryId: fixtureRepositoryId, repository: fixtureRepository }],
+      permissions: { metadata: "read", contents: "read" },
+    };
+    await db.app.query(
+      `INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id,github_app_client_id,github_app_scope)
+      VALUES($1,$2,'Git','github-app-installation','{}','token_service','ready',now(),$3,$4,$5::jsonb)`,
+      [gitId, namespaceId, instanceId, clientId, JSON.stringify(scope)],
+    );
+
+    // Seed predecessor custody under its actual opaque Source and Client locators.
+    const sourceSecret = (id) => ({
+      installationId,
+      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, id]),
+    });
+    const oauthSecret = sourceSecret(oauthId);
+    await secretDriver.privateSecrets.create(
+      sourceSecret(staticId),
+      JSON.stringify({ credential, version }),
+    );
+    await secretDriver.privateSecrets.create(
+      oauthSecret,
+      JSON.stringify({
+        phase: "ready",
+        version: randomUUID(),
+        accessToken: oauthCredential,
+        refreshToken: randomUUID(),
+        expiresAt,
+        renewAt: expiresAt,
+        grantedScopes: ["read"],
+      }),
+    );
+    await db.app.query(
+      "INSERT INTO occ.connection_token_custody(namespace_id,credential_source_id,secret_ref) VALUES($1,$2,$3::jsonb)",
+      [namespaceId, oauthId, JSON.stringify(oauthSecret)],
+    );
+    await secretDriver.privateSecrets.create(
+      sourceSecret(gitId),
+      JSON.stringify({
+        credential: gitCredential,
+        version: randomUUID(),
+        expiresAt,
+        providerExpiresAt: expiresAt,
+      }),
+    );
+    await secretDriver.privateSecrets.create(
+      {
+        installationId,
+        id: JSON.stringify([
+          "token_service",
+          instanceId,
+          "oauth_client",
+          namespaceId,
+          oauthClientId,
+          "https://issuer.example.test",
+        ]),
+      },
+      oauthClientSecret,
+    );
+    await secretDriver.privateSecrets.create(
+      {
+        installationId,
+        id: JSON.stringify([
+          "token_service",
+          instanceId,
+          "github_app_client",
+          clientId,
+          fixtureAppId,
+        ]),
+      },
+      github.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    );
+    const request = {
+      binary: "/usr/bin/model-client",
+      host: "api.openai.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+    };
+    const source = { sourceId: staticId, sourceType: "static", tokenServiceInstanceId: instanceId };
+    const original = (
+      await db.app.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [revision])
+    ).rows[0].admitted_spec;
+    const spec = {
+      ...original,
+      execution_admission: { version: 8, mode: "standalone" },
+      sandbox_driver_id: "sandbox",
+      harness_auth: { method: "credential_source", ...source },
+      credential_sources: [source],
+      secret_bindings: {
+        CHANNEL_TOKEN: {
+          source: { kind: "credential_source", namespaceId, id: staticId },
+          delivery: { type: "env" },
+        },
+      },
+      gateway_token_service_instance_id: instanceId,
+      credential_deployment: {
+        driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+        proxyDriverId: "proxy",
+        networkAccessPolicy: { allowed: [request] },
+        bindings: [
+          {
+            bindingRef: "model",
+            sourceRef: { kind: "credential_source", namespaceId, id: staticId },
+            consumer: { kind: "model", providerId: "openai" },
+            projection: { environment: "OPENAI_API_KEY" },
+          },
+        ],
+        injectionPolicies: [
+          {
+            bindingRef: "model",
+            allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          },
+        ],
+      },
+    };
+    const retainedRevision = `rev_${randomUUID()}`;
+    await db.app.query(
+      "INSERT INTO occ.agent_revisions(id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at) VALUES($1,$2,$3,2,$4::jsonb,now())",
+      [retainedRevision, namespaceId, agent, JSON.stringify(spec)],
+    );
+    await db.app.query(
+      `INSERT INTO occ.authentication_states(id,kind,namespace_id,actor_id,expires_at,binding,phase,next_poll_at,version)
+      VALUES($1,'device_authorization',$2,$3,now()+interval '1 hour',$4::jsonb,'cancelled',now(),1)`,
+      [
+        deviceId,
+        namespaceId,
+        actorId,
+        JSON.stringify({
+          harnessId: "codex",
+          tokenServiceInstanceId: instanceId,
+          intervalSeconds: 5,
+        }),
+      ],
+    );
+
+    const receipts = await historyReceipts(db.migrator);
+    assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
+      ok: true,
+      history: "preCredentialServiceRename",
+    });
+    assert.deepEqual(await runHistoryMigration(db, "production"), {
+      ok: true,
+      history: "preCredentialServiceRename",
+    });
+    await assertCompletedHistory(db, receipts);
+    assert.deepEqual(
+      (
+        await db.app.query(
+          "SELECT id,driver_id,store_identity FROM occ.credential_service_instances",
+        )
+      ).rows,
+      [{ id: instanceId, driver_id: "occ", store_identity: storeIdentity }],
+    );
+    assert.deepEqual(
+      (
+        await db.app.query(
+          "SELECT id,owner_capability,credential_service_instance_id FROM occ.credential_sources ORDER BY id",
+        )
+      ).rows,
+      [staticId, oauthId, gitId].sort().map((id) => ({
+        id,
+        owner_capability: "credential_service",
+        credential_service_instance_id: instanceId,
+      })),
+    );
+    assert.deepEqual(
+      (
+        await db.app.query(
+          "SELECT id,credential_service_instance_id FROM occ.oauth_clients WHERE id=ANY($1::text[]) ORDER BY id",
+          [[clientId, oauthClientId]],
+        )
+      ).rows,
+      [clientId, oauthClientId]
+        .sort()
+        .map((id) => ({ id, credential_service_instance_id: instanceId })),
+    );
+    assert.deepEqual(
+      (
+        await db.app.query(
+          "SELECT secret_ref FROM occ.connection_token_custody WHERE credential_source_id=$1",
+          [oauthId],
+        )
+      ).rows,
+      [{ secret_ref: oauthSecret }],
+    );
+    const upgradedSpec = (
+      await db.app.query("SELECT admitted_spec FROM occ.agent_revisions WHERE id=$1", [
+        retainedRevision,
+      ])
+    ).rows[0].admitted_spec;
+    assert.equal(upgradedSpec.gateway_credential_service_instance_id, instanceId);
+    assert.equal(upgradedSpec.harness_auth.credentialServiceInstanceId, instanceId);
+    assert.equal(upgradedSpec.credential_sources[0].credentialServiceInstanceId, instanceId);
+    assert.equal(JSON.stringify(upgradedSpec).includes("tokenServiceInstanceId"), false);
+    assert.deepEqual(
+      (await db.app.query("SELECT binding FROM occ.authentication_states WHERE id=$1", [deviceId]))
+        .rows[0].binding,
+      { harnessId: "codex", credentialServiceInstanceId: instanceId, intervalSeconds: 5 },
+    );
+
+    const pool = await createPostgresPool(db.applicationUrl, { max: 1 });
+    try {
+      const state = new PostgresPlatformState(pool);
+      // The current repositories must decode both the renamed Source variant and the
+      // unchanged discovery approval and policy from the predecessor's rows.
+      const gitSource = await state.read((view) =>
+        view.credentialSources.findCredentialSource(namespaceId, gitId),
+      );
+      assert.equal(gitSource?.type, "github-app-installation");
+      assert.equal(gitSource.ownerCapability, "credential_service");
+      assert.equal(gitSource.credentialServiceInstanceId, instanceId);
+      assert.equal(gitSource.credentialClientId, clientId);
+      assert.deepEqual(gitSource.scope, scope);
+      const client = await state.read((view) => view.credentialClients.find(clientId));
+      assert.equal(client?.kind, "github-app");
+      assert.equal(client.registrationId, registrationId);
+      assert.equal(client.credentialServiceInstanceId, instanceId);
+      assert.deepEqual(client.installations, [approval]);
+      assert.deepEqual(
+        await state.read((view) =>
+          view.credentialClients.githubPolicy(clientId, fixtureInstallationId),
+        ),
+        {
+          version: policyVersion,
+          repositories: [
+            {
+              repositoryId: fixtureRepositoryId,
+              repository: fixtureRepository,
+              installationLimit: "read",
+              namespaces: [{ namespaceId, access: "read" }],
+            },
+          ],
+        },
+      );
+      const revision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, agent, retainedRevision),
+      );
+      assert.equal(revision?.gatewayCredentialServiceInstanceId, instanceId);
+      assert.equal(revision.harnessAuth.credentialServiceInstanceId, instanceId);
+      assert.equal(revision.credentialSources[0].credentialServiceInstanceId, instanceId);
+      // Use the production live policy loader so renewal must honor the retained review and assignment.
+      const { live } = composeLiveRepositoryPolicy({
+        backend: { id: "github", type: "github", drivers: { repo: "github" }, configuration: {} },
+        selection: {
+          id: "github",
+          implementation: "github",
+          configuration: { sessionDurationSeconds: 600 },
+        },
+      }).repositoryAdmission;
+      const owner = new OCCCredentialServiceDriver(
+        "occ",
+        installationId,
+        secretDriver.privateSecrets,
+        instanceId,
+        state,
+        undefined,
+        new OAuthAccountTokens(state, secretDriver.privateSecrets, async () => {
+          throw new Error("An unexpired grant must not contact its issuer.");
+        }),
+        { apiOrigin, ca: tls.ca, clock },
+        live,
+      );
+      const selected = (id) => ({
+        sourceRef: { kind: "credential_source", namespaceId, id },
+        credentialServiceInstanceId: instanceId,
+      });
+      const resolved = await owner.resolveCredential(selected(staticId), AbortSignal.timeout(5000));
+      assert.ok(
+        resolved.credential === credential,
+        "The static credential must resolve from its unchanged custody locator.",
+      );
+      assert.equal(resolved.version, version);
+      assert.ok(
+        (await owner.resolveCredential(selected(oauthId), AbortSignal.timeout(5000))).credential ===
+          oauthCredential,
+        "The existing OAuth grant must resolve from its unchanged custody reference.",
+      );
+      assert.ok(
+        (await owner.resolveCredential(selected(gitId), AbortSignal.timeout(5000))).credential ===
+          gitCredential,
+        "The existing GitHub Source credential must resolve from its unchanged custody locator.",
+      );
+      assert.ok(
+        (await owner.resolveClientSecret(
+          {
+            kind: "oauth2",
+            namespaceId,
+            id: oauthClientId,
+            issuer: "https://issuer.example.test",
+            credentialServiceInstanceId: instanceId,
+          },
+          AbortSignal.timeout(5000),
+        )) === oauthClientSecret,
+        "The confidential Client must resolve its existing secret.",
+      );
+      await owner.forceRefresh(selected(gitId), AbortSignal.timeout(5000));
+      assert.ok(
+        (await owner.resolveCredential(selected(gitId), AbortSignal.timeout(5000))).credential !==
+          gitCredential,
+        "GitHub renewal must use the existing Client signing key and publish a new credential.",
+      );
+    } finally {
+      await pool.end();
+    }
+    await assertOpenShellSourceUpgrade(context, fixture);
+  },
+);
+
 test(
   "Credential cutover preserves an existing backend-owned TokenService Source",
   requiresHistoryPostgres,
@@ -3932,16 +4603,18 @@ test(
       (
         await db.app.query(
           `SELECT id,namespace_id,name,type,config,owner_capability,state,created_at,
-                  token_service_instance_id,backend_ref FROM occ.credential_sources WHERE id=$1`,
+                  COALESCE(to_jsonb(credential_sources)->'credential_service_instance_id', to_jsonb(credential_sources)->'token_service_instance_id') AS credential_service_instance_id,
+                  backend_ref FROM occ.credential_sources WHERE id=$1`,
           [sourceId],
         )
       ).rows[0];
     const before = await readSource();
+    const upgraded = { ...before, owner_capability: "credential_service" };
     assert.deepEqual(await runHistoryCommand(db, "production"), {
       ok: true,
       history: "preTokenServiceCredentialSources",
     });
-    assert.deepEqual(await readSource(), before);
+    assert.deepEqual(await readSource(), upgraded);
     assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
       ok: true,
       history: "completed",
@@ -3954,7 +4627,7 @@ test(
       ]),
       { code: "55000" },
     );
-    assert.deepEqual(await readSource(), before);
+    assert.deepEqual(await readSource(), upgraded);
   },
 );
 
@@ -4258,10 +4931,11 @@ test(
        VALUES($1,$2,'occ-token-service','fixture-store')`,
       [installationId, instanceId],
     );
+    let renamed = false;
     const insertClient = (id, owner) =>
       db.app.query(
         `INSERT INTO occ.oauth_clients
-           (id,kind,namespace_id,display_name,app_id,token_service_instance_id,created_at)
+           (id,kind,namespace_id,display_name,app_id,${renamed ? "credential_service_instance_id" : "token_service_instance_id"},created_at)
          VALUES($1,'github-app',$2,'GitHub App',$3,$4,now())`,
         [id, owner, appId, instanceId],
       );
@@ -4269,8 +4943,8 @@ test(
       db.app.query(
         `INSERT INTO occ.credential_sources
            (id,namespace_id,name,type,config,owner_capability,state,created_at,
-            token_service_instance_id,github_app_client_id,github_app_scope)
-         VALUES($1,$2,'GitHub Source','github-app-installation','{}','token_service','ready',
+            ${renamed ? "credential_service_instance_id" : "token_service_instance_id"},github_app_client_id,github_app_scope)
+         VALUES($1,$2,'GitHub Source','github-app-installation','{}','${renamed ? "credential_service" : "token_service"}','ready',
                 now(),$3,$4,$5::jsonb)
          RETURNING id,namespace_id,github_app_client_id,github_app_scope`,
         [`cs_${randomUUID()}`, owner, instanceId, clientId, JSON.stringify(scope)],
@@ -4301,6 +4975,7 @@ test(
       history: "preNamespaceGitHubAppClients",
     });
     await assertCompletedHistory(db, previous);
+    renamed = true;
 
     assert.deepEqual(
       (
@@ -5888,6 +6563,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preCredentialServiceRename"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6048,6 +6724,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preCredentialServiceRename"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6555,7 +7232,14 @@ async function assertLegacyProxySourceRetirement(context, db) {
   assert.deepEqual(await runHistoryMigration(db, "production"), ready);
   await assertCompletedHistory(db, previous);
   assert.equal((await proxyRows()).rowCount, 0);
-  assert.deepEqual(await readSources(), managed);
+  assert.deepEqual(
+    await readSources(),
+    managed.map(({ token_service_instance_id, ...source }) => ({
+      ...source,
+      owner_capability: "credential_service",
+      credential_service_instance_id: token_service_instance_id,
+    })),
+  );
   assert.deepEqual(await readLimits(), limits);
   assert.deepEqual((await db.app.query("SELECT * FROM occ.secrets")).rows, secretMetadata);
   assert.deepEqual(
@@ -6710,6 +7394,7 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
+      [115, "preCredentialServiceRename"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6742,6 +7427,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [115, "ALTER TABLE"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
                 [111, "GRANT"],
@@ -6793,6 +7479,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preCredentialServiceRename") {
+          // Abort after the instance table was renamed; the transaction must restore it and its receipts.
+          failAt =
+            "IF to_regclass('occ.credential_service_instances') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubDiscovery") {
           // Fail the final revision guard after the approval tables and grants exist.
           failAt =

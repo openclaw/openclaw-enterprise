@@ -4,7 +4,7 @@ import test, { type TestContext } from "node:test";
 
 import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { admitGitHubAppSourceScope } from "../../apps/controller/src/connections/github-app-enrollment.ts";
-import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
+import { OpenShellCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/openshell/driver.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
@@ -27,19 +27,19 @@ import { waitFor } from "../helpers/wait-for.ts";
 import { startOpenShellGitHubIssuer } from "../helpers/openshell-github-app-issuer.ts";
 import {
   checkWorkspaceMembership,
-  createPostgresOpenShellTokenService,
-} from "../helpers/postgres-openshell-token-service.ts";
+  createPostgresOpenShellCredentialService,
+} from "../helpers/postgres-openshell-credential-service.ts";
 
 const options = {
   skip:
-    process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_RENEWABLE === "1"
+    process.env.OCC_TEST_OPENSHELL_CREDENTIAL_SERVICE_RENEWABLE === "1"
       ? false
       : "requires a disposable PostgreSQL database, exclusive loopback OpenShell Gateway and controlled HTTPS issuer",
   timeout: 120_000,
 };
 
 async function createFixture(t: TestContext, startGitHubIssuer = startOpenShellGitHubIssuer) {
-  const fixture = await createPostgresOpenShellTokenService(t, {
+  const fixture = await createPostgresOpenShellCredentialService(t, {
     operatorTls: true,
     startGitHubIssuer,
   });
@@ -80,11 +80,11 @@ async function rejectConfiguredEnrollment(
     registry: { ...github.registry, githubInstallationId },
     repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
   };
-  const changed = new OpenShellTokenServiceDriver({
+  const changed = new OpenShellCredentialServiceDriver({
     driverId: owner.id,
-    tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+    credentialServiceInstanceId: controller.currentCredentialServiceInstanceId(),
     backend,
-    storeIdentity: await OpenShellTokenServiceDriver.readStoreIdentity(backend, t.signal),
+    storeIdentity: await OpenShellCredentialServiceDriver.readStoreIdentity(backend, t.signal),
     state,
     resolveNamespace: async (namespace) => ({ ...namespace, name: workspace }),
     githubAppIssuerOptions: github.issuerOptions,
@@ -359,7 +359,7 @@ test(
   "OCC discovers GitHub access with the registered OpenShell Secret and fixed mint URLs",
   options,
   async (t) => {
-    const setup = await createPostgresOpenShellTokenService(t, {
+    const setup = await createPostgresOpenShellCredentialService(t, {
       operatorTls: true,
       startGitHubIssuer: startOpenShellGitHubIssuer,
       liveGitHub: true,
@@ -435,7 +435,7 @@ test(
     const repos = approvals + "/" + fixtureInstallationId + "/repositories";
     const before = issuer.trace.length;
     const listed = await inject("GET", approvals);
-    if (process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_EXPECT_REVEAL_DISABLED === "1") {
+    if (process.env.OCC_TEST_OPENSHELL_CREDENTIAL_SERVICE_EXPECT_REVEAL_DISABLED === "1") {
       assert.equal(listed.statusCode, 503);
       assert.match(listed.body, /Secret reveal/);
       assert.equal((await inject("GET", repos)).statusCode, 503);
@@ -671,7 +671,7 @@ test(
     }));
     assert.deepEqual(records.client?.backendRef, { workspaceId, secretId: secret.id });
     assert.ok(
-      records.source?.ownerCapability === "token_service" &&
+      records.source?.ownerCapability === "credential_service" &&
         records.source.type === "github-app-installation",
     );
     assert.equal(records.source.backendRef?.workspace, workspace);
@@ -684,7 +684,7 @@ test(
     );
     const instance = {
       sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
-      tokenServiceInstanceId: records.source.tokenServiceInstanceId,
+      credentialServiceInstanceId: records.source.credentialServiceInstanceId,
     } as const;
     await checkWorkspaceMembership(t, fixture, instance);
     const saved = JSON.stringify(records);
@@ -895,7 +895,7 @@ test(
     const path = `${base}/${id}`;
     const instance = {
       sourceRef: { kind: "credential_source", namespaceId, id },
-      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+      credentialServiceInstanceId: controller.currentCredentialServiceInstanceId(),
     } as const;
     const provider = await owner.resolveNativeProvider(instance, t.signal);
 

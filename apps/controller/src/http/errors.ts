@@ -59,7 +59,7 @@ import {
   SecretDriverOwnershipError,
   SecretValueError,
   ServiceAccountDriverNotConfiguredError,
-  TokenServiceSourceInputError,
+  CredentialServiceSourceInputError,
   type RuntimeLogsErrorCode,
 } from "@openclaw-enterprise/occ";
 import {
@@ -930,7 +930,7 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       return failure(
         409,
         "RESOURCE_CONFLICT",
-        "The selected TokenService cannot renew OAuth grants for this connection.",
+        "The selected CredentialService cannot renew OAuth grants for this connection.",
       );
     }
     return failure(
@@ -1002,7 +1002,7 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   if (error instanceof ResourceConflictError) {
     return failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.");
   }
-  if (error instanceof TokenServiceSourceInputError) {
+  if (error instanceof CredentialServiceSourceInputError) {
     if (error.reason === "client_secret_invalid") {
       return failure(
         400,
@@ -1021,7 +1021,7 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       400,
       "INVALID_REQUEST",
       error.reason === "line_break_not_allowed"
-        ? "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF)."
+        ? "Static credentials for this CredentialService must not contain carriage returns (CR) or line feeds (LF)."
         : "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
     );
   }

@@ -8,7 +8,7 @@ last_updated_session: authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719
 
 ## Overview
 
-An Installation administrator saves a Static or OAuth template. When a user connects an OAuth account in a Namespace, OCC runs browser consent. TokenService stores and renews the grant. Static credential enrollment and delivery are outside this flow.
+An Installation administrator saves a Static or OAuth template. When a user connects an OAuth account in a Namespace, OCC runs browser consent. CredentialService stores and renews the grant. Static credential enrollment and delivery are outside this flow.
 
 ## Entry Points
 
@@ -27,7 +27,7 @@ graph TD
   Discovery --> Version
   Version --> Saved["OCC returns the saved version"]
   Admin -->|Confidential client| Reserve["OCC reserves the Client and its store"]
-  Reserve --> Secret["TokenService stores its secret"]
+  Reserve --> Secret["CredentialService stores its secret"]
   Admin -->|Public client| Publish["OCC publishes the client registration"]
   Secret -->|Commit receipt and audit| Publish
   Secret -->|Publication fails| Recover["Worker checks the hidden reservation"]
@@ -44,9 +44,9 @@ graph TD
   Start["Person selects a template and a compatible client"] --> Attempt["OCC records the browser attempt"]
   Attempt --> Provider["Provider asks for consent"]
   Provider -->|Authorization code| Callback["OCC consumes the attempt and exchanges the code"]
-  Callback --> Custody["TokenService creates the OAuth Source and stores the grant"]
+  Callback --> Custody["CredentialService creates the OAuth Source and stores the grant"]
   Custody --> IAM["OCC grants creator access and audits completion"]
-  IAM -->|Renewal due| Renew["TokenService refreshes with original consent"]
+  IAM -->|Renewal due| Renew["CredentialService refreshes with original consent"]
 ```
 
 ## Execution Trace
@@ -98,7 +98,7 @@ Registration leaves the template unchanged.
 
 `createCredentialClient` and `rotateCredentialClient` reject calls inside `OpenClawController.transact`, including inherited transactions, before private operations. Independent commits preserve the cleanup reservation or the caller-supplied rotation request audit if a later step fails. HTTP handlers call both directly with audit events. `deleteCredentialClient` can run inside a transaction because it only stages database work for Worker cleanup.
 
-OCC saves the Client's scope and exact allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients, OCC passes the URLs to the selected TokenService. Before writing private material for a confidential Client or GitHub App, OCC reserves the Client ID, TokenService instance and any Driver-supplied external store ID. OCC locks the reservation, calls the Driver once and commits the receipt, publication and audit together. Listings omit both private references. Rotation and retirement use the original object. The bundled OCC Driver derives its address from the Client and needs no receipt.
+OCC saves the Client's scope and exact allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients, OCC passes the URLs to the selected CredentialService. Before writing private material for a confidential Client or GitHub App, OCC reserves the Client ID, CredentialService instance and any Driver-supplied external store ID. OCC locks the reservation, calls the Driver once and commits the receipt, publication and audit together. Listings omit both private references. Rotation and retirement use the original object. The bundled OCC Driver derives its address from the Client and needs no receipt.
 
 OAuth2 code exchange and refresh read the current secret. The GitHub issuer
 checks the Client's scope against the Source's Namespace before it reads the
@@ -133,20 +133,20 @@ Before listing available templates, OCC checks `credential_source:create` and co
 A listed Template can still need setup. OCC requires a public origin to start
 consent. Both Client listing and direct consent require a configured OAuth
 version, an exact issuer match and a Client that allows its token URL. OCC also
-checks availability, authentication method and TokenService ownership. Before
+checks availability, authentication method and CredentialService ownership. Before
 consent and again before exchange, OCC checks that the IAM Driver can grant the
 creator read and operate access to the new Source.
 
-`apps/controller/src/composition/token-service.ts:oauthIssuerForTokenService`
+`apps/controller/src/composition/credential-service.ts:oauthIssuerForCredentialService`
 identifies which grants the selected owner can renew. OCC checks this when
 listing Clients, starting consent and authorizing the code exchange. A Client
 can remain available for administration even if the owner cannot renew its grant.
 
-OCC verifies the person's Namespace permission and selected TokenService, then saves the chosen client and Template version in an `oauth_connection` row in `occ.authentication_states`. The row contains the state hash, callback URL, browser session, principal, requested scopes, and Proof Key for Code Exchange (PKCE) verifier. The provider receives the state and the challenge derived from the verifier. OCC includes the OAuth resource for MCP consent and omits the scope parameter when the person requests provider defaults. The worker removes expired attempts. Device login uses the same store with a different kind and lifecycle.
+OCC verifies the person's Namespace permission and selected CredentialService, then saves the chosen client and Template version in an `oauth_connection` row in `occ.authentication_states`. The row contains the state hash, callback URL, browser session, principal, requested scopes, and Proof Key for Code Exchange (PKCE) verifier. The provider receives the state and the challenge derived from the verifier. OCC includes the OAuth resource for MCP consent and omits the scope parameter when the person requests provider defaults. The worker removes expired attempts. Device login uses the same store with a different kind and lifecycle.
 
 ### 4. Exchange the code and save the account
 
-`packages/occ/src/oauth-consent.ts:completeNamespaceConnection` and `apps/controller/src/drivers/token-service/occ/driver.ts:createSource`
+`packages/occ/src/oauth-consent.ts:completeNamespaceConnection` and `apps/controller/src/drivers/credential-service/occ/driver.ts:createSource`
 
 OCC consumes the matching attempt once and checks the person's session and
 authority. It uses the original Template version even after an edit. It compares
@@ -161,7 +161,7 @@ only to the allowed token URL and includes the MCP resource when applicable.
 If exchange times out, the person starts a new attempt.
 
 After exchange, OCC sends the grant and consent details to the selected
-TokenService. A Driver may create a ready Source or return one in `registering`.
+CredentialService. A Driver may create a ready Source or return one in `registering`.
 In `packages/occ/src/oauth-consent.ts:publishOAuthSource`, OCC publishes a
 registering Source in the transaction that grants creator access and records
 completion. A Source left in `registering` cannot supply credentials. See
@@ -171,7 +171,7 @@ OCC records the requested scopes and the issuer’s valid initial granted scopes
 
 ### 5. Renew the grant
 
-`apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance` and `apps/controller/src/backends/token-service/oauth-connection.ts:renew`
+`apps/controller/src/composition/credential-service.ts:scheduleCredentialServiceMaintenance` and `apps/controller/src/backends/credential-service/oauth-connection.ts:renew`
 
 With [OpenShell custody](../reference/credential-sources/openshell.md#oauth-accounts),
 the Gateway renews grants directly. OCC records initial consent. Use a
@@ -186,29 +186,29 @@ Client still allows the token URL pinned at consent. Later Template edits or
 metadata changes cannot redirect renewal. OCC requires HTTPS, pins addresses
 and rejects redirects. MCP requires every resolved address to be public.
 
-TokenService records the next renewal and any narrower scopes. When delivery
+CredentialService records the next renewal and any narrower scopes. When delivery
 notifications are configured, it signals each new access token version before
 updating the schedule. Maintenance can retry delivery without another exchange.
 
-- **Failed delivery.** TokenService can mark an active schedule due unless
+- **Failed delivery.** CredentialService can mark an active schedule due unless
   delivery was acknowledged. If the scheduled version changed, it first
   verifies that the failed notification still matches the ready grant.
-- **Concurrent renewal.** Under the Source lock, TokenService rereads the
+- **Concurrent renewal.** Under the Source lock, CredentialService rereads the
   grant. If a different version is ready, it preserves the scheduled version and
   scopes. For unacknowledged delivery, it can bring a later check forward
   to the grant’s renewal time. Stopped, due and earlier checks stay unchanged.
 - **Codex refresh token rotation.** A read skips notification when only the
-  refresh token changes. With delivery enabled, TokenService checks acknowledgment
+  refresh token changes. With delivery enabled, CredentialService checks acknowledgment
   under the Source lock. It preserves outstanding retries and advances the
   normal schedule after acknowledgment.
 
-If rotation leaves no usable access token, TokenService schedules another
+If rotation leaves no usable access token, CredentialService schedules another
 attempt. The old timer can remain if the retry write fails and no owner
 observes the grant.
 
 The upgrade to explicit Client URLs expires older Template consent attempts.
 It leaves prior versions unconfigured and prior Client lists empty. In
-`apps/controller/src/backends/token-service/oauth-connection.ts:activeCustody`,
+`apps/controller/src/backends/credential-service/oauth-connection.ts:activeCustody`,
 a grant tied to an unconfigured version requires new consent. The upgrade
 clears its renewal schedule. OCC refuses resolution even before expiry.
 [Retire the Source and reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant)

@@ -138,6 +138,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         headers: {
           accept: "application/vnd.github+json",
           authorization: `Bearer ${bearer}`,
+          // Keep the existing GitHub request identifier stable across the Driver rename.
           "user-agent": "openclaw-enterprise-token-service",
           "x-github-api-version": "2026-03-10",
           "accept-encoding": "identity",

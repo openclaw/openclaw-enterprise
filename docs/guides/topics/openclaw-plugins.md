@@ -59,7 +59,7 @@ For Gmail list access only, use a manual Google OAuth Template with
 `/gmail/v1/users/me/messages`. To also read messages by ID, use
 `/gmail/v1/users/me/messages/**`. This permits all GET descendants, including
 attachments. Set the method to `GET` explicitly. Omitting methods can also
-admit writes such as sending a message. With OpenShell TokenService, configure
+admit writes such as sending a message. With OpenShell CredentialService, configure
 [operator access for confidential OAuth](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
 before you register a Client and connect the account.
 Review [what the proxy enforces](../../reference/drivers/openclaw-plugin.md#google-workspace-requests)
@@ -89,7 +89,7 @@ For Google Workspace, ask the Agent to run `gog --version`, then request only th
 gog --json --no-input api call gmail v1 gmail.users.messages.list --params '{"userId":"me","maxResults":1,"fields":"resultSizeEstimate"}'
 ```
 
-Check the tool result for a successful list response. An empty mailbox is valid. The version check alone only verifies installation. If you granted the subtree, verify a separate read with `gmail.users.messages.get` on a test message. Request only the fields you need. See the [Gmail checks for both TokenService Drivers](../../testing/plugins.md#verify-google-workspace-delivery).
+Check the tool result for a successful list response. An empty mailbox is valid. The version check alone only verifies installation. If you granted the subtree, verify a separate read with `gmail.users.messages.get` on a test message. Request only the fields you need. See the [Gmail checks for both CredentialService Drivers](../../testing/plugins.md#verify-google-workspace-delivery).
 
 <a id="verify-slack-mcp"></a>
 

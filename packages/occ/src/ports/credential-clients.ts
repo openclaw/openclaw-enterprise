@@ -8,7 +8,7 @@ import type {
 
 /** Private custody fields stay out of public Client metadata. */
 export type StoredCredentialClient = CredentialClient & {
-  readonly tokenServiceInstanceId?: string;
+  readonly credentialServiceInstanceId?: string;
   readonly githubOrigin?: string;
   /** The private store binds this Client to its original, nonempty set of token URLs. */
   readonly fixedTokenUrls?: true;

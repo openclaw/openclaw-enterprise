@@ -6160,7 +6160,7 @@ Create a new Agent and queue first-time provisioning
 | `configuration.values` | `object<string, SafeJsonValue>` | Yes | A native OpenClaw configuration document. |
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `gatewayManagedMode` | `boolean` | No | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `harnessAuth` | `object or object or object or object or null` | No | Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. TokenService Sources require direct Agent creation; guided provisioning returns 409. |
+| `harnessAuth` | `object or object or object or object or null` | No | Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. CredentialService Sources require direct Agent creation; guided provisioning returns 409. |
 | `initialWorkspaceFiles` | `object` | No | — |
 | `initialWorkspaceFiles.AGENTS.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
 | `initialWorkspaceFiles.IDENTITY.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
@@ -12223,7 +12223,7 @@ Example response
 | Operation | Summary |
 | --- | --- |
 | [`GET /namespaces/{namespaceId}/credential-sources`](#get-namespacesnamespaceidcredentialsources) | List readable credential sources without revealing credential values |
-| [`POST /namespaces/{namespaceId}/credential-sources`](#post-namespacesnamespaceidcredentialsources) | Register a TokenService credential source |
+| [`POST /namespaces/{namespaceId}/credential-sources`](#post-namespacesnamespaceidcredentialsources) | Register a CredentialService credential source |
 | [`DELETE /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`](#delete-namespacesnamespaceidcredentialsourcescredentialsourceid) | Remove an unreferenced credential source |
 | [`GET /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`](#get-namespacesnamespaceidcredentialsourcescredentialsourceid) | Get one readable credential source and its available status |
 | [`PATCH /namespaces/{namespaceId}/credential-sources/{credentialSourceId}`](#patch-namespacesnamespaceidcredentialsourcescredentialsourceid) | Update a Source through its recorded owner |
@@ -12347,7 +12347,7 @@ Example response
 
 <span id="post-namespacesnamespaceidcredentialsources"></span>
 
-Register a TokenService credential source
+Register a CredentialService credential source
 
 **Operation ID:** `createCredentialSource`
 
@@ -12369,9 +12369,9 @@ Register a TokenService credential source
 
 **Content type:** `application/json`
 
-**RegisterTokenServiceSourceBody (required fields: `name`, `type`, `secret`)**
+**RegisterCredentialServiceSourceBody (required fields: `name`, `type`, `secret`)**
 
-Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before TokenService takes custody.
+Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before CredentialService takes custody.
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -12381,7 +12381,7 @@ Register a managed static Source. If you supply connectionTemplateId, OCC valida
 | `secret` | `string` | Yes | min length: 1; max length: 65536; pattern: `^[^\u0000]*$`; Opaque credential value. |
 | `type` | `"static"` | Yes | — |
 
-**RegisterGitHubAppTokenServiceSourceBody (required fields: `name`, `type`, `clientId`, `repositoryRefs`)**
+**RegisterGitHubAppCredentialServiceSourceBody (required fields: `name`, `type`, `clientId`, `repositoryRefs`)**
 
 Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.
 
@@ -15174,9 +15174,9 @@ Reusable schema names are referenced by operation request and response tables.
 | --- | --- |
 | `PushAgentCredentialsBody` | `object` |
 | `PushAgentCredentialsResponse` | `object` |
-| `RegisterGitHubAppTokenServiceSourceBody` | `object` |
-| `RegisterTokenServiceSourceBody` | `object` |
-| `UpdateTokenServiceSourceBody` | `object` |
+| `RegisterCredentialServiceSourceBody` | `object` |
+| `RegisterGitHubAppCredentialServiceSourceBody` | `object` |
+| `UpdateCredentialServiceSourceBody` | `object` |
 | `SafeJsonValue` | `string or boolean or number or null or array<SafeJsonValue> or object<string, SafeJsonValue>` |
 | `PluginDriverIdentity` | `object` |
 | `AgentRuntimeLogsResponse` | `object` |

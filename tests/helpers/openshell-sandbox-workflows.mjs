@@ -54,7 +54,7 @@ import {
   assertExposedCodexInitializes,
   createOpenShellInstallationConfiguration,
   createOpenShellKubernetesFixture,
-  createOpenShellTokenServiceInstallationConfiguration,
+  createOpenShellCredentialServiceInstallationConfiguration,
   createOpenShellServiceLoopbackLookup,
   OPENSHELL_KUBERNETES_WORKLOAD_IDENTITY,
   OpenShellDeploymentFailedError,
@@ -2038,7 +2038,7 @@ async function prepareProductionInstallation(
     controllerPort,
     controlUiOrigin,
     gatewayManagedMode,
-    withTokenService = false,
+    withCredentialService = false,
     withPolicyIssuer = false,
     observeReplacementNode = false,
     withScratch = false,
@@ -2118,8 +2118,8 @@ async function prepareProductionInstallation(
   operatorConfiguration.setCurrentContext(kubernetesContext);
   const operatorKubernetes = KubernetesObjectApi.makeApiClient(operatorConfiguration);
 
-  const buildInstallation = withTokenService
-    ? createOpenShellTokenServiceInstallationConfiguration
+  const buildInstallation = withCredentialService
+    ? createOpenShellCredentialServiceInstallationConfiguration
     : createOpenShellInstallationConfiguration;
   const configuration = buildInstallation({
     authentication: controller.authentication,
@@ -2128,13 +2128,13 @@ async function prepareProductionInstallation(
     codexImage,
     cluster: "k3d-openshell-sandboxdriver",
   });
-  if (withTokenService) {
+  if (withCredentialService) {
     // The fixture installs and waits for the Namespace-specific Helm release.
     // Compute supplies the actual workspace claim for each admitted Agent.
     delete configuration.drivers.sandbox.configuration.gateway.readiness;
     delete configuration.drivers.sandbox.configuration.kubernetes.sandboxDataMount.claimName;
   }
-  const installationSecretNamespace = withTokenService
+  const installationSecretNamespace = withCredentialService
     ? await createInstallationSecretNamespace(
         context,
         platformNamespace,
@@ -2154,7 +2154,7 @@ async function prepareProductionInstallation(
       baseUrl: modelBaseUrl,
     };
   }
-  if (withTokenService) {
+  if (withCredentialService) {
     const { items: nodes } = JSON.parse(await kubectl("get", "nodes", "-o", "json"));
     const architectures = new Set(nodes.map(({ status }) => status.nodeInfo.architecture));
     assert.equal(
@@ -2184,7 +2184,7 @@ async function prepareProductionInstallation(
     configuration.drivers.sandbox.configuration.kubernetes.agentResources.limits.memory =
       configuration.drivers.compute.configuration.resources.agent.limits.memory;
     configuration.drivers.compute.configuration.resources.namespace.quota["limits.memory"] = "16Gi";
-    if (!withTokenService) {
+    if (!withCredentialService) {
       configuration.drivers.credential_gateway.configuration.binaries = ["/usr/local/bin/node"];
     }
   }
@@ -2209,10 +2209,10 @@ async function prepareProductionInstallation(
     : undefined;
   // The tool outage check uses a cluster-internal upstream to count requests.
   const tokenEcho =
-    harnessId === "codex" && !withTokenService ? await startTokenEcho(context) : undefined;
+    harnessId === "codex" && !withCredentialService ? await startTokenEcho(context) : undefined;
   // The model route must refuse an upstream signed by an untrusted CA.
   const untrustedTls =
-    harnessId === "codex" && !withTokenService
+    harnessId === "codex" && !withCredentialService
       ? await startUntrustedTlsObserver(context)
       : undefined;
   if (tokenEcho !== undefined) {
@@ -2277,11 +2277,11 @@ async function prepareProductionInstallation(
       mode: "production",
       environment: { ...driverEnvironment, OCC_CONFIG_PATH: path },
       createOpenShellBackend: createSandboxDriver.createBackend,
-      ...(withTokenService ? {} : { createSandboxDriver }),
+      ...(withCredentialService ? {} : { createSandboxDriver }),
     });
-    if (withTokenService) {
+    if (withCredentialService) {
       const registration = loaded.credentialDeliveryRegistration;
-      assert.equal(loaded.installation.drivers.token_service?.id, "occ");
+      assert.equal(loaded.installation.drivers.credential_service?.id, "occ");
       assert.equal(registration?.require("sandbox"), loaded.sandboxDriver);
       assert.equal(registration?.require("credential_proxy").id, loaded.sandboxDriver.id);
       createSandboxDriver.observeBundledSandbox(loaded.sandboxDriver);
@@ -2304,7 +2304,7 @@ async function prepareProductionInstallation(
   const replacementNode = observeReplacementNode ? createReplacementNodeObservation() : undefined;
   const loadWorkerDrivers = async () => {
     const loaded = await loadDrivers(workerStartupPath);
-    if (!withTokenService) {
+    if (!withCredentialService) {
       assert.equal(loaded.credentialGatewayDriver?.id, configuration.drivers.credential_gateway.id);
     }
     // A worker retry intentionally exposes only DEPENDENCY_UNAVAILABLE. Preserve the first
@@ -2326,7 +2326,7 @@ async function prepareProductionInstallation(
   const initialWorkerDrivers = await loadWorkerDrivers();
   assert.equal(drivers.sandboxDriver?.capability, "sandbox");
   assert.equal(drivers.sandboxDriver?.id, configuration.drivers.sandbox.id);
-  if (!withTokenService) {
+  if (!withCredentialService) {
     assert.equal(drivers.credentialGatewayDriver?.capability, "credential_gateway");
   }
   const observerPool = new pg.Pool({
@@ -2512,7 +2512,7 @@ async function prepareProductionInstallation(
   const modelSourceName = `openshell-model-${randomUUID()}`;
   let modelSourceInput;
   let modelSecretId;
-  if (withTokenService) {
+  if (withCredentialService) {
     modelSourceInput = {
       type: "static",
       config: { provider_preset: modelSourceType },
@@ -2535,15 +2535,15 @@ async function prepareProductionInstallation(
     };
   }
   const modelSource = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
-    name: withTokenService ? modelSourceName : `openshell-openai-${randomUUID()}`,
+    name: withCredentialService ? modelSourceName : `openshell-openai-${randomUUID()}`,
     ...modelSourceInput,
   });
-  if (withTokenService) {
+  if (withCredentialService) {
     assertModelCredentialResponse(modelSource, modelCredential);
   }
   assert.equal(modelSource.status, 201, JSON.stringify(modelSource.error));
   assert.equal(modelSource.data.state, "ready");
-  if (withTokenService) {
+  if (withCredentialService) {
     assert.equal(modelSource.data.type, "static");
     assert.deepEqual(modelSource.data.config, { provider_preset: modelSourceType });
   } else {
@@ -2554,11 +2554,11 @@ async function prepareProductionInstallation(
     "GET",
     `/namespaces/${namespaceId}/credential-sources/${modelSource.data.id}`,
   );
-  if (withTokenService) {
+  if (withCredentialService) {
     assertModelCredentialResponse(observedSource, modelCredential);
   }
   assert.equal(observedSource.status, 200, JSON.stringify(observedSource.error));
-  if (withTokenService) {
+  if (withCredentialService) {
     assert.equal(observedSource.data.state, "ready");
     assert.deepEqual(observedSource.data, modelSource.data);
   } else {
@@ -3065,7 +3065,7 @@ async function prepareProductionInstallation(
     assert.deepEqual(selected, [], "the parked Agent Service must not select the Harness Pod.");
   }
   const harnessServiceUrlForRevision = async (revisionId) => {
-    if (!withTokenService) {
+    if (!withCredentialService) {
       return createSandboxDriver.harnessServiceUrls.get(revisionId);
     }
     const gateway = createSandboxDriver.gatewayClientForNamespace(placement);
@@ -3647,7 +3647,7 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology) {
   const stored = secrets.filter(({ metadata }) => metadata.labels?.["openclaw.dev/secret"]);
   const custodyNames = new Set(stored.map(({ metadata }) => metadata.name));
   if (topology.installationSecretNamespace !== undefined) {
-    // TokenService keeps model material outside workload placement. Inspect only the
+    // CredentialService keeps model material outside workload placement. Inspect only the
     // storage metadata and require a positive control for this Namespace and Source.
     assert.ok(!namespaces.includes(topology.installationSecretNamespace));
     const metadata = await kubectl(
@@ -3669,7 +3669,7 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology) {
         }
         custodyNames.add(name);
         // The private store also contains its plain-text identity marker. Only Source
-        // registrations carry a structured TokenService address.
+        // registrations carry a structured CredentialService address.
         if (!annotation.startsWith('["token_service",')) {
           return false;
         }
@@ -3679,7 +3679,7 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology) {
     assert.equal(
       modelCustody.length,
       1,
-      "TokenService must hold the model Source in private storage.",
+      "CredentialService must hold the model Source in private storage.",
     );
   } else {
     const modelSecret = stored.filter(
@@ -6138,7 +6138,7 @@ export function registerGatewayToolPolicyTest() {
         controlUiOrigin,
         // An administrator must be able to run the command that the model is denied.
         gatewayManagedMode: false,
-        withTokenService: true,
+        withCredentialService: true,
         enableCompatibilityBridges: false,
       });
       const apiSecret = await resource(
@@ -7097,11 +7097,11 @@ export function registerProviderLifecycleTest(workflow) {
             harnessId: selectedHarness,
             enableCompatibilityBridges: false,
             observeReplacementNode: workflow === "upstream",
-            ...(workflow === "scratch" ? { withScratch: true, withTokenService: true } : {}),
+            ...(workflow === "scratch" ? { withScratch: true, withCredentialService: true } : {}),
             ...(workflow === "withdrawal"
-              ? { withTokenService: true, withPolicyIssuer: true }
+              ? { withCredentialService: true, withPolicyIssuer: true }
               : {}),
-            ...(workflow === "native" ? { withTokenService: true } : {}),
+            ...(workflow === "native" ? { withCredentialService: true } : {}),
             ...(demoStatePath === undefined ? {} : { controllerPort: demoConsolePort }),
           }),
         );

@@ -17,8 +17,8 @@ images; individual Agents cannot choose implementations.
    supplied on those hosts, start with [SSH Compute](ssh-compute.md) instead.
 2. Select the required Configuration, IAM, Compute, and Secret implementations.
    The table lists each capability and its allowed choices. Omit optional
-   Sandbox, TokenService, ServiceAccount, Plugin, and Repo selections
-   unless you need them. For managed Agent credentials, select TokenService
+   Sandbox, CredentialService, ServiceAccount, Plugin, and Repo selections
+   unless you need them. For managed Agent credentials, select CredentialService
    with a Sandbox registration that provides native Credential Proxy delivery.
 3. Set `OCC_CONFIG_PATH` to the absolute path of that trusted YAML and select
    `NODE_ENV=development` or `NODE_ENV=production` explicitly. Run the API and
@@ -46,28 +46,28 @@ Configuration, native IAM, Docker Compute, and no SecretDriver. Operators can
 select installed IAM, Compute, Configuration, or Sandbox packages in trusted YAML
 in either mode.
 
-| Capability         | Shared contract                                                             | Selection boundary                                                                                                                                                    |
-| ------------------ | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `configuration`    | [ConfigurationDriver](configuration.md)                                     | Required in Installation YAML; bundled Kubernetes or installed package.                                                                                               |
-| `channel`          | [ChannelDriver](channel.md)                                                 | Optional bundled `slack-channel`; see [Channel Driver selection](channel.md#installation-selection).                                                                  |
-| `iam`              | [IAMDriver](iam.md)                                                         | Required in Installation YAML; bundled native IAM or installed package.                                                                                               |
-| `compute`          | [ComputeDriver](compute.md)                                                 | Required in Installation YAML; bundled Kubernetes, bundled SSH, or installed package.                                                                                 |
-| `secret`           | [SecretDriver](secret.md)                                                   | Required in trusted Installation YAML, including SSH; bundled Kubernetes only.                                                                                        |
-| `sandbox`          | [SandboxDriver](sandbox.md)                                                 | Optional. OpenShell, [Strands Box](strands-box.md), and installed Sandbox packages require bundled Kubernetes Compute.                                                |
-| `credential_proxy` | [CredentialProxyDriver](credential-proxy.md#interface)                      | OCC selects the Proxy with its Sandbox for managed delivery. Startup rejects the retired `drivers.credential_proxy` setting.                                          |
-| `token_service`    | [TokenServiceDriver][token-service-contract]                                | Optional. Choose `occ` for Installation-private Secret storage or [`openshell`](../credential-sources/openshell.md) for Gateway custody. Both use `{}` configuration. |
-| `service_account`  | [ServiceAccountDriver](service-account.md)                                  | Optional bundled ChatGPT Backend member; no installed-package selector.                                                                                               |
-| `plugin`           | [PluginDriver](plugin.md)                                                   | Optional: `occ-plugin`, `codex-plugin`, or both, by Harness.                                                                                                          |
-| `repo`             | [RepositoryPolicyDriver](../repository-credentials.md#repo-driver-contract) | Optional bundled GitHub Backend member; use Source-backed native Git for managed Agent credentials.                                                                   |
+| Capability           | Shared contract                                                             | Selection boundary                                                                                                                                                    |
+| -------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `configuration`      | [ConfigurationDriver](configuration.md)                                     | Required in Installation YAML; bundled Kubernetes or installed package.                                                                                               |
+| `channel`            | [ChannelDriver](channel.md)                                                 | Optional bundled `slack-channel`; see [Channel Driver selection](channel.md#installation-selection).                                                                  |
+| `iam`                | [IAMDriver](iam.md)                                                         | Required in Installation YAML; bundled native IAM or installed package.                                                                                               |
+| `compute`            | [ComputeDriver](compute.md)                                                 | Required in Installation YAML; bundled Kubernetes, bundled SSH, or installed package.                                                                                 |
+| `secret`             | [SecretDriver](secret.md)                                                   | Required in trusted Installation YAML, including SSH; bundled Kubernetes only.                                                                                        |
+| `sandbox`            | [SandboxDriver](sandbox.md)                                                 | Optional. OpenShell, [Strands Box](strands-box.md), and installed Sandbox packages require bundled Kubernetes Compute.                                                |
+| `credential_proxy`   | [CredentialProxyDriver](credential-proxy.md#interface)                      | OCC selects the Proxy with its Sandbox for managed delivery. Startup rejects the retired `drivers.credential_proxy` setting.                                          |
+| `credential_service` | [CredentialServiceDriver][credential-service-contract]                      | Optional. Choose `occ` for Installation-private Secret storage or [`openshell`](../credential-sources/openshell.md) for Gateway custody. Both use `{}` configuration. |
+| `service_account`    | [ServiceAccountDriver](service-account.md)                                  | Optional bundled ChatGPT Backend member; no installed-package selector.                                                                                               |
+| `plugin`             | [PluginDriver](plugin.md)                                                   | Optional: `occ-plugin`, `codex-plugin`, or both, by Harness.                                                                                                          |
+| `repo`               | [RepositoryPolicyDriver](../repository-credentials.md#repo-driver-contract) | Optional bundled GitHub Backend member; use Source-backed native Git for managed Agent credentials.                                                                   |
 
-[token-service-contract]: ../../../packages/contracts/src/drivers/token-service/index.ts
+[credential-service-contract]: ../../../packages/contracts/src/drivers/credential-service/index.ts
 
 Credential Gateway (`credential_gateway`) and Credential Refresh
 (`credential_refresh`) selections are retired and unsupported. Enroll managed
-credentials through TokenService instead.
+credentials through CredentialService instead.
 
-With OCC TokenService, select the Sandbox under `drivers.sandbox` and set
-`drivers.token_service.id` to `occ`. An installed Sandbox package can register
+With OCC CredentialService, select the Sandbox under `drivers.sandbox` and set
+`drivers.credential_service.id` to `occ`. An installed Sandbox package can register
 both `sandbox` and `credential_proxy`. For managed deployments, OCC checks
 the policy against the OpenShell pair or the
 [Strands Box preview](strands-box.md#use-a-managed-openai-source).
@@ -90,7 +90,7 @@ contract still requires the Secret selection.
 
 ## Historical protected sender selection
 
-The legacy sender and its special exchanges are retired. Use TokenService and
+The legacy sender and its special exchanges are retired. Use CredentialService and
 the paired native Credential Proxy for managed workflows. The [prepared Git
 sender](../repository-credentials/prepared-native-git.md) serves the independent
 no-Sandbox path.
@@ -119,8 +119,8 @@ are required and must match the selected registry `(capability, id)`. The bundle
 ServiceAccount Driver; the bundled GitHub Backend requires its selected Repo
 Driver. The OpenShell Backend requires its Sandbox Driver. For
 [OpenShell custody](../credential-sources/openshell.md#configure-the-installation),
-select `openshell` for `token_service` in both the Installation and the Backend.
-For OCC custody, omit the Backend's `token_service` member. The Installation
+select `openshell` for `credential_service` in both the Installation and the Backend.
+For OCC custody, omit the Backend's `credential_service` member. The Installation
 selects Drivers for all its Agents.
 
 Runtime Backend injection is limited to those bundled Drivers; installed

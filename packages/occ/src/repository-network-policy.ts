@@ -291,7 +291,7 @@ export function supportsScopedRepositoryHistory(
       bindings?.length !== 1 ||
       model?.consumer.kind !== "model" ||
       auth.method !== "credential_source" ||
-      !auth.tokenServiceInstanceId ||
+      !auth.credentialServiceInstanceId ||
       model.sourceRef.id !== auth.sourceId ||
       revision.credentialSources?.some(({ sourceType }) => sourceType === "github-app-installation")
     ) {

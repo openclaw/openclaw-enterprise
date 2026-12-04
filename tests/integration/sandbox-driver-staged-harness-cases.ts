@@ -132,12 +132,12 @@ async function withGoogleRead(model: AgentRevision, path: string) {
     },
     projection: account.projection,
   };
-  const tokenServiceInstanceId = model.credentialSources?.[0]?.tokenServiceInstanceId;
-  assert.ok(tokenServiceInstanceId);
+  const credentialServiceInstanceId = model.credentialSources?.[0]?.credentialServiceInstanceId;
+  assert.ok(credentialServiceInstanceId);
   const pluginSource = {
     sourceId: pluginBinding.sourceRef.id,
     sourceType: "oauth2-refresh-token" as const,
-    tokenServiceInstanceId,
+    credentialServiceInstanceId,
   };
   const revision: AgentRevision = {
     ...model,
@@ -188,7 +188,10 @@ async function stagedModelFixture({
   const selection = {
     id: "openshell-sandbox",
     backend: nativeSourceOwner
-      ? { ...backend, drivers: { ...backend.drivers, token_service: "openshell-token-service" } }
+      ? {
+          ...backend,
+          drivers: { ...backend.drivers, credential_service: "openshell-token-service" },
+        }
       : backend,
     stagedRepositoryPolicy: true,
   };
@@ -228,13 +231,13 @@ async function stagedModelFixture({
       method: "credential_source",
       sourceId: binding.sourceRef.id,
       sourceType: "static",
-      tokenServiceInstanceId: "tokens-fixture",
+      credentialServiceInstanceId: "tokens-fixture",
     }),
     credentialSources: [
       {
         sourceId: binding.sourceRef.id,
         sourceType: "static",
-        tokenServiceInstanceId: "tokens-fixture",
+        credentialServiceInstanceId: "tokens-fixture",
       },
     ],
     executionAdmission: { version: 8, mode: "standalone" },
@@ -565,7 +568,7 @@ export async function verifyStagedModelPolicyObservation(
       {
         sourceId: repositoryBinding.sourceRef.id,
         sourceType: "github-app-installation",
-        tokenServiceInstanceId: "tokens-fixture",
+        credentialServiceInstanceId: "tokens-fixture",
       },
     ],
     repositoryCredentials: {
@@ -1264,12 +1267,12 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
       method: "credential_source",
       sourceId: model.sourceRef.id,
       sourceType: "static",
-      tokenServiceInstanceId: "tokens",
+      credentialServiceInstanceId: "tokens",
     }),
     credentialSources: [model, pluginBinding].map(({ sourceRef }) => ({
       sourceId: sourceRef.id,
       sourceType: "static",
-      tokenServiceInstanceId: "tokens",
+      credentialServiceInstanceId: "tokens",
     })),
     plugins: {
       driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
@@ -1283,7 +1286,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
   const proxy = new OpenShellCredentialProxyDriver({
     id: driver.id,
     implementation: driver.implementation,
-    tokenServiceImplementation: "occ/token-service",
+    credentialServiceImplementation: "occ/credential-service",
     backend: occBackend,
     sandbox: driver,
   });
@@ -1297,7 +1300,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
   );
   const nativeBackend = {
     ...occBackend,
-    drivers: { sandbox: driver.id, token_service: "openshell-token-service" },
+    drivers: { sandbox: driver.id, credential_service: "openshell-token-service" },
   };
   const nativeDriver = new OpenShellSandboxDriver(configuration, {
     id: driver.id,
@@ -1307,7 +1310,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
   const nativeProxy = new OpenShellCredentialProxyDriver({
     id: driver.id,
     implementation: driver.implementation,
-    tokenServiceImplementation: "openshell/token-service",
+    credentialServiceImplementation: "openshell/credential-service",
     backend: nativeBackend,
     sandbox: nativeDriver,
   });
@@ -1512,7 +1515,7 @@ export async function verifyStagedHarnessActivation(
   const selectedBackend = nativeSourceOwner
     ? {
         ...backend,
-        drivers: { sandbox: "openshell-sandbox", token_service: "openshell-token-service" },
+        drivers: { sandbox: "openshell-sandbox", credential_service: "openshell-token-service" },
       }
     : backend;
   const driver = new OpenShellSandboxDriver(driverConfiguration, {
@@ -1540,7 +1543,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     method: "credential_source",
     sourceId: modelSourceId,
     sourceType: "static",
-    tokenServiceInstanceId: "tokens",
+    credentialServiceInstanceId: "tokens",
   });
   const grant = {
     id: "model",
@@ -1571,7 +1574,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     {
       ...base,
       credentialSources: [
-        { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId: "tokens" },
+        { sourceId: modelSourceId, sourceType: "static", credentialServiceInstanceId: "tokens" },
       ],
       executionAdmission: { version: 8, mode: "standalone" },
       sandboxPolicy: driver.admitNetworkPolicy([grant], 1),
@@ -1742,7 +1745,9 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const proxy = new OpenShellCredentialProxyDriver({
     id: driver.id,
     implementation: driver.implementation,
-    tokenServiceImplementation: nativeSourceOwner ? "openshell/token-service" : "occ/token-service",
+    credentialServiceImplementation: nativeSourceOwner
+      ? "openshell/credential-service"
+      : "occ/credential-service",
     backend: selectedBackend,
     sandbox: driver,
   });

@@ -54,7 +54,7 @@ test("OpenShell observes canonical staged model and exact Repository policies", 
   for (const mode of ["service", "legacy"] as const) {
     await t.test(mode, (t) => verifyStagedModelPolicyObservation(t, mode));
   }
-  await t.test("service with OpenShell TokenService", (t) =>
+  await t.test("service with OpenShell CredentialService", (t) =>
     verifyStagedModelPolicyObservation(t, "service", true),
   );
 });
@@ -70,8 +70,8 @@ test("OpenShell qualifies and stages the managed MCP session and selected tool p
 
 test("OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders", async (t) => {
   await t.test("managed withdrawal of an earlier list grant", verifyManagedGoogleWithdrawal);
-  await t.test("OCC TokenService", (t) => verifyStagedHarnessActivation(t, false));
-  await t.test("OpenShell TokenService", (t) => verifyStagedHarnessActivation(t, true));
+  await t.test("OCC CredentialService", (t) => verifyStagedHarnessActivation(t, false));
+  await t.test("OpenShell CredentialService", (t) => verifyStagedHarnessActivation(t, true));
 });
 
 test(

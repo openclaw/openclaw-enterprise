@@ -15,15 +15,15 @@ import {
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { OAuthAccountTokens } from "../../apps/controller/src/backends/credential-service/oauth-connection.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
-import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import { installCredentialServiceDriver } from "../../apps/controller/src/composition/credential-service.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import { gatewayStartupSourceDelivery } from "../../apps/controller/src/composition/token-service.ts";
+import { gatewayStartupSourceDelivery } from "../../apps/controller/src/composition/credential-service.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
@@ -35,8 +35,8 @@ import {
   managedCliInstalls,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
-import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/credential-service/codex-device-authorization.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
@@ -485,7 +485,7 @@ test(
     const sourceCountsBeforeCustody: number[] = [];
     const ownerStore: PrivateSecretStore = {
       create: async (ref, value) => {
-        // An independent connection must not see an OCC reservation before TokenService takes custody.
+        // An independent connection must not see an OCC reservation before CredentialService takes custody.
         const existing = await pool.query(
           "SELECT count(*)::int AS count FROM occ.credential_sources WHERE namespace_id=$1",
           [namespaceId],
@@ -506,7 +506,7 @@ test(
       delete: (ref) => privateStore.delete(ref),
     };
     const storeIdentity = randomUUID();
-    const instanceId = await controller.activateTokenServiceInstance(
+    const instanceId = await controller.activateCredentialServiceInstance(
       "selected-owner",
       storeIdentity,
     );
@@ -528,7 +528,7 @@ test(
         throw error;
       }
     };
-    const owner = new OCCTokenServiceDriver(
+    const owner = new OCCCredentialServiceDriver(
       "selected-owner",
       controller.installation.id,
       ownerStore,
@@ -543,7 +543,7 @@ test(
       ),
     );
     controller.registerDriver(owner);
-    controller.selectDriver("token_service", owner.id);
+    controller.selectDriver("credential_service", owner.id);
 
     const createdNamespace = await inject("POST", "/namespaces", {
       name: `Draft ${randomUUID()}`,
@@ -599,7 +599,7 @@ test(
       details: [{ path: "/config/provider_preset", code: "INVALID_VALUE" }],
     });
     assert.deepEqual((await inject("GET", `${base}/credential-sources`)).json().data, []);
-    // Template selection is validated before the concrete TokenService takes custody.
+    // Template selection is validated before the concrete CredentialService takes custody.
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Plugin API access",
@@ -762,7 +762,7 @@ test(
       assert.equal(Object.hasOwn(projected, "connectionTemplateVersion"), false);
     }
     // The Template cannot be removed while a Source references it. Deleting the Source
-    // through the TokenService releases its immutable Template reference.
+    // through the CredentialService releases its immutable Template reference.
     assert.equal((await inject("DELETE", `/connection-templates/${templateId}`)).statusCode, 409);
     assert.equal(
       (await inject("DELETE", `${base}/credential-sources/${selectedId}`)).statusCode,
@@ -770,7 +770,7 @@ test(
     );
     sourceCountsBeforeCustody.length = 0;
     notifications.length = 0;
-    // Enrollment must reach the selected concrete TokenService through the supported Source route.
+    // Enrollment must reach the selected concrete CredentialService through the supported Source route.
     const createdSource = remember(
       await inject("POST", `${base}/credential-sources`, {
         name: "Private source",
@@ -809,7 +809,7 @@ test(
         "secrets",
         "ownerCapability",
         "driverId",
-        "tokenServiceInstanceId",
+        "credentialServiceInstanceId",
       ]) {
         assert.equal(Object.hasOwn(value, privateField), false, privateField);
       }
@@ -826,7 +826,7 @@ test(
     const recorded = await state.read((view) =>
       view.credentialSources.findCredentialSource(namespaceId, sourceId),
     );
-    assert.ok(recorded?.ownerCapability === "token_service");
+    assert.ok(recorded?.ownerCapability === "credential_service");
     assert.equal(JSON.stringify(recorded).includes(enrollmentMaterial), false);
     assert.equal(
       (
@@ -841,7 +841,7 @@ test(
         await owner.resolveCredential(
           {
             sourceRef,
-            tokenServiceInstanceId: instanceId,
+            credentialServiceInstanceId: instanceId,
           },
           AbortSignal.timeout(5_000),
         )
@@ -1397,7 +1397,7 @@ test(
     });
 
     // Explicitly dropping both bindings remains possible when the previously selected owner is unavailable.
-    const replacement = new OCCTokenServiceDriver(
+    const replacement = new OCCCredentialServiceDriver(
       "replacement-owner",
       controller.installation.id,
       driver.privateSecrets,
@@ -1405,14 +1405,14 @@ test(
       state,
     );
     controller.registerDriver(replacement);
-    controller.selectDriver("token_service", replacement.id);
+    controller.selectDriver("credential_service", replacement.id);
     const detached = await inject("PATCH", `${base}/agents/${agent.id}`, {
       configurationId,
       harnessAuth: null,
       credentialSources: [],
     });
     assert.equal(detached.statusCode, 200, detached.body);
-    controller.selectDriver("token_service", owner.id);
+    controller.selectDriver("credential_service", owner.id);
     const metadata = await pool.query(
       "SELECT to_jsonb(s)::text AS metadata FROM occ.credential_sources AS s WHERE s.id=$1",
       [sourceId],
@@ -1552,7 +1552,7 @@ test(
       apiVersion: "v1",
       kind: "Namespace",
     });
-    // The native transport is controlled. Real Source routes, PostgreSQL, TokenService,
+    // The native transport is controlled. Real Source routes, PostgreSQL, CredentialService,
     // the selected OpenShell Proxy, and its production gRPC client remain in the path.
     const nativeTransport = await controlledRetirementTransport(
       t,
@@ -1562,7 +1562,7 @@ test(
     const runtime = await loadSelectedOpenShellAgentInstallation(t, {
       installation,
       computeId: controller.selectedDriver("compute").id,
-      tokenServiceId: "occ",
+      credentialServiceId: "occ",
       core,
       gatewayClient: nativeTransport.client,
     });
@@ -1575,21 +1575,21 @@ test(
     assert.equal(sandbox, runtime.sandboxDriver);
     const credentialSourceDelivery = credentialSourceDeliveryBinding(runtime);
     assert.ok(credentialSourceDelivery);
-    function selectedController(drivers: typeof runtime, tokenServiceId?: string) {
+    function selectedController(drivers: typeof runtime, credentialServiceId?: string) {
       const selected = new OpenClawController(controller.installation, {
         state,
         ...installationControllerOptions(drivers.installation),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
-        ...(tokenServiceId !== undefined && {
+        ...(credentialServiceId !== undefined && {
           gatewayStartupSourceDelivery: gatewayStartupSourceDelivery({
             ...drivers,
             installation: {
               ...drivers.installation,
               drivers: {
                 ...drivers.installation.drivers,
-                token_service: {
-                  ...drivers.installation.drivers.token_service!,
-                  id: tokenServiceId,
+                credential_service: {
+                  ...drivers.installation.drivers.credential_service!,
+                  id: credentialServiceId,
                 },
               },
             },
@@ -1611,9 +1611,9 @@ test(
     }
     const nativeController = selectedController(runtime, owner.id);
     nativeController.registerDriver(owner);
-    nativeController.selectDriver("token_service", owner.id);
+    nativeController.selectDriver("credential_service", owner.id);
     assert.equal(
-      await nativeController.activateTokenServiceInstance(owner.id, storeIdentity),
+      await nativeController.activateCredentialServiceInstance(owner.id, storeIdentity),
       instanceId,
     );
     assert.equal(nativeController.selectedDriver("credential_proxy"), proxy);
@@ -1755,7 +1755,7 @@ test(
         drivers: {
           ...drivers.installation.drivers,
           secret: { ...drivers.installation.drivers.secret, id: driver.id },
-          token_service: { ...drivers.installation.drivers.token_service!, id: owner.id },
+          credential_service: { ...drivers.installation.drivers.credential_service!, id: owner.id },
         },
       },
       secretDriver: driver,
@@ -2077,7 +2077,7 @@ test(
     assert.equal(stillBound.statusCode, 409, stillBound.body);
     assert.equal(nativeTransport.reads, nativeReadsBeforeGuard);
 
-    // A native refusal must stop before TokenService mutates its authoritative custody.
+    // A native refusal must stop before CredentialService mutates its authoritative custody.
     const custodyBeforeRefusal = structuredClone([...core.secrets]);
     nativeTransport.refused = true;
     const refusedRetirement = remember(
@@ -2270,7 +2270,7 @@ test(
     mixedSpec.credential_sources.push({
       sourceId: googleSource.id,
       sourceType: "static",
-      tokenServiceInstanceId: instanceId,
+      credentialServiceInstanceId: instanceId,
       connectionTemplate: { id: googleTemplateId, version: 1 },
     });
     mixedSpec.credential_deployment.networkAccessPolicy.allowed.push(pluginRequest);
@@ -2673,7 +2673,7 @@ test(
     for (const candidate of [revision, siblingRevision]) {
       await activateRevisionDirectly(candidate);
     }
-    // The original test selected this TokenService owner directly. Give worker composition the
+    // The original test selected this CredentialService owner directly. Give worker composition the
     // same private-store identity that production startup reads before selecting that owner.
     await privateStore.create(
       {
@@ -3058,7 +3058,7 @@ test(
       assert.ok(drivers?.sandboxDriver);
       assert.ok(Reflect.set(drivers.computeDriver, "apiClients", clients));
       const boxed = selectedController(drivers);
-      const boxOwner = await installTokenServiceDriver(boxed, withCustody(drivers), state);
+      const boxOwner = await installCredentialServiceDriver(boxed, withCustody(drivers), state);
       assert.ok(boxOwner);
       return { drivers, controller: boxed, owner: boxOwner, app: createApp(boxed) };
     };
@@ -3198,7 +3198,7 @@ test(
         ]);
         const ref = {
           sourceRef: revision.credentialDeployment!.bindings[0]!.sourceRef,
-          tokenServiceInstanceId: instanceId,
+          credentialServiceInstanceId: instanceId,
         };
         assert.deepEqual(ref.sourceRef, { kind: "credential_source", namespaceId, id: model.id });
         const initial = (await box.owner.resolveCredential(ref, t.signal)).version;
@@ -3350,7 +3350,7 @@ test(
           Promise.resolve({ list: async () => ({ items: [retained] }) }),
         );
         const changed = selectedController(replacement);
-        await installTokenServiceDriver(changed, withCustody(replacement), state);
+        await installCredentialServiceDriver(changed, withCustody(replacement), state);
         const changedApp = createApp(changed);
         const rotate = (id: string) =>
           inject("PATCH", `${base}/credential-sources/${id}`, { secret: randomUUID() }, changedApp);
@@ -3958,7 +3958,7 @@ test(
         );
         assert.equal(patchAfterDraftEdit.statusCode, 409, patchAfterDraftEdit.body);
 
-        // 5. Production renewalAuthorizer wired by installTokenServiceDriver authorizes rotating
+        // 5. Production renewalAuthorizer wired by installCredentialServiceDriver authorizes rotating
         // direct OAuth renewal while running and fails closed with Worker offline on IAM revocation
         // or persisted withdrawal — while non-model withdrawal keeps POST /chat UNBLOCKED!
         const linearRef = {
@@ -4235,7 +4235,7 @@ test(
           );
           assert.ok(next?.credentialDeployment);
           // Both candidates are admitted through the API; neither is activated or run here.
-          assert.equal(next.gatewayTokenServiceInstanceId, undefined);
+          assert.equal(next.gatewayCredentialServiceInstanceId, undefined);
           assert.deepEqual(next.secretBindings ?? {}, {});
           assert.deepEqual(
             next.credentialDeployment.bindings,
@@ -4403,7 +4403,7 @@ test(
         const directRuntime = await loadSelectedOpenShellAgentInstallation(sub, {
           installation: directInstallation,
           computeId: controller.selectedDriver("compute").id,
-          tokenServiceId: "occ",
+          credentialServiceId: "occ",
           core,
           gatewayClient: directTransport.client,
         });
@@ -4440,14 +4440,17 @@ test(
           staged.selectDriver("compute", directRuntime.computeDriver.id);
           installSelectedSandboxDrivers(staged, directRuntime);
           staged.registerDriver(owner);
-          staged.selectDriver("token_service", owner.id);
+          staged.selectDriver("credential_service", owner.id);
           staged.installPluginDrivers([new OCCPluginDriver()]);
           return staged;
         }
 
         const defaultOpenShellController = buildStagedController({});
         assert.equal(
-          await defaultOpenShellController.activateTokenServiceInstance(owner.id, storeIdentity),
+          await defaultOpenShellController.activateCredentialServiceInstance(
+            owner.id,
+            storeIdentity,
+          ),
           instanceId,
         );
         const defaultOpenShellApp = createApp(defaultOpenShellController);
@@ -4456,7 +4459,7 @@ test(
           supportsCredentialDeployment: () => true,
         });
         assert.equal(
-          await admissionController.activateTokenServiceInstance(owner.id, storeIdentity),
+          await admissionController.activateCredentialServiceInstance(owner.id, storeIdentity),
           instanceId,
         );
         const admissionApp = createApp(admissionController);
@@ -4466,7 +4469,7 @@ test(
           supportsCredentialDeployment: () => true,
         });
         assert.equal(
-          await wholeAgentController.activateTokenServiceInstance(owner.id, storeIdentity),
+          await wholeAgentController.activateCredentialServiceInstance(owner.id, storeIdentity),
           instanceId,
         );
         const wholeAgentApp = createApp(wholeAgentController);
@@ -5495,7 +5498,7 @@ test(
           supportsCredentialDeployment: () => false,
         });
         assert.equal(
-          await unsupportedController.activateTokenServiceInstance(owner.id, storeIdentity),
+          await unsupportedController.activateCredentialServiceInstance(owner.id, storeIdentity),
           instanceId,
         );
         const unsupportedPair = await directRequest(
@@ -5903,7 +5906,7 @@ test(
           {
             sourceId: crmSource.id,
             sourceType: "static",
-            tokenServiceInstanceId: instanceId,
+            credentialServiceInstanceId: instanceId,
             connectionTemplate: { id: crmTemplateV1.id, version: 2 },
           },
         );
@@ -5912,7 +5915,7 @@ test(
           {
             sourceId: billingSource.id,
             sourceType: "oauth2-refresh-token",
-            tokenServiceInstanceId: instanceId,
+            credentialServiceInstanceId: instanceId,
             connectionTemplate: { id: billingTemplate.id, version: 2 },
           },
         );
@@ -6142,10 +6145,10 @@ test(
         manualGrantController.selectDriver("compute", directRuntime.computeDriver.id);
         installSelectedSandboxDrivers(manualGrantController, directRuntime);
         manualGrantController.registerDriver(owner);
-        manualGrantController.selectDriver("token_service", owner.id);
+        manualGrantController.selectDriver("credential_service", owner.id);
         manualGrantController.installPluginDrivers([new OCCPluginDriver()]);
         assert.equal(
-          await manualGrantController.activateTokenServiceInstance(owner.id, storeIdentity),
+          await manualGrantController.activateCredentialServiceInstance(owner.id, storeIdentity),
           instanceId,
         );
         const manualGrantApp = createApp(manualGrantController);
@@ -6494,12 +6497,17 @@ test(
         installSelectedSandboxDrivers(openShellController, directRuntime);
         openShellController.installPluginDrivers([new OCCPluginDriver()]);
         const deliveryLogs: unknown[] = [];
-        await installTokenServiceDriver(openShellController, withCustody(directRuntime), state, {
-          logger: createOccLogger({
-            component: "direct-source-delivery-test",
-            destination: jsonLineDestination(deliveryLogs),
-          }),
-        });
+        await installCredentialServiceDriver(
+          openShellController,
+          withCustody(directRuntime),
+          state,
+          {
+            logger: createOccLogger({
+              component: "direct-source-delivery-test",
+              destination: jsonLineDestination(deliveryLogs),
+            }),
+          },
+        );
         const openShellProxy = openShellController.selectedDriver("credential_proxy");
         const sourceRevisionResolver = Reflect.get(
           openShellProxy as object,
@@ -7093,7 +7101,7 @@ test(
       };
       const sourceSnapshot = (sourceId: string, templateId: string, version: number) => ({
         sourceId,
-        tokenServiceInstanceId: instanceId,
+        credentialServiceInstanceId: instanceId,
         sourceType: "static",
         connectionTemplate: { id: templateId, version },
       });
@@ -7315,7 +7323,11 @@ test(
           await assert.rejects(
             persist({
               credentialSources: [
-                { sourceId: source.id, tokenServiceInstanceId: instanceId, sourceType: "static" },
+                {
+                  sourceId: source.id,
+                  credentialServiceInstanceId: instanceId,
+                  sourceType: "static",
+                },
               ],
             }),
             {

@@ -1,7 +1,7 @@
 # GitHub access levels
 
 For Credential Design 1.0, choose repository **Read** or **Read/write**.
-TokenService supplies credentials for admitted Git operations. Either access
+CredentialService supplies credentials for admitted Git operations. Either access
 level can permit [public repository metadata](#public-repository-metadata).
 Read/write can also authorize [pull request creation](#pull-request-creation)
 subject to the Source's Repository coverage. Branch protection and the separate
@@ -78,7 +78,7 @@ For `github-repository`, `profiles` must contain only that value and the Namespa
 policy must include the GitHub App token `permissions`, such as `contents: write`
 and `metadata: read`. The map sets the maximum token permissions.
 
-For a GitHub App Source, TokenService requests `metadata: read` and the configured
+For a GitHub App Source, CredentialService requests `metadata: read` and the configured
 `contents` permission. With `contents: write`, it can also request `workflows: write`
 when configured and `pull_requests: write` when at least one selected repository
 permits pull request creation. It omits issue permissions. The Sandbox limits each
@@ -89,9 +89,9 @@ For a legacy session with one `github-repository` binding, the Installation and 
 The approved scope includes the exact repository identity and permission map.
 Legacy sessions for multiple selected repositories remain finite.
 
-A TokenService Git Source can cover several repositories in one Namespace. Deploy can reuse it when the caller can operate the Source and it matches the exact selected repositories. The revision records only the Agent's approved repositories and access levels. Token renewal preserves those grants until withdrawal.
+A CredentialService Git Source can cover several repositories in one Namespace. Deploy can reuse it when the caller can operate the Source and it matches the exact selected repositories. The revision records only the Agent's approved repositories and access levels. Token renewal preserves those grants until withdrawal.
 
-Migration 0105 can narrow the permissions saved on a TokenService GitHub App Source.
+Migration 0105 can narrow the permissions saved on a CredentialService GitHub App Source.
 OCE can still deploy a new Agent with a token issued before the upgrade. That token
 keeps its original permissions until it expires or GitHub revokes it.
 
@@ -107,7 +107,7 @@ as described below. `git-full` does not mean unrestricted GitHub administration.
 The retired protected adapter supported an
 [installation-wide access mode](protected-openshell-git.md#grant-access-to-a-github-app-installation).
 
-### TokenService registry example
+### CredentialService registry example
 
 This registry permits read-only Git access to `project` in one Namespace.
 Replace the example Namespace, App, and installation IDs. Set `backendId` to
@@ -152,7 +152,7 @@ repositoryNetworkPolicyCeiling:
 
 ### Native Git delivery
 
-Use a Dedicated Agent with a supported TokenService model Source, Kubernetes
+Use a Dedicated Agent with a supported CredentialService model Source, Kubernetes
 Compute, and the paired OpenShell Sandbox and Credential Proxy.
 [Installation and Agent setup](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
@@ -170,7 +170,7 @@ the current registry and Installation ceiling, and the selected repository ident
 list, conflicts with the selection and blocks deployment. Use an Agent draft
 without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 
-TokenService holds the installation token. Credential Proxy injects it only
+CredentialService holds the installation token. Credential Proxy injects it only
 on the Agent's admitted Git and pull request creation requests. Read-only permits
 Git discovery, clone, and fetch. Read/write also permits push.
 

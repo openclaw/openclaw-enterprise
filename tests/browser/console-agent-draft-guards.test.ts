@@ -37,8 +37,8 @@ import type {
   ComputeDriver,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
-import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { bindGitHubApp } from "../../apps/controller/src/composition/credential-service.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import {
   createGitHubProtocol,
@@ -994,7 +994,7 @@ async function repositoryPolicyConsole(
   }: {
     appId?: string;
     live?: boolean;
-    issuer?: ConstructorParameters<typeof OCCTokenServiceDriver>[7];
+    issuer?: ConstructorParameters<typeof OCCCredentialServiceDriver>[7];
     modelCredentialSourcePresets?: ReturnType<
       typeof installationControllerOptions
     >["modelCredentialSourcePresets"];
@@ -1153,7 +1153,7 @@ async function repositoryPolicyConsole(
   }
   const store = controller.selectedDriver("secret").privateSecrets;
   assert.ok(store);
-  const instance = await controller.activateTokenServiceInstance(
+  const instance = await controller.activateCredentialServiceInstance(
     "console-model-owner",
     crypto.randomUUID(),
   );
@@ -1161,7 +1161,7 @@ async function repositoryPolicyConsole(
     registry: repositoryRegistry,
     repositoryNetworkPolicyCeiling: [...grants, limited],
   };
-  const tokenService = new OCCTokenServiceDriver(
+  const credentialService = new OCCCredentialServiceDriver(
     "console-model-owner",
     controller.installation.id,
     store,
@@ -1172,12 +1172,12 @@ async function repositoryPolicyConsole(
     issuer,
     githubApp ?? repositoryAdmission.live,
   );
-  controller.registerDriver(tokenService);
-  controller.selectDriver("token_service", tokenService.id);
+  controller.registerDriver(credentialService);
+  controller.selectDriver("credential_service", credentialService.id);
   const configure = (githubInstallationId?: string) =>
     bindGitHubApp(
       controller,
-      tokenService,
+      credentialService,
       githubApp && githubInstallationId
         ? { ...githubApp, registry: { ...githubApp.registry, githubInstallationId } }
         : githubApp,
@@ -1335,7 +1335,7 @@ test("Console requires a registered GitHub App Client for per-repository Agent a
 });
 
 test("Console saves, reopens, and edits GitHub repository access through Agent-scoped options", async (t) => {
-  // Register through the real Client route and TokenService signing-key verifier; no live credentials are used.
+  // Register through the real Client route and CredentialService signing-key verifier; no live credentials are used.
   const clock = createControlledClock();
   const tls = await createTlsMaterial(t);
   const github = createGitHubProtocol({ clock });
@@ -1859,7 +1859,7 @@ test("Create Agent saves a Source-backed draft when eligible GitHub repositories
   );
 });
 
-test("a Namespace member enrolls a TokenService model credential before saving a deployable draft", async (t) => {
+test("a Namespace member enrolls a CredentialService model credential before saving a deployable draft", async (t) => {
   const { fixture, namespaceId } = await repositoryPolicyConsole(t);
   const member = await fixture.createNamespaceMember("source-member", namespaceId, [
     ...MEMBER_WRITE,

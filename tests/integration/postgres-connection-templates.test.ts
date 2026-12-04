@@ -1,4 +1,4 @@
-import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
+import { bindGitHubApp } from "../../apps/controller/src/composition/credential-service.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -35,7 +35,7 @@ import {
 } from "../helpers/postgres-backend-runtime.mjs";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import { fixtureOAuthIssuer, oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 const issuer = "https://accounts.example.test";
@@ -75,8 +75,8 @@ async function installClientOwner(
       storeIdentity,
     );
   }
-  const instanceId = await controller.activateTokenServiceInstance(ownerId, storeIdentity);
-  const owner = new OCCTokenServiceDriver(
+  const instanceId = await controller.activateCredentialServiceInstance(ownerId, storeIdentity);
+  const owner = new OCCCredentialServiceDriver(
     ownerId,
     controller.installation.id,
     driver.privateSecrets,
@@ -84,7 +84,7 @@ async function installClientOwner(
     state,
   );
   controller.registerDriver(owner);
-  controller.selectDriver("token_service", owner.id);
+  controller.selectDriver("credential_service", owner.id);
   return { core, driver, owner, instanceId, storeIdentity };
 }
 const manual = {
@@ -520,7 +520,7 @@ function reserveOAuthAccount(
   instanceId: string,
   id: string,
   retire: boolean,
-): OCCTokenServiceDriver["createSource"] {
+): OCCCredentialServiceDriver["createSource"] {
   return async (input) => {
     assert.ok(input.type === "oauth2-refresh-token" && input.connectionTemplateId);
     const { namespaceId, name, type, connectionTemplateId, grant } = input;
@@ -532,8 +532,8 @@ function reserveOAuthAccount(
         type,
         connectionTemplateId,
         credentialClientId: input.credentialClientId,
-        ownerCapability: "token_service",
-        tokenServiceInstanceId: instanceId,
+        ownerCapability: "credential_service",
+        credentialServiceInstanceId: instanceId,
         state: "registering",
         createdAt: new Date().toISOString(),
         consent: {
@@ -543,7 +543,7 @@ function reserveOAuthAccount(
         },
       }),
     );
-    assert.ok(pending.ownerCapability === "token_service");
+    assert.ok(pending.ownerCapability === "credential_service");
     if (retire) {
       await state.transact(({ credentialSources }) =>
         credentialSources.markCredentialSourceDeleting(namespaceId, id),
@@ -803,7 +803,7 @@ test(
   },
 );
 
-function reservedClient(namespaceId: string, tokenServiceInstanceId: string) {
+function reservedClient(namespaceId: string, credentialServiceInstanceId: string) {
   return {
     id: `ccr_${randomUUID()}`,
     kind: "oauth2" as const,
@@ -814,7 +814,7 @@ function reservedClient(namespaceId: string, tokenServiceInstanceId: string) {
     clientId: randomUUID(),
     tokenEndpointAuthMethod: "client_secret_basic" as const,
     createdAt: new Date().toISOString(),
-    tokenServiceInstanceId,
+    credentialServiceInstanceId,
     registrationRef: { storeId: randomUUID() },
   };
 }
@@ -856,7 +856,7 @@ test(
       assert.ok(listed);
       assert.equal("registrationRef" in listed, false);
       assert.equal("backendRef" in listed, false);
-      assert.equal("tokenServiceInstanceId" in listed, false);
+      assert.equal("credentialServiceInstanceId" in listed, false);
     }
     await assert.rejects(
       pool.query("UPDATE occ.oauth_clients SET backend_ref=$2 WHERE id=$1", [
@@ -1235,9 +1235,9 @@ test(
       state,
       true,
     );
-    await recovered.activateTokenServiceInstance(owner.id, storeIdentity);
+    await recovered.activateCredentialServiceInstance(owner.id, storeIdentity);
     recovered.registerDriver(owner);
-    recovered.selectDriver("token_service", owner.id);
+    recovered.selectDriver("credential_service", owner.id);
     recovered.registerDriver(driver);
     recovered.selectDriver("secret", driver.id);
     const input = clientInput();
@@ -1269,7 +1269,7 @@ test(
     closed = true;
     assert.equal((await response).statusCode, 503);
     assert.equal(core.secrets.size, 3);
-    // The Worker composes the selected TokenService from the same private Secret Driver.
+    // The Worker composes the selected CredentialService from the same private Secret Driver.
     const expired = await pool.query(
       "UPDATE occ.oauth_clients SET cleanup_after=now() WHERE client_id=$1 AND cleanup_after IS NOT NULL RETURNING id",
       [stagedClientId],
@@ -1278,7 +1278,7 @@ test(
     const { worker } = recovery.startWorker({
       backends: [],
       secretDriver: driver,
-      tokenServiceDriverId: owner.id,
+      credentialServiceDriverId: owner.id,
     });
     await worker.start();
     await waitFor("the worker to retire the hidden registration", async () => {
@@ -1587,8 +1587,11 @@ test(
     });
     const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
     const ownerId = "template-client-token-service";
-    const instanceId = await controller.activateTokenServiceInstance(ownerId, clientStoreIdentity);
-    const owner = new OCCTokenServiceDriver(
+    const instanceId = await controller.activateCredentialServiceInstance(
+      ownerId,
+      clientStoreIdentity,
+    );
+    const owner = new OCCCredentialServiceDriver(
       ownerId,
       controller.installation.id,
       driver.privateSecrets,
@@ -1600,7 +1603,7 @@ test(
       admission.live,
     );
     controller.registerDriver(owner);
-    controller.selectDriver("token_service", owner.id);
+    controller.selectDriver("credential_service", owner.id);
     bindGitHubApp(controller, owner, undefined, { apiOrigin, ca: tls.cert, clock });
     const namespace = await inject("POST", "/namespaces", { name: `Git access ${randomUUID()}` });
     assert.equal(namespace.statusCode, 201, namespace.body);

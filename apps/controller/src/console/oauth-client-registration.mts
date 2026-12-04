@@ -256,7 +256,7 @@ export function openCredentialClientRegistration(
     control: key,
     help: discover
       ? "Choose the PEM file once. The Console sends it for verification and again when you save. The selection expires after five minutes."
-      : "OCC verifies the key with GitHub before TokenService stores it.",
+      : "OCC verifies the key with GitHub before CredentialService stores it.",
   });
   const review = element("div", { hidden: true });
   const appField = discover
@@ -418,7 +418,7 @@ export function openCredentialClientRegistration(
       register.disabled = (!githubApp && !discover) || !scope.value;
       status.textContent =
         !githubApp && !discover
-          ? "GitHub App registration requires GitHub repository access and a TokenService that supports GitHub Apps."
+          ? "GitHub App registration requires GitHub repository access and a CredentialService that supports GitHub Apps."
           : !scope.value
             ? "No supported scope is available. Choose a ready Namespace before registering a GitHub App."
             : "";

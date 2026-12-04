@@ -1,6 +1,6 @@
 # Set up and operate Credential Proxy
 
-OCC admits each Credential Source binding. TokenService owns the credential,
+OCC admits each Credential Source binding. CredentialService owns the credential,
 Credential Proxy prepares and updates its delivery, and Sandbox enforces the
 network policy when the Agent sends a request. See the
 [credential Source reference](../reference/credential-sources.md) for the current
@@ -8,13 +8,13 @@ contract.
 
 ## Choose the path before changing an installation
 
-- For managed model Sources, select OCC or OpenShell TokenService and an OpenShell
+- For managed model Sources, select OCC or OpenShell CredentialService and an OpenShell
   Sandbox registration that supplies native Credential Proxy delivery.
 - For [OpenShell custody](../reference/credential-sources/openshell.md),
   give OCC exclusive control of each Workspace. Leave its member list empty and
   restrict Platform Admin and operator access separately.
 - For native Git, follow [GitHub App setup](repository-credentials.md#set-github-app-access-for-an-openshell-agent).
-  TokenService renews the GitHub installation token, and Credential Proxy
+  CredentialService renews the GitHub installation token, and Credential Proxy
   injects it only on requests admitted for the Agent.
 - For public metadata on a native Git Agent, allow `/usr/bin/curl` to reach
   `api.github.com:443` in the Installation's Sandbox network ceiling. OpenShell
@@ -28,7 +28,7 @@ contract.
 
 ## Register, authorize, and deploy an OpenAI static inference source
 
-1. [Select a TokenService](../reference/drivers/selection.md#supported-selections)
+1. [Select a CredentialService](../reference/drivers/selection.md#supported-selections)
    with the OpenShell Sandbox and its native Proxy.
 2. [Register a static Source](../reference/credential-sources/managed-static.md#register-a-source)
    in the Agent's Namespace with the `openai` provider preset.
@@ -49,7 +49,7 @@ Keep the model Source and Git Source permissions separate.
 
 ## Connect a Plugin account
 
-Use the [Plugin setup guide](topics/openclaw-plugins.md) to connect an OAuth account or select a static MCP Source. [Gmail checks](../testing/plugins.md#verify-google-workspace-delivery) cover list and read with each TokenService Driver. [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673) cover search and denial of an unselected tool. Static Slack MCP remains unverified.
+Use the [Plugin setup guide](topics/openclaw-plugins.md) to connect an OAuth account or select a static MCP Source. [Gmail checks](../testing/plugins.md#verify-google-workspace-delivery) cover list and read with each CredentialService Driver. [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673) cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 
 ## Verify use, loss, and withdrawal
 
@@ -95,7 +95,7 @@ Prepared Git uses a separate standing or finite session procedure.
 ## Existing legacy protected exchanges
 
 The legacy Driver and its `drivers.credential_proxy` setting are retired.
-Startup rejects the setting. Use TokenService with the bundled OpenShell
+Startup rejects the setting. Use CredentialService with the bundled OpenShell
 Sandbox for managed credentials.
 
 Settle work accepted by an earlier release with the original owner. See the
@@ -105,7 +105,7 @@ and [release-specific prerequisites](../reference/drivers/selection.md#select-a-
 ## Diagnose before retrying
 
 - For a failed Source, check its status and reason. If the new value was
-  committed and delivery failed, [retry delivery](deploy/credential-lifecycle.md#replace-an-occ-tokenservice-managed-model-key).
+  committed and delivery failed, [retry delivery](deploy/credential-lifecycle.md#replace-an-occ-credentialservice-managed-model-key).
 - If the Proxy cannot reach OpenShell, check the management endpoint, TLS
   trust, Driver selections, and the affected Agent revision.
 - For pending withdrawal, inspect the reported reason and

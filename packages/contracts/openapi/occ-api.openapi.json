@@ -279,7 +279,41 @@
         "title": "PushAgentCredentialsResponse",
         "type": "object"
       },
-      "RegisterGitHubAppTokenServiceSourceBody": {
+      "RegisterCredentialServiceSourceBody": {
+        "additionalProperties": false,
+        "description": "Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before CredentialService takes custody.",
+        "properties": {
+          "config": {
+            "additionalProperties": { "maxLength": 2048, "minLength": 1, "type": "string" },
+            "description": "Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat.",
+            "maxProperties": 32,
+            "type": "object"
+          },
+          "connectionTemplateId": {
+            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Opaque credential value.",
+            "maxLength": 65536,
+            "minLength": 1,
+            "pattern": "^[^\\u0000]*$",
+            "type": "string",
+            "writeOnly": true
+          },
+          "type": { "const": "static", "type": "string" }
+        },
+        "required": ["name", "type", "secret"],
+        "title": "RegisterCredentialServiceSourceBody",
+        "type": "object"
+      },
+      "RegisterGitHubAppCredentialServiceSourceBody": {
         "additionalProperties": false,
         "description": "Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.",
         "properties": {
@@ -315,44 +349,10 @@
           "type": { "const": "github-app-installation", "type": "string" }
         },
         "required": ["name", "type", "clientId", "repositoryRefs"],
-        "title": "RegisterGitHubAppTokenServiceSourceBody",
+        "title": "RegisterGitHubAppCredentialServiceSourceBody",
         "type": "object"
       },
-      "RegisterTokenServiceSourceBody": {
-        "additionalProperties": false,
-        "description": "Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before TokenService takes custody.",
-        "properties": {
-          "config": {
-            "additionalProperties": { "maxLength": 2048, "minLength": 1, "type": "string" },
-            "description": "Non-secret configuration. provider_preset selects an approved model operation: openai or codex-pat.",
-            "maxProperties": 32,
-            "type": "object"
-          },
-          "connectionTemplateId": {
-            "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-            "type": "string"
-          },
-          "name": {
-            "maxLength": 200,
-            "minLength": 1,
-            "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
-            "type": "string"
-          },
-          "secret": {
-            "description": "Opaque credential value.",
-            "maxLength": 65536,
-            "minLength": 1,
-            "pattern": "^[^\\u0000]*$",
-            "type": "string",
-            "writeOnly": true
-          },
-          "type": { "const": "static", "type": "string" }
-        },
-        "required": ["name", "type", "secret"],
-        "title": "RegisterTokenServiceSourceBody",
-        "type": "object"
-      },
-      "UpdateTokenServiceSourceBody": {
+      "UpdateCredentialServiceSourceBody": {
         "additionalProperties": false,
         "description": "Update a managed static Source through its persisted owner. Supply at least one of config or secret. Omitted fields retain their values. An effective provider_preset change or removal combined with replacement credential material returns 409 RESOURCE_CONFLICT. Repeating the current preset with replacement material is allowed.",
         "minProperties": 1,
@@ -372,7 +372,7 @@
             "writeOnly": true
           }
         },
-        "title": "UpdateTokenServiceSourceBody",
+        "title": "UpdateCredentialServiceSourceBody",
         "type": "object"
       },
       "def-0": {
@@ -869,7 +869,7 @@
                   },
                   "createdAt": { "format": "date-time", "type": "string" },
                   "directCapable": {
-                    "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                    "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected CredentialService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
                     "type": "boolean"
                   },
                   "id": {
@@ -1056,7 +1056,7 @@
                       },
                       "createdAt": { "format": "date-time", "type": "string" },
                       "directCapable": {
-                        "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                        "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected CredentialService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
                         "type": "boolean"
                       },
                       "id": {
@@ -22432,7 +22432,7 @@
                       },
                       { "type": "null" }
                     ],
-                    "description": "Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. TokenService Sources require direct Agent creation; guided provisioning returns 409."
+                    "description": "Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. CredentialService Sources require direct Agent creation; guided provisioning returns 409."
                   },
                   "initialWorkspaceFiles": {
                     "additionalProperties": false,
@@ -45118,7 +45118,7 @@
                               },
                               "createdAt": { "format": "date-time", "type": "string" },
                               "directCapable": {
-                                "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                                "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected CredentialService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
                                 "type": "boolean"
                               },
                               "id": {
@@ -45305,7 +45305,7 @@
                                   },
                                   "createdAt": { "format": "date-time", "type": "string" },
                                   "directCapable": {
-                                    "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+                                    "description": "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected CredentialService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
                                     "type": "boolean"
                                   },
                                   "id": {
@@ -45866,8 +45866,8 @@
               },
               "schema": {
                 "anyOf": [
-                  { "$ref": "#/components/schemas/RegisterTokenServiceSourceBody" },
-                  { "$ref": "#/components/schemas/RegisterGitHubAppTokenServiceSourceBody" }
+                  { "$ref": "#/components/schemas/RegisterCredentialServiceSourceBody" },
+                  { "$ref": "#/components/schemas/RegisterGitHubAppCredentialServiceSourceBody" }
                 ]
               }
             }
@@ -46000,7 +46000,7 @@
             "description": "A required dependency is unavailable."
           }
         },
-        "summary": "Register a TokenService credential source",
+        "summary": "Register a CredentialService credential source",
         "tags": ["Credential sources"],
         "x-openclaw-permissions": [
           { "action": "create", "resourceKind": "credential_source", "scope": "namespace" }
@@ -46318,7 +46318,7 @@
                   "value": { "secret": "replace-with-your-rotated-model-key" }
                 }
               },
-              "schema": { "$ref": "#/components/schemas/UpdateTokenServiceSourceBody" }
+              "schema": { "$ref": "#/components/schemas/UpdateCredentialServiceSourceBody" }
             }
           },
           "required": true

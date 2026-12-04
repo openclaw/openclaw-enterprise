@@ -36,7 +36,7 @@ export function requireLiveClient(
     client?.kind !== "github-app" ||
     !client.installations ||
     !client.githubOrigin ||
-    !client.tokenServiceInstanceId
+    !client.credentialServiceInstanceId
   ) {
     throw new ScopeViolationError(
       "Choose a registered GitHub App with live installation approvals.",
@@ -265,7 +265,7 @@ async function stored(
   if (client.namespaceId && (await exactNamespace(state, client.namespaceId)).status !== "ready") {
     throw changed();
   }
-  const github = integration(client.tokenServiceInstanceId);
+  const github = integration(client.credentialServiceInstanceId);
   return {
     github,
     key: {

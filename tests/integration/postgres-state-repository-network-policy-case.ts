@@ -1,5 +1,5 @@
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import { createBackendWorkerDrivers } from "../helpers/postgres-backend-runtime.mjs";
 import pg from "pg";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
@@ -1111,8 +1111,11 @@ async function createChannelDeployment(fixture: PolicyApp) {
   const store = controller.selectedDriver("secret").privateSecrets;
   assert.ok(store);
   const ownerId = "policy-source-owner";
-  const instanceId = await controller.activateTokenServiceInstance(ownerId, "policy-fixture-store");
-  const owner = new OCCTokenServiceDriver(
+  const instanceId = await controller.activateCredentialServiceInstance(
+    ownerId,
+    "policy-fixture-store",
+  );
+  const owner = new OCCCredentialServiceDriver(
     ownerId,
     controller.installation.id,
     store,
@@ -1120,7 +1123,7 @@ async function createChannelDeployment(fixture: PolicyApp) {
     state,
   );
   controller.registerDriver(owner);
-  controller.selectDriver("token_service", owner.id);
+  controller.selectDriver("credential_service", owner.id);
   const credential = await inject("POST", root + "/credential-sources", {
     name: "synthetic-channel",
     type: "static",
@@ -1193,7 +1196,7 @@ export async function verifyChannelPolicyHandoff(t: TestContext, fixture: Policy
     sourceResolved = true;
     return result;
   });
-  // Let TokenService resolve the Source first. Start the writer once the later
+  // Let CredentialService resolve the Source first. Start the writer once the later
   // provider handoff has locked this Namespace, using the real lock to order it.
   type Query = (this: pg.Client, ...args: unknown[]) => unknown;
   const query: Query = pg.Client.prototype.query as Query;

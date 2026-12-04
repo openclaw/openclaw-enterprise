@@ -464,7 +464,7 @@ export async function createExternalSandboxDriver(
   implementation: ExternalDriverModule,
   selection: SelectedDriverConfiguration,
   options: {
-    readonly tokenServiceSelected: boolean;
+    readonly credentialServiceSelected: boolean;
   },
 ): Promise<InstalledDriver | SandboxDriver> {
   const { id, configuration } = selection;
@@ -484,8 +484,10 @@ export async function createExternalSandboxDriver(
         "The selected package must return one Driver registration for Sandbox and Credential Proxy.",
       );
     }
-    if (!options.tokenServiceSelected) {
-      throw new Error("An external Sandbox delivery registration requires drivers.token_service.");
+    if (!options.credentialServiceSelected) {
+      throw new Error(
+        "An external Sandbox delivery registration requires drivers.credential_service.",
+      );
     }
     const owner = new InstalledDriver(selection, registration as unknown as DriverRegistration);
     owner.require("sandbox");

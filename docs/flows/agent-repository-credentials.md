@@ -22,7 +22,7 @@ See [setup](../guides/repository-credentials.md) and [qualification](../testing/
 
 ## Flow
 
-### TokenService Git
+### CredentialService Git
 
 Console-managed Git starts with App verification. Configured Git starts with the draft.
 
@@ -35,7 +35,7 @@ flowchart TB
   Preview["<b>Verify App</b><br/>List accounts before storage"] --> Approve["<b>Administrator</b><br/>Approve accounts and assign access"]
   Approve --> Draft["<b>Agent editor</b><br/>Choose eligible repositories"]
   Draft --> Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
-  Deploy --> Source["<b>TokenService Source</b><br/>Reuse or mint"]
+  Deploy --> Source["<b>CredentialService Source</b><br/>Reuse or mint"]
   Source --> Revision["<b>Agent revision</b><br/>Source and exact request rules"]
   Revision --> Proxy["<b>Credential Proxy</b><br/>Worker checks access"]
   Proxy --> Git["<b>OpenShell</b><br/>Injects on admitted Git or publication routes"]
@@ -120,7 +120,7 @@ graph TD
 
 For Console policy, [OCC](../../packages/occ/src/github-administration.ts) checks Installation authority.
 The [GitHub integration](../../apps/controller/src/connections/github-app-discovery.ts)
-verifies the supplied key. TokenService signs with the saved key.
+verifies the supplied key. CredentialService signs with the saved key.
 [Discovery](../../packages/occ/src/github-discovery.ts) verifies the selected account,
 lists repositories and revokes the temporary token. Reopen to refresh.
 
@@ -145,7 +145,7 @@ The editor allows 16 selections.
 bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save, read the Agent
 and Configuration.
 
-Requests carry Repository references and optional profiles. TokenService Git saves
+Requests carry Repository references and optional profiles. CredentialService Git saves
 a Client and access per Repository. Legacy GitHub defaults to `git-write`.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:resolveGitHubRepositoryBinding`
@@ -269,7 +269,7 @@ Codex checks the named profile at thread start, resume, fork and turns.
 
 ### 5. Authenticate native Git and route GitHub CLI commands
 
-`projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
+`projectGatewayRevision` disables bundled `github` for Dedicated CredentialService Git.
 With PR authority, Compute loads `github-repository-rest` from
 `/usr/local/lib/oce/skills` and remaps `github` selections. Both Harnesses use the
 catalog. Codex calls `skills_read`. The binding supplies the placeholder.

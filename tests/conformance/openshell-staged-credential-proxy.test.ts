@@ -56,7 +56,7 @@ import {
 import { OpenShellGatewayFailure } from "../../apps/controller/src/backends/openshell/gateway-errors.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
-import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
+import { OpenShellCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/openshell/driver.ts";
 import { ANY_EXECUTABLE } from "../../packages/contracts/src/deployment-request-match.ts";
 import type {
   Backend,
@@ -83,7 +83,7 @@ import {
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
   SandboxGatewayUnauthorizedError,
-  TokenServiceSourceInputError,
+  CredentialServiceSourceInputError,
 } from "../../packages/occ/src/errors.ts";
 import { InstalledDriver } from "../../packages/occ/src/installed-driver.ts";
 import { repositoryAccessAuthorizesStagedRevision } from "../../packages/occ/src/index.ts";
@@ -867,15 +867,15 @@ async function fixture(
     client: new OpenShellGateway({ serviceName: "openshell" }, { gatewayClient: client }),
     drivers: { sandbox: selectedSandbox.id },
   };
-  const createProxy = (tokenServiceImplementation: string) =>
+  const createProxy = (credentialServiceImplementation: string) =>
     new OpenShellCredentialProxyDriver({
       id: selectedSandbox.id,
       implementation: selectedSandbox.implementation,
       backend,
       sandbox: selectedSandbox,
-      tokenServiceImplementation,
+      credentialServiceImplementation,
     });
-  const proxy = createProxy("occ/token-service");
+  const proxy = createProxy("occ/credential-service");
   proxy.bindSourceNamespaceResolver(async (sourceRef) => {
     assert.equal(sourceRef.namespaceId, namespace.id);
     return placedNamespace;
@@ -1135,7 +1135,7 @@ function addSecondSandboxTarget(f: Awaited<ReturnType<typeof fixture>>) {
   return { sandbox, context };
 }
 
-test("staged OpenShell Proxy accepts OCC TokenService and reuses its Provider without resolving again", async (t) => {
+test("staged OpenShell Proxy accepts OCC CredentialService and reuses its Provider without resolving again", async (t) => {
   const f = await fixture(t);
   const first = await f.configure();
   assert.deepEqual(first, {
@@ -1215,7 +1215,7 @@ test("native Proxy prepares one Codex account Provider for the three fixed model
         method: "credential_source",
         sourceId: binding.sourceRef.id,
         sourceType: "oauth2-refresh-token",
-        tokenServiceInstanceId: "tokens",
+        credentialServiceInstanceId: "tokens",
       },
       credentialDeployment: {
         ...f.context.revision.credentialDeployment!,
@@ -1328,12 +1328,12 @@ test("native Proxy delivers a managed Slack MCP binding and rejects broadened po
         method: "credential_source",
         sourceId: binding.sourceRef.id,
         sourceType: "static",
-        tokenServiceInstanceId: "tokens",
+        credentialServiceInstanceId: "tokens",
       },
       credentialSources: [binding.sourceRef, sourceRef].map(({ id }) => ({
         sourceId: id,
         sourceType: "static",
-        tokenServiceInstanceId: "tokens",
+        credentialServiceInstanceId: "tokens",
       })),
       plugins: {
         driver: { id: "openclaw-plugin", implementation: "occ/openclaw-plugin" },
@@ -1504,18 +1504,18 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
         method: "credential_source",
         sourceId: binding.sourceRef.id,
         sourceType: "static",
-        tokenServiceInstanceId: "tokens",
+        credentialServiceInstanceId: "tokens",
       },
       credentialSources: [
         {
           sourceId: binding.sourceRef.id,
           sourceType: "static",
-          tokenServiceInstanceId: "tokens",
+          credentialServiceInstanceId: "tokens",
         },
         {
           sourceId: pluginSourceRef.id,
           sourceType: "oauth2-refresh-token",
-          tokenServiceInstanceId: "tokens",
+          credentialServiceInstanceId: "tokens",
         },
       ],
       plugins: {
@@ -1942,16 +1942,16 @@ test("OpenShell refuses a repair that spans Source versions and a fresh repair d
   );
 });
 
-test("staged OpenShell Proxy rejects an unsupported TokenService before resolving or mutating the Gateway", async (t) => {
+test("staged OpenShell Proxy rejects an unsupported CredentialService before resolving or mutating the Gateway", async (t) => {
   const f = await fixture(t);
-  assert.throws(() => f.createProxy("unsupported/token-service"), {
-    message: "OpenShell credential delivery requires a supported TokenService implementation.",
+  assert.throws(() => f.createProxy("unsupported/credential-service"), {
+    message: "OpenShell credential delivery requires a supported CredentialService implementation.",
   });
 });
 
 test("staged OpenShell Proxy preserves a reconnect requirement during attachment and readiness checks", async (t) => {
   const f = await fixture(t);
-  const proxy = f.createProxy("openshell/token-service");
+  const proxy = f.createProxy("openshell/credential-service");
   const rejected = new CredentialDeploymentFailedError("OAUTH_RECONNECT_REQUIRED");
   let failure: Error = rejected;
   proxy.bindNativeSourceResolver(async () => {
@@ -1980,7 +1980,7 @@ test("staged OpenShell Proxy preserves a reconnect requirement during attachment
 
 test("staged OpenShell Proxy attaches and detaches an authoritative Provider without copying it", async (t) => {
   const f = await fixture(t);
-  const proxy = f.createProxy("openshell/token-service");
+  const proxy = f.createProxy("openshell/credential-service");
   const name = openShellProviderName(binding.sourceRef.id);
   const id = randomUUID();
   const provider = {
@@ -1995,7 +1995,7 @@ test("staged OpenShell Proxy attaches and detaches an authoritative Provider wit
     profile_workspace: namespace.name,
     config: {},
   };
-  // TokenService verifies custody separately. This case exercises the Proxy against an
+  // CredentialService verifies custody separately. This case exercises the Proxy against an
   // existing Provider and checks that Proxy cleanup leaves its owner's material in place.
   f.state.provider = provider;
   const purposes: string[] = [];
@@ -2040,7 +2040,7 @@ test("staged OpenShell Proxy attaches and detaches an authoritative Provider wit
 
 async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
   const f = await fixture(t);
-  const proxy = f.createProxy("openshell/token-service");
+  const proxy = f.createProxy("openshell/credential-service");
   const preset = resolveModelCredentialPreset({
     presetId: "codex-pat",
     configuration: { agents: { defaults: { model: "codex/model-fixture" } } },
@@ -2086,7 +2086,7 @@ async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
         method: "credential_source",
         sourceId: codex.sourceRef.id,
         sourceType: "static",
-        tokenServiceInstanceId: "tokens",
+        credentialServiceInstanceId: "tokens",
       },
       credentialDeployment: {
         ...f.context.revision.credentialDeployment!,
@@ -2194,7 +2194,7 @@ test("OpenShell Source notification refuses a version that differs from resolved
 
 test("OpenShell Source notification rejects a mismatched Source Namespace placement", async (t) => {
   const f = await fixture(t);
-  const proxy = f.createProxy("occ/token-service");
+  const proxy = f.createProxy("occ/credential-service");
   proxy.bindSourceNamespaceResolver(async () => ({ ...namespace, id: "other-namespace" }));
 
   // Placement must resolve the same canonical Namespace as the Source before any custody read
@@ -2248,7 +2248,7 @@ test("OpenShell Source notification fails closed when sourceRevisionResolver is 
   const f = await fixture(t);
   await f.configure();
   f.observeServing();
-  const unboundProxy = f.createProxy("occ/token-service");
+  const unboundProxy = f.createProxy("occ/credential-service");
   unboundProxy.bindSourceNamespaceResolver(async () => namespace);
   unboundProxy.bindSourceVersionResolver(async () => "source-v2");
   let resolved = 0;
@@ -2291,7 +2291,7 @@ test("OpenShell Source notification updates an attached Provider copy and confir
   const profile = structuredClone(f.state.profile);
   assert.equal((f.state.profile!.credentials as Wire[])[0]!.stable_placeholder, true);
 
-  // Simulate TokenService's authoritative Source update; this client/server fixture proves the native
+  // Simulate CredentialService's authoritative Source update; this client/server fixture proves the native
   // Proxy's UpdateProvider protocol, not propagation into a live running Harness.
   f.setResolvedCredential("synthetic-material-v2", "source-v2");
   await f.notify("source-v2");
@@ -2775,7 +2775,7 @@ test("OpenShell checks the current Source after the first projected Provider bec
             {
               sourceId: direct.sourceRef.id,
               sourceType: "static",
-              tokenServiceInstanceId: "tokens",
+              credentialServiceInstanceId: "tokens",
             },
           ],
           credentialDeployment: {
@@ -3142,7 +3142,7 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
     implementation: sandbox.implementation,
     backend: f.backend,
     sandbox,
-    tokenServiceImplementation: "occ/token-service",
+    credentialServiceImplementation: "occ/credential-service",
   });
   proxy.bindSourceVersionResolver(async (source) =>
     source.id === binding.sourceRef.id ? "source-v1" : "git-v1",
@@ -3177,7 +3177,7 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
       },
     },
   };
-  const tokenServiceInstanceId = "tokens";
+  const credentialServiceInstanceId = "tokens";
   const revision = {
     ...f.context.revision,
     compute: { id: compute.id, implementation: compute.implementation },
@@ -3195,14 +3195,18 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
       method: "credential_source" as const,
       sourceId: binding.sourceRef.id,
       sourceType: "static" as const,
-      tokenServiceInstanceId,
+      credentialServiceInstanceId,
     },
     credentialSources: [
-      { sourceId: binding.sourceRef.id, sourceType: "static" as const, tokenServiceInstanceId },
+      {
+        sourceId: binding.sourceRef.id,
+        sourceType: "static" as const,
+        credentialServiceInstanceId,
+      },
       {
         sourceId: git.sourceRef.id,
         sourceType: "github-app-installation" as const,
-        tokenServiceInstanceId,
+        credentialServiceInstanceId,
       },
     ],
     repositoryCredentials: {
@@ -3591,7 +3595,7 @@ async function repositoryDelivery(t: TestContext) {
 async function nativeRepositoryDelivery(t: TestContext) {
   const delivery = await repositoryDelivery(t);
   const { f, repository, optionalPlugin } = delivery;
-  const proxy = f.createProxy("openshell/token-service");
+  const proxy = f.createProxy("openshell/credential-service");
 
   // These Providers already belong to the Source owner.
   for (const binding of [repository, optionalPlugin]) {
@@ -4315,7 +4319,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
   const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
   const clientId = "ccr_00000000-0000-4000-8000-000000000001";
   const otherClientId = "ccr_00000000-0000-4000-8000-000000000002";
-  const tokenServiceInstanceId = "tsi_00000000-0000-4000-8000-000000000001";
+  const credentialServiceInstanceId = "tsi_00000000-0000-4000-8000-000000000001";
   const permissions = {
     metadata: "read",
     contents: "write",
@@ -4382,8 +4386,8 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
   ): GitHubAppInstallationCredentialSource => ({
     id,
     namespaceId,
-    ownerCapability: "token_service",
-    tokenServiceInstanceId,
+    ownerCapability: "credential_service",
+    credentialServiceInstanceId,
     name: `Source ${id}`,
     type: "github-app-installation",
     credentialClientId: clientId,
@@ -4552,7 +4556,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
       method: "credential_source" as const,
       sourceId: "src_model",
       sourceType: "static",
-      tokenServiceInstanceId,
+      credentialServiceInstanceId,
     },
     credentialDeployment: {
       driver: {
@@ -4704,16 +4708,16 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
   );
 });
 
-test("OpenShell TokenService rejects static credentials containing CR, LF, or NUL before mutating state or the Gateway", async (t) => {
+test("OpenShell CredentialService rejects static credentials containing CR, LF, or NUL before mutating state or the Gateway", async (t) => {
   const ownedNamespace = { ...namespace, id: `ns_${randomUUID()}` };
   const f = await fixture(t, ownedNamespace.name, ownedNamespace.id);
-  const tokenServiceId = "openshell";
-  const tokenServiceInstanceId = randomUUID();
+  const credentialServiceId = "openshell";
+  const credentialServiceInstanceId = randomUUID();
   const backend: Backend<OpenShellGateway> = {
     ...f.backend,
-    drivers: { ...f.backend.drivers, token_service: tokenServiceId },
+    drivers: { ...f.backend.drivers, credential_service: credentialServiceId },
   };
-  const storeIdentity = await OpenShellTokenServiceDriver.readStoreIdentity(backend, t.signal);
+  const storeIdentity = await OpenShellCredentialServiceDriver.readStoreIdentity(backend, t.signal);
   const platformState = new InMemoryPlatformState();
   await platformState.transact(async ({ installations, namespaces }) => {
     await installations.createInstallation({
@@ -4721,23 +4725,23 @@ test("OpenShell TokenService rejects static credentials containing CR, LF, or NU
       name: "Test",
       createdAt: ownedNamespace.createdAt,
     });
-    await installations.selectTokenServiceInstance({
-      id: tokenServiceInstanceId,
-      driverId: tokenServiceId,
+    await installations.selectCredentialServiceInstance({
+      id: credentialServiceInstanceId,
+      driverId: credentialServiceId,
       storeIdentity,
     });
     await namespaces.createNamespace({ ...ownedNamespace, status: "ready" });
   });
-  const driver = new OpenShellTokenServiceDriver({
-    driverId: tokenServiceId,
-    tokenServiceInstanceId,
+  const driver = new OpenShellCredentialServiceDriver({
+    driverId: credentialServiceId,
+    credentialServiceInstanceId,
     backend,
     storeIdentity,
     state: platformState,
     resolveNamespace: async () => ownedNamespace,
   });
 
-  // OpenShell rejects CR, LF, and NUL at binding time; TokenService must refuse them at enrollment
+  // OpenShell rejects CR, LF, and NUL at binding time; CredentialService must refuse them at enrollment
   // before writing any Source record, Provider Profile, or Provider.
   for (const [invalid, expectedReason] of [
     ["synthetic-token\n", "line_break_not_allowed"],
@@ -4759,7 +4763,7 @@ test("OpenShell TokenService rejects static credentials containing CR, LF, or NU
         t.signal,
       ),
       (error: unknown) => {
-        assert.ok(error instanceof TokenServiceSourceInputError);
+        assert.ok(error instanceof CredentialServiceSourceInputError);
         assert.equal(error.reason, expectedReason);
         return true;
       },
@@ -4793,7 +4797,7 @@ test("OpenShell TokenService rejects static credentials containing CR, LF, or NU
       namespaceId: ownedNamespace.id,
       id: created.id,
     },
-    tokenServiceInstanceId,
+    credentialServiceInstanceId,
   };
   for (const [invalid, expectedReason] of [
     ["synthetic-rotated\n", "line_break_not_allowed"],
@@ -4806,7 +4810,7 @@ test("OpenShell TokenService rejects static credentials containing CR, LF, or NU
     await assert.rejects(
       driver.updateSource(instance, { secret: invalid }, t.signal),
       (error: unknown) => {
-        assert.ok(error instanceof TokenServiceSourceInputError);
+        assert.ok(error instanceof CredentialServiceSourceInputError);
         assert.equal(error.reason, expectedReason);
         return true;
       },
@@ -5187,7 +5191,7 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     assert.throws(() => stageSharedHost(path), /staged native credential policy is unsupported/i);
   }
 
-  // Native OpenShell TokenService refuses binding the same Source twice (e.g. model + direct).
+  // Native OpenShell CredentialService refuses binding the same Source twice (e.g. model + direct).
   assert.throws(
     () =>
       compileOpenShellCredentialPolicy(
@@ -5222,7 +5226,7 @@ test("staged OpenShell Proxy attaches a natively held Source's own Provider for 
   for (const sourceType of ["static", "oauth2-refresh-token"] as const) {
     await t.test(sourceType, async (t) => {
       const f = await fixture(t);
-      const proxy = f.createProxy("openshell/token-service");
+      const proxy = f.createProxy("openshell/credential-service");
       const direct = {
         bindingRef: `credential_source:${binding.sourceRef.id}`,
         sourceRef: binding.sourceRef,
@@ -5247,7 +5251,7 @@ test("staged OpenShell Proxy attaches a natively held Source's own Provider for 
             {
               sourceId: binding.sourceRef.id,
               sourceType,
-              tokenServiceInstanceId: "tokens",
+              credentialServiceInstanceId: "tokens",
               connectionTemplate: { id: "ct_reports", version: 1 },
             },
           ],
@@ -6054,7 +6058,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
   await assert.rejects(renew("direct-v3"), OpenShellCredentialDeliveryRefusedError);
   assert.equal(oauthResolveCount, 1);
 
-  // Withdrawal can also become pending while TokenService resolves the next version.
+  // Withdrawal can also become pending while CredentialService resolves the next version.
   directActiveRefs.add(directBinding.bindingRef);
   await assert.rejects(
     renew("direct-v3", () => {

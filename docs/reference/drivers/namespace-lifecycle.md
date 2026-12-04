@@ -32,7 +32,7 @@ records sanitized participant outcomes and the skip source with its lifecycle ev
 
 ## Interrupted Credential Client registration
 
-A TokenService with external object identities supplies `prepareClientSecret`
+A CredentialService with external object identities supplies `prepareClientSecret`
 and `recoverClientSecret` together. The former identifies the store before OCC
 reserves the Client. Registration writes to that store and returns a private
 receipt. A Driver with a stable address derived from the Client can omit both

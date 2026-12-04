@@ -230,7 +230,7 @@ builds serial and runtime before smaller assets.
 With `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, the launcher skips Compose.
 It pins K3s and OpenShell 0.1.11, installs PostgreSQL, OCE and one Gateway in
 `oce-system`, and exposes only the admitted API proxy on loopback. The default
-pairs OCC TokenService with native OpenShell delivery. The
+pairs OCC CredentialService with native OpenShell delivery. The
 [protected Git sender](../reference/repository-credentials/protected-openshell-git.md)
 requires separate setup and qualification.
 

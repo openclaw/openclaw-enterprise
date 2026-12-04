@@ -124,7 +124,7 @@ export function createCredentialProxyInstallationConfiguration() {
     drivers: {
       ...configuration.drivers,
       sandbox,
-      token_service: { id: "occ", configuration: {} },
+      credential_service: { id: "occ", configuration: {} },
     },
   };
 }

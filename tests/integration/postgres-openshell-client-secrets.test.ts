@@ -6,11 +6,11 @@ import {
   GrpcOpenShellGatewayClient,
   type OpenShellWorkspaceSecret,
 } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import { createPostgresOpenShellTokenService } from "../helpers/postgres-openshell-token-service.ts";
+import { createPostgresOpenShellCredentialService } from "../helpers/postgres-openshell-credential-service.ts";
 
 const options = {
   skip:
-    process.env.OCC_TEST_OPENSHELL_TOKEN_SERVICE_REAL === "1"
+    process.env.OCC_TEST_OPENSHELL_CREDENTIAL_SERVICE_REAL === "1"
       ? false
       : "requires disposable PostgreSQL and a loopback OpenShell Gateway",
   timeout: 120_000,
@@ -44,7 +44,7 @@ test(
       client,
       verifier,
       backend,
-    } = await createPostgresOpenShellTokenService(t, { operatorTls: true });
+    } = await createPostgresOpenShellCredentialService(t, { operatorTls: true });
     assert.ok(client instanceof GrpcOpenShellGatewayClient && verifier.revealSecret);
     const input = registration(namespaceId);
     const created = t.mock.method(client, "createSecret");
@@ -196,7 +196,7 @@ test(
   options,
   async (t) => {
     const { inject, controller, principal, pool, namespaceId, workspace, client } =
-      await createPostgresOpenShellTokenService(t, { operatorTls: true });
+      await createPostgresOpenShellCredentialService(t, { operatorTls: true });
     assert.ok(client instanceof GrpcOpenShellGatewayClient);
     const registered = await inject("POST", "/credential-clients", registration(namespaceId));
     assert.equal(registered.statusCode, 201, registered.body);
@@ -240,7 +240,7 @@ test(
   options,
   async (t) => {
     const { inject, controller, principal, pool, namespaceId, workspace, client } =
-      await createPostgresOpenShellTokenService(t, { operatorTls: true });
+      await createPostgresOpenShellCredentialService(t, { operatorTls: true });
     assert.ok(client instanceof GrpcOpenShellGatewayClient);
     const input = registration(namespaceId);
     const create = client.createSecret.bind(client);

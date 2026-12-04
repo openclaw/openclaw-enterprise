@@ -1374,14 +1374,14 @@ export const occApiRoutes = [
     iamAction: "create",
     resourceKind: "credential_source",
     authorizationTarget: "namespace_collection",
-    summary: "Register a TokenService credential source",
+    summary: "Register a CredentialService credential source",
     tags: ["Credential sources"],
     schema: {
       querystring: EmptyQuery,
       params: NamespaceParams,
       body: Type.Union([
-        Type.Ref("RegisterTokenServiceSourceBody"),
-        Type.Ref("RegisterGitHubAppTokenServiceSourceBody"),
+        Type.Ref("RegisterCredentialServiceSourceBody"),
+        Type.Ref("RegisterGitHubAppCredentialServiceSourceBody"),
       ]),
       response: { 201: CredentialSourceResponseRef, ...createErrors, 501: ErrorResponseRef },
     },
@@ -1431,7 +1431,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: CredentialSourceParams,
-      body: Type.Ref("UpdateTokenServiceSourceBody"),
+      body: Type.Ref("UpdateCredentialServiceSourceBody"),
       response: { 200: CredentialSourceResponseRef, ...createErrors },
     },
   },

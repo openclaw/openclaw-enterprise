@@ -129,7 +129,7 @@ It uses the Codex harness with **Service Accounts** authentication (`codex_pat`)
 The `model` variable defaults to `gpt-6-astra` and remains editable; its rendered
 model reference is `codex/gpt-6-astra`. The preset exposes only `name` and `model`
 variables. After **Use Preset**, choose a ready service account Credential Source,
-add one through TokenService, or choose a Secret in **Service account token Secret** when shown.
+add one through CredentialService, or choose a Secret in **Service account token Secret** when shown.
 
 List the shipped container file as above; `includeDefaults` alone does not add it.
 
@@ -285,7 +285,7 @@ appear only as a whole token in `agent.harnessAuth.secret`, with method
 Method-only `agent.harnessAuth`, such as `{ "method": "codex_pat" }`, preselects
 authentication without a binding. **Use existing Secret** lists readable same-Namespace
 metadata, requires exact `operate`, and never fetches the value. An unbound password
-enrolls a static Credential Source through TokenService when Dedicated OpenAI API-key or
+enrolls a static Credential Source through CredentialService when Dedicated OpenAI API-key or
 Codex-token capabilities require it; otherwise submission creates a Namespace Secret.
 Rendering creates nothing. Values never enter Preset storage, Agent JSON or Configuration
 JSON; ordinary creation requires a complete binding and handles grants.

@@ -137,7 +137,7 @@ export function createLiveRepositoryOperations(
     | "getUpdatableAgent"
     | "installationId"
     | "verifyGitHubMembership"
-    | "tokenServiceInstanceId"
+    | "credentialServiceInstanceId"
     | "discoveryTimeoutMs"
     | "validateDeploymentGitHubAppClient"
   >,
@@ -300,13 +300,13 @@ export function createLiveRepositoryOperations(
         id: dependencies.installationId,
       })
     ).decision.allowed;
-    const owner = dependencies.tokenServiceInstanceId();
+    const owner = dependencies.credentialServiceInstanceId();
     const githubInstallations = await dependencies.transactions.read(async (view) => {
       const pairs = [];
       for (const client of await view.credentialClients.list()) {
         if (
           client.kind !== "github-app" ||
-          client.tokenServiceInstanceId !== owner ||
+          client.credentialServiceInstanceId !== owner ||
           (client.namespaceId !== undefined && client.namespaceId !== namespaceId)
         ) {
           continue;

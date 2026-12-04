@@ -139,7 +139,7 @@ export type StagedRepositoryCredentialAdmission = (input: {
 export interface RepositoryPolicyDependencies {
   readonly installationId: string;
   readonly verifyGitHubMembership: ManagedCredentialSources["verifyGitHubMembership"];
-  readonly tokenServiceInstanceId: () => string;
+  readonly credentialServiceInstanceId: () => string;
   readonly discoveryTimeoutMs: number;
   readonly selectedCredentialDeliveryOwner: () => InstalledDriver;
   readonly supportsStagedRepositoryRecipient: SupportsStagedRepositoryRecipient | undefined;

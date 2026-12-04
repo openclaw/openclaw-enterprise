@@ -14,7 +14,7 @@ import {
 import { listen } from "../fixtures/repository-credentials/process.ts";
 
 async function material(name: string) {
-  const path = process.env[`OCC_TEST_OPENSHELL_TOKEN_SERVICE_${name}`];
+  const path = process.env[`OCC_TEST_OPENSHELL_CREDENTIAL_SERVICE_${name}`];
   assert.ok(path, `Missing controlled OpenShell issuer input ${name}`);
   return readFile(path);
 }

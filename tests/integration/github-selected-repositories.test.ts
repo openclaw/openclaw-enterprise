@@ -278,8 +278,8 @@ test("GitHub App Source ceiling check enforces pinned owners even with short reg
     name: "GitHub app",
     type: "github-app-installation" as const,
     credentialClientId: "ccr_1",
-    ownerCapability: "token_service" as const,
-    tokenServiceInstanceId: "tsi_1",
+    ownerCapability: "credential_service" as const,
+    credentialServiceInstanceId: "tsi_1",
     state: "ready" as const,
     createdAt: "2026-01-01T00:00:00.000Z",
     scope: {
@@ -386,8 +386,8 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     name: id,
     type: "github-app-installation" as const,
     credentialClientId: "ccr_1",
-    ownerCapability: "token_service" as const,
-    tokenServiceInstanceId: "tsi_1",
+    ownerCapability: "credential_service" as const,
+    credentialServiceInstanceId: "tsi_1",
     state: "ready" as const,
     createdAt: "2026-01-01T00:00:00.000Z",
     scope: {

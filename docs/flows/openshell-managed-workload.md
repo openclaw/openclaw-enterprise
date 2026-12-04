@@ -160,7 +160,7 @@ drops its acknowledgment and stops the process that holds the old File Transfer
 policy. The restart reads the current binding and rebuilds the policy from the
 admitted configuration. A changed image or route blocks startup.
 
-For a Dedicated OpenClaw Agent with an OCC TokenService Git Source, the staged
+For a Dedicated OpenClaw Agent with an OCC CredentialService Git Source, the staged
 Sandbox launcher selects the Runner's read-only Git configuration and passes
 the worker its admitted repository paths and the attached Provider's stable
 `GITHUB_TOKEN` placeholder. Stock Git verifies
@@ -204,7 +204,7 @@ endpoints that reference the revision's credential Providers. It reads back the
 stored policy and confirms the Sandbox is still stopped before detaching those
 Providers. It checks the resulting Sandbox attachments. Compute deletes the
 saved target after Proxy cleanup succeeds.
-TokenService retains the Sources. See the
+CredentialService retains the Sources. See the
 [Credential Proxy lifecycle](../reference/drivers/credential-proxy.md#lifecycle).
 
 `KubernetesComputeDriver.deleteAgentRuntimeCredentials` resolves the tenant's

@@ -32,7 +32,7 @@ both integration modes. The input labels `operator` and `managed` select
 Prepare two disposable loopback k3d installations with
 enforcing NetworkPolicies, this branch's API and worker, compatible OpenShell
 APIs, and digest-pinned Codex and Gateway images. Prepare a ready Namespace, a
-Dedicated Codex Configuration and a ready TokenService Credential Source for
+Dedicated Codex Configuration and a ready CredentialService Credential Source for
 its model. Give the observer permission to list Pods and get
 `sandboxes.agents.x-k8s.io` in the Harness namespace, and to list Pods and
 exec into the Gateway Pod in the tenant namespace.

@@ -1,6 +1,6 @@
 import type {
   CredentialClientRecoveryMode,
-  TokenServiceDriver,
+  CredentialServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import { clientInstance } from "./credential-client-instance.ts";
@@ -46,7 +46,7 @@ export function createCredentialClientCleanup(
     transact,
     requireIndependentMutation,
   }: Pick<ControllerTransactions, "read" | "transact" | "requireIndependentMutation">,
-  select: (instanceId: string) => TokenServiceDriver,
+  select: (instanceId: string) => CredentialServiceDriver,
   timeoutMs: number,
   {
     installationId,
@@ -99,7 +99,7 @@ export function createCredentialClientCleanup(
     let observedRef: Readonly<Record<string, string>>;
     try {
       const instance = clientInstance(client);
-      const owner = select(instance.tokenServiceInstanceId);
+      const owner = select(instance.credentialServiceInstanceId);
       if (mode === "retire") {
         // Published Clients keep their original receipt. A Driver with a stable
         // address can also use ordinary removal for an interrupted registration.

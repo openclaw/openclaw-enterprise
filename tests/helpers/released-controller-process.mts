@@ -180,20 +180,21 @@ if (writesConnection) {
   controller.selectDriver("secret", secretDriver.id);
   const {
     OAuthAccountTokens,
-  }: typeof import("../../apps/controller/src/backends/token-service/oauth-connection.ts") =
-    await import(`${controllerPath}/backends/token-service/oauth-connection.ts`);
+  }: typeof import("../../apps/controller/src/backends/credential-service/oauth-connection.ts") =
+    await import(`${controllerPath}/backends/credential-service/oauth-connection.ts`);
   // The selected candidate image can predate the move into the occ directory.
-  const driver = `${controllerPath}/drivers/token-service/occ/driver.ts`;
+  const driver = `${controllerPath}/drivers/credential-service/occ/driver.ts`;
   const {
-    OCCTokenServiceDriver,
-  }: typeof import("../../apps/controller/src/drivers/token-service/occ/driver.ts") = await import(
-    existsSync(driver) ? driver : `${controllerPath}/drivers/token-service/occ.ts`
-  );
+    OCCCredentialServiceDriver,
+  }: typeof import("../../apps/controller/src/drivers/credential-service/occ/driver.ts") =
+    await import(
+      existsSync(driver) ? driver : `${controllerPath}/drivers/credential-service/occ.ts`
+    );
   const store = secretDriver.privateSecrets;
   assert.ok(store);
-  const id = "compatibility-token-service";
-  const instanceId = await controller.activateTokenServiceInstance(id, randomUUID());
-  const owner = new OCCTokenServiceDriver(
+  const id = "compatibility-credential-service";
+  const instanceId = await controller.activateCredentialServiceInstance(id, randomUUID());
+  const owner = new OCCCredentialServiceDriver(
     id,
     installation.id,
     store,
@@ -203,7 +204,7 @@ if (writesConnection) {
     new OAuthAccountTokens(state, store, controller.resolveConnectionClient.bind(controller)),
   );
   controller.registerDriver(owner);
-  controller.selectDriver("token_service", id);
+  controller.selectDriver("credential_service", id);
 }
 if (configuredIAM) {
   // This is the same configured-policy write the production composition makes at startup.

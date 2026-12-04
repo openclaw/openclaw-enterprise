@@ -5,7 +5,7 @@
 
 The legacy credential-egress Driver and its protected repository and metadata
 exchanges are retired. Use
-[TokenService and native Credential Proxy](../credential-proxy.md) for
+[CredentialService and native Credential Proxy](../credential-proxy.md) for
 credentialed workflows. This page records earlier releases.
 
 ## Upgrade an existing development installation

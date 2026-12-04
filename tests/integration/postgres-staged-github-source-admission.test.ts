@@ -11,14 +11,14 @@ import pg from "pg";
 import type { V1ConfigMap } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
+import { OAuthAccountTokens } from "../../apps/controller/src/backends/credential-service/oauth-connection.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { composeProduction } from "../helpers/password-hasher.ts";
-import { prepareOccTokenServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
+import { prepareOccCredentialServiceProviderCopy } from "../../apps/controller/src/drivers/credential-proxy/openshell/pushed-provider.ts";
 import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryDeploymentPolicy,
@@ -27,8 +27,8 @@ import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drive
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import {
   bindGitHubApp,
-  installTokenServiceDriver,
-} from "../../apps/controller/src/composition/token-service.ts";
+  installCredentialServiceDriver,
+} from "../../apps/controller/src/composition/credential-service.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
@@ -40,10 +40,10 @@ import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/b
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
-import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
+import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/credential-service/codex-device-authorization.ts";
 import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
-import { decodeGitHubAppSourceCredential } from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { decodeGitHubAppSourceCredential } from "../../apps/controller/src/drivers/credential-service/github-app-source.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
   ANY_EXECUTABLE,
@@ -404,7 +404,7 @@ function openShellGitCase(mode: "configured" | "live") {
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
-      token_service: { id: "occ", configuration: {} },
+      credential_service: { id: "occ", configuration: {} },
     });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
@@ -780,8 +780,8 @@ function openShellGitCase(mode: "configured" | "live") {
     }
     async function attachRecipient(
       revision: Readonly<AgentRevision>,
-      owner: OCCTokenServiceDriver,
-      tokenServiceInstanceId: string,
+      owner: OCCCredentialServiceDriver,
+      credentialServiceInstanceId: string,
       providerName: string,
     ) {
       const compute = runtime.computeDriver;
@@ -801,7 +801,7 @@ function openShellGitCase(mode: "configured" | "live") {
       const recipientBindings = recipientDeployment?.bindings;
       const modelBinding = recipientBindings?.find(({ consumer }) => consumer.kind === "model");
       assert.ok(recipientDeployment && modelBinding);
-      const modelDelivery = await prepareOccTokenServiceProviderCopy({
+      const modelDelivery = await prepareOccCredentialServiceProviderCopy({
         client: gatewayClient,
         workspace,
         namespaceId,
@@ -809,7 +809,7 @@ function openShellGitCase(mode: "configured" | "live") {
         requireCurrentVersion: true,
         resolveCredential: () =>
           owner.resolveCredential(
-            { tokenServiceInstanceId, sourceRef: modelBinding.sourceRef },
+            { credentialServiceInstanceId, sourceRef: modelBinding.sourceRef },
             t.signal,
           ),
         signal: t.signal,
@@ -876,7 +876,7 @@ function openShellGitCase(mode: "configured" | "live") {
 
       return { placedRecipient, sandboxName, modelDelivery, gitEndpoint, target };
     }
-    function createModel(owner: OCCTokenServiceDriver) {
+    function createModel(owner: OCCCredentialServiceDriver) {
       // The provider grant is synthetic; custody and the Agent admission path are real.
       return owner.createSource(
         {
@@ -905,7 +905,7 @@ function openShellGitCase(mode: "configured" | "live") {
     }
     async function checkLostRegistrationReply(
       app: MemberFixture["app"],
-      owner: OCCTokenServiceDriver,
+      owner: OCCCredentialServiceDriver,
       headers: Awaited<ReturnType<typeof namespaceMember>>["headers"],
       input: { clientId: string; installationId?: string; repositoryRefs: readonly string[] },
     ) {
@@ -965,13 +965,13 @@ function openShellGitCase(mode: "configured" | "live") {
           assert.equal(persisted.length, 1, "the exact Source committed before the reply was lost");
           const [source] = persisted;
           assert.ok(
-            source?.ownerCapability === "token_service" &&
+            source?.ownerCapability === "credential_service" &&
               source.type === "github-app-installation",
           );
           const retained = await owner.resolveCredential(
             {
               sourceRef: { kind: "credential_source", namespaceId, id: source.id },
-              tokenServiceInstanceId: nativeController.currentTokenServiceInstanceId(),
+              credentialServiceInstanceId: nativeController.currentCredentialServiceInstanceId(),
             },
             subtest.signal,
           );
@@ -1004,13 +1004,13 @@ function openShellGitCase(mode: "configured" | "live") {
       nativeController.registerDriver(compute);
       nativeController.selectDriver("compute", compute.id);
       installSelectedSandboxDrivers(nativeController, runtime);
-      await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
+      await seedCredentialServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
       const drivers = withInstallationSecret(runtime, driver);
       const githubAppIssuerOptions = { apiOrigin, ca: tls.ca, clock };
-      const owner = await installTokenServiceDriver(nativeController, drivers, state, {
+      const owner = await installCredentialServiceDriver(nativeController, drivers, state, {
         githubAppIssuerOptions,
       });
-      assert.ok(owner instanceof OCCTokenServiceDriver);
+      assert.ok(owner instanceof OCCCredentialServiceDriver);
       const app = createApp(nativeController);
       const request = (method: "GET" | "POST" | "PUT" | "PATCH", url: string, body?: unknown) =>
         inject(method, url, body, app);
@@ -1125,7 +1125,7 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.ok(revision && binding);
       const source = {
         sourceRef: binding.sourceRef,
-        tokenServiceInstanceId: nativeController.currentTokenServiceInstanceId(),
+        credentialServiceInstanceId: nativeController.currentCredentialServiceInstanceId(),
       };
       // The workload and Gateway transports are controlled. Use normal Worker
       // activation and the real Kubernetes Compute and OpenShell Proxy withdrawal.
@@ -1201,7 +1201,7 @@ function openShellGitCase(mode: "configured" | "live") {
       // A new Installation cap on the second repository still permits both
       // exact Read revisions, including renewal after the first loses access.
       await setLimit("read");
-      const provider = await prepareOccTokenServiceProviderCopy({
+      const provider = await prepareOccCredentialServiceProviderCopy({
         client: gatewayClient,
         workspace,
         namespaceId,
@@ -1213,7 +1213,7 @@ function openShellGitCase(mode: "configured" | "live") {
       const { target, modelDelivery, sandboxName } = await attachRecipient(
         revision,
         owner,
-        source.tokenServiceInstanceId,
+        source.credentialServiceInstanceId,
         provider.name,
       );
       target.serving = true;
@@ -1320,19 +1320,19 @@ function openShellGitCase(mode: "configured" | "live") {
       return;
     }
     assert.ok(runtime.repositoryRegistry);
-    const selectedTokenService = runtime.installation.drivers.token_service;
-    assert.ok(selectedTokenService);
+    const selectedCredentialService = runtime.installation.drivers.credential_service;
+    assert.ok(selectedCredentialService);
     const storeIdentity = randomUUID();
-    const instanceId = await nativeController.activateTokenServiceInstance(
-      selectedTokenService.id,
+    const instanceId = await nativeController.activateCredentialServiceInstance(
+      selectedCredentialService.id,
       storeIdentity,
     );
     const githubApp = {
       registry: runtime.repositoryRegistry,
       repositoryNetworkPolicyCeiling: runtime.installation.repositoryNetworkPolicyCeiling ?? [],
     };
-    const owner = new OCCTokenServiceDriver(
-      selectedTokenService.id,
+    const owner = new OCCCredentialServiceDriver(
+      selectedCredentialService.id,
       controller.installation.id,
       store,
       instanceId,
@@ -1348,7 +1348,7 @@ function openShellGitCase(mode: "configured" | "live") {
       githubApp,
     );
     nativeController.registerDriver(owner);
-    nativeController.selectDriver("token_service", owner.id);
+    nativeController.selectDriver("credential_service", owner.id);
     bindGitHubApp(nativeController, owner, githubApp, {
       apiOrigin,
       ca: tls.ca,
@@ -1507,7 +1507,7 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(crossNamespaceAgent.json().error.code, "RESOURCE_CONFLICT");
     assert.equal(
       crossNamespaceAgent.json().error.message,
-      "Select a GitHub App Client available in this Namespace for the approved installation and selected TokenService.",
+      "Select a GitHub App Client available in this Namespace for the approved installation and selected CredentialService.",
     );
     assert.equal(core.reads, readsBeforeCrossNamespaceAgent);
     assert.equal(github.trace.length, issuerCallsBeforeCrossNamespaceAgent);
@@ -1524,7 +1524,7 @@ function openShellGitCase(mode: "configured" | "live") {
       harnessAuth: { method: "api_key", source: directKey.json().data.ref },
     });
     assert.equal(directKeyDraft.statusCode, 400, directKeyDraft.body);
-    assert.match(directKeyDraft.json().error.message, /enroll.*as a TokenService Source/i);
+    assert.match(directKeyDraft.json().error.message, /enroll.*as a CredentialService Source/i);
     const issueCountBeforeSave = github.issuesOfTokens.length;
     const selected = (access: "read" | "write", first: "read" | "write" = "read") => ({
       githubAppClientId: clientId,
@@ -1729,10 +1729,10 @@ function openShellGitCase(mode: "configured" | "live") {
         // and stays untrusted. Saving or deploying with it names re-registration instead.
         const legacyClientId = `ccr_${randomUUID()}`;
         await pool.query(
-          `INSERT INTO occ.oauth_clients (id, kind, namespace_id, token_service_instance_id,
+          `INSERT INTO occ.oauth_clients (id, kind, namespace_id, credential_service_instance_id,
              created_at, display_name, app_id, registration_state, registration_ref, backend_ref,
              allowed_token_urls)
-           SELECT $1, kind, namespace_id, token_service_instance_id, created_at,
+           SELECT $1, kind, namespace_id, credential_service_instance_id, created_at,
              'GitHub App registered before token URLs', app_id, registration_state,
              registration_ref, backend_ref, '{}'
            FROM occ.oauth_clients WHERE id=$2`,
@@ -2001,7 +2001,7 @@ function openShellGitCase(mode: "configured" | "live") {
       gitSource.scope.repositories,
       repositories.map(({ repositoryId, repository }) => ({ repositoryId, repository })),
     );
-    // Staged TokenService Git never exposes /issues routes, so Source issuance drops unreachable issues permission.
+    // Staged CredentialService Git never exposes /issues routes, so Source issuance drops unreachable issues permission.
     assert.deepEqual(gitSource.scope.permissions, {
       contents: "write",
       metadata: "read",
@@ -2145,7 +2145,7 @@ function openShellGitCase(mode: "configured" | "live") {
     // replace the active credential or turn the Source back into a name selector.
     const installedSource = {
       sourceRef: { kind: "credential_source" as const, namespaceId, id: gitSource.id },
-      tokenServiceInstanceId: nativeController.currentTokenServiceInstanceId(),
+      credentialServiceInstanceId: nativeController.currentCredentialServiceInstanceId(),
     };
     const beforeRenewal = await owner.resolveCredential(installedSource, t.signal);
     corruptedReply = "id";
@@ -2338,13 +2338,13 @@ function openShellGitCase(mode: "configured" | "live") {
       view.credentialSources.findCredentialSource(namespaceId, creatorGitSourceId),
     );
     assert.ok(
-      creatorSource?.ownerCapability === "token_service" &&
+      creatorSource?.ownerCapability === "credential_service" &&
         creatorSource.type === "github-app-installation",
     );
     assert.deepEqual(creatorSource.scope, gitSource.scope);
     const creatorTokenSource = {
       sourceRef: { kind: "credential_source" as const, namespaceId, id: creatorGitSourceId },
-      tokenServiceInstanceId: nativeController.currentTokenServiceInstanceId(),
+      credentialServiceInstanceId: nativeController.currentCredentialServiceInstanceId(),
     };
     const creatorCredential = await owner.resolveCredential(creatorTokenSource, t.signal);
     assert.ok(creatorCredential.version);
@@ -2631,7 +2631,7 @@ function openShellGitCase(mode: "configured" | "live") {
       ({ consumer }) => consumer.kind === "repository",
     );
     assert.ok(gitBinding);
-    const provider = await prepareOccTokenServiceProviderCopy({
+    const provider = await prepareOccCredentialServiceProviderCopy({
       client: gatewayClient,
       workspace,
       namespaceId,
@@ -2809,9 +2809,9 @@ function openShellGitCase(mode: "configured" | "live") {
       const releaseDelivery = Promise.withResolvers<void>();
       holdNextDelivery = () => releaseDelivery.promise;
       const reachedManualRenewal = Promise.withResolvers<void>();
-      const prototype = OCCTokenServiceDriver.prototype as unknown as {
+      const prototype = OCCCredentialServiceDriver.prototype as unknown as {
         renewGitHubAppSource(
-          source: Parameters<OCCTokenServiceDriver["forceRefresh"]>[0],
+          source: Parameters<OCCCredentialServiceDriver["forceRefresh"]>[0],
           signal: AbortSignal,
           mode: "due" | "forced",
         ): Promise<void>;
@@ -2821,7 +2821,7 @@ function openShellGitCase(mode: "configured" | "live") {
       const observe = t.mock.method(
         prototype,
         "renewGitHubAppSource",
-        function (this: OCCTokenServiceDriver, ...args: Parameters<typeof renew>) {
+        function (this: OCCCredentialServiceDriver, ...args: Parameters<typeof renew>) {
           const [source, , mode] = args;
           const result = renew.apply(this, args);
           if (source.sourceRef.id === gitSource.id && mode === "forced") {
@@ -3862,7 +3862,7 @@ test(
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
-      token_service: { id: "occ", configuration: {} },
+      credential_service: { id: "occ", configuration: {} },
     });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
@@ -3925,10 +3925,10 @@ test(
     nativeController.registerDriver(runtime.computeDriver);
     nativeController.selectDriver("compute", runtime.computeDriver.id);
     installSelectedSandboxDrivers(nativeController, runtime);
-    // Wire TokenService through the real composition helper so installation.repositoryNetworkPolicyCeiling
-    // flows through the production path into OCCTokenServiceDriver.
-    await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
-    const owner = await installTokenServiceDriver(
+    // Wire CredentialService through the real composition helper so installation.repositoryNetworkPolicyCeiling
+    // flows through the production path into OCCCredentialServiceDriver.
+    await seedCredentialServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
+    const owner = await installCredentialServiceDriver(
       nativeController,
       { ...runtime, secretDriver: driver },
       state,
@@ -4087,15 +4087,15 @@ test(
     ]) {
       await assert.rejects(
         owner.createSource({ ...sourceRequest, name: "Unapproved scope", scope }, t.signal),
-        { name: "TokenServiceSourceInputError" },
+        { name: "CredentialServiceSourceInputError" },
       );
     }
     assert.equal(github.trace.length, traceCountBeforeOutsideCeiling);
 
     // Defense-in-depth: if GET /app/installations matches the pinned ceiling owner "org-a" but
-    // POST /access_tokens unexpectedly returns "org-b/app", TokenService rejects the token and
+    // POST /access_tokens unexpectedly returns "org-b/app", CredentialService rejects the token and
     // attempts best-effort revocation without persisting custody—even if revocation fails.
-    const instanceId = nativeController.currentTokenServiceInstanceId();
+    const instanceId = nativeController.currentCredentialServiceInstanceId();
     for (const revokeStatus of [204, 500]) {
       const unexpectedGithub = createGitHubProtocol({
         clock,
@@ -4114,7 +4114,7 @@ test(
         },
       });
       handleIssuer = unexpectedGithub.handleRequest;
-      const unexpectedOwner = new OCCTokenServiceDriver(
+      const unexpectedOwner = new OCCCredentialServiceDriver(
         owner.id,
         controller.installation.id,
         store,
@@ -4158,7 +4158,7 @@ test(
       );
     }
 
-    // Helper to compose an API controller + TokenService with a specific Installation ceiling.
+    // Helper to compose an API controller + CredentialService with a specific Installation ceiling.
     const composeForCeiling = async (
       repositoryNetworkPolicyCeiling: readonly { repository: string; access: "read" | "write" }[],
     ) => {
@@ -4212,7 +4212,7 @@ test(
       ceilingController.registerDriver(ceilingRuntime.computeDriver);
       ceilingController.selectDriver("compute", ceilingRuntime.computeDriver.id);
       installSelectedSandboxDrivers(ceilingController, ceilingRuntime);
-      const ceilingOwner = await installTokenServiceDriver(
+      const ceilingOwner = await installCredentialServiceDriver(
         ceilingController,
         { ...ceilingRuntime, secretDriver: driver },
         state,
@@ -4249,7 +4249,7 @@ test(
         namespaceId,
         id: sharedSourceId,
       },
-      tokenServiceInstanceId: instanceId,
+      credentialServiceInstanceId: instanceId,
     };
     assert.ok((await broader.owner.resolveCredential(sharedSourceInstance, t.signal)).credential);
 
@@ -4266,7 +4266,7 @@ test(
       () => tightened.owner.forceRefresh(sharedSourceInstance, t.signal),
       /scope is no longer approved/,
     );
-    assert.ok(tightened.owner instanceof OCCTokenServiceDriver);
+    assert.ok(tightened.owner instanceof OCCCredentialServiceDriver);
     const maintenance = await tightened.owner.maintainGitSources(10);
     assert.equal(maintenance.failed, true);
     assert.equal(github.issuesOfTokens.length, mintsBeforeTightenedCheck);
@@ -4301,7 +4301,7 @@ test(
       view.credentialSources.findCredentialSource(namespaceId, cleanSourceId),
     );
     assert.ok(
-      cleanSource?.ownerCapability === "token_service" &&
+      cleanSource?.ownerCapability === "credential_service" &&
         cleanSource.type === "github-app-installation",
     );
     assert.deepEqual(
@@ -4314,7 +4314,7 @@ test(
         await tightened.owner.resolveCredential(
           {
             sourceRef: { kind: "credential_source", namespaceId, id: cleanSourceId },
-            tokenServiceInstanceId: instanceId,
+            credentialServiceInstanceId: instanceId,
           },
           t.signal,
         )
@@ -4423,14 +4423,14 @@ test(
 );
 
 // When sharing a fixture database, seed the identity a restarted API would read from Kubernetes.
-async function seedTokenServiceStoreIdentity(
+async function seedCredentialServiceStoreIdentity(
   pool: pg.Pool,
   store: PrivateSecretStore,
   installationId: string,
   driverId: string,
 ) {
   const result = await pool.query<{ store_identity: string }>(
-    "SELECT store_identity FROM occ.token_service_instances WHERE driver_id=$1",
+    "SELECT store_identity FROM occ.credential_service_instances WHERE driver_id=$1",
     ["occ"],
   );
   const identity = result.rows[0]?.store_identity;
@@ -4663,7 +4663,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.ok(namespaceObject);
     Object.assign(namespaceObject, { apiVersion: "v1", kind: "Namespace" });
 
-    await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
+    await seedCredentialServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
 
     const baseInstallation = buildSandboxInstallation();
     const computeConfig = baseInstallation.drivers.compute.configuration;
@@ -4711,7 +4711,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             ...baseInstallation.drivers.compute,
             id: controller.selectedDriver("compute").id,
           },
-          token_service: { id: "occ", configuration: {} },
+          credential_service: { id: "occ", configuration: {} },
           sandbox: {
             id: "strands-box-sandbox",
             configuration: {
@@ -4780,7 +4780,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       boxed.selectDriver("compute", runtime.computeDriver.id);
       installSelectedSandboxDrivers(boxed, runtime);
       boxed.installPluginDrivers([new OCCPluginDriver()]);
-      const owner = await installTokenServiceDriver(
+      const owner = await installCredentialServiceDriver(
         boxed,
         { ...runtime, secretDriver: driver },
         state,
@@ -5122,19 +5122,19 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     // Stored revision passes Compute execution admission validation cleanly.
     active.runtime.computeDriver.validateExecutionAdmission!(revision, "stored");
 
-    // TokenService currentSourceVersion works for both static and github-app-installation Sources.
+    // CredentialService currentSourceVersion works for both static and github-app-installation Sources.
     const repoBinding = deployment.bindings.find(({ consumer }) => consumer.kind === "repository")!;
     assert.equal(revision.harnessAuth?.method, "credential_source");
-    assert.ok(revision.harnessAuth.tokenServiceInstanceId !== undefined);
-    const instanceId = revision.harnessAuth.tokenServiceInstanceId;
+    assert.ok(revision.harnessAuth.credentialServiceInstanceId !== undefined);
+    const instanceId = revision.harnessAuth.credentialServiceInstanceId;
     const modelBinding = deployment.bindings.find(({ consumer }) => consumer.kind === "model")!;
     const boxOwner = active.owner;
-    assert.ok(boxOwner instanceof OCCTokenServiceDriver);
+    assert.ok(boxOwner instanceof OCCCredentialServiceDriver);
     const modelVersion = await boxOwner.currentSourceVersion(
-      { sourceRef: modelBinding.sourceRef, tokenServiceInstanceId: instanceId },
+      { sourceRef: modelBinding.sourceRef, credentialServiceInstanceId: instanceId },
       t.signal,
     );
-    const source = { sourceRef: repoBinding.sourceRef, tokenServiceInstanceId: instanceId };
+    const source = { sourceRef: repoBinding.sourceRef, credentialServiceInstanceId: instanceId };
     const repoVersion = await boxOwner.currentSourceVersion(source, t.signal);
     assert.ok(typeof modelVersion === "string" && modelVersion.length > 0);
     assert.ok(typeof repoVersion === "string" && repoVersion.length > 0);
@@ -5762,7 +5762,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       return;
     }
 
-    // Verify the production renewalAuthorizer wired by installTokenServiceDriver fails closed
+    // Verify the production renewalAuthorizer wired by installCredentialServiceDriver fails closed
     // while Worker is offline on persisted Stop intent, persisted Source withdrawal, or IAM revocation.
     const boxProxy = active.boxed.selectedDriver("credential_proxy");
     const renewalAuthorizer = Reflect.get(boxProxy as object, "renewalAuthorizer") as
@@ -6823,7 +6823,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.equal(withdrawal.statusCode, 202, withdrawal.body);
     assert.equal(withdrawal.json().data.state, "pending");
 
-    // A failed delivery does not roll back the provider mint or TokenService custody.
+    // A failed delivery does not roll back the provider mint or CredentialService custody.
     assert.equal(refused.statusCode, 503, refused.body);
     assert.equal(refused.json().error.code, "DEPENDENCY_UNAVAILABLE");
     assert.equal(github.issuesOfTokens.length, mints + 1);
@@ -7111,7 +7111,7 @@ test(
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
-      token_service: { id: "occ", configuration: {} },
+      credential_service: { id: "occ", configuration: {} },
     });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
@@ -7195,8 +7195,8 @@ test(
     nativeController.registerDriver(runtime.computeDriver);
     nativeController.selectDriver("compute", runtime.computeDriver.id);
     installSelectedSandboxDrivers(nativeController, runtime);
-    await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
-    const owner = await installTokenServiceDriver(
+    await seedCredentialServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
+    const owner = await installCredentialServiceDriver(
       nativeController,
       { ...runtime, secretDriver: driver },
       state,
@@ -7204,7 +7204,7 @@ test(
     );
     assert.ok(owner);
     const app = createApp(nativeController);
-    assert.ok(owner instanceof OCCTokenServiceDriver);
+    assert.ok(owner instanceof OCCCredentialServiceDriver);
     const request = (
       method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
       url: string,
@@ -7220,7 +7220,7 @@ test(
     });
     assert.equal(client.statusCode, 201, client.body);
     const clientId: string = client.json().data.id;
-    const instanceId = nativeController.currentTokenServiceInstanceId();
+    const instanceId = nativeController.currentCredentialServiceInstanceId();
 
     const preChangeIssuer = createGitHubAppSourceIssuer({ apiOrigin, ca: tls.ca, clock });
 
@@ -7245,8 +7245,8 @@ test(
         name: "Migrated narrowed GitHub Source",
         type: "github-app-installation",
         credentialClientId: clientId,
-        ownerCapability: "token_service",
-        tokenServiceInstanceId: instanceId,
+        ownerCapability: "credential_service",
+        credentialServiceInstanceId: instanceId,
         state: "ready",
         scope: migratedScope,
         createdAt: new Date().toISOString(),
@@ -7273,7 +7273,7 @@ test(
     );
     const migratedInstance = {
       sourceRef: { kind: "credential_source" as const, namespaceId, id: migratedSourceId },
-      tokenServiceInstanceId: instanceId,
+      credentialServiceInstanceId: instanceId,
     };
     const migratedResolved = await owner.resolveCredential(migratedInstance, t.signal);
     assert.equal(migratedResolved.credential, migratedToken.credential);
@@ -7314,8 +7314,8 @@ test(
         name: "ConfigMap-withheld-PR GitHub Source",
         type: "github-app-installation",
         credentialClientId: clientId,
-        ownerCapability: "token_service",
-        tokenServiceInstanceId: instanceId,
+        ownerCapability: "credential_service",
+        credentialServiceInstanceId: instanceId,
         state: "ready",
         scope: preChangeScope,
         createdAt: new Date().toISOString(),
@@ -7357,7 +7357,7 @@ test(
     // without minting a token carrying pull_requests: write.
     const preChangeInstance = {
       sourceRef: { kind: "credential_source" as const, namespaceId, id: preChangeSourceId },
-      tokenServiceInstanceId: instanceId,
+      credentialServiceInstanceId: instanceId,
     };
     await assert.rejects(
       () => owner.resolveCredential(preChangeInstance, t.signal),
@@ -7441,7 +7441,7 @@ test(
 
     const replacementInstance = {
       sourceRef: { kind: "credential_source" as const, namespaceId, id: replacementSourceId },
-      tokenServiceInstanceId: instanceId,
+      credentialServiceInstanceId: instanceId,
     };
     const initialResolved = await owner.resolveCredential(replacementInstance, t.signal);
     assert.ok(initialResolved.credential);
@@ -7533,8 +7533,8 @@ test(
         name: "ConfigMap-withheld-PR GitHub Source bound to a running Agent",
         type: "github-app-installation",
         credentialClientId: clientId,
-        ownerCapability: "token_service",
-        tokenServiceInstanceId: instanceId,
+        ownerCapability: "credential_service",
+        credentialServiceInstanceId: instanceId,
         state: "ready",
         scope: preChangeScope,
         createdAt: new Date().toISOString(),
@@ -7583,7 +7583,7 @@ test(
     );
     const boundInstance = {
       sourceRef: { kind: "credential_source" as const, namespaceId, id: boundSourceId },
-      tokenServiceInstanceId: instanceId,
+      credentialServiceInstanceId: instanceId,
     };
     const mintsBeforeBound = github.issuesOfTokens.length;
     const revocationsBeforeBound = github.trace.filter(

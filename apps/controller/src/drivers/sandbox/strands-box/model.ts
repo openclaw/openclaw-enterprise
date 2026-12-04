@@ -535,7 +535,7 @@ export function validateStockRevision(
     Object.keys(revision.plugins?.plugins ?? {}).length !== 0 ||
     auth.method !== "credential_source" ||
     auth.sourceType !== "static" ||
-    !auth.tokenServiceInstanceId ||
+    !auth.credentialServiceInstanceId ||
     auth.credentialGatewayId !== undefined ||
     auth.loginMode !== undefined ||
     !sandboxDriverId ||
@@ -580,7 +580,7 @@ export function validateStockRevision(
       revision.credentialSources.some(
         (snapshot) =>
           !bindingSourceIds.has(snapshot.sourceId) ||
-          snapshot.tokenServiceInstanceId !== auth.tokenServiceInstanceId,
+          snapshot.credentialServiceInstanceId !== auth.credentialServiceInstanceId,
       )
     ) {
       refuse();
@@ -602,7 +602,7 @@ export function validateStockRevision(
         !snapshot ||
         (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
         snapshot.connectionTemplate === undefined ||
-        snapshot.tokenServiceInstanceId !== auth.tokenServiceInstanceId
+        snapshot.credentialServiceInstanceId !== auth.credentialServiceInstanceId
       ) {
         refuse();
       }

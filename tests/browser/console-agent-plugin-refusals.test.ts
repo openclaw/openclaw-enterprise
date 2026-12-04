@@ -9,7 +9,7 @@ import type { Restriction } from "../../packages/contracts/src/index.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { installDeviceTokenService } from "../helpers/device-token-service.ts";
+import { installDeviceCredentialService } from "../helpers/device-credential-service.ts";
 import { createProviderSandboxDriver } from "../helpers/runtime-logs.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { responseTo } from "./console-action-helpers.ts";
@@ -358,7 +358,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
   );
   // Real Source enrollment and catalog eligibility. Stub the consent chooser and provider tab below.
   assert.ok(state);
-  await installDeviceTokenService(controller(fixture), state, secretDriver);
+  await installDeviceCredentialService(controller(fixture), state, secretDriver);
   const template = await fixture.request("POST", "/connection-templates", {
     body: {
       namespaceId: namespace.id,

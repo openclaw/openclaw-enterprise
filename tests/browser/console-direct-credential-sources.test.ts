@@ -17,12 +17,12 @@ import { Check } from "typebox/value";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
-import { installDeviceTokenService } from "../helpers/device-token-service.ts";
+import { installDeviceCredentialService } from "../helpers/device-credential-service.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
@@ -238,7 +238,7 @@ async function createDirectSourceFixture(
           }),
           supportsCredentialDeployment: () => true,
           gatewayStartupSourceDelivery: (compute: { id: string }, owner: unknown) =>
-            compute.id === "console-compute" && owner instanceof OCCTokenServiceDriver,
+            compute.id === "console-compute" && owner instanceof OCCCredentialServiceDriver,
         }
       : {}),
     wrapState(current: PlatformStateStore) {
@@ -247,7 +247,7 @@ async function createDirectSourceFixture(
     },
   });
   assert.ok(state);
-  await installDeviceTokenService(fixture.controller, state, secretDriver);
+  await installDeviceCredentialService(fixture.controller, state, secretDriver);
 
   if (sandboxOwner) {
     fixture.controller.installDriver(sandboxOwner, ["sandbox", "credential_proxy"]);

@@ -640,7 +640,7 @@ export class OCCPluginDriver extends BundledPluginDriverBase implements PluginDr
         !credentialRuntime?.stagedPluginIds?.has(pluginId)
       ) {
         throw new ConfigurationHarnessError(
-          "Bound Plugin credentials require TokenService Sources and staged credential delivery.",
+          "Bound Plugin credentials require CredentialService Sources and staged credential delivery.",
         );
       }
     }

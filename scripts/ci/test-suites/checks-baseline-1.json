@@ -95,7 +95,7 @@
     "tests/conformance/openshell-provider-profile-wire.test.ts",
     "tests/conformance/oauth-connection.test.ts",
     "tests/conformance/openshell-managed-bootstrap.test.ts",
-    "tests/conformance/token-service-codex-device.test.ts",
+    "tests/conformance/credential-service-codex-device.test.ts",
     "tests/conformance/openshell-harness-status.test.ts",
     "tests/integration/strands-box-git.test.ts",
     "tests/conformance/strands-box-adoption.test.ts",
@@ -386,7 +386,7 @@
       "path": "tests/conformance/openshell-managed-bootstrap.test.ts"
     },
     {
-      "path": "tests/conformance/token-service-codex-device.test.ts"
+      "path": "tests/conformance/credential-service-codex-device.test.ts"
     },
     {
       "path": "tests/conformance/openshell-harness-status.test.ts"
@@ -611,7 +611,7 @@
       "path": "tests/integration/occ-api-mutation-refusals.test.ts",
       "expectedTests": [
         "credential withdrawal routes authorize the Agent, not the credential source",
-        "credential source registration checks Namespace readiness before TokenService availability",
+        "credential source registration checks Namespace readiness before CredentialService availability",
         "a duplicate Secret name answers 409 naming the taken Secret name",
         "Secret values with an unpaired surrogate are refused as an invalid value",
         "a state conflict names what blocks the request, after authorization only",
@@ -724,7 +724,7 @@
     {
       "path": "tests/integration/secret-driver-startup.test.ts",
       "expectedTests": [
-        "TokenService startup keeps marker ownership with the selected private Secret Driver"
+        "CredentialService startup keeps marker ownership with the selected private Secret Driver"
       ]
     },
     {
