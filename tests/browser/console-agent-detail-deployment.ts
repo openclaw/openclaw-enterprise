@@ -46,6 +46,7 @@ import {
   expectReachableReason,
   hasFocus,
   holdRequests,
+  inViewport,
   login,
   memberWriteWithout,
   nativeValues,
@@ -2625,13 +2626,75 @@ test("Agent detail saves plugin changes for the next revision without changing a
     "Checking plugin catalog availability…",
   );
   assert.equal(pathRequests(requests, "POST", pluginListPath).length, 0);
-  const prefetched = page.waitForResponse(
-    (response) =>
-      response.url() === `${fixture.origin}${pluginListPath}` &&
-      response.request().method() === "POST",
-  );
-  capabilitiesRead.release();
-  assert.equal((await prefetched).status(), 200);
+  // Both opening the draft and saving it build a fresh picker. Hold its first page so the
+  // reader can Tab to Save, and on the second visit deliberately scroll away from it.
+  async function checkLateSetup(load: () => void | Promise<void>, visit: "open" | "save") {
+    const viewport = page.viewportSize();
+    assert.ok(viewport);
+    await page.setViewportSize({ width: 320, height: 568 });
+    const catalogUrl = `${fixture.origin}${pluginListPath}`;
+    const catalog = await holdRequests(t, page, catalogUrl, { method: "POST", once: true });
+    const start = requests.length;
+    await load();
+    await catalog.requested;
+    const reminder = page.locator(".plugin-setup-reminder");
+    assert.equal(await reminder.isVisible(), false);
+    const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+    assert.equal(await save.getAttribute("aria-disabled"), "true");
+
+    // Bring the actions into view before tabbing to Save from the preceding summary.
+    await page
+      .getByRole("button", { name: "Discard changes", exact: true })
+      .evaluate((node) => node.scrollIntoView({ block: "end" }));
+    await page.getByText("Plugin selections JSON", { exact: true }).press("Tab");
+    await nextFrames(page);
+    assert.ok(await inViewport(save), "the whole Save button starts in view");
+    const focused = await save.evaluateHandle((node) => node);
+    const keyboardFocus = () => focused.evaluate((node) => node.matches(":focus-visible"));
+    assert.ok(await keyboardFocus(), "Tab reached Save");
+    if (visit === "save") {
+      const height = await page.evaluate(() => document.documentElement.scrollHeight);
+      await save.hover();
+      await page.mouse.wheel(0, -height);
+      await page.waitForFunction(() => globalThis.scrollY === 0);
+      assert.ok(
+        await save.evaluate((node) => node.getBoundingClientRect().top >= globalThis.innerHeight),
+      );
+      assert.ok(await keyboardFocus(), "scrolling left keyboard focus on Save");
+    }
+
+    const prefetched = page.waitForResponse(
+      (response) => response.url() === catalogUrl && response.request().method() === "POST",
+    );
+    catalog.release();
+    const response = await prefetched;
+    assert.equal(response.status(), 200);
+    const data = asObject(asObject(await response.json()).data);
+    const message = text(asObject(data.setup).message);
+    await reminder
+      .getByText("Check plugin access and credentials before deployment", { exact: true })
+      .waitFor();
+    await reminder.getByText(message, { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await reminder.getAttribute("open"), null);
+    await nextFrames(page);
+    assert.ok(await keyboardFocus(), "the same Save button keeps keyboard focus");
+    if (visit === "save") {
+      assert.equal(await page.evaluate(() => globalThis.scrollY), 0, "respect the reader's scroll");
+    } else {
+      assert.ok(await inViewport(save), "late setup guidance keeps the whole focused Save in view");
+    }
+    await focused.dispose();
+    assert.deepEqual(
+      nonAuthWriteRequests(requests.slice(start)).map(({ method, path }) => [method, path]),
+      [
+        ...(visit === "save" ? [["PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`]] : []),
+        ["POST", pluginListPath],
+      ],
+      "no writes beyond the requested save",
+    );
+    await page.setViewportSize(viewport);
+  }
+  await checkLateSetup(capabilitiesRead.release, "open");
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   assert.equal(await dialog.isVisible(), false);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -2833,8 +2896,10 @@ test("Agent detail saves plugin changes for the next revision without changing a
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}` &&
       response.request().method() === "PATCH",
   );
-  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
-  assert.equal((await saveResponse).status(), 200);
+  await checkLateSetup(async () => {
+    await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+    assert.equal((await saveResponse).status(), 200);
+  }, "save");
   assert.deepEqual(
     pathRequests(requests, "PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`).map(
       ({ body }) => asObject(body).plugins,

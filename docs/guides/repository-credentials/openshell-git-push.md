@@ -20,13 +20,13 @@ with OpenShell custody remains unverified.
 
 - Use matching controller, runtime, CLI, and Helm artifacts. For OCC custody,
   [configure managed credential delivery](../integrations/drivers.md#configure-managed-credential-delivery).
-  For the OpenShell development preview, follow the
+  For OpenShell custody, follow the
   [Workspace setup](../../reference/credential-sources/openshell.md#configure-the-installation)
-  and keep OpenShell selected as TokenService. In both cases the Sandbox
-  supplies the Credential Proxy. Leave `drivers.credential_proxy` unset.
+  and keep OpenShell selected as TokenService. OCC registers the Sandbox's
+  paired Credential Proxy with either custody option.
 - Use a dedicated Codex Agent draft in a ready Namespace. Set up the
   [managed model Source](../deploy/deploy-first-agent.md#1-select-or-register-the-model-credential)
-  before deploying. Save repository policy before the first deployment.
+  before deploying. Save the Client and repository selections in the Agent draft.
 - Use an approved test repository with an initial commit. Install a GitHub App
   with **Contents write** and **Metadata read** on that repository. Keep its
   App and installation IDs for the registry and its PEM signing key for registration.

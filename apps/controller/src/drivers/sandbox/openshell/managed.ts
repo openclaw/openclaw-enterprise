@@ -706,26 +706,50 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       throw new Error("Managed Sandbox requires current policy observation.");
     }
     const { policy } = await client.getPolicyStatus(request, signal);
-    const stagedRepository =
+    const staged =
       revision.executionAdmission.mode === "standalone" &&
       revision.executionAdmission.version === 8 &&
       revision.sandboxDriverId === this.id &&
-      revision.credentialDeployment?.proxyDriverId === this.id &&
+      revision.credentialDeployment?.proxyDriverId === this.id;
+    const stagedRepository =
+      staged &&
       revision.credentialDeployment.bindings.some(
         (binding) =>
           binding.consumer.kind === "repository" &&
           bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
-    if (
-      sandbox.annotations[POLICY_BASELINE] !==
-      openShellPolicyBaselineDigest(policy, stagedRepository)
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "Live Sandbox policy differs from its admitted baseline.",
-      );
+    const digest = sandbox.annotations[POLICY_BASELINE];
+    if (openShellPolicyBaselineDigest(policy, stagedRepository) === digest) {
+      return policy;
     }
-    return policy;
+
+    // Attachment can add HTTP rules after creation. Exclude only exact additions
+    // to the idle policy. A fixed rule can have the same prefix as a generated one.
+    if (staged && !stagedRepository && revision.sandboxPolicy) {
+      const attached = this.stagedPolicyForAttachments(
+        revision,
+        sandbox,
+        policy,
+        revision.sandboxPolicy,
+      )!;
+      const fixed = { ...asRecord(policy.network_policies) };
+      for (const [name, rule] of Object.entries(attached.admitted.network_policies)) {
+        if (
+          !Object.hasOwn(attached.idle.network_policies, name) &&
+          sameOpenShellPolicy(fixed[name], rule)
+        ) {
+          delete fixed[name];
+        }
+      }
+      if (openShellPolicyBaselineDigest({ ...policy, network_policies: fixed }) === digest) {
+        // Activation and withdrawal still verify the full live policy.
+        return policy;
+      }
+    }
+    throw new SandboxNetworkPolicyConflictError(
+      "Live Sandbox policy differs from its admitted baseline.",
+    );
   }
 
   override async observeHarness(context: SandboxLogContext): Promise<SandboxHarnessObservation> {

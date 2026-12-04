@@ -1,0 +1,160 @@
+---
+status: Proposed
+implementation_status: Not implemented
+author: stevenlee-oai
+---
+
+# Discover GitHub App installations and repositories in the Console
+
+**RFC-20261203-github-app-discovery** · [Implementation plan](../plans/20261203-github-app-discovery.md)
+
+Today, adding a repository can require a ConfigMap edit and a restart of
+OpenClaw Control Plane (OCC). We propose a Console option. **OCC lists GitHub
+installations when an administrator registers the App. Later the administrator
+can refresh and approve repositories without restarting OCC.**
+
+The operator chooses one source of repository policy for the OpenClaw
+Enterprise (OCE) Installation when starting the API and Worker.
+
+- **Keep the file.** Set the GitHub Backend’s `registryPath`. The operator’s
+  registry, often a mounted ConfigMap, still defines the GitHub installation,
+  repositories and Namespace grants. The Installation’s
+  `repositoryNetworkPolicyCeiling` still limits Agent access.
+- **Use the Console.** Select TokenService delivery and omit both `registryPath`
+  and `repositoryNetworkPolicyCeiling`. GitHub supplies the list. An Installation
+  administrator approves access in the Console. OCC saves approvals in PostgreSQL.
+
+Discovery alone grants nothing. OCC never combines lists, imports file grants
+or falls back to the file if a GitHub check fails.
+
+## Give an Agent read access to acme/site
+
+Suppose the App can write to `acme/site`. The Docs team wants its Agent to
+fetch the site without being able to push.
+
+1. **Register the App.** An OCE Installation administrator enters the numeric
+   App ID and supplies the private key. OCC signs a short-lived App JSON Web
+   Token (JWT), verifies the App and lists its GitHub installations by account.
+   The administrator chooses `acme`, reviews permissions and saves the
+   connection (the Client). Only then does TokenService store the key.
+2. **Give Docs access.** The administrator opens `acme`. OCC signs another
+   App JWT with the stored key. It requests a temporary installation token
+   with metadata read access, lists repositories and revokes the token.
+   The administrator selects `acme/site`, chooses **Read** for the Docs
+   Namespace and saves. That is the only grant needed in this form.
+3. **Assign the account.** The administrator assigns the Client and `acme`
+   to the Docs Agent. The administrator can save with no repositories.
+   The Agent has no Git access yet.
+4. **Select and deploy.** An Agent editor selects `acme/site` and **Read**.
+   An authorized operator deploys the revision. OCC checks access again.
+   The Agent can fetch the site. Git push is denied.
+
+**Next week GitHub adds `acme/docs`.** The administrator refreshes `acme` and
+approves the new repository for Docs. The editor adds it to the Agent and the
+operator deploys again. Nobody uploads another key, edits a file or restarts OCC.
+
+GitHub applies one token’s permissions to every repository it covers. The
+Console therefore requires the same access for the whole selection. For Write,
+the pull request permission must also match. If Docs can write to `acme/docs`
+but only read `acme/site`, the editor can select Read for both.
+
+A GitHub installation connects the App to one GitHub account. The administrator
+can refresh the account list and approve another installation separately.
+Each Agent revision uses one Client and one account. A Client can cover several
+accounts, subject to the token URL restriction below.
+
+## Where the key goes
+
+To let OCC discover installations and repositories with a key stored in
+OpenShell, an operator must set `--enable-secret-reveal true` on the Gateway.
+**This setting applies to the whole Gateway.** It lets authorized operators
+read the values of all accessible Workspace Secrets. Operators cannot limit
+it to the App key. The default is off. OCC never turns it on.
+
+OCC calls `RevealSecret` for the registered Workspace Secret over its operator
+mutual TLS connection. The long-lived private key enters OCC memory and gives
+OCC authority across the App. TokenService checks that the Secret still belongs
+to the Client, then signs a short-lived App JWT inside OCC. OCC uses the JWT to
+list installations and request a temporary token with metadata read access
+to list repositories. OCC saves no second copy of the key and never sends it
+to an Agent.
+
+| Task                                     | OCC stores the key                      | OpenShell stores the key                                      |
+| ---------------------------------------- | --------------------------------------- | ------------------------------------------------------------- |
+| Choose a Client scope                    | One Namespace or the whole Installation | One fixed Namespace                                           |
+| Refresh from GitHub                      | TokenService reads its private store    | Requires the Gateway setting above                            |
+| Add an installation with a new token URL | Approve it on the Client                | Register another Client and supply the key                    |
+| Rotate the key                           | Supply a replacement and keep approvals | Same                                                          |
+| Renew a deployed token                   | OCC checks the approved scope           | The Gateway renews independently at the approved Provider URL |
+
+With the setting off, administrators can register or rotate a supplied key and
+remove grants. Discovery and deployment checks that need the stored key fail.
+Provider renewal and the existing file-based setup still work.
+
+[OpenShell #6188](https://github.com/ai-openshell/openshell/issues/6188) could
+keep signing inside OpenShell. It is optional and does not block Credential Design 1.0.
+[#6141](https://github.com/ai-openshell/openshell/issues/6141) concerns editing
+Provider token URLs in place.
+
+## Optional limits across Clients
+
+The OCE Installation contains all Namespaces. Suppose Release uses a different
+Client to write to `acme/site`. Editing Docs through its Client leaves Release
+unchanged.
+
+To restrict **every** Client, an Installation administrator can separately set
+a maximum for that repository through the API. A Read maximum also reduces
+Release to Read. An explicit denial blocks all access. Without a maximum,
+GitHub permissions, Namespace grants and Agent selections still apply.
+
+The Client form explains any restriction. It cannot change it. A Console page
+for Installation limits is future work.
+
+## When access changes
+
+A saved reduction blocks new use. OCC learns about GitHub changes when it
+refreshes choices, checks a selection, deploys or activates a revision.
+It verifies omissions directly. An incomplete check blocks new use.
+
+The [Credential Design sharing rule](20261124-credential-design-1-0/index.md#what-can-agents-share)
+still applies. Two readers with matching scope can share a credential (Source).
+A writer needs a different token. Each Agent keeps its own request rules.
+
+A saved reduction or confirmed loss triggers withdrawal for affected queued
+and running revisions, including those whose Providers renew independently.
+Running access can last until the Worker removes it. For urgent removal, revoke access at GitHub. Lifting a
+restriction never restores withdrawn access.
+
+## Interface changes
+
+### APIs
+
+Preview the App, refresh accounts and repositories, and edit approvals.
+Carry reviewed repository IDs and paths through deployment.
+
+### IAM
+
+Installation `administer` controls setup, policy and the Agent’s assigned
+account. Existing disclosure, Agent editing, deployment and Source checks apply.
+
+### Database entities
+
+Store versioned approvals, Namespace grants and optional limits in PostgreSQL.
+
+### Driver contracts
+
+Both TokenService implementations sign inside OCC. Keys and discovery tokens
+stay private. Agent token issuance stays with the selected custodian.
+
+## Simplifications
+
+Reuse OCC’s GitHub integration and built-in policy. The public Repo Driver
+needs no discovery operations.
+
+## Acceptance Criteria
+
+- **AC-1.** Cancelling before Save leaves no usable Client or grant.
+- **AC-2.** Complete the example with separate administrator and editor identities and no restart.
+- **AC-3.** Enforce Client isolation, explicit shared limits and automatic withdrawal.
+- **AC-4.** Preserve other authorized Agents through Source reuse, rotation and retirement.
+- **AC-5.** Verify both custodians and the behavior with reveal disabled.

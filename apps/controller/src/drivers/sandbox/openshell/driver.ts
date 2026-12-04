@@ -5060,6 +5060,26 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     }
   }
 
+  protected stagedPolicyForAttachments(
+    revision: Readonly<AgentRevision>,
+    sandbox: OpenShellSandboxResponse,
+    baseline: Readonly<Record<string, unknown>>,
+    snapshot: SandboxPolicySnapshot,
+  ) {
+    if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
+      return undefined;
+    }
+    const attached = stagedAttachedBindings(revision, sandbox, this.nativeSourceOwner);
+    const policies = stagedCredentialPolicies(
+      baseline,
+      revision,
+      snapshot,
+      attached.activeBindingRefs,
+      this.nativeSourceOwner,
+    );
+    return { ...attached, ...policies };
+  }
+
   async observeNetworkPolicy(
     context: SandboxLogContext,
     snapshot: SandboxPolicySnapshot,
@@ -5078,21 +5098,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       context.revision,
       context.signal,
     );
-    const staged =
-      context.revision.executionAdmission.mode === "standalone" &&
-      context.revision.credentialDeployment !== undefined;
-    const attached = staged
-      ? stagedAttachedBindings(context.revision, sandbox, this.nativeSourceOwner)
-      : undefined;
-    let candidate = attached
-      ? stagedCredentialPolicies(
-          baseline,
-          context.revision,
-          snapshot,
-          attached.activeBindingRefs,
-          this.nativeSourceOwner,
-        ).admitted
-      : openShellPolicyCandidate(baseline, snapshot);
+    const attached = this.stagedPolicyForAttachments(context.revision, sandbox, baseline, snapshot);
+    let candidate: Readonly<Record<string, unknown>> =
+      attached?.admitted ?? openShellPolicyCandidate(baseline, snapshot);
     if (
       attached &&
       context.revision.credentialDeployment!.bindings.some(
@@ -5166,24 +5174,16 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       context.revision,
       context.signal,
     );
-    const staged =
-      context.revision.executionAdmission.mode === "standalone" &&
-      context.revision.credentialDeployment !== undefined;
-    const attached = staged
-      ? stagedAttachedBindings(context.revision, sandbox, this.nativeSourceOwner)
-      : undefined;
+    const attached = this.stagedPolicyForAttachments(
+      context.revision,
+      sandbox,
+      baseline,
+      input.snapshot,
+    );
     if (attached && !attached.modelsAttached) {
       throw new OpenShellSandboxConfigurationFailure("A required staged model Provider is absent.");
     }
-    const candidate = attached
-      ? stagedCredentialPolicies(
-          baseline,
-          context.revision,
-          input.snapshot,
-          attached.activeBindingRefs,
-          this.nativeSourceOwner,
-        ).admitted
-      : openShellPolicyCandidate(baseline, input.snapshot);
+    const candidate = attached?.admitted ?? openShellPolicyCandidate(baseline, input.snapshot);
     const plugin = googleRequestPolicyFromSandbox(baseline);
     if (plugin) {
       assertPluginRequestPolicy(candidate, plugin);
@@ -5224,7 +5224,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         policy: candidate,
         expectedResourceVersion: input.expectedProviderVersion,
         requestId:
-          staged && input.operationId === context.revision.id
+          attached && input.operationId === context.revision.id
             ? gatewayRequestUuid(
                 `openclaw.dev/openshell-staged-policy/v1\0${revisionUuid(input.operationId)}\0${input.expectedProviderVersion}`,
               )

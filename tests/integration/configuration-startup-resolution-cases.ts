@@ -18,6 +18,7 @@ import type {
   ChatGPTBackendDefinition,
   ErrorDetail,
   GitHubRepositoryCredentialBackendDefinition,
+  OpenShellBackendDefinition,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import type {
@@ -723,7 +724,7 @@ export function registerStartupDriverResolutionCases(
     });
   });
 
-  test("OpenShell TokenService loads Source-backed GitHub access with its paired Proxy in development", async (t) => {
+  test("OpenShell TokenService requires its paired Sandbox, Proxy and Gateway in production", async (t) => {
     const registry = {
       version: 1,
       backendId: "github",
@@ -780,7 +781,7 @@ export function registerStartupDriverResolutionCases(
       loadInstallationConfiguration({ mode, environment: { OCC_CONFIG_PATH: path } });
 
     // A configured App can accept a key before any repository is available to the Namespace.
-    const empty = await load("development");
+    const empty = await load("production");
     assert.equal(empty?.repositoryRegistry?.githubInstallationId, "67890");
     assert.deepEqual(
       await empty?.repositoryAdmission?.policy.listOptions({ namespaceId: "ns_repository" }),
@@ -790,25 +791,50 @@ export function registerStartupDriverResolutionCases(
     await writeFile(path, JSON.stringify(installation));
     const nameOnly = registry.repositories.map((entry) => ({ ...entry, repositoryId: undefined }));
     await writeFile(registryPath, JSON.stringify({ ...registry, repositories: nameOnly }));
-    await assert.rejects(load("development"), /numeric repositoryId/);
+    await assert.rejects(load("production"), /numeric repositoryId/);
 
     await writeFile(registryPath, JSON.stringify(registry));
-    const loaded = await load("development");
-    assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repositoryId, "123");
-    assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "example/project");
-    assert.ok(loaded?.openShellTokenServiceBackend?.client.hasOperatorCredentials);
-    const proxy = loaded.credentialDeliveryRegistration?.require("credential_proxy");
-    assert.ok(proxy instanceof OpenShellCredentialProxyDriver && proxy.nativeSourceOwner);
+    for (const mode of ["development", "production"] as const) {
+      const loaded = await load(mode);
+      assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repositoryId, "123");
+      assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "example/project");
+      assert.ok(loaded?.openShellTokenServiceBackend?.client.hasOperatorCredentials);
+      const delivery = loaded.credentialDeliveryRegistration;
+      assert.ok(delivery);
+      assert.equal(delivery.require("sandbox"), loaded.sandboxDriver);
+      const proxy = delivery.require("credential_proxy");
+      assert.ok(proxy instanceof OpenShellCredentialProxyDriver && proxy.nativeSourceOwner);
+    }
 
-    await assert.rejects(load("production"), /openshell in development/);
-    await writeFile(
-      path,
-      JSON.stringify({
-        ...installation,
-        backend: [{ ...gateway, drivers: { sandbox: sandbox.id } }, github],
-      }),
+    const loadWithGateway = async (candidate: OpenShellBackendDefinition) => {
+      await writeFile(path, JSON.stringify({ ...installation, backend: [candidate, github] }));
+      return load("production");
+    };
+    await assert.rejects(
+      loadWithGateway({ ...gateway, drivers: { sandbox: sandbox.id } }),
+      /token_service member must match/,
     );
-    await assert.rejects(load("development"), /token_service member must match/);
+    await assert.rejects(
+      loadWithGateway({
+        ...gateway,
+        configuration: {
+          endpoint: "http://openshell.example.test:8080",
+          insecureTransport: "network-policy",
+        },
+      }),
+      /fixed authenticated TLS Gateway/,
+    );
+    await assert.rejects(
+      loadWithGateway({
+        ...gateway,
+        configuration: {
+          scheme: "https",
+          serviceName: "openshell-gateway",
+          auth: gateway.configuration.auth,
+        },
+      }),
+      /fixed authenticated TLS Gateway/,
+    );
   });
 
   test("production Kubernetes Compute refuses disabled ServicePrincipal credentials unless a Sandbox is selected", async (t) => {

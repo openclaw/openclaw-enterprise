@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-03
-last_updated_session: authoring-run/554ced89-ec77-415c-9e80-78bb7d72a331
+updated: 2026-12-04
+last_updated_session: authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4
 ---
 
 # Credential source lifecycle flow
@@ -64,14 +64,16 @@ OCC checks `credential_source:create`, validates any Static Template, grants acc
 Installation startup rejects retired `credential_gateway` and `credential_refresh`
 Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
-OpenShell TokenService enforces the [size limit](../reference/credential-sources/openshell.md#static-sources) before importing profiles or changing Providers.
+[Production startup](production-startup.md) accepts OpenShell TokenService. The
+Driver checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
+before importing profiles or changing Providers.
 
-Ordinary public metadata requests use a separately admitted Sandbox network rule. The [earlier protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
+Public metadata uses a separate Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
 
 For confidential OAuth or GitHub App Clients in OpenShell custody, [`OpenShellClientSecrets.prepare`](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts) identifies the Workspace. OCC locks the Client through publication and records the Secret ID. The Driver checks both IDs before use. Worker removes matching orphans without reading values; possible late writes retain reservations until cleanup or confirmed Workspace removal.
 
 For Template consent, OCC checks the selected owner’s renewal support before
-offering a Client. The OpenShell preview uses
+offering a Client. OpenShell uses
 `apps/controller/src/drivers/token-service/openshell/refresh.ts:supportsOpenShellRenewal`.
 [Source metadata](../reference/credential-sources.md#read-and-list-sources)
 retains the original Template version and Client.
@@ -126,7 +128,7 @@ Compute opens authenticated operator enrollment on an idle Sandbox without model
 
 With OCC custody, Worker resolves each Source once per preparation. OpenShell Proxy independently checks each version before attachment; mismatches delay activation until fresh delivery. Static updates can refresh copies. Each binding gets a fresh placeholder.
 
-For [OpenShell custody](../reference/credential-sources/openshell.md), `apps/controller/src/drivers/token-service/openshell/driver.ts:resolveNativeProvider` verifies Source, Workspace, and Provider identity. Proxy attaches that Provider. `apps/controller/src/drivers/sandbox/openshell/driver.ts:prepareStagedHarness` maps its Source-specific supervisor placeholder to the binding's environment and removes the internal variable before starting the Harness. Dedicated OpenClaw records verified placeholders in worker tool data (`directCredentialPlaceholders`); no OCE code reads them yet.
+For [OpenShell custody](../reference/credential-sources/openshell.md), `apps/controller/src/drivers/token-service/openshell/driver.ts:resolveNativeProvider` verifies Source, Workspace, and Provider identity. Proxy attaches that Provider. `apps/controller/src/drivers/sandbox/openshell/driver.ts:prepareStagedHarness` maps its Source-specific supervisor placeholder to the binding's environment and removes the internal variable before starting the Harness. Dedicated OpenClaw records verified placeholders in worker tool data (`directCredentialPlaceholders`); `deploy/runtime/openshell-direct-credentials.cjs` sets them for one tool command.
 
 Worker authenticates the Box launcher and verifies access and projections before release. Box reads direct tokens from `credsd://api_<N>`, keeping them out of the launcher environment. Static tokens stay fixed in `-material` without `expires_at`. Box reloads OAuth from `-refresh`. Each complete mounted file (`material.json` or `tokens.json`) must fit within 64 KiB.
 
@@ -241,6 +243,8 @@ For retry failures, audit and `credential.resolution_failed` or `credential.deli
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 00:56: Link OpenShell custody to production startup. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
 
 - 2026-12-03 18:59: Reconcile OpenShell issuance with OCC Box renewal and rejected-grant recovery. (authoring-run/554ced89-ec77-415c-9e80-78bb7d72a331 - 8f970020a1e93918b279bfdf16b479d36dd1a69a)
 

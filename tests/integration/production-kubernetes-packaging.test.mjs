@@ -2269,6 +2269,17 @@ test(
     ]) {
       await assert.rejects(render({ ...channelEgressValues, ...override }), /channelEgress/);
     }
+    // The Worker can read the entire channel CA Secret in Envoy's namespace.
+    const sameName = {
+      ...channelEgressValues,
+      "backend.openshell.operatorSecretName": "gateway-operator",
+      "channelEgress.proxyTrust.caSecretName": "gateway-operator",
+    };
+    await render(sameName);
+    await assert.rejects(
+      render({ ...sameName, "channelEgress.envoyNamespace": "openclaw-system" }),
+      /channelEgress.proxyTrust.caSecretName must name a dedicated Secret.*backend.openshell.operatorSecretName/,
+    );
   },
 );
 
@@ -3460,27 +3471,30 @@ test(
 );
 
 test(
-  "OpenShell administrator TLS material is mounted only in the API and worker",
+  "OpenShell client TLS mounts in the API and worker, and operator TLS mounts only in the API",
   tooling,
   async () => {
-    const tlsMountOwners = (objects) =>
+    const volumeOwners = (objects, volumeName) =>
       objects
         .filter(({ kind }) => kind === "Deployment" || kind === "Job")
-        .filter(({ spec }) =>
-          spec.template.spec.volumes?.some(({ name }) => name === "openshell-client"),
-        )
+        .filter(({ spec }) => spec.template.spec.volumes?.some(({ name }) => name === volumeName))
         .map(({ metadata }) => metadata.name)
         .sort();
 
-    assert.deepEqual(tlsMountOwners(await renderObjects()), []);
-    const objects = await renderObjects({
+    const defaults = await renderObjects();
+    assert.deepEqual(volumeOwners(defaults, "openshell-client"), []);
+    assert.deepEqual(volumeOwners(defaults, "openshell-operator"), []);
+    const values = {
       ...repositoryCredentialValues,
       "backend.openshell.clientSecretName": "dedicated-openshell-admin",
-    });
-    assert.deepEqual(tlsMountOwners(objects), [
+      "backend.openshell.operatorSecretName": "dedicated-openshell-operator",
+    };
+    const objects = await renderObjects(values);
+    assert.deepEqual(volumeOwners(objects, "openshell-client"), [
       "openclaw-enterprise-api",
       "openclaw-enterprise-worker",
     ]);
+    assert.deepEqual(volumeOwners(objects, "openshell-operator"), ["openclaw-enterprise-api"]);
     for (const component of ["api", "worker"]) {
       const pod = findResource(objects, "Deployment", `openclaw-enterprise-${component}`).spec
         .template.spec;
@@ -3491,18 +3505,46 @@ test(
         "tls.crt",
         "tls.key",
       ]);
-      const owners = [...(pod.initContainers ?? []), ...pod.containers].filter((container) =>
-        container.volumeMounts?.some(({ name }) => name === "openshell-client"),
-      );
-      assert.deepEqual(
-        owners.map(({ name }) => name),
-        [component],
-      );
-      assert.deepEqual(
-        owners[0].volumeMounts.find(({ name }) => name === "openshell-client"),
-        { name: "openshell-client", mountPath: "/etc/openclaw/openshell", readOnly: true },
-      );
+      const mountsFor = (volumeName) =>
+        [...(pod.initContainers ?? []), ...pod.containers].flatMap((container) =>
+          (container.volumeMounts ?? [])
+            .filter(({ name }) => name === volumeName)
+            .map((mount) => ({ container: container.name, ...mount })),
+        );
+      assert.deepEqual(mountsFor("openshell-client"), [
+        {
+          container: component,
+          name: "openshell-client",
+          mountPath: "/etc/openclaw/openshell",
+          readOnly: true,
+        },
+      ]);
+      if (component === "api") {
+        const operator = pod.volumes.find(({ name }) => name === "openshell-operator");
+        assert.deepEqual(operator.secret, {
+          secretName: "dedicated-openshell-operator",
+          defaultMode: 0o440,
+          items: [
+            { key: "tls.crt", path: "tls.crt" },
+            { key: "tls.key", path: "tls.key" },
+          ],
+        });
+        assert.deepEqual(mountsFor("openshell-operator"), [
+          {
+            container: "api",
+            name: "openshell-operator",
+            mountPath: "/etc/openclaw/openshell-operator",
+            readOnly: true,
+          },
+        ]);
+      } else {
+        assert.deepEqual(mountsFor("openshell-operator"), []);
+      }
     }
+    await assert.rejects(
+      render({ ...values, "backend.openshell.operatorSecretName": "dedicated-openshell-admin" }),
+      /backend.openshell.operatorSecretName must name a dedicated Secret.*backend.openshell.clientSecretName/,
+    );
   },
 );
 

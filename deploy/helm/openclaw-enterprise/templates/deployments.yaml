@@ -103,6 +103,15 @@ spec:
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}
         {{- end }}
+        {{- if and (eq $component "api") $.Values.backend.openshell.operatorSecretName }}
+        - name: openshell-operator
+          secret:
+            secretName: {{ $.Values.backend.openshell.operatorSecretName | quote }}
+            defaultMode: 288
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+        {{- end }}
         {{- if and (eq $component "api") $.Values.api.consoleTheme.configMapName }}
         - name: console-theme
           configMap:
@@ -479,6 +488,11 @@ spec:
             {{- if $.Values.backend.openshell.clientSecretName }}
             - name: openshell-client
               mountPath: /etc/openclaw/openshell
+              readOnly: true
+            {{- end }}
+            {{- if and (eq $component "api") $.Values.backend.openshell.operatorSecretName }}
+            - name: openshell-operator
+              mountPath: /etc/openclaw/openshell-operator
               readOnly: true
             {{- end }}
             {{- if $oidcCa }}

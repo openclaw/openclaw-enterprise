@@ -110,7 +110,7 @@ to the Harness. OpenShell 0.1.11 disables the listener's service routes by defau
 `prepareOpenShell`/[installAgentSandbox](../../scripts/ci/openshell.ts) validate cached/pulled native
 manifest/config/CRI identity before apply (`Never`); CRI misses retry. Overrides remain intact.
 [`importOpenShellImage`](../../internal/occdev/openshell_image.go) journals staging-tag/engine-ID intent before creation.
-`imageCommand` accepts Podman 6 exit `125` only for the complete absence diagnostic
+`imageCommand` accepts exit `125` only for exact local/API Podman absence
 naming the requested image, with empty/`[]` stdout.
 Return/rollback/`dev down` reconcile without clusters/Compose. Incomplete inspection
 or uncertain/replaced tags retain state.

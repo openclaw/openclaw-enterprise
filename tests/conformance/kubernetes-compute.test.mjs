@@ -1124,12 +1124,13 @@ for (const { name, ...auth } of [
 }
 
 test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
-  for (const [harnessId, mode, publicationAllowed] of [
+  for (const [harnessId, mode, publicationAllowed, direct = false] of [
     ["codex", "legacy", false],
     ["codex", "service", true],
     ["openclaw", "service", true],
+    ["openclaw", "service", true, true],
   ]) {
-    await t.test(`${harnessId} ${mode}`, async (t) => {
+    await t.test(`${harnessId} ${mode}${direct ? " direct" : ""}`, async (t) => {
       const base = buildSandboxInstallation().drivers.sandbox.configuration;
       const selection = {
         id: "openshell-sandbox",
@@ -1207,6 +1208,18 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         consumer: { kind: "repository" },
         projection: { environment: "GITHUB_TOKEN" },
       };
+      const reports = {
+        bindingRef: "reports",
+        sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_reports" },
+        consumer: { kind: "credential_source", sourceId: "cs_reports" },
+        projection: { environment: "REPORTS_TOKEN" },
+      };
+      const reportsRequest = {
+        binary: "/usr/bin/curl",
+        host: "reports.example.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "GET", path: "/v1/reports" },
+      };
       const modelRequest = {
         binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0] : "/usr/local/bin/node",
         host: harnessId === "codex" ? "chatgpt.com" : "api.openai.com",
@@ -1264,6 +1277,15 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
                 sourceType: "github-app-installation",
                 tokenServiceInstanceId: "tokens",
               },
+              ...(direct
+                ? [
+                    {
+                      sourceId: "cs_reports",
+                      sourceType: "static",
+                      tokenServiceInstanceId: "tokens",
+                    },
+                  ]
+                : []),
             ],
             executionAdmission: { version: 8, mode: "standalone" },
             repositoryCredentials: {
@@ -1291,13 +1313,25 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
             credentialDeployment: {
               proxyDriverId: proxy.id,
               driver: registration.ref,
-              bindings: [model, repository],
-              networkAccessPolicy: { allowed: [modelRequest, ...repositoryRequests] },
+              bindings: [model, repository, ...(direct ? [reports] : [])],
+              networkAccessPolicy: {
+                allowed: [modelRequest, ...repositoryRequests, ...(direct ? [reportsRequest] : [])],
+              },
               injectionPolicies: [
                 {
                   bindingRef: model.bindingRef,
                   allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
                 },
+                ...(direct
+                  ? [
+                      {
+                        bindingRef: reports.bindingRef,
+                        allowedRequests: [
+                          { ...reportsRequest, presentation: { header: "authorization" } },
+                        ],
+                      },
+                    ]
+                  : []),
                 {
                   bindingRef: repository.bindingRef,
                   allowedRequests: repositoryRequests.map((request) => ({
@@ -1359,10 +1393,16 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       );
       // The Gateway replaces generic GitHub instructions only with a skill the Agent can use.
       assert.equal(baseConfig.skills.entries.github.enabled, false);
+      // Only a Dedicated OpenClaw direct binding adds the direct credential reader skill.
       if (publicationAllowed) {
-        assert.deepEqual(baseConfig.agents.defaults.skills, ["github-repository-rest", "slack"]);
+        assert.deepEqual(baseConfig.agents.defaults.skills, [
+          "github-repository-rest",
+          "slack",
+          ...(direct ? ["direct-credentials"] : []),
+        ]);
         assert.deepEqual(baseConfig.skills.load.extraDirs, [
           "/usr/local/lib/oce/skills/github-repository-rest",
+          ...(direct ? ["/usr/local/lib/oce/skills/direct-credentials"] : []),
         ]);
       } else {
         assert.equal(baseConfig.skills.entries["github-repository-rest"]?.enabled, false);

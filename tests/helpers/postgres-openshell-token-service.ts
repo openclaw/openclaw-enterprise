@@ -104,7 +104,7 @@ export async function createPostgresOpenShellTokenService(
     { mode: 0o600 },
   );
   const loaded = await loadInstallationConfiguration({
-    mode: "development",
+    mode: "production",
     environment: { OCC_CONFIG_PATH: startupPath },
   });
   assert.ok(loaded?.openShellTokenServiceBackend);
