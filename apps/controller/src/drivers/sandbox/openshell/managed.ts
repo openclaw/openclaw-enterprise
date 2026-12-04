@@ -42,11 +42,7 @@ import {
 } from "../../../backends/openshell/gateway-client.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
 import type { openShellPluginPolicy } from "./plugin-policy.ts";
-import {
-  OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
-  openShellPolicyBaselineDigest,
-  sameOpenShellPolicy,
-} from "./policy.ts";
+import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
   deleteRetiredGitProviders,
@@ -820,43 +816,37 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
           bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
-    // The creation digest predates attachment. A rule can be absent during
-    // setup or withdrawal. If present, both its name and contents must match.
-    let baseline = policy;
-    const network = asRecord(policy.network_policies);
-    const httpRules = Object.entries(network ?? {}).filter(([name]) =>
-      name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX),
-    );
-    if (staged && !stagedRepository && revision.sandboxPolicy && httpRules.length > 0) {
+    const digest = sandbox.annotations[POLICY_BASELINE];
+    if (openShellPolicyBaselineDigest(policy, stagedRepository) === digest) {
+      return policy;
+    }
+
+    // Attachment can add HTTP rules after creation. Exclude only exact additions
+    // to the idle policy. A fixed rule can have the same prefix as a generated one.
+    if (staged && !stagedRepository && revision.sandboxPolicy) {
       const attached = this.stagedPolicyForAttachments(
         revision,
         sandbox,
         policy,
         revision.sandboxPolicy,
-      );
-      const admitted = asRecord(attached?.admitted.network_policies);
-      const fixed = { ...network };
-      for (const [name, rule] of httpRules) {
+      )!;
+      const fixed = { ...asRecord(policy.network_policies) };
+      for (const [name, rule] of Object.entries(attached.admitted.network_policies)) {
         if (
-          admitted &&
-          Object.hasOwn(admitted, name) &&
-          sameOpenShellPolicy(rule, admitted[name])
+          !Object.hasOwn(attached.idle.network_policies, name) &&
+          sameOpenShellPolicy(fixed[name], rule)
         ) {
           delete fixed[name];
         }
       }
-      baseline = { ...policy, network_policies: fixed };
+      if (openShellPolicyBaselineDigest({ ...policy, network_policies: fixed }) === digest) {
+        // Activation and withdrawal still verify the full live policy.
+        return policy;
+      }
     }
-    if (
-      sandbox.annotations[POLICY_BASELINE] !==
-      openShellPolicyBaselineDigest(baseline, stagedRepository)
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "Live Sandbox policy differs from its admitted baseline.",
-      );
-    }
-    // Activation and withdrawal still verify the full live policy.
-    return policy;
+    throw new SandboxNetworkPolicyConflictError(
+      "Live Sandbox policy differs from its admitted baseline.",
+    );
   }
 
   override async observeHarness(context: SandboxLogContext): Promise<SandboxHarnessObservation> {

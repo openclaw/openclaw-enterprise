@@ -5772,14 +5772,14 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       return undefined;
     }
     const attached = stagedAttachedBindings(revision, sandbox, this.nativeSourceOwner);
-    const { admitted } = stagedCredentialPolicies(
+    const policies = stagedCredentialPolicies(
       baseline,
       revision,
       snapshot,
       attached.activeBindingRefs,
       this.nativeSourceOwner,
     );
-    return { ...attached, admitted };
+    return { ...attached, ...policies };
   }
 
   async observeNetworkPolicy(
@@ -5801,7 +5801,8 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       context.signal,
     );
     const attached = this.stagedPolicyForAttachments(context.revision, sandbox, baseline, snapshot);
-    let candidate = attached?.admitted ?? openShellPolicyCandidate(baseline, snapshot);
+    let candidate: Readonly<Record<string, unknown>> =
+      attached?.admitted ?? openShellPolicyCandidate(baseline, snapshot);
     if (
       attached &&
       context.revision.credentialDeployment!.bindings.some(

@@ -87,14 +87,15 @@ async function stagedModelFixture({
   nativeSourceOwner,
   harnessId,
   agentGrant,
+  configuration = openShellWorkspaceHarnessConfiguration(),
 }: {
   mode: "service" | "legacy";
   nativeSourceOwner: boolean;
   harnessId: "openclaw" | "codex";
   agentGrant: boolean;
+  configuration?: ReturnType<typeof openShellWorkspaceHarnessConfiguration>;
 }) {
   const gateway = workspaceGatewayClient();
-  const configuration = openShellWorkspaceHarnessConfiguration();
   configuration.integrationMode = mode;
   if (mode === "service") {
     configuration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
@@ -216,12 +217,20 @@ async function stagedModelFixture({
 }
 
 export async function verifyManagedCodexModelPolicy(): Promise<void> {
+  const configuration = openShellWorkspaceHarnessConfiguration();
+  // A fixed Installation rule can share the generated model rules' prefix.
+  configuration.policy.networkPolicies.push({
+    name: "oce-staged-http-fixed",
+    endpoints: [{ host: "example.org", ports: [443] }],
+    binaries: [{ path: "/app/bin/model-client" }],
+  });
   const { gateway, driver, binding, revision, context, live, modelTarget, sandbox } =
     await stagedModelFixture({
       mode: "service",
       nativeSourceOwner: true,
       harnessId: "codex",
       agentGrant: false,
+      configuration,
     });
   const snapshot = revision.sandboxPolicy!;
   const idle = live.policy;
@@ -256,7 +265,9 @@ export async function verifyManagedCodexModelPolicy(): Promise<void> {
     string,
     { endpoints: { rules: { allow: { path: string } }[] }[] }
   >;
-  const model = Object.entries(rules).find(([name]) => name.startsWith("oce-staged-http-"));
+  const model = Object.entries(rules).find(([, rule]) =>
+    rule.endpoints.some((endpoint) => "credential_binding" in endpoint),
+  );
   assert.ok(model);
   const request = model[1].endpoints[0]!.rules[0]!.allow;
   assert.equal(request.path, "/v1/responses");
