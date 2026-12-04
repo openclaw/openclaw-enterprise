@@ -242,6 +242,14 @@ export function createAgentAuditReader({
           "The active Agent does not belong to the exact ready Namespace.",
         );
       }
+      if (
+        (access === "metadata" || access === "message") &&
+        (await state.historyCoverage(unit, namespaceId, agentId)) === "legacy_incomplete"
+      ) {
+        throw new ScopeViolationError(
+          "Retained evidence is unavailable because its prior audit restrictions are unknown.",
+        );
+      }
       const { result, disclosure } = await read(state, unit, await check());
       if (disclosure !== undefined) {
         await unit.audit.append(disclosure);
