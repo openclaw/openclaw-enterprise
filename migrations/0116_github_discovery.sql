@@ -72,7 +72,7 @@ BEGIN
     RETURN true;
   END IF;
   IF jsonb_typeof(access) IS DISTINCT FROM 'object'
-    OR access - 'defaultProfile' - 'repositories' - 'githubAppClientId' - 'githubInstallationId' <> '{}'::jsonb
+    OR access - 'defaultProfile' - 'repositories' - 'githubAppClientId' - 'githubInstallationId' - 'assignmentVersion' <> '{}'::jsonb
     OR jsonb_typeof(access->'defaultProfile') IS DISTINCT FROM 'string'
     OR (access->>'defaultProfile') !~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
     OR access->>'defaultProfile' = 'github-installation'
@@ -83,6 +83,11 @@ BEGIN
   IF access ? 'githubInstallationId' AND (NOT has_client
     OR jsonb_typeof(access->'githubInstallationId') IS DISTINCT FROM 'string'
     OR access->>'githubInstallationId' !~ '^[1-9][0-9]{0,15}$') THEN
+    RETURN false;
+  END IF;
+  IF access ? 'assignmentVersion' AND (NOT (access ? 'githubInstallationId')
+    OR jsonb_typeof(access->'assignmentVersion') IS DISTINCT FROM 'string'
+    OR access->>'assignmentVersion' !~ '^[a-f0-9]{32}$') THEN
     RETURN false;
   END IF;
   IF has_client AND (
