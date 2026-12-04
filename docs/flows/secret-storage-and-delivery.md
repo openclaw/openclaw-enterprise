@@ -1,38 +1,25 @@
 ---
 created: 2026-08-28
 updated: 2026-12-04
-last_updated_session: authoring-run/4b681a73-1df8-4782-989d-8ebf76118965
+last_updated_session: authoring-run/03af07bf-a661-4afe-9730-faf1513c3e6e
 ---
 
 # Secret Storage and Gateway Delivery Flow
 
 ## Overview
 
-An authorized owner binds a Credential Source or Namespace Secret in
-Configuration and deploys the consuming Agent. OCC admits references.
-Kubernetes supplies values only to each selected Gateway.
-Harness model authentication uses the
-[shared Agent binding flow](native-service-account-credential-delivery.md).
-The local installer also grants a new Agent access and verifies a model response.
-Credential issuance and provider internals are outside this flow.
+An operator binds a Credential Source or Namespace Secret in Configuration.
+OCC checks access at deployment. Kubernetes supplies the value to the selected
+Gateway. [Harness model authentication](native-service-account-credential-delivery.md)
+has its own bindings.
 
 ## Entry Points
 
-`apps/controller/src/index.ts:createFastifyApp`
-
-- [Gateway Source bindings](../reference/configuration/secrets.md#secret-bindings) select ready static Sources in the same Namespace.
-- `POST /namespaces/:namespaceId/secrets`: a ready Namespace and caller
-  authorization to create the Secret in that Namespace.
-- Configuration create/update, Agent create/update assignment, and the existing
-  Agent deployment action: authorized exact Secret references, same-Namespace
-  bindings, exact Agent assignment authority, and an approved Harness/Compute
-  selection.
-- Local installer: `scripts/first-agent.ts:main` uses the bootstrap service key.
-- Source: [HTTP handlers](../../apps/controller/src/index.ts),
-  [OpenClawController](../../packages/occ/src/controller.ts), and
-  [KubernetesSecretDriver](../../apps/controller/src/drivers/secret/kubernetes/index.ts).
-- The console and [OCC CLI](../guides/cli.md#provision-integration-secrets)
-  use these HTTP operations for OCC-authorized writes.
+- [HTTP handlers](../../apps/controller/src/index.ts) (`createFastifyApp`) serve the Console and [OCC CLI](../guides/cli.md#provision-integration-secrets).
+- `POST /namespaces/:namespaceId/secrets` requires permission to create a Secret in a ready Namespace.
+- [OCC](../../packages/occ/src/controller.ts) checks exact Secret access, Configuration assignment and Harness/Compute compatibility. [Gateway Source bindings](../reference/configuration/secrets.md#secret-bindings) require ready static Sources in the same Namespace.
+- [KubernetesSecretDriver](../../apps/controller/src/drivers/secret/kubernetes/index.ts) stores values.
+- First Agent (`scripts/first-agent.ts:main`) uses the bootstrap service key.
 
 ## Flow
 
@@ -167,10 +154,9 @@ Reruns reject conflicting model choices.
 
 Without OpenShell, enroll only on PostgreSQL lookup result `[]`. If output is
 missing or invalid, check Local Setup and retry the same name. A malformed saved
-Secret ID blocks lookup and `--replace-key`. Keep the record. The Local Setup
-operator runs `occ namespace list` against that same Installation to find the
-default Namespace ID. In the same Installation, check the recorded Secret name
-with `occ --namespace <namespace-id> secret list`.
+Secret ID blocks lookup and `--replace-key`. Keep the record. In the same
+Installation, run `occ namespace list` to find the default Namespace. Check the
+name with `occ --namespace <namespace-id> secret list`.
 OCC audits authenticated writes. Reruns reuse exact `secret:operate` bindings to
 the Agent's `servicePrincipalId` after rechecking permissions, including Roles
 left by failed bindings.
@@ -333,6 +319,7 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-04 20:12: Shorten the entry points and First Agent recovery steps. (authoring-run/03af07bf-a661-4afe-9730-faf1513c3e6e - f6441bcd10f3694b9aa1d727827fd915a02d315b)
 - 2026-12-04 18:13: Preserve unrecognized resume records. (authoring-run/4b681a73-1df8-4782-989d-8ebf76118965 - b9be3836093a44642a59a007e8d865b0ecc82d24)
 - 2026-12-04 17:29: Explain invalid saved Secret references. (authoring-run/4758b8a4-8580-43fc-856c-2a10fa6f297c - fe05e283cfe630415b2a425b961569143d2492de)
 - 2026-12-04 16:03: Require complete Secret lookup output. (authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
