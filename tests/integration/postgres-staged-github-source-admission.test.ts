@@ -3752,6 +3752,10 @@ const boxGitOptions = {
 
 const boxGitCases = [
   [
+    "Strands Box refuses activation after model Source withdrawal at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "withdraw", target: "model" },
+  ],
+  [
     "Strands Box refuses material after deployer loses model Source authority at SDK authentication",
     { kind: "downgrade", during: "material", revoke: "actor", target: "model" },
   ],
@@ -4453,6 +4457,16 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             const modelTarget = "target" in scenario && scenario.target === "model";
             const revokedId = modelTarget ? modelSourceId : sourceId;
             const retainedId = modelTarget ? sourceId : modelSourceId;
+            if (scenario.revoke === "withdraw") {
+              const reply = await active.request(
+                "POST",
+                `${base}/agents/${agentId}/credential-sources/${modelSourceId}/withdraw`,
+              );
+              assert.equal(reply.statusCode, 202, reply.body);
+              assert.equal(reply.json().data.state, "pending");
+              changed = true;
+              return;
+            }
             if (scenario.revoke === "control") {
               changed = true;
               return;
@@ -4585,7 +4599,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               assert.equal(harness.releaseCreates(), 1);
               return;
             }
-            assert.deepEqual(posts, [], "no SDK POST after model Source permission removal");
+            assert.deepEqual(posts, [], "no SDK POST after loss of model Source authority");
           }
           if (scenario.during === "queued" || scenario.during === "material") {
             assert.equal(harness.materialCreates(), 0, "stale repository material CREATE");

@@ -7026,6 +7026,19 @@ export class ControllerWorker {
           ) {
             throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
           }
+          // A model withdrawal invalidates the prepared handoff, even though ordinary
+          // maintenance skips IAM checks for Sources it is removing.
+          const modelSourceId = revisionHarnessSourceId(revision);
+          if (
+            modelSourceId &&
+            (await unit.credentialSources.findCredentialWithdrawal(
+              namespaceId,
+              revisionId,
+              modelSourceId,
+            ))
+          ) {
+            throw new DependencyUnavailableError("The staged source is unavailable or withdrawn.");
+          }
           // The final request can carry credentials from several Sources in one Secret.
           this.requireDeploymentAuthorization(
             claim,
