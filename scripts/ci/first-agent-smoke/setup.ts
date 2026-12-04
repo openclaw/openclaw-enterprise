@@ -247,10 +247,16 @@ export interface Pod {
     labels?: Record<string, string>;
   };
   spec?: {
-    volumes?: { name: string; configMap?: { name?: string }; secret?: { secretName?: string } }[];
+    volumes?: {
+      name: string;
+      configMap?: { name?: string };
+      secret?: { secretName?: string };
+      persistentVolumeClaim?: { claimName: string };
+    }[];
   };
   status?: {
     phase?: string;
+    podIP?: string;
     conditions?: { type: string; status: string; lastTransitionTime?: unknown }[];
     containerStatuses?: {
       name: string;

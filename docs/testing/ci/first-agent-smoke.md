@@ -92,21 +92,26 @@ isolates host-wide names; changing the directory alone does not.
 
 ### Local runtime evidence
 
-For the optional single-node Parquet check, set
-`OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET=1` on the `run` command. Use only the
-disposable smoke cluster. The check creates a 1 GiB claim, configures the
-read-only API mount and operator template, and runs after the ordinary
-enrollment assertions.
+The single-node Parquet check is off by default. To enable it in hosted CI,
+replace `BRANCH` with the branch to test.
 
-A signed-in reader opens the earlier of two new embedded Agent turns. The
-operator publishes that turn's events and checks the batch. The reader must
-see the same fixed timeline page and exact message after publication and an
-API Pod restart on the same volume. The check takes the verified segment
-out of place, expects both reads to return 503 without a disclosure, and
-opens the later, unpublished turn from PostgreSQL. It restores the original
-bytes and repeats both reads. The selected SQL rows must remain unchanged.
-The HTTP/PostgreSQL integration test observes whether the Gateway was
-contacted. Normal smoke runs leave this option off.
+```sh
+gh workflow run ci.yml --ref BRANCH -f first_agent_smoke_local_parquet=true
+```
+
+Locally, set `OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET=1` on the `run` command.
+Use only the disposable smoke cluster. The check configures a 1 GiB claim,
+the read-only API mount and the publisher template. After enrollment, it
+publishes the earlier of two embedded Agent turns. The signed-in reader
+must get the same page and message after publication, API restart and file
+restoration. Without the segment, both reads must return 503 without
+disclosure. The unpublished turn stays readable and SQL rows stay unchanged.
+The HTTP/PostgreSQL integration test checks Gateway contact.
+
+Finally, the check replaces `postgres-0`. Its IP must change and its volume
+must stay the same. A new publisher Pod must report the original batch and
+event IDs. After both reads match again, the log shows
+`local Parquet recovery verified`.
 
 #### Run the publisher directly
 

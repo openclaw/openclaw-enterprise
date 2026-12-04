@@ -8,6 +8,7 @@ import { log, minute, waitFor } from "./process.ts";
 import {
   apiProcess,
   kubectl,
+  podList,
   queryAudit,
   waitForLocalApi,
   wireField,
@@ -114,6 +115,109 @@ async function moveSegment(stack: SmokeStack, digest: string, restore: boolean) 
     true,
   );
   assert.equal(output, digest);
+}
+
+async function volumeIdentity(stack: SmokeStack, name: string) {
+  const volume = await kube(stack, [
+    "get",
+    "pvc",
+    name,
+    "-o",
+    "jsonpath={.metadata.uid}/{.spec.volumeName}",
+  ]);
+  assert.match(volume, /^[^/]+\/[^/]+$/u);
+  return volume;
+}
+
+async function readyPostgres(stack: SmokeStack, previousUid?: string) {
+  const identity = await waitFor(
+    "a ready postgres-0 Pod",
+    async () => {
+      // The list can be empty while the StatefulSet replaces its Pod.
+      const [pod] = podList(
+        await kube(stack, [
+          "get",
+          "pods",
+          "--field-selector=metadata.name=postgres-0",
+          "-o",
+          "json",
+        ]),
+      );
+      if (
+        !pod ||
+        pod.metadata.uid === previousUid ||
+        pod.metadata.deletionTimestamp ||
+        !pod.status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True")
+      ) {
+        return { done: false, state: pod?.status?.phase ?? "absent" };
+      }
+      const owner = pod.metadata.ownerReferences?.find(
+        (ref) => ref.controller && ref.kind === "StatefulSet" && ref.name === "postgres",
+      );
+      assert.ok(
+        owner?.uid && pod.metadata.uid && pod.status.podIP,
+        "missing PostgreSQL Pod identity",
+      );
+      assert.ok(
+        pod.spec?.volumes?.some(
+          (v) => v.name === "data" && v.persistentVolumeClaim?.claimName === "postgres-data",
+        ),
+        "postgres-0 must use Local Setup's database claim",
+      );
+      return {
+        done: true,
+        value: { uid: pod.metadata.uid, ip: pod.status.podIP, owner: owner.uid },
+      };
+    },
+    4 * minute,
+  );
+  assert.ok(identity);
+  return identity;
+}
+
+async function replacePostgres(stack: SmokeStack) {
+  const before = await readyPostgres(stack);
+  const volume = await volumeIdentity(stack, "postgres-data");
+  const savedCidr = () =>
+    kube(stack, [
+      "get",
+      "networkpolicy",
+      publisher,
+      "-o",
+      "jsonpath={.spec.egress[*].to[*].ipBlock.cidr}",
+    ]);
+  const cidr = await savedCidr();
+  assert.equal(
+    cidr,
+    `${before.ip}/32`,
+    "publisher policy must pin the original PostgreSQL address",
+  );
+  // Delete only the observed Pod. Its StatefulSet restores it on the same PVC.
+  await kube(
+    stack,
+    [
+      "delete",
+      `--raw=/api/v1/namespaces/${stack.state.platformNamespace}/pods/postgres-0`,
+      "-f",
+      "-",
+    ],
+    {
+      apiVersion: "v1",
+      kind: "DeleteOptions",
+      preconditions: { uid: before.uid },
+    },
+  );
+  const after = await readyPostgres(stack, before.uid);
+  assert.equal(after.owner, before.owner, "PostgreSQL StatefulSet changed");
+  assert.equal(await volumeIdentity(stack, "postgres-data"), volume, "PostgreSQL storage changed");
+  assert.equal(await savedCidr(), cidr, "publisher policy changed during PostgreSQL replacement");
+  assert.notEqual(
+    after.ip,
+    before.ip,
+    "replacement PostgreSQL Pod did not move outside the saved /32",
+  );
+  await waitForLocalApi(stack);
+  log(`PostgreSQL moved from ${cidr} to ${after.ip} on retained PVC/PV ${volume}`);
 }
 
 export async function proveLocalRuntimeEvidence(
@@ -231,17 +335,14 @@ export async function proveLocalRuntimeEvidence(
     );
   }
   await checkReads("published");
-  const pvc = () =>
-    kube(stack, ["get", "pvc", claim, "-o", "jsonpath={.metadata.uid}/{.spec.volumeName}"]);
-  const volume = await pvc();
-  assert.match(volume, /^[^/]+\/[^/]+$/u);
+  const volume = await volumeIdentity(stack, claim);
   const before = await apiProcess(stack);
   await kube(stack, ["rollout", "restart", "deployment/openclaw-enterprise-api"]);
   await kube(stack, ["rollout", "status", "deployment/openclaw-enterprise-api", "--timeout=4m"]);
   await waitForLocalApi(stack);
   const after = await apiProcess(stack);
   assert.notEqual(after.podUid, before.podUid);
-  assert.equal(await pvc(), volume);
+  assert.equal(await volumeIdentity(stack, claim), volume);
   log(`reader restarted ${before.podUid} -> ${after.podUid} on retained PVC/PV ${volume}`);
   await checkReads("restarted");
   await moveSegment(stack, digest, false);
@@ -265,4 +366,8 @@ export async function proveLocalRuntimeEvidence(
     await moveSegment(stack, digest, true);
   }
   await checkReads("restored");
+  await replacePostgres(stack);
+  assert.deepEqual(JSON.parse(await runPod(stack, ["status", batch])), receipt);
+  await checkReads("postgres-replaced");
+  log(`local Parquet recovery verified batch=${batch} events=${ids.join(",")}`);
 }
