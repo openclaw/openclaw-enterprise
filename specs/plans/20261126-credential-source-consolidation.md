@@ -2,7 +2,7 @@
 rfc: ../rfcs/20261126-credential-source-consolidation.md
 ---
 
-# Gateway delivery and guided provisioning
+# Gateway delivery, guided provisioning and Channel proxy accounts
 
 [Gateway delivery](https://github.com/openclaw/openclaw-enterprise/pull/7486)
 extends the existing dedicated Gateway path. Public Namespace Secrets still
@@ -19,7 +19,7 @@ OpenShell Sandbox and Credential Proxy.
    existing `operatorSecretName` in the API and Worker and use the same
    `operatorTls` paths. Verify the chart keeps this Secret separate from
    management and out of Agent Pods. Explain the expanded Worker access on
-   upgrade. Leave upstream proxy authorization unchanged.
+   upgrade. The Channel proxy change follows separately.
 2. Keep the existing IAM checks. Saving requires Configuration create or update
    and `operate` on each exact same-Namespace Source. Directory lookup requires
    bot Source `operate` and Agent create, Agent update or Configuration update
@@ -55,3 +55,18 @@ Extend the existing OpenShell and Gateway integration workflows.
 Submit the Slack team Preset with its fixed model Source. Verify that OCC
 accepts the guided request and Worker admits a revision. If access or model
 policy changes before execution, verify that resumed work refuses the write.
+
+## Per-Agent Channel proxy accounts
+
+Follow the [proxy decision](../rfcs/20261126-credential-source-consolidation.md#per-agent-channel-proxy-accounts).
+Switch the Console, API and stored selection together. Refuse incompatible
+Agent drafts, retained revisions or pending work before upgrade stops Agents.
+Users must retire those selections and recreate credentials as Sources.
+
+- With OCC and OpenShell, exercise authorized delivery to Envoy and denial
+  after grant loss. Check the pinned owner and the route. Confirm the proxy
+  binding puts no credential in Gateway or Harness.
+- Exercise the real authenticated forwarding path. Verify a denied destination
+  stays blocked and the credential cannot reach the destination.
+- Check rotation on redeploy, failed preparation, withdrawal with and without
+  a staged route, and cleanup after drain.
