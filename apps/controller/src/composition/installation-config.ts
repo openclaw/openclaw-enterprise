@@ -78,7 +78,7 @@ import type {
 import { asRecord } from "@openclaw-enterprise/utils";
 import { readFile } from "node:fs/promises";
 import { createHash, X509Certificate } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { isAbsolute, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   Backend,
@@ -1235,6 +1235,25 @@ async function composeInstallationConfiguration(
   const openShellBackend = backends.find(
     (backend): backend is OpenShellBackendDefinition => backend.type === "openshell",
   );
+  const workerOperatorDir = environment.OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR;
+  if (workerOperatorDir) {
+    const tls = openShellBackend?.configuration.operatorTls;
+    const management = openShellBackend?.configuration.auth;
+    if (
+      tls?.certificatePath !== `${workerOperatorDir}/tls.crt` ||
+      tls.privateKeyPath !== `${workerOperatorDir}/tls.key` ||
+      (management?.mode === "mtls" && normalize(management.privateKeyPath) === tls.privateKeyPath)
+    ) {
+      throw new InstallationFieldError([
+        {
+          path: "/backend",
+          code: "INVALID_VALUE",
+          message:
+            "backend.openshell.workerOperatorSecretName requires OpenShell operatorTls paths to tls.crt and tls.key under /etc/openclaw/openshell-operator. Use a separate key for management.",
+        },
+      ]);
+    }
+  }
 
   const configurationSelection = object(drivers.configuration, "drivers.configuration");
   const iamSelection = object(drivers.iam, "drivers.iam");

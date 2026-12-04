@@ -138,12 +138,16 @@ below, set the Helm value `backend.openshell.clientSecretName` to an existing
 Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
 `/etc/openclaw/openshell`. If you use a bearer token, mount its file separately.
 
-For operator access, set `backend.openshell.operatorSecretName` to a separate
-existing Secret. The chart mounts its `tls.crt` and `tls.key` under
-`/etc/openclaw/openshell-operator` in the API. The API image upgrade
-preflight Job inherits that mount. Set
-`operatorTls.certificatePath` and `operatorTls.privateKeyPath` in the Backend
-configuration to the corresponding absolute paths.
+Grant operator access only to processes that need it.
+Each Helm setting names a separate existing Secret in the release namespace.
+
+- `backend.openshell.operatorSecretName` supplies the API certificate.
+- `backend.openshell.workerOperatorSecretName` supplies the Worker certificate.
+  Leave it empty to keep operator access out of the Worker.
+
+Issue a distinct operator identity for each process. Its upgrade preflight Job
+inherits the same mount. Both processes use the [same file paths](credential-sources/openshell.md#supply-the-gateway-credentials)
+in the shared Backend configuration.
 
 ```yaml
 backend:
@@ -209,9 +213,8 @@ For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
 `endpoint` with authenticated management access and set the Backend's
 `drivers.token_service` to `openshell`. Only one OpenShell Backend is supported.
 
-Mount the management credentials in both the API and Worker. They share the
-Installation settings, but only the API needs the operator files. Restart the
-API after rotating the operator certificate to replace cached TLS connections.
+Mount management credentials in both the API and Worker. After rotating a
+certificate, restart each process that uses it to replace cached TLS connections.
 
 The deprecated `drivers.credential_proxy` member identifies the paired legacy
 credential-egress adapter for qualified protected exchanges. It remains pending

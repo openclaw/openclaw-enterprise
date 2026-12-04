@@ -2,6 +2,7 @@
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . }}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName }}
 {{- range $component := list "api" "worker" }}
+{{- $operatorSecret := ternary $.Values.backend.openshell.operatorSecretName $.Values.backend.openshell.workerOperatorSecretName (eq $component "api") }}
 {{- $oidcCa := and (eq $component "api") $.Values.auth.oidc $.Values.auth.oidc.enabled $.Values.auth.oidc.caSecretName }}
 {{- $privateRuntimeAudit := and $.Values.controlPlaneAudit.enabled $.Values.gatewayRouting.enabled }}
 {{- $openShellAudit := and $privateRuntimeAudit $.Values.controlPlaneAudit.openShellExporterSecret }}
@@ -103,10 +104,10 @@ spec:
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}
         {{- end }}
-        {{- if and (eq $component "api") $.Values.backend.openshell.operatorSecretName }}
+        {{- if $operatorSecret }}
         - name: openshell-operator
           secret:
-            secretName: {{ $.Values.backend.openshell.operatorSecretName | quote }}
+            secretName: {{ $operatorSecret | quote }}
             defaultMode: 288
             items:
               - {key: tls.crt, path: tls.crt}
@@ -518,9 +519,9 @@ spec:
               mountPath: /etc/openclaw/openshell
               readOnly: true
             {{- end }}
-            {{- if and (eq $component "api") $.Values.backend.openshell.operatorSecretName }}
+            {{- if $operatorSecret }}
             - name: openshell-operator
-              mountPath: /etc/openclaw/openshell-operator
+              mountPath: {{ include "openclaw.openShellOperatorDir" $ }}
               readOnly: true
             {{- end }}
             {{- if and (eq $component "api") $.Values.egressAuthority.enabled }}

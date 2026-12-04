@@ -446,8 +446,8 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.backend.openshell.clientSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell" -}}
 {{- end -}}
-{{- if .Values.backend.openshell.operatorSecretName -}}
-{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell-operator" -}}
+{{- if or .Values.backend.openshell.operatorSecretName .Values.backend.openshell.workerOperatorSecretName -}}
+{{- $reservedCaMounts = append $reservedCaMounts (include "openclaw.openShellOperatorDir" .) -}}
 {{- end -}}
 {{- if .Values.egressAuthority.enabled -}}
 {{- $reservedCaMounts = concat $reservedCaMounts (list "/etc/openclaw/egress/tls" "/etc/openclaw/egress/issuer") -}}
@@ -715,6 +715,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $roles := list -}}
 {{- $roles = append $roles (list "backend.openshell.clientSecretName" .Values.backend.openshell.clientSecretName) -}}
 {{- $roles = append $roles (list "backend.openshell.operatorSecretName" .Values.backend.openshell.operatorSecretName) -}}
+{{- $roles = append $roles (list "backend.openshell.workerOperatorSecretName" .Values.backend.openshell.workerOperatorSecretName) -}}
 {{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}
 {{- $roles = append $roles (list "the generated runtime audit root" "openclaw-enterprise-runtime-audit-root") -}}
 {{- $roles = append $roles (list "the generated runtime audit TLS Secret" "openclaw-enterprise-runtime-audit-tls") -}}
@@ -925,12 +926,18 @@ capabilities:
 {{- end -}}
 {{- end -}}
 
+{{- define "openclaw.openShellOperatorDir" -}}/etc/openclaw/openshell-operator{{- end -}}
+
 {{/* Each listener the chart routes through a Service: its port, or disabled. API and worker
      startup and the upgrade check refuse an Installation listener on another port, not on
      all addresses, without the chart listener (finding 2213), or naming TLS or issuer files
      other than the chart's mounts. The chart-owned private Gateway expectation also checks
      selected Kubernetes routing against the rendered resource identity and hostname. */}}
 {{- define "openclaw.listenerEnv" -}}
+{{- if .Values.backend.openshell.workerOperatorSecretName }}
+- name: OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR
+  value: {{ include "openclaw.openShellOperatorDir" . | quote }}
+{{- end }}
 {{- range $listener := list (dict "name" "OCC_EGRESS_AUTHORITY_PORT" "label" "egressAuthority.port" "values" .Values.egressAuthority) (dict "name" "OCC_OPENSHELL_GIT_PORT" "label" "openshellGit.port" "values" .Values.openshellGit) }}
 - name: {{ $listener.name }}
   value: {{ if $listener.values.enabled }}{{ include "openclaw.positiveSafeInteger" (dict "name" $listener.label "value" $listener.values.port "port" true) | quote }}{{ else }}"disabled"{{ end }}

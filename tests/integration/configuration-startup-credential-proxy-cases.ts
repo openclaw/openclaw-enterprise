@@ -362,6 +362,36 @@ export function registerStartupCredentialProxyCases({
       assert.ok(proxy instanceof OpenShellCredentialProxyDriver && proxy.nativeSourceOwner);
     }
 
+    const directory = "/etc/openclaw/openshell-operator";
+    const withWorker = () =>
+      loadInstallationConfiguration({
+        mode: "production",
+        environment: { OCC_CONFIG_PATH: path, OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR: directory },
+      });
+    await assert.rejects(
+      withWorker(),
+      /workerOperatorSecretName requires OpenShell operatorTls paths/,
+    );
+    // Ordinary RPCs must not use the Worker operator key through an alias.
+    const operatorTls = {
+      certificatePath: `${directory}/tls.crt`,
+      privateKeyPath: `${directory}/tls.key`,
+    };
+    const shared = {
+      ...gateway,
+      configuration: {
+        ...gateway.configuration,
+        operatorTls,
+        auth: {
+          mode: "mtls",
+          ...operatorTls,
+          privateKeyPath: `${directory}/./tls.key`,
+        },
+      },
+    };
+    await writeFile(path, JSON.stringify({ ...installation, backend: [shared, github] }));
+    await assert.rejects(withWorker(), /separate key for management/);
+
     const loadWithGateway = async (candidate: OpenShellBackendDefinition) => {
       await writeFile(path, JSON.stringify({ ...installation, backend: [candidate, github] }));
       return load("production");

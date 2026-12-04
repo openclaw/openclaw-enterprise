@@ -96,10 +96,13 @@ backend:
 
 The chart mounts the management Secret (`ca.crt`, `tls.crt`, `tls.key`) at
 `/etc/openclaw/openshell` as in the [Backend example](../backends.md#openshell-gateway).
-Both the API and Worker use management credentials. Only the API needs the
-operator pair. The Worker attaches Providers without reading credential values.
-Add the following to the OpenShell Backend's `configuration` in the shared
-Installation file.
+Both processes use management credentials. Attaching a Provider to a Sandbox
+does not require the Worker to read its value. Keep
+`backend.openshell.workerOperatorSecretName` empty for this use.
+
+If the Worker must read credentials, give it a [separate operator Secret](../backends.md#openshell-gateway).
+Helm mounts each process's own `tls.crt` and `tls.key` read-only at the same
+paths. Set these paths in the shared OpenShell Backend `configuration`.
 
 ```yaml
 operatorTls:

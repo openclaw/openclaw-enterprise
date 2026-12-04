@@ -3588,6 +3588,33 @@ test(
         ),
       );
     }
+    // Grant the Worker its own key. Both processes must agree on the mount
+    // before the API can admit work that requires the Worker to read credentials.
+    const both = await render({
+      ...protectedValues,
+      "backend.openshell.workerOperatorSecretName": "dedicated-worker-operator",
+    });
+    const enabled = await resources(both.stdout);
+    const directory = "OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR";
+    for (const component of ["api", "worker"]) {
+      const deployment = `openclaw-enterprise-${component}`;
+      const original = findResource(objects, "Deployment", deployment).spec.template.spec;
+      const pod = findResource(enabled, "Deployment", deployment).spec.template.spec;
+      const container = pod.containers.find(({ name }) => name === component);
+      assert.ok(
+        !original.containers
+          .find(({ name }) => name === component)
+          .env.some(({ name }) => name === directory),
+      );
+      assert.equal(
+        pod.volumes.find(({ name }) => name === "openshell-operator").secret.secretName,
+        component === "api" ? "dedicated-openshell-operator" : "dedicated-worker-operator",
+      );
+      const mount = container.volumeMounts.find(({ name }) => name === "openshell-operator");
+      assert.equal(mount.readOnly, true);
+      assert.equal(container.env.find(({ name }) => name === directory)?.value, mount.mountPath);
+    }
+
     for (const [override, diagnostic] of [
       [{ "egressAuthority.tlsSecretName": "" }, /tlsSecretName is required/],
       [{ "egressAuthority.issuerSecretName": "" }, /issuerSecretName is required/],
@@ -3609,6 +3636,10 @@ test(
       [
         { "backend.openshell.operatorSecretName": "dedicated-openshell-admin" },
         /backend.openshell.operatorSecretName must name a dedicated Secret.*backend.openshell.clientSecretName/,
+      ],
+      [
+        { "backend.openshell.workerOperatorSecretName": "dedicated-openshell-operator" },
+        /backend.openshell.workerOperatorSecretName must name a dedicated Secret.*backend.openshell.operatorSecretName/,
       ],
       [
         { "egressAuthority.issuerSecretName": "authority-server-tls" },
