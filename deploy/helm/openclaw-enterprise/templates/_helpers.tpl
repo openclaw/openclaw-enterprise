@@ -437,7 +437,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell" -}}
 {{- end -}}
 {{- if .Values.backend.openshell.operatorSecretName -}}
-{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell-operator" -}}
+{{- $reservedCaMounts = append $reservedCaMounts (include "openclaw.openShellOperatorDir" .) -}}
 {{- end -}}
 {{- if .Values.gatewayRouting.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-api-key" -}}
@@ -889,9 +889,13 @@ capabilities:
 {{- end -}}
 {{- end -}}
 
+{{- define "openclaw.openShellOperatorDir" -}}/etc/openclaw/openshell-operator{{- end -}}
+
 {{/* The chart-owned private Gateway expectation checks selected Kubernetes
      routing against the rendered resource identity and hostname. */}}
 {{- define "openclaw.listenerEnv" -}}
+- name: OCC_CHART_OPENSHELL_OPERATOR_DIR
+  value: {{ if .Values.backend.openshell.operatorSecretName }}{{ include "openclaw.openShellOperatorDir" . | quote }}{{ else }}""{{ end }}
 - name: OCC_CHART_STRANDS_BOX_WORKER_READINESS
   value: {{ if and .Values.strandsBox.workerReadiness .Values.gatewayRouting.enabled }}"enabled"{{ else }}"disabled"{{ end }}
 {{- if .Values.gatewayRouting.enabled }}

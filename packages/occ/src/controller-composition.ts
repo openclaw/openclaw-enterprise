@@ -305,15 +305,17 @@ function createComputeConfigurationPolicy(
   // Configuration writes and Kubernetes admission apply the same channel binding rule.
   function requireBundledChannelBindings(
     values: OpenClawConfigurationDocument,
-    secretBindings: SecretBindings,
+    secretBindings?: SecretBindings,
   ): void {
     if (bundledKubernetesCompute()) {
       requireChannelSecretBindings(
         values,
         enabledChannelEntries(values),
-        (name, requiresSource) =>
-          Object.hasOwn(secretBindings, name) &&
-          (!requiresSource || secretBindings[name]?.source.kind === "credential_source"),
+        secretBindings === undefined
+          ? undefined
+          : (name, requiresSource) =>
+              Object.hasOwn(secretBindings, name) &&
+              (!requiresSource || secretBindings[name]?.source.kind === "credential_source"),
         (setting, requirement) =>
           new ConfigurationHarnessError(configurationSettingMessage(setting, requirement)),
       );
@@ -891,6 +893,19 @@ export function createControllerComposition(
     hasSandbox: () => drivers.hasSelection("sandbox"),
     clock: resourceValues.now,
   });
+  function requireGatewaySourceDelivery(instanceId: string, expectedCompute?: ComputeDriver) {
+    const owner = managedCredentialSources.ownedTokenServiceDriver(instanceId);
+    const compute = selectedCompute();
+    if (
+      (expectedCompute !== undefined && compute !== expectedCompute) ||
+      options.gatewayStartupSourceDelivery?.(compute, owner) !== true
+    ) {
+      throw new ResourceStateConflictError(
+        "The selected Compute and TokenService do not support Gateway Source delivery. If your TokenService requires an operator certificate, configure it for the API and Worker.",
+      );
+    }
+    return { owner, compute };
+  }
   const setupDiscovery: SetupDiscovery = new SetupDiscovery({
     installationId: admittedInstallation.id,
     transactions,
@@ -901,8 +916,7 @@ export function createControllerComposition(
       publicController.getAgentSandboxPolicy(principalId, namespaceId, agentId, facet),
     selectCompute: selectedCompute,
     channelDriver: (provider) => drivers.channelDriver(provider),
-    ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
-    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
+    requireGatewaySourceDelivery,
   });
   const runtimeCredentials: AgentRuntimeCredentials = new AgentRuntimeCredentials({
     transactions,
@@ -976,9 +990,7 @@ export function createControllerComposition(
     drivers,
     configurationDriver: configurationOperations.selectedDriver,
     requireBundledChannelBindings,
-    selectedCompute,
-    ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
-    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
+    requireGatewaySourceDelivery,
   });
   const provisioningRequests = createProvisioningRequests({
     installationId: admittedInstallation.id,
@@ -989,11 +1001,13 @@ export function createControllerComposition(
     authority,
     runtimeCredentials,
     settings: configurationOperations,
+    requireGatewaySourceDelivery,
     sandboxPolicy: sandboxPolicyOperations,
     secrets: secretOperations,
     selectedIAM: () => publicController.selectedDriver("iam"),
     channels: deploymentChannels,
     modelPolicyAgent,
+    validateProvisioningModel: (...args) => deploymentRequests.validateProvisioningModel(...args),
     harness: harnessAuthOperations,
     plugins: agentPlugins,
     repository: repositoryPolicy,
@@ -1036,7 +1050,7 @@ export function createControllerComposition(
     backendId: (requested) => resolveAgentBackendId(backendMap, requested),
     configurationDriver: configurationOperations.selectedDriver,
     configuration: configurationOperations,
-    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
+    requireGatewaySourceDelivery,
     modelPolicyAgent,
     agentModelGrant: options.agentModelGrant,
     modelCredentialPreset: options.modelCredentialPreset,

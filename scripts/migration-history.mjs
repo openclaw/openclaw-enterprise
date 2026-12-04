@@ -224,12 +224,15 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preLegacyProxySourceRetirement";
   }
   if (count === 115 && completedCount > 115) {
-    return "preAsyncAuditWorkProgress";
+    return "preGitHubIssueCreation";
   }
   if (count === 116 && completedCount > 116) {
-    return "preProtectedAuditContent";
+    return "preAsyncAuditWorkProgress";
   }
   if (count === 117 && completedCount > 117) {
+    return "preProtectedAuditContent";
+  }
+  if (count === 118 && completedCount > 118) {
     return "preDeletedAgentAudit";
   }
   if (count === completedCount) {

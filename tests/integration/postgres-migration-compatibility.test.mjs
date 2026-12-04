@@ -1868,9 +1868,10 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preAsyncAuditWorkProgress"],
-      [116, "preProtectedAuditContent"],
-      [117, "preDeletedAgentAudit"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preAsyncAuditWorkProgress"],
+      [117, "preProtectedAuditContent"],
+      [118, "preDeletedAgentAudit"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3321,9 +3322,10 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preAsyncAuditWorkProgress"],
-      [116, "preProtectedAuditContent"],
-      [117, "preDeletedAgentAudit"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preAsyncAuditWorkProgress"],
+      [117, "preProtectedAuditContent"],
+      [118, "preDeletedAgentAudit"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5898,9 +5900,10 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preAsyncAuditWorkProgress"],
-      [116, "preProtectedAuditContent"],
-      [117, "preDeletedAgentAudit"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preAsyncAuditWorkProgress"],
+      [117, "preProtectedAuditContent"],
+      [118, "preDeletedAgentAudit"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6061,9 +6064,10 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preAsyncAuditWorkProgress"],
-      [116, "preProtectedAuditContent"],
-      [117, "preDeletedAgentAudit"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preAsyncAuditWorkProgress"],
+      [117, "preProtectedAuditContent"],
+      [118, "preDeletedAgentAudit"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6726,9 +6730,10 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preAsyncAuditWorkProgress"],
-      [116, "preProtectedAuditContent"],
-      [117, "preDeletedAgentAudit"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preAsyncAuditWorkProgress"],
+      [117, "preProtectedAuditContent"],
+      [118, "preDeletedAgentAudit"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6761,7 +6766,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [116, "GRANT"],
+                [117, "GRANT"],
                 [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
@@ -6822,6 +6827,10 @@ test(
             "IF to_regprocedure('occ.expire_audit_content(integer)') IS NULL THEN RETURN; END IF;";
         } else if (history === "preAsyncAuditWorkProgress") {
           failAt = "IF to_regclass('occ.deleted_agents') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubIssueCreation") {
+          // Abort the second replacement, after the new request validator is visible.
+          failAt =
+            "IF position('/issues' IN pg_get_functiondef('occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure)) = 0 THEN RETURN; END IF;";
         } else if (history === "preGitHubDiscovery") {
           // Fail the final revision guard after the approval tables and grants exist.
           failAt =
@@ -7751,7 +7760,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "protected_content", { prefix: 117 });
+    const db = await historyDatabase(context, fixture, "protected_content", { prefix: 118 });
     const namespace = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,
@@ -7980,7 +7989,7 @@ test(
       await state?.close();
     });
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "protected_writer", { prefix: 117 });
+    const db = await historyDatabase(context, fixture, "protected_writer", { prefix: 118 });
     const namespaceId = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,

@@ -31,6 +31,7 @@ import { isDeepStrictEqual } from "node:util";
 import { closeResources } from "./composition/close-resources.ts";
 import {
   credentialSourceDeliveryBinding,
+  installationControllerOptions,
   installationDriverConfigurations,
 } from "./composition/installation-config.ts";
 import {
@@ -1711,11 +1712,16 @@ export class ControllerWorker {
     validatePersistedNativeIAMState(await this.loadIAMState());
     this.attachLifecycleDrivers(this.iam);
     const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
+    const { modelCredentialPreset, supportsCredentialDeployment } = installationControllerOptions(
+      this.tokenServiceDrivers?.installation,
+    );
     const provisioningOptions = {
       oauthIssuer: oauthIssuerForTokenService(this.tokenServiceDrivers),
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
       gatewayStartupSourceDelivery: qualifyGatewayDelivery,
+      ...(modelCredentialPreset === undefined ? {} : { modelCredentialPreset }),
+      ...(supportsCredentialDeployment === undefined ? {} : { supportsCredentialDeployment }),
       state: this.state,
       sandboxNetworkPolicyCeiling: this.policyCeiling,
       driverConfigurations: this.driverConfigurations,
@@ -1773,8 +1779,7 @@ export class ControllerWorker {
       },
     );
     this.gatewayStartupOwner =
-      installedExportOwner instanceof OCCTokenServiceDriver &&
-      qualifyGatewayDelivery(this.compute, installedExportOwner)
+      installedExportOwner && qualifyGatewayDelivery(this.compute, installedExportOwner)
         ? installedExportOwner
         : undefined;
     this.provisioningController = provisioning;

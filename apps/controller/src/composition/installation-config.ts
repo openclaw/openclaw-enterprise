@@ -22,6 +22,7 @@ import {
 } from "./openshell-credential-admission.ts";
 import {
   admitStrandsBoxRepositoryCredentials,
+  hasGitHubApiEndpoint,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./strands-box-credential-admission.ts";
@@ -61,7 +62,7 @@ import type {
 import { asRecord } from "@openclaw-enterprise/utils";
 import { readFile } from "node:fs/promises";
 import { X509Certificate } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { isAbsolute, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   Backend,
@@ -1027,6 +1028,27 @@ async function composeInstallationConfiguration(
   const openShellBackend = backends.find(
     (backend): backend is OpenShellBackendDefinition => backend.type === "openshell",
   );
+  const operatorDir = environment.OCC_CHART_OPENSHELL_OPERATOR_DIR;
+  if (operatorDir !== undefined && (operatorDir || openShellBackend?.configuration.operatorTls)) {
+    const tls = openShellBackend?.configuration.operatorTls;
+    const management = openShellBackend?.configuration.auth;
+    if (
+      !operatorDir ||
+      tls?.certificatePath !== `${operatorDir}/tls.crt` ||
+      tls.privateKeyPath !== `${operatorDir}/tls.key` ||
+      (management?.mode === "mtls" &&
+        normalize(management.privateKeyPath).startsWith(`${operatorDir}/`))
+    ) {
+      throw new InstallationFieldError([
+        {
+          path: "/backend",
+          code: "INVALID_VALUE",
+          message:
+            "Configure backend.openshell.operatorSecretName and OpenShell operatorTls together. Use tls.crt and tls.key under /etc/openclaw/openshell-operator and a separate key for management.",
+        },
+      ]);
+    }
+  }
 
   const configurationSelection = object(drivers.configuration, "drivers.configuration");
   const iamSelection = object(drivers.iam, "drivers.iam");
@@ -1447,10 +1469,20 @@ async function composeInstallationConfiguration(
           "Live GitHub policy requires TokenService delivery and no configured repository network ceiling.",
         );
       }
-      repositoryRuntime = composeLiveRepositoryPolicy({
-        backend: repositoryBackend,
-        selection: repoSelection,
-      });
+      repositoryRuntime = composeLiveRepositoryPolicy(
+        {
+          backend: repositoryBackend,
+          selection: repoSelection,
+        },
+        () =>
+          tokenServiceId === "occ" &&
+          ((sandboxDriver instanceof OpenShellSandboxDriver &&
+            stagedOpenShellGit &&
+            credentialDeliveryRegistration !== undefined) ||
+            (sandboxDriver instanceof StrandsBoxSandboxDriver &&
+              sandboxDriver.agentResponsesGrant?.allowRepositoryAccess === true &&
+              hasGitHubApiEndpoint(sandboxDriver))),
+      );
     } else if (nativeRepositorySelection !== undefined) {
       const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");
       repositoryRuntime = await composeRepositoryAccess(
