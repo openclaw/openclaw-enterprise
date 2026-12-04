@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-04
-last_updated_session: authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f
+last_updated_session: authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -153,24 +153,23 @@ execution topology.
 `internal/occdev/kubernetes.go:openShellInstallationConfiguration`;
 `scripts/first-agent.ts:ensureModelCredentialGrant`
 
-The [tool](../../scripts/first-agent.ts) requires the same checkout's v3
-Kubernetes state and marker. Both Sandbox Drivers require the recorded HTTPS
-Console origin, browser port, and Agent domain; OCC uses recorded loopback HTTP.
-Embedded OpenClaw uses `sandboxDriver: "none"`. OpenShell requires `--harness codex`;
-`--control-ui` requires OpenShell.
-`loadLocalInstallation` uses the recorded Unix socket and clears inherited Docker
-TLS settings before Compose queries the controller port and PostgreSQL service.
-First Agent verifies the recorded Installation ID and reads `data.key` from
-the service-key file. It enrolls the credential and creates the Configuration
-and Agent through OCC. The default is `openai/gpt-6-astra`. Set
-`OPENCLAW_FIRST_AGENT_MODEL` to an authorized plain model ID before the first
-run. Reruns reject conflicts with the recorded choice.
+The [tool](../../scripts/first-agent.ts) requires its checkout's v3 Kubernetes
+state and marker, HTTPS Console origin, browser port, Agent domain, and loopback
+OCC HTTP endpoint. Embedded OpenClaw uses `sandboxDriver: "none"`. OpenShell
+requires `--harness codex`. Only OpenShell supports `--control-ui`.
+`loadLocalInstallation` uses the recorded Unix socket and clears inherited
+Docker TLS settings before Compose queries the controller port and PostgreSQL.
+First Agent checks the recorded Installation ID and reads `data.key` from its
+service-key file. It creates the Configuration and Agent through OCC.
+Set `OPENCLAW_FIRST_AGENT_MODEL` to an authorized plain model ID before the first
+run. The default is `openai/gpt-6-astra`. Reruns reject conflicting model choices.
 
-Without OpenShell, the tool grants the Agent's returned `servicePrincipalId`
-exact `secret:operate` through Namespace IAM operations. The server resolves the
-caller from its key, authorizes through IAM, and audits mutations. Reruns reuse
-exact bindings and verify Role permissions, including a Role left by a failed
-binding. Database access only reads existing Secret metadata.
+Without OpenShell, First Agent enrolls only when the PostgreSQL Secret lookup
+returns `[]`. If output is missing or invalid, check Local Setup and retry the
+same Agent name. Namespace IAM authorizes exact `secret:operate` grants to the
+Agent's `servicePrincipalId`. The server identifies callers by key and audits
+mutations. Reruns reuse exact bindings and check permissions even on Roles left
+by failed bindings.
 
 With OpenShell, it registers a static TokenService Source using the `openai`
 or `codex-pat` preset and grants exact `credential_source:operate`. The
@@ -334,6 +333,8 @@ stop the workloads or revoke the credential at its issuer.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 16:03: Require complete Secret lookup output. (authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 
 - 2026-12-04 08:58: Trace the OpenShell Provider read with the shared operator key. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-12-04 01:26: Identify the Worker operator mount. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - d6e0b1fb9d87c85d1a502d8464b0d36c9c046f5a)

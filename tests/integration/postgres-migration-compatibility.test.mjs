@@ -41,6 +41,7 @@ import {
   startController,
 } from "../helpers/postgres-platform-state.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
+import { withPool } from "../helpers/postgres-database.mjs";
 import {
   catalogDigest,
   initialSchemaState,
@@ -2824,11 +2825,7 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
   await upgrade(policyVersion);
 
   // Verify all existing pre-0103 rows still load through OCC.
-  const application = new URL(db.migrationUrl);
-  application.username = "occ_app";
-  application.password = "occ-app-local";
-  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-  try {
+  async function verifyRevisions(pool) {
     const state = new PostgresPlatformState(pool);
     const loadedAgent = await state.read((view) =>
       view.agents.findAgent(namespaceId, original.agent_id),
@@ -2907,9 +2904,8 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
       currentSpec({ subjectKind: "agent", access: "read", version: readPolicyVersion }),
       6,
     );
-  } finally {
-    await pool.end();
   }
+  await withPool(db.applicationUrl, verifyRevisions, { max: 1 });
 }
 
 async function assertDirectTemplateCredentialSourcesUpgrade(

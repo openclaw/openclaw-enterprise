@@ -482,7 +482,7 @@ test("first-Agent admits a native admin origin on the default HTTPS port", async
 
 // A k3d development state whose controller answers the reads first-agent makes before it
 // touches the database: the Installation, a ready default Namespace and its (empty) Agent list.
-// kubectl records the PostgreSQL exec and fails, so a run that gets that far stops there.
+// kubectl records the PostgreSQL exec and fails by default.
 async function k3dFixture(t: TestContext, sandboxDriver = "none", handleRequest?: RequestListener) {
   const fixtureState = await fixture(t, sandboxDriver);
   const { directory } = fixtureState;
@@ -502,6 +502,8 @@ async function k3dFixture(t: TestContext, sandboxDriver = "none", handleRequest?
         );
       }),
   );
+  const requests: string[] = [];
+  server.on("request", ({ method, url }) => requests.push(`${method} ${url}`));
   const apiPort = await listen(t, server);
   const state = await developmentState(directory);
   await writeFile(
@@ -553,12 +555,15 @@ case "$*" in
     "current-context": context,
     clusters: [{ cluster: { server: "https://127.0.0.1:6443" } }],
   })}' ;;
-  *" exec "*) printf "%s\\n" "$*" > "$FIRST_AGENT_TEST_ENGINE_LOG"; exit 23 ;;
+  *" exec "*)
+    printf "%s\\n" "$*" > "$FIRST_AGENT_TEST_ENGINE_LOG"
+    if test "$FIRST_AGENT_TEST_DROP_PSQL_REPLY" = 1; then exit 0; fi
+    exit 23 ;;
   *) exit 64 ;;
 esac
 `,
   );
-  return { ...fixtureState, context };
+  return { ...fixtureState, context, requests };
 }
 
 // spawnSync would block this process's fake controller, so wait asynchronously.
@@ -594,6 +599,26 @@ test("first-Agent runs psql through the k3d PostgreSQL StatefulSet", async (t) =
       `^--kubeconfig \\S+ --context ${context} -n occ-system exec -i statefulset/postgres -c postgres -- psql `,
     ),
   );
+});
+
+test("first-Agent stops before credential enrollment when a successful PostgreSQL exec returns nothing", async (t) => {
+  const { engineLog, env, requests } = await k3dFixture(t);
+  const output = await runFirstAgentAsync({
+    ...env,
+    FIRST_AGENT_TEST_DROP_PSQL_REPLY: "1",
+    OPENAI_API_KEY: "test-model-key",
+    OPENAI_API_KEY_FILE: undefined,
+    CODEX_ACCESS_TOKEN: undefined,
+    CODEX_ACCESS_TOKEN_FILE: undefined,
+  });
+
+  assert.match(await readFile(engineLog, "utf8"), /exec -i statefulset\/postgres/);
+  assert.deepEqual(
+    requests.filter((request) => !request.startsWith("GET ")),
+    [],
+  );
+  assert.doesNotMatch(output, /Saving the model credential/);
+  assert.match(output, /unexpected Secret lookup result/);
 });
 
 test("first-Agent refuses missing or mismatched confirmed Installation state", async (t) => {
