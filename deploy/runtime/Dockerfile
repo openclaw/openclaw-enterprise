@@ -7,7 +7,8 @@ ARG NODE_RUNTIME_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm-slim@sha256:
 # Refresh installed Debian packages; the pinned upstream images can predate
 # security updates. Keep the full toolchain out of the final runtime.
 FROM ${NODE_BASE_IMAGE} AS node-build-base
-RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+RUN --mount=type=bind,source=deploy/runtime/check-node.mts,target=/tmp/check-node.mts \
+    node /tmp/check-node.mts
 RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
 FROM node-build-base AS curl-packages
@@ -36,7 +37,8 @@ RUN --network=none \
     sh /tmp/install-native-tools.sh
 
 FROM ${NODE_RUNTIME_BASE_IMAGE} AS node-runtime-base
-RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+RUN --mount=type=bind,source=deploy/runtime/check-node.mts,target=/tmp/check-node.mts \
+    node /tmp/check-node.mts
 RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
 # The credential builds need only Node and pnpm. The slim runtime base is
@@ -249,87 +251,32 @@ RUN echo 'b135466e8a21996644ddcdedc6337628886f4cc3d34db4ec75d93ec00f077a27  /tmp
 # Broad source verification is an explicit target, separate from image assembly.
 # Native container CI requires this target before exporting and smoking the image.
 FROM openclaw-patched-source AS openclaw-bridge-tests
-# Verify carried patches and independent browser/profile and node identity contracts.
-# One main runner invocation for the Node test files: the runner compiles the whole
-# source tree for its workers first (about a minute), and a second invocation on
-# a fresh .artifacts directory would compile it again. Keep generated files on
-# disk: tmpfs charges the compiled tree to RAM alongside the compiler and tests.
-# Create and remove the directory in each RUN so cache renames stay in the writable
-# layer and no generated files enter the image.
-# The Gateway-only regression does not need worker deployment artifacts.
-RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
-    OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false \
-    node --import ./scripts/tsx.mjs scripts/test-projects.mts src/gateway/server.required-placement-scopes.test.ts \
-    packages/gateway-protocol/src/gateway-suspend.test.ts src/infra/gateway-suspend-coordinator.test.ts \
-    src/gateway/server-methods/suspend.integration.test.ts src/cli/gateway-cli/host-lifecycle.test.ts \
-    src/cli/update-cli/update-command-service-drain.native.test.ts \
-    src/gateway/server-methods.suspension-admission.test.ts \
-    src/gateway/server.auth.delegation.test.ts src/gateway/trusted-proxy-delegation.test.ts \
-    src/state/user-profile-delegation.test.ts \
-    src/infra/gateway-lock-recovery.test.ts \
-    extensions/codex/src/app-server/thread-policy.test.ts extensions/codex/src/app-server/thread-lifecycle.adoption.test.ts \
-    extensions/codex/src/app-server/config.test.ts extensions/codex/src/app-server/config-network-proxy.test.ts \
-    src/node-host/runner.test.ts \
-    src/node-host/openclaw-id-transport.test.ts \
-    src/node-host/openclaw-id-enrollment.test.ts src/node-host/openclaw-id-target.test.ts \
-    src/node-host/openclaw-id-connection.test.ts \
-    src/node-host/gateway-candidate-connection.test.ts \
-    src/node-host/runner-lifecycle-lock.test.ts \
-    src/cli/node-cli/register.test.ts \
-    src/cli/node-cli/gateway-options.test.ts \
-    src/cli/connect-cli.test.ts \
-    src/cli/connect-cli.reconnect.test.ts \
-    packages/gateway-client/src/client.device-auth.test.ts \
-    packages/gateway-client/src/client.node-invocation.test.ts \
-    src/gateway/node-registry-pairing.test.ts \
-    src/gateway/server.node-bootstrap-reconnect.test.ts \
-    packages/gateway-client/src/reconnect-policy.test.ts \
-    src/node-host/runtime.worker-hosting.test.ts \
-    src/node-host/gateway-cloudflare-access.test.ts \
-    packages/gateway-protocol/src/frame-guards.test.ts \
-    src/node-host/runtime.commands.test.ts \
-    src/node-host/config.test.ts \
-    packages/gateway-client/src/protocol-client.handshake.test.ts \
-    packages/gateway-client/src/protocol-client.handshake-queue.test.ts \
-    src/node-host/runner.shutdown.test.ts \
-    src/node-host/connection.test.ts \
-    src/node-host/plugin-node-host.test.ts \
-    src/node-host/worker-runtime.test.ts \
-    src/node-host/runtime.worker-supervisor.test.ts \
-    src/node-host/startup-state-readiness.test.ts \
-    src/gateway/desktop/computer-authority.runtime.test.ts \
-    src/node-host/runner.auto-update.test.ts \
-    src/node-host/codex-node-plugin.integration.test.ts \
-    test/node-host-launcher.test.ts \
-    src/daemon/program-args.test.ts \
-    packages/gateway-protocol/src/schema/worker-admission.test.ts \
-    src/worker/native-inference-stream.test.ts src/worker/worker-connection.test.ts \
-    src/gateway/worker-environments/worker-turn-rpc.test.ts \
-    src/gateway/server/ws-connection/message-handler.worker.test.ts \
-    src/infra/approval-decision-events.test.ts \
-    src/gateway/server-methods/exec-approval.agent-runtime.test.ts \
-    src/gateway/node-invoke-plugin-policy.test.ts src/gateway/agent-runtime-identity-token.test.ts \
-    src/agents/tools/gateway.hosted-routing.test.ts \
-    src/agents/agent-tools.before-tool-call.params.test.ts \
-    src/gateway/worker-environments/live-events.test.ts \
-    src/gateway/worker-environments/worker-exec-approval.test.ts \
-    src/plugins/contracts/agent-event-payload.contract.test.ts \
-    src/worker/worker-rpc-clients.test.ts src/worker/embedded-agent-live.runtime.test.ts \
-    && OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false \
-    node --import ./scripts/tsx.mjs scripts/test-projects.mts src/cli/gateway-cli/run-loop.test.ts \
-    -t "keeps the fenced process alive until the supervisor sends SIGTERM" \
-    && OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE=0 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 \
-    OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false \
-    node --import ./scripts/tsx.mjs scripts/test-projects.mts src/gateway/server.chat-recovered-output.test.ts \
-    && rm -rf .artifacts
+# Run the main selection together so the upstream runner compiles the tree once.
+# Recreate .artifacts inside each offline step so cache renames stay in the writable
+# layer. Keep it on disk: tmpfs competes with the compiler and tests for memory.
+RUN --network=none --mount=type=bind,source=deploy/runtime/bridge-tests.txt,target=/tmp/bridge-tests.txt \
+    set -eu; \
+    rm -rf .artifacts; mkdir .artifacts; \
+    export OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false; \
+    run_tests() { node --import ./scripts/tsx.mjs scripts/test-projects.mts "$@"; }; \
+    set --; \
+    while IFS= read -r test || [ -n "$test" ]; do set -- "$@" "$test"; done < /tmp/bridge-tests.txt; \
+    run_tests "$@"; \
+    run_tests src/cli/gateway-cli/run-loop.test.ts -t "keeps the fenced process alive until the supervisor sends SIGTERM"; \
+    OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE=0 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 \
+      run_tests src/gateway/server.chat-recovered-output.test.ts; \
+    rm -rf .artifacts
 # Type-check production and the native/UI test graphs touched by the bridges.
 # The upstream runner generates database types and compiler cache under .artifacts.
 RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     node scripts/run-tsgo-core-test-shards.mjs --ci-graphs-json '["core","core-test-packages","core-test-config-cli","core-test-gateway-other","core-test-gateway-root","core-test-gateway-server","core-test-infra","core-test-services","core-test-commands-doctor","test-root-other","core-test-plugins-platform","core-test-ui-chat","core-test-ui-app","core-test-agents-root","core-test-agents-tools","core-test-gateway-methods","core-test-other"]' \
     && rm -rf .artifacts
-# Check the changed Codex extension with upstream strict compiler settings.
-RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
-    node -e 'const fs=require("node:fs");fs.writeFileSync(".artifacts/tsconfig.changed-extensions-production.json",JSON.stringify({"extends": "../tsconfig.extensions.json", "include": ["../src/**/*.d.ts", "../ui/src/**/*.d.ts", "../extensions/codex/**/*"], "compilerOptions": {"rootDir": ".."}}));fs.writeFileSync(".artifacts/tsconfig.changed-extensions-test.json",JSON.stringify({"extends": "../test/tsconfig/tsconfig.extensions.test.json", "include": ["../test/types/vitest-codex-attempt-runtime.d.ts", "../src/**/*.d.ts", "../ui/**/*.d.ts", "../extensions/**/*.d.ts", "../extensions/codex/**/*.test.ts", "../packages/**/*.d.ts"]}));' && \
+# The configs resolve their paths relative to the upstream .artifacts directory.
+RUN --network=none \
+    --mount=type=bind,source=deploy/runtime/tsconfig.changed-extensions-production.json,target=/tmp/tsconfig.changed-extensions-production.json \
+    --mount=type=bind,source=deploy/runtime/tsconfig.changed-extensions-test.json,target=/tmp/tsconfig.changed-extensions-test.json \
+    rm -rf .artifacts && mkdir .artifacts && \
+    cp /tmp/tsconfig.changed-extensions-production.json /tmp/tsconfig.changed-extensions-test.json .artifacts/ && \
     node scripts/run-tsgo.mjs -p .artifacts/tsconfig.changed-extensions-production.json --incremental --tsBuildInfoFile .artifacts/changed-extensions-production.tsbuildinfo && \
     node scripts/run-tsgo.mjs -p .artifacts/tsconfig.changed-extensions-test.json --incremental --tsBuildInfoFile .artifacts/changed-extensions-test.tsbuildinfo \
     && rm -rf .artifacts
@@ -376,56 +323,18 @@ RUN rm -rf node_modules ui/node_modules \
 
 FROM openclaw-production-deps AS openclaw-runtime-assets
 COPY --from=openclaw-build-output /source/ ./
-# The materialized AI package sits one level deeper. Keep its pnpm targets
-# relative to the final destination so Node resolves the same dependencies.
-RUN node scripts/postinstall-bundled-plugins.mjs \
+RUN --mount=type=bind,source=deploy/runtime/materialize-ai.mts,target=/tmp/materialize-ai.mts \
+    node scripts/postinstall-bundled-plugins.mjs \
     && OPENCLAW_EXTENSIONS=codex,slack node scripts/prune-docker-plugin-dist.mjs \
     && find dist -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete \
-    && if [ -L node_modules/@openclaw/ai ]; then \
-      target="$(realpath -e node_modules/@openclaw/ai)" || exit 1; \
-      temporary="$(mktemp -d)" || exit 1; \
-      cp -a "$target" "$temporary/ai" || exit 1; \
-      if [ -e "$target/node_modules" ] || [ -L "$target/node_modules" ]; then \
-        store="$(realpath -e node_modules/.pnpm)" || exit 1; \
-        find "$target/node_modules" -type l -exec sh -ec ' \
-          source=$1; copied=$2; destination=$3; store=$4; shift 4; \
-          for link do \
-            dependency="$(realpath -e "$link")"; \
-            case "$dependency" in \
-              "$store"/*) ;; \
-              *) printf "AI dependency link leaves the runtime package store: %s\n" "$link" >&2; exit 1 ;; \
-            esac; \
-            entry="${link#"$source"/}"; \
-            relative="$(realpath -ms --relative-to="$destination/$(dirname "$entry")" "$dependency")"; \
-            ln -sfn "$relative" "$copied/$entry"; \
-          done' sh "$target" "$temporary/ai" "$(pwd -P)/node_modules/@openclaw/ai" "$store" {} + || exit 1; \
-      fi; \
-      rm node_modules/@openclaw/ai \
-        && mv "$temporary/ai" node_modules/@openclaw/ai \
-        && rmdir "$temporary"; \
-    fi \
+    && node /tmp/materialize-ai.mts \
     && rm -rf node_modules/openclaw node_modules/.bin/openclaw node_modules/.pnpm/openclaw@*/node_modules/openclaw \
     # The sealed recovery entries inline fs-safe's relative helper lookup.
     && cp node_modules/@openclaw/fs-safe/dist/windows-security-helper.exe dist/windows-security-helper.exe \
     && node scripts/check-package-dist-imports.mjs /source \
     && node scripts/docker/verify-fs-safe-native.mjs --package-root /source --mode require
-# Bundled plugin chunks also live directly under dist and resolve dependencies
-# from the package root. Link missing names there without replacing core versions.
-RUN node --input-type=module -e '\
-    import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs"; \
-    import { dirname, relative, resolve } from "node:path"; \
-    for (const plugin of ["codex", "slack"]) { \
-      const root = resolve("dist/extensions", plugin); \
-      const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")); \
-      for (const name of Object.keys(manifest.dependencies ?? {})) { \
-        const destination = resolve("node_modules", name); \
-        if (existsSync(destination)) continue; \
-        const source = realpathSync(resolve(root, "node_modules", name)); \
-        mkdirSync(dirname(destination), { recursive: true }); \
-        symlinkSync(relative(dirname(destination), source), destination); \
-      } \
-    } \
-    '
+RUN --mount=type=bind,source=deploy/runtime/link-plugin-dependencies.mts,target=/tmp/link-plugin-dependencies.mts \
+    node /tmp/link-plugin-dependencies.mts
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 COPY scripts/lib/openclaw-source.ts /tmp/lib/openclaw-source.ts
 COPY --from=openclaw-source /tmp/openclaw-source.json /tmp/openclaw-source.json
@@ -450,7 +359,8 @@ ENV PATH=/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 
 WORKDIR /app
 
-RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
+RUN --mount=type=bind,source=deploy/runtime/check-node.mts,target=/tmp/check-node.mts \
+    node /tmp/check-node.mts
 
 COPY --from=native-tools /out/ /
 RUN --mount=type=bind,from=curl-packages,source=/out,target=/tmp/curl-packages \
@@ -570,9 +480,9 @@ RUN --mount=type=bind,source=deploy/runtime/repository-credentials/github-reposi
 ARG OPENCLAW_COMMIT
 ARG OCC_BUILD_REVISION=""
 LABEL org.openclaw.image.revision=${OPENCLAW_COMMIT}
-RUN node -e 'const fs = require("node:fs"); const provenance = JSON.parse(fs.readFileSync("/opt/oce/runtime/provenance.json", "utf8")); if (!/^[a-f0-9]{40}$/.test(process.argv[1]) || provenance.commit !== process.argv[1]) throw new Error("OpenClaw label must match packaged provenance");' "$OPENCLAW_COMMIT"
 LABEL org.opencontainers.image.revision=${OCC_BUILD_REVISION}
-RUN node -e 'const fs = require("node:fs"); const revision = process.argv[1]; if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Invalid OCE build revision"); fs.writeFileSync("/opt/oce/runtime/build.json", JSON.stringify({commit: revision || null}));' "$OCC_BUILD_REVISION"
+RUN --mount=type=bind,source=deploy/runtime/record-build.mts,target=/tmp/record-build.mts \
+    node /tmp/record-build.mts /opt/oce/runtime "$OPENCLAW_COMMIT" "$OCC_BUILD_REVISION"
 
 USER node
 RUN cd /usr/local/lib/oce && test ! -w . \
