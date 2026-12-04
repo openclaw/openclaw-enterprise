@@ -3583,7 +3583,7 @@ test(
               assert.equal(releaseData.configurationId, revision.configurationId);
               assert.equal(releaseData.configHash, sha256Hex(boxToml));
               assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
-              assert.doesNotMatch(boxToml, /api\.openai\.com/u);
+              assert.equal(boxToml.includes("api.openai.com"), false);
               if (custom) {
                 assert.ok(boxToml.includes("llm.example.test:443/v1/responses"));
               } else {
