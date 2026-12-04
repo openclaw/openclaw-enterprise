@@ -81,6 +81,7 @@
     "tests/integration/production-image-upgrade.test.ts",
     "tests/integration/production-upgrade-chart-inputs.test.ts",
     "tests/conformance/record-walkthrough.test.ts",
+    "tests/conformance/child-process-helpers.test.ts",
     "tests/conformance/test-files.test.ts",
     "tests/conformance/local-first-agent-profile.test.ts",
     "tests/conformance/update-contributors.test.ts",
@@ -471,6 +472,9 @@
       "path": "tests/conformance/record-walkthrough.test.ts"
     },
     {
+      "path": "tests/conformance/child-process-helpers.test.ts"
+    },
+    {
       "path": "tests/conformance/test-files.test.ts"
     },
     {
@@ -796,6 +800,7 @@
         "dev-up applies per-image overrides on top of the shared runtime image",
         "dev-up rejects a public controller port rendered by real Compose",
         "dev-up refuses an existing key destination before invoking Compose",
+        "dev-up keeps private inputs after handing them to Compose for mount preparation",
         "dev-up fails closed when bootstrap exits unsuccessfully",
         "dev-up fails closed when the worker exits before readiness",
         "dev-up preserves its precreated key when the authenticated installation check is rejected",

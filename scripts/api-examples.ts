@@ -6,6 +6,31 @@ const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const id = (prefix: string) => `${prefix}_${uuid}`;
 const time = "2026-10-01T12:00:00.000Z";
 const namespaceId = id("ns");
+const installation = {
+  installationId: "123",
+  accountId: "456",
+  accountLogin: "example",
+  accountType: "Organization",
+  permissions: { metadata: "read", contents: "read" },
+  suspended: false,
+  tokenUrl: "https://api.github.com/app/installations/123/access_tokens",
+};
+const discoveredApp = { appId: "789", appName: "Example App", installations: [installation] };
+const githubClient = {
+  kind: "github-app",
+  id: "ccr_423e4567-e89b-42d3-a456-426614174000",
+  registrationId: "523e4567-e89b-42d3-a456-426614174000",
+  displayName: discoveredApp.appName,
+  appId: discoveredApp.appId,
+  installations: discoveredApp.installations,
+  allowedTokenUrls: [installation.tokenUrl],
+  createdAt: time,
+};
+const discoveredRepo = { repositoryId: "234", repository: "example/site" };
+const repoGrant = {
+  ...discoveredRepo,
+  namespaces: [{ namespaceId, access: "read" }],
+};
 const agentId = id("agt");
 const configurationId = id("cfg");
 const revisionId = id("rev");
@@ -183,11 +208,6 @@ const publishedPluginRelease = {
   unsupported: [],
 };
 const catalog = { plugins: [plugin], nextCursor: null };
-const repository = {
-  repositoryRef: "documentation",
-  displayName: "Documentation",
-  allowedProfiles: ["read"],
-};
 const policy = { id: id("sbp"), namespaceId, agentId, version: 1, additions: [] };
 const withdrawal = {
   namespaceId,
@@ -377,6 +397,10 @@ export const parameterExamples = {
   origin: "https://console.example.com",
   oauthClientId,
   credentialClientId: oauthClientId,
+  githubAppClientId: githubClient.id,
+  githubInstallationId: installation.installationId,
+  installationId: installation.installationId,
+  savedOnly: "true",
   connectionTemplateId,
   key: "review-1",
   expectedConfigurationId: configurationId,
@@ -455,6 +479,9 @@ export const requestExamples = {
     ...oauthClientInput,
     clientSecret: "example-client-secret",
   },
+  previewGitHubApp: { appId: discoveredApp.appId, privateKey: "example-app-private-key" },
+  updateGitHubAppInstallations: { version: uuid, installations: [installation] },
+  updateGitHubAppRepositories: { version: uuid, changes: [repoGrant] },
   rotateCredentialClient: { kind: "oauth2", clientSecret: "replacement-example-client-secret" },
   deployAgent: {},
   deployAgentFirst: {
@@ -637,6 +664,16 @@ export const responseExamples = {
   discoverConnectionTemplate: discovered,
   listCredentialClients: [oauthClient],
   createCredentialClient: oauthClient,
+  previewGitHubApp: discoveredApp,
+  listGitHubAppInstallations: { ...discoveredApp, approved: [installation], version: uuid },
+  updateGitHubAppInstallations: githubClient,
+  listGitHubAppRepositories: {
+    version: uuid,
+    installation,
+    repositories: [discoveredRepo],
+    limits: [repoGrant],
+  },
+  updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   bootstrapInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
@@ -863,8 +900,6 @@ export const responseExamples = {
     tools: { enabled: true, approval: ["all_actions"], reviewer: ["human"] },
     toolDefaults: { enabled: true, approval: ["all_actions"], reviewer: ["human"] },
   },
-  listRepositoryOptions: [repository],
-  listAgentRepositoryOptions: [repository],
   listAgentStandingApprovalScopes: [],
   listAgentStandingApprovals: [],
   getAgentSandboxPolicy: {
@@ -1074,3 +1109,39 @@ export const errorExamples = {
   504: ["GATEWAY_TIMEOUT", "The runtime request timed out."],
 } satisfies Record<number, readonly [string, string]>;
 export const meta = { requestId: id("req") };
+
+const pickerMeta = {
+  ...meta,
+  githubInstallations: [
+    {
+      githubAppClientId: githubClient.id,
+      clientName: githubClient.displayName,
+      githubInstallationId: installation.installationId,
+      accountLogin: installation.accountLogin,
+    },
+  ],
+};
+export const repositoryOptionsExamples = {
+  accounts: {
+    summary: "Omit both IDs to see the available GitHub accounts",
+    value: { data: [], meta: pickerMeta },
+  },
+  example: {
+    summary: "Send both IDs from one pair to see its repositories",
+    value: {
+      data: [
+        {
+          repositoryRef: discoveredRepo.repositoryId,
+          displayName: discoveredRepo.repository,
+          allowedProfiles: ["github-repository"],
+          githubSelection: {
+            repository: discoveredRepo.repository,
+            access: "read",
+            review: "a".repeat(64),
+          },
+        },
+      ],
+      meta: pickerMeta,
+    },
+  },
+};

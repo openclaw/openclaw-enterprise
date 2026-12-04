@@ -104,9 +104,10 @@ leaves committed SQL in place.
 
 Before an image-only return, keep writers stopped, preserve the database and
 [reconcile accepted and uncertain operations](upgrade-baseline.md#restore-the-retained-candidate-database).
-On an isolated copy, verify the exact return image reads retained state. For
-each Agent revision that can run after the switch, verify it enforces the saved
-credential policy and can withdraw any binding. If you cannot verify this, do not switch.
+On an isolated copy, verify the return image reads retained state. For OpenShell,
+[check saved policies](upgrade-dispositions.md#check-a-saved-openshell-policy).
+For every runnable revision, verify enforcement and withdrawal of each binding.
+If uncertain, do not switch.
 If migration history is unsupported, [verify a compatible recovery point](upgrade-baseline.md#record-the-database).
 Before reopening traffic, confirm all accepted writes survived.
 

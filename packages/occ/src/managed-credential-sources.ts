@@ -12,12 +12,15 @@ import {
   type CredentialSourceMetadata,
   type CredentialSourceReference,
   type GitHubAppInstallationCredentialSource,
+  type GitHubAppRepositorySelection,
   type Namespace,
   type PluginDriver,
   type SourceProviderPresetId,
+  type StaticSourceRegistrationInput,
   type SourceRegistrationInput,
   type SourceUpdate,
   type SecretDriver,
+  type GitHubAppRegistration,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -41,6 +44,7 @@ import {
   DependencyUnavailableError,
   DriverSelectionError,
   NamespaceNotReadyError,
+  PostgresCommitOutcomeUnknownError,
   ResourceStateConflictError,
   RetryLaterError,
   ScopeViolationError,
@@ -56,7 +60,7 @@ import type { TokenServiceInstance } from "./ports/token-service.ts";
 import { lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 type CreateStaticCredentialSourceInput = Omit<
-  Extract<SourceRegistrationInput, { type: "static" }>,
+  StaticSourceRegistrationInput,
   "namespaceId" | "config"
 > & {
   readonly providerPreset?: string;
@@ -65,10 +69,26 @@ type CreateStaticCredentialSourceInput = Omit<
 
 export type CreateManagedCredentialSourceInput =
   | CreateStaticCredentialSourceInput
-  | Omit<
-      Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
-      "namespaceId" | "deploymentPermissions"
-    >;
+  | {
+      readonly type: "github-app-installation";
+      readonly name: string;
+      readonly credentialClientId: string;
+      readonly repositoryRefs: readonly string[];
+    };
+
+export interface DeploymentGitHubAppSource {
+  readonly credentialClientId: string;
+  readonly scope: GitHubAppRepositorySelection;
+  readonly matches: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean;
+}
+
+export interface ConfiguredGitHubApp {
+  readonly registration: GitHubAppRegistration;
+  resolveScope(
+    namespaceId: string,
+    repositoryRefs: readonly string[],
+  ): GitHubAppRepositorySelection;
+}
 
 export type UpdateManagedCredentialSourceInput =
   | (SourceUpdate & { readonly providerPreset?: string | null })
@@ -134,6 +154,18 @@ interface ManagedCredentialSourceDependencies {
 export function createManagedCredentialSources(dependencies: ManagedCredentialSourceDependencies) {
   let tokenServiceInstance: Readonly<TokenServiceInstance> | undefined;
 
+  let github: { owner: TokenServiceDriver; app: ConfiguredGitHubApp } | undefined;
+
+  function bindGitHubApp(owner: TokenServiceDriver, app: ConfiguredGitHubApp | undefined) {
+    github = app ? { owner, app } : undefined;
+  }
+
+  function githubAppRegistration() {
+    return github && github.owner === ownedTokenServiceDriver()
+      ? github.app.registration
+      : undefined;
+  }
+
   async function activateTokenServiceInstance(
     driverId: string,
     storeIdentity: string,
@@ -149,6 +181,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       }),
     );
     tokenServiceInstance = selected;
+    github = undefined;
     return selected.id;
   }
 
@@ -182,10 +215,13 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
   async function enrollManagedCredentialSource(
     principalId: string,
     namespaceId: string,
-    input: CreateManagedCredentialSourceInput,
+    input:
+      | CreateManagedCredentialSourceInput
+      | (DeploymentGitHubAppSource & {
+          readonly type: "deployment";
+          readonly name: string;
+        }),
     audit: (resource: CredentialSourceReference, phase?: "registration_started") => AuditEvent,
-    acceptGitHubAppSource?: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean,
-    deploymentPermissions?: Readonly<Record<string, string>>,
   ): Promise<Readonly<CredentialSourceMetadata>> {
     dependencies.transactions.requireIndependentMutation("Credential source creation");
     namespaceIdentity(namespaceId);
@@ -245,35 +281,45 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     const providerPreset = staticInput?.providerPreset;
     const config =
       providerPreset === undefined ? {} : { [SOURCE_PROVIDER_PRESET_CONFIG_KEY]: providerPreset };
-    const registration: SourceRegistrationInput =
-      input.type === "static"
-        ? {
-            type: "static",
-            namespaceId,
-            name: input.name,
-            ...(input.connectionTemplateId === undefined
-              ? {}
-              : { connectionTemplateId: input.connectionTemplateId }),
-            lifecycleConfig: input.lifecycleConfig,
-            secret: input.secret,
-            config,
-          }
-        : {
-            type: input.type,
-            name: input.name,
-            clientId: input.clientId,
-            repositoryRefs: input.repositoryRefs,
-            namespaceId,
-            ...(deploymentPermissions && { deploymentPermissions }),
-          };
+    let registration: SourceRegistrationInput;
+    if (input.type === "static") {
+      registration = {
+        type: "static",
+        namespaceId,
+        name: input.name,
+        ...(input.connectionTemplateId === undefined
+          ? {}
+          : { connectionTemplateId: input.connectionTemplateId }),
+        lifecycleConfig: input.lifecycleConfig,
+        secret: input.secret,
+        config,
+      };
+    } else {
+      if (!github || github.owner !== owner) {
+        throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
+      }
+      registration = {
+        type: "github-app-installation",
+        name: input.name,
+        credentialClientId: input.credentialClientId,
+        namespaceId,
+        scope:
+          input.type === "deployment"
+            ? input.scope
+            : github.app.resolveScope(namespaceId, input.repositoryRefs),
+        deployment: input.type === "deployment",
+      };
+    }
     const created = await driverOperation(
       () =>
         owner.createSource(registration, AbortSignal.timeout(dependencies.tokenServiceTimeoutMs)),
       "TokenService",
+      { preserveCommitOutcome: registration.type === "github-app-installation" },
     ).catch((error: unknown) => {
       if (
         registration.type === "github-app-installation" &&
-        error instanceof DependencyUnavailableError
+        error instanceof DependencyUnavailableError &&
+        !(error instanceof PostgresCommitOutcomeUnknownError)
       ) {
         throw new RetryLaterError("githubRepositoryEnrollment");
       }
@@ -301,9 +347,9 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     } else if (
       registration.type === "github-app-installation" &&
       created.type === "github-app-installation" &&
-      created.clientId === registration.clientId
+      created.credentialClientId === registration.credentialClientId
     ) {
-      if (acceptGitHubAppSource !== undefined && !acceptGitHubAppSource(created)) {
+      if (input.type === "deployment" && !input.matches(created)) {
         const ref = credentialSourceRef(created);
         await dependencies.transactions
           .transact(async (state) => {
@@ -371,12 +417,11 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     const client = draftState
       ? await draftState.credentialClients.lock(clientId)
       : await dependencies.transactions.read((state) => state.credentialClients.find(clientId));
-    const registration = ownedTokenServiceDriver().githubAppRegistration;
+    const registration = githubAppRegistration();
     if (
       client?.kind !== "github-app" ||
       !registration ||
       client.appId !== registration.appId ||
-      !client.allowedTokenUrls.includes(registration.tokenUrl) ||
       (appId !== undefined && client.appId !== appId) ||
       (client.namespaceId !== undefined && client.namespaceId !== namespaceId) ||
       client.tokenServiceInstanceId !== currentTokenServiceInstanceId()
@@ -385,22 +430,25 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         "Select a GitHub App Client available in this Namespace for the approved installation and selected TokenService.",
       );
     }
+    // A Client saved without this token URL is never trusted with it.
+    if (!client.allowedTokenUrls.includes(registration.tokenUrl)) {
+      throw new ResourceStateConflictError(
+        "The selected GitHub App Client is not approved for the configured installation token URL. Register the GitHub App Client again and select the new Client on the Agent.",
+      );
+    }
   }
 
   async function prepareDeploymentGitHubAppSource(
     principalId: string,
     namespaceId: string,
-    input: {
-      readonly clientId: string;
-      readonly appId: string;
-      readonly installationId: string;
-      readonly repositoryRefs: readonly string[];
-      readonly permissions: Readonly<Record<string, string>>;
-      readonly matches: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean;
-    },
+    input: DeploymentGitHubAppSource,
   ): Promise<string> {
     const instanceId = currentTokenServiceInstanceId();
-    await validateDeploymentGitHubAppClient(namespaceId, input.clientId, input.appId);
+    await validateDeploymentGitHubAppClient(
+      namespaceId,
+      input.credentialClientId,
+      input.scope.appId,
+    );
     const eligibleSources = await dependencies.transactions.read(async (state) =>
       (await state.credentialSources.listCredentialSources(namespaceId)).filter(
         (source) =>
@@ -408,9 +456,9 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
           source.type === "github-app-installation" &&
           source.state === "ready" &&
           source.tokenServiceInstanceId === instanceId &&
-          source.clientId === input.clientId &&
-          source.scope.appId === input.appId &&
-          source.scope.installationId === input.installationId &&
+          source.credentialClientId === input.credentialClientId &&
+          source.scope.appId === input.scope.appId &&
+          source.scope.installationId === input.scope.installationId &&
           input.matches(source),
       ),
     );
@@ -448,10 +496,9 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       principalId,
       namespaceId,
       {
-        type: "github-app-installation",
-        clientId: input.clientId,
+        ...input,
+        type: "deployment",
         name: `GitHub repository access ${crypto.randomUUID()}`,
-        repositoryRefs: input.repositoryRefs,
       },
       (resource, phase) => ({
         id: `aud_${crypto.randomUUID()}`,
@@ -466,8 +513,6 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         outcome: "success",
         ...(phase === undefined ? {} : { details: { phase } }),
       }),
-      input.matches,
-      input.permissions,
     );
     return source.id;
   }
@@ -1025,6 +1070,8 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
 
   return {
     activateTokenServiceInstance,
+    bindGitHubApp,
+    githubAppRegistration,
     cleanupDeploymentSources,
     currentTokenServiceInstanceId,
     ownedTokenServiceDriver,

@@ -17,17 +17,24 @@ Compose/Kubernetes installations. Results gate neither merge nor publication.
 
 ## Trigger
 
-| Trigger                                            | Jobs selected                                                                     |
-| -------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Schedule on `main`, every 6 hours at minute 17 UTC | All four groups                                                                   |
-| Manual on `main` with blank `test_file` or `all`   | All four groups                                                                   |
-| Manual on `main` with an exact `test_file`         | Jobs that run that file                                                           |
-| Eligible PR with `full-qa`                         | All four groups                                                                   |
-| Eligible PR with only `qa-openshell-compose`       | Compose OpenShell first-Agent job only                                            |
-| Eligible PR with only `qa-openshell-k3d`           | Kubernetes OpenShell first-Agent job only                                         |
-| Eligible PR with `qa-keycloak-installation`        | Keycloak installation shard only                                                  |
-| Eligible PR with `qa-openclaw-model-ui`            | Kubernetes / OpenClaw / `model-ui` only                                           |
-| Push to `main`, when `QA_ADVISORY_ON_PUSH=true`    | QA matrix, native Agent browser and all OpenShell jobs; no local installation job |
+| Trigger                                            | Jobs selected                                                   |
+| -------------------------------------------------- | --------------------------------------------------------------- |
+| Schedule on `main`, every 6 hours at minute 17 UTC | All jobs, including both native Podman jobs                     |
+| Manual on `main` with blank `test_file` or `all`   | All jobs, including both native Podman jobs                     |
+| Manual on `main` with an exact `test_file`         | Matching non-Podman jobs                                        |
+| Eligible PR with `full-qa`                         | All jobs, including both native Podman jobs                     |
+| Eligible PR with only `qa-openshell-compose`       | Compose OpenShell first-Agent job only                          |
+| Eligible PR with only `qa-openshell-k3d`           | Kubernetes OpenShell first-Agent job only                       |
+| Eligible PR with `qa-keycloak-installation`        | Keycloak installation shard only                                |
+| Eligible PR with `qa-openclaw-model-ui`            | Kubernetes / OpenClaw / `model-ui` only                         |
+| Push to `main`, when `QA_ADVISORY_ON_PUSH=true`    | All except local installation. Includes both native Podman jobs |
+
+The two native rootful Podman jobs run only on a full advisory. `dev-up-podman`
+checks rollback, cancellation, cleanup and private Envoy TLS without a model
+credential. The Podman `qa-matrix` job runs Compose with OpenShell and OpenClaw
+`model-ui`. Only that job materializes the OpenAI key for the Podman matrix.
+A specific manual file or a focused label cannot select either Podman job.
+Fork PRs are ineligible.
 
 Maintainers label reviewed same-repository PRs. Dependabot authors and triggers
 are ineligible. Narrow labels combine. `full-qa` selects `console-secrets` on Codex,
@@ -59,9 +66,9 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 
 | Scenario                               | In advisory         | Presets         | Checks                                                                                                                                                                           |
 | -------------------------------------- | ------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model-ui`                             | Focused label only  | OpenClaw        | Real model turn and native browser response.                                                                                                                                     |
+| `model-ui`                             | Focused and Podman  | OpenClaw        | Real model turn and native browser response.                                                                                                                                     |
 | `scratch-volume`                       | Yes — OpenShell job | Codex           | Admitted scratch and workspace access through real tools, frozen selection, and missing/wrong-UID claim refusal.                                                                 |
-| `scim-staging`                         | No                  | None            | [Provision and remove a User and Group](../../guides/deploy/scim-users.md#test-a-disposable-staging-installation).                                                               |
+| `scim-staging`                         | No                  | None            | [Provisioning lifecycle](../../guides/deploy/scim-users.md#test-a-disposable-staging-installation).                                                                              |
 | `oidc-agent-chat`                      | Yes, separate job   | OpenClaw        | First-login Default user enrollment, returning Keycloak sign-in, signed admission claims, owner creation and deployment, browser reply, administrative and sibling-Agent denial. |
 | `console-secrets`                      | Yes (Codex)         | OpenClaw, Codex | Create and manage Console Secrets referenced by Agent drafts; Namespace deletion refusal identifies the deployed Agent and links its cleanup controls.                           |
 | `agent-audit`                          | Yes (Compose)       | Codex           | Exact Agent grant; links to the deployed Agent's queue, claim and result records; record for a successful Agent read.                                                            |
@@ -370,6 +377,7 @@ link and attempt-specific results.
 | Results                                             | Where to look                                                                                                                               |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | QA matrix stages (`passed`, `failed`, or `blocked`) | `matrix.json` in `qa-advisory-<installation>-<preset>-<run-id>-<attempt>`                                                                   |
+| Podman QA matrix stages                             | `matrix.json` in `qa-advisory-podman-<run-id>-<attempt>`                                                                                    |
 | OpenShell tests                                     | `qa-advisory-<test-file-basename>-openshell` (omit `.test.mjs` or `.test.ts`)                                                               |
 | Native Agent browser                                | `qa-advisory-oidc-agent-chat-gateway-routing`; [browser media and review procedure](../native-agent-browser.md#collect-ci-browser-evidence) |
 | Local installation tests                            | `qa-advisory-local-installation-<test-file-basename>-dev-up-k3d`                                                                            |

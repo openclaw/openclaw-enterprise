@@ -139,6 +139,9 @@ backend:
     # Mount a dedicated administrator mTLS Secret only in API and worker.
     # Keys: ca.crt, tls.crt, tls.key. Configure the Backend paths separately.
     clientSecretName: ""
+    # Optional separate operator mTLS Secret for the API only. Set the Backend's
+    # operatorTls paths to /etc/openclaw/openshell-operator/tls.crt and tls.key.
+    operatorSecretName: ""
   chatgpt:
     enabled: false
     secretName: occ-chatgpt-admin

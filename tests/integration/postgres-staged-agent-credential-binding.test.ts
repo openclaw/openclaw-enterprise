@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -39,6 +40,7 @@ import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-s
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
+  ANY_EXECUTABLE,
   ConfigurationValidationError,
   injectionRequestMatch,
   type AgentRevision,
@@ -3733,10 +3735,10 @@ test(
             namespaceId,
             name: "Box Linear Direct OAuth",
             connectionTemplateId: linearTemplateId,
+            credentialClientId: linearOAuthClient.id,
             consent: {
               kind: "connection_template",
               version: 1,
-              oauthClientId: linearOAuthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4344,6 +4346,18 @@ test(
           host: "*.crm.example",
           ports: [{ from: 443, to: 443 }],
         };
+        const crmGlobGrant = {
+          id: "crm-glob",
+          binary: "/usr/bin/*",
+          host: "api.crm.example",
+          ports: [{ from: 443, to: 443 }],
+        };
+        const crmWildcardOtherPortGrant = {
+          id: "crm-wildcard-8443",
+          binary: "/usr/bin/curl",
+          host: "*.crm.example",
+          ports: [{ from: 8443, to: 8443 }],
+        };
         const billingGrant = {
           id: "billing-api",
           binary: "/usr/bin/curl",
@@ -4369,6 +4383,8 @@ test(
             crmGrant,
             crmAlternateGrant,
             crmWildcardGrant,
+            crmGlobGrant,
+            crmWildcardOtherPortGrant,
             billingGrant,
             slackGrant,
           ],
@@ -4561,10 +4577,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Billing OAuth Direct Source",
             connectionTemplateId: billingTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: billingTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4675,10 +4691,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Plugin-Only OAuth Source",
             connectionTemplateId: pluginOnlyOAuthTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: pluginOnlyOAuthTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4718,10 +4734,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Unverified OAuth Source",
             connectionTemplateId: unverifiedOAuthTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: unverifiedOAuthTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4798,10 +4814,10 @@ test(
             namespaceId: directNamespaceId,
             name: "MCP Discovery Source",
             connectionTemplateId: mcpTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: 1,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -5379,25 +5395,86 @@ test(
         ).data;
         assert.equal(savedDirectOnlyPolicy.additions.length, 1);
 
-        // 7. OpenShell executable-scoped admission rejections (missing grant, wildcard, multi-binary).
+        // 7. On OpenShell the Template is the only approval. Every process in the Sandbox may use
+        // a direct route, and each saved exact rule for its host loses port 443, whatever its
+        // executable. A saved wildcard rule that covers the host is refused.
         const networkingPath = `${directBase}/agents/${openclawAgent.id}/sandbox-policy/networking`;
-        await directRequest("PATCH", `${networkingPath}/editing`, { enabled: true }, 200);
+        const deployOpenClaw = async () => {
+          const deployed = (
+            await directRequest(
+              "POST",
+              `${directBase}/agents/${openclawAgent.id}/deploy`,
+              {},
+              202,
+              defaultOpenShellApp,
+            )
+          ).data;
+          const stored = await state.read((view) =>
+            view.revisions.findRevision(directNamespaceId, openclawAgent.id, deployed.id),
+          );
+          assert.ok(stored?.credentialDeployment);
+          return stored.credentialDeployment;
+        };
+        const directL4 = (policy: NonNullable<AgentRevision["credentialDeployment"]>) =>
+          policy.networkAccessPolicy.allowed.filter(
+            ({ host, requestPolicy }) =>
+              requestPolicy === undefined &&
+              (host === "api.crm.example" || host === "api.billing.example"),
+          );
 
-        const missingGrant = await directRequest(
-          "POST",
-          `${directBase}/agents/${openclawAgent.id}/deploy`,
-          {},
-          409,
+        const withoutRule = await deployOpenClaw();
+        const directRoutes = withoutRule.injectionPolicies
+          .filter(({ bindingRef }) => bindingRef.startsWith("credential_source:"))
+          .flatMap(({ allowedRequests }) => allowedRequests);
+        assert.ok(directRoutes.length >= 2);
+        for (const request of directRoutes) {
+          assert.equal(request.binary, ANY_EXECUTABLE);
+          assert.ok(
+            withoutRule.networkAccessPolicy.allowed.some((allowed) =>
+              isDeepStrictEqual(allowed, injectionRequestMatch(request)),
+            ),
+          );
+        }
+        assert.deepEqual(directL4(withoutRule), []);
+
+        await directRequest("PATCH", `${networkingPath}/editing`, { enabled: true }, 200);
+        await directRequest(
+          "PUT",
+          networkingPath,
+          {
+            expectedVersion: 1,
+            additions: [
+              crmGrant,
+              crmAlternateGrant,
+              billingGrant,
+              crmGlobGrant,
+              crmWildcardOtherPortGrant,
+            ],
+          },
+          200,
         );
-        assert.match(
-          missingGrant.error.message,
-          /one exact, unambiguous network grant on port 443/,
+        const withRules = await deployOpenClaw();
+        // A rule that names a glob executable is an ordinary saved rule: it loses port 443 on the
+        // direct host like any other. A wildcard rule that does not reach port 443 stays as saved.
+        assert.deepEqual(
+          withRules.networkAccessPolicy.allowed.filter(({ host }) => host === "*.crm.example"),
+          [{ binary: "/usr/bin/curl", host: "*.crm.example", ports: [{ from: 8443, to: 8443 }] }],
         );
+        assert.deepEqual(directL4(withRules), [
+          {
+            binary: "/usr/bin/curl",
+            host: "api.crm.example",
+            ports: [
+              { from: 80, to: 442 },
+              { from: 444, to: 445 },
+            ],
+          },
+        ]);
 
         await directRequest(
           "PUT",
           networkingPath,
-          { expectedVersion: 1, additions: [crmWildcardGrant, billingGrant] },
+          { expectedVersion: 2, additions: [crmWildcardGrant, billingGrant] },
           200,
         );
         const wildcardDenied = await directRequest(
@@ -5406,23 +5483,9 @@ test(
           {},
           409,
         );
-        assert.match(wildcardDenied.error.message, /wildcard host additions/);
-
-        await directRequest(
-          "PUT",
-          networkingPath,
-          { expectedVersion: 2, additions: [crmGrant, crmAlternateGrant, billingGrant] },
-          200,
-        );
-        const multiBinaryDenied = await directRequest(
-          "POST",
-          `${directBase}/agents/${openclawAgent.id}/deploy`,
-          {},
-          409,
-        );
-        assert.match(
-          multiBinaryDenied.error.message,
-          /one exact, unambiguous network grant on port 443/,
+        assert.equal(
+          wildcardDenied.error.message,
+          "A saved wildcard network rule covers a direct credential host. Make the rule exact or remove it.",
         );
 
         await directRequest(
@@ -5533,18 +5596,6 @@ test(
             201,
           )
         ).data;
-        await directRequest(
-          "PATCH",
-          `${directBase}/agents/${zaiAliasAgent.id}/sandbox-policy/networking/editing`,
-          { enabled: true },
-          200,
-        );
-        await directRequest(
-          "PUT",
-          `${directBase}/agents/${zaiAliasAgent.id}/sandbox-policy/networking`,
-          { expectedVersion: 1, additions: [crmGrant] },
-          200,
-        );
         const zaiAliasCollision = await directRequest(
           "POST",
           `${directBase}/agents/${zaiAliasAgent.id}/deploy`,
@@ -5585,18 +5636,6 @@ test(
             201,
           )
         ).data;
-        await directRequest(
-          "PATCH",
-          `${directBase}/agents/${reverseZaiAgent.id}/sandbox-policy/networking/editing`,
-          { enabled: true },
-          200,
-        );
-        await directRequest(
-          "PUT",
-          `${directBase}/agents/${reverseZaiAgent.id}/sandbox-policy/networking`,
-          { expectedVersion: 1, additions: [crmGrant] },
-          200,
-        );
         const reverseZaiCollision = await directRequest(
           "POST",
           `${directBase}/agents/${reverseZaiAgent.id}/deploy`,
@@ -5655,18 +5694,6 @@ test(
             201,
           )
         ).data;
-        await directRequest(
-          "PATCH",
-          `${directBase}/agents/${pluginCollisionAgent.id}/sandbox-policy/networking/editing`,
-          { enabled: true },
-          200,
-        );
-        await directRequest(
-          "PUT",
-          `${directBase}/agents/${pluginCollisionAgent.id}/sandbox-policy/networking`,
-          { expectedVersion: 1, additions: [crmGrant] },
-          200,
-        );
         const pluginEnvCollision = await directRequest(
           "POST",
           `${directBase}/agents/${pluginCollisionAgent.id}/deploy`,
@@ -5957,14 +5984,14 @@ test(
             bindingRef: `credential_source:${crmSource.id}`,
             allowedRequests: [
               {
-                binary: "/usr/bin/curl",
+                binary: ANY_EXECUTABLE,
                 host: "api.crm.example",
                 ports: [{ from: 443, to: 443 }],
                 requestPolicy: { type: "http", method: "POST", path: "/v1/contacts" },
                 presentation: { header: "authorization" },
               },
               {
-                binary: "/usr/bin/curl",
+                binary: ANY_EXECUTABLE,
                 host: "api.crm.example",
                 ports: [{ from: 443, to: 443 }],
                 requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/**" },
@@ -5981,14 +6008,14 @@ test(
             bindingRef: `credential_source:${billingSource.id}`,
             allowedRequests: [
               {
-                binary: "/usr/bin/curl",
+                binary: ANY_EXECUTABLE,
                 host: "api.billing.example",
                 ports: [{ from: 443, to: 443 }],
                 requestPolicy: { type: "http", method: "GET", path: "/v2/invoices/**" },
                 presentation: { header: "authorization" },
               },
               {
-                binary: "/usr/bin/curl",
+                binary: ANY_EXECUTABLE,
                 host: "api.billing.example",
                 ports: [{ from: 443, to: 443 }],
                 requestPolicy: { type: "http", method: "POST", path: "/v2/invoices/**" },
@@ -5998,7 +6025,7 @@ test(
           },
         );
 
-        // 9. Admit Dedicated Codex draft with OpenShell executable-scoped direct bindings.
+        // 9. Admit a Dedicated Codex draft with direct bindings and no saved network rule.
         const codexAgent = (
           await directRequest(
             "POST",
@@ -6017,18 +6044,6 @@ test(
             201,
           )
         ).data;
-        await directRequest(
-          "PATCH",
-          `${directBase}/agents/${codexAgent.id}/sandbox-policy/networking/editing`,
-          { enabled: true },
-          200,
-        );
-        await directRequest(
-          "PUT",
-          `${directBase}/agents/${codexAgent.id}/sandbox-policy/networking`,
-          { expectedVersion: 1, additions: [crmGrant, billingGrant] },
-          200,
-        );
         const admittedCodex = (
           await directRequest("POST", `${directBase}/agents/${codexAgent.id}/deploy`, {}, 202)
         ).data;
@@ -6240,7 +6255,7 @@ test(
           label: string,
           sourceId: string,
           environment: string,
-          grant: object,
+          grant?: object,
         ) => {
           const agent = (
             await directRequest(
@@ -6256,19 +6271,21 @@ test(
               201,
             )
           ).data;
-          const agentPath = `${directBase}/agents/${agent.id}`;
-          await directRequest(
-            "PATCH",
-            `${agentPath}/sandbox-policy/networking/editing`,
-            { enabled: true },
-            200,
-          );
-          await directRequest(
-            "PUT",
-            `${agentPath}/sandbox-policy/networking`,
-            { expectedVersion: 1, additions: [grant] },
-            200,
-          );
+          if (grant) {
+            const agentPath = `${directBase}/agents/${agent.id}`;
+            await directRequest(
+              "PATCH",
+              `${agentPath}/sandbox-policy/networking/editing`,
+              { enabled: true },
+              200,
+            );
+            await directRequest(
+              "PUT",
+              `${agentPath}/sandbox-policy/networking`,
+              { expectedVersion: 1, additions: [grant] },
+              200,
+            );
+          }
           return agent;
         };
 
@@ -6362,10 +6379,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Ledger OAuth Direct Source",
             connectionTemplateId: ledgerTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: ledgerTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -6382,7 +6399,6 @@ test(
           "Moved issuer",
           ledgerSource.id,
           "LEDGER_API_TOKEN",
-          billingGrant,
         );
         await directRequest(
           "PATCH",
@@ -6409,7 +6425,6 @@ test(
           "Source leaving",
           leavingSource.id,
           "CRM_API_TOKEN",
-          crmGrant,
         );
         await pool.query("UPDATE occ.credential_sources SET state='deleting' WHERE id=$1", [
           leavingSource.id,
@@ -6507,12 +6522,138 @@ test(
           | undefined;
         assert.equal(typeof sourceRevisionResolver, "function");
 
+        const target = {
+          installationId: controller.installation.id,
+          namespaceId: directNamespaceId,
+          agentId: storedOpenClaw.agentId,
+          revisionId: storedOpenClaw.id,
+        };
+        const checkRender = (selection: typeof target, status: number) => {
+          const child = spawnSync(
+            process.execPath,
+            [
+              join(import.meta.dirname, "../../scripts/check-openshell-return-policy.ts"),
+              "--installation-id",
+              selection.installationId,
+              "--namespace-id",
+              selection.namespaceId,
+              "--agent-id",
+              selection.agentId,
+              "--revision-id",
+              selection.revisionId,
+            ],
+            {
+              encoding: "utf8",
+              env: { ...process.env, OCC_DATABASE_URL: databaseUrl, OCC_DATABASE_AUTH: "password" },
+              timeout: 30000,
+            },
+          );
+          assert.ifError(child.error);
+          assert.equal(child.status, status, child.stdout);
+          return JSON.parse(child.stdout) as unknown;
+        };
+        const check = "openshell-saved-policy-render";
+        // The exact retained row is readable, but it is not yet the active selection.
+        assert.deepEqual(checkRender(target, 1), {
+          check,
+          result: "inconclusive",
+          reason: "agent-or-active-revision-mismatch",
+        });
         await pool.query(
           `UPDATE occ.agents
              SET active_revision_id = $1, desired_runtime_state = 'running'
            WHERE namespace_id = $2 AND id = $3`,
           [admittedOpenClaw.id, directNamespaceId, openclawAgent.id],
         );
+        assert.deepEqual(checkRender(target, 0), {
+          check,
+          result: "rendered",
+          target,
+          modes: { occ: "rendered", openshell: "rendered" },
+        });
+        assert.deepEqual(checkRender({ ...target, installationId: randomUUID() }, 1), {
+          check,
+          result: "inconclusive",
+          reason: "installation-mismatch",
+        });
+
+        // Simulate a retained revision from a different release. Its routes compile
+        // on their own, but its saved defaults already allow the direct destination.
+        const snapshot = storedOpenClaw.sandboxPolicy;
+        assert.ok(snapshot);
+        const overlapping = { ...target, revisionId: `rev_${randomUUID()}` };
+        await state.transact(async (unit) => {
+          const previous = await unit.revisions.listRevisions(
+            directNamespaceId,
+            storedOpenClaw.agentId,
+          );
+          await unit.revisions.createRevision({
+            ...storedOpenClaw,
+            id: overlapping.revisionId,
+            revision: Math.max(...previous.map((row) => row.revision)) + 1,
+            sandboxPolicy: {
+              ...snapshot,
+              defaults: {
+                ...snapshot.defaults,
+                overlap: { name: "overlap", endpoints: [{ host: crmGrant.host, ports: [443] }] },
+              },
+            },
+          });
+          const active = await unit.agents.compareAndSetActiveRevision(
+            directNamespaceId,
+            target.agentId,
+            target.revisionId,
+            overlapping.revisionId,
+          );
+          assert.equal(active?.activeRevisionId, overlapping.revisionId);
+        });
+        try {
+          assert.deepEqual(checkRender(overlapping, 1), {
+            check,
+            result: "rejected",
+            target: overlapping,
+            modes: { occ: "render-rejected", openshell: "render-rejected" },
+          });
+        } finally {
+          await state.transact((unit) =>
+            unit.agents.compareAndSetActiveRevision(
+              directNamespaceId,
+              target.agentId,
+              overlapping.revisionId,
+              target.revisionId,
+            ),
+          );
+        }
+
+        // The whole-Agent fixture above overrides admission on the OpenShell pair.
+        // Its saved row decodes, but the executable-scoped OpenShell compiler rejects it.
+        const unsupported = { ...target, agentId: storedBox.agentId, revisionId: storedBox.id };
+        const selected = await state.transact((unit) =>
+          unit.agents.compareAndSetActiveRevision(
+            directNamespaceId,
+            storedBox.agentId,
+            undefined,
+            storedBox.id,
+          ),
+        );
+        assert.equal(selected?.activeRevisionId, storedBox.id);
+        try {
+          assert.deepEqual(checkRender(unsupported, 1), {
+            check,
+            result: "rejected",
+            target: unsupported,
+            modes: { occ: "compile-rejected", openshell: "compile-rejected" },
+          });
+        } finally {
+          await state.transact((unit) =>
+            unit.agents.compareAndClearActiveRevision(
+              directNamespaceId,
+              storedBox.agentId,
+              storedBox.id,
+            ),
+          );
+        }
+
         const billingSourceRef = {
           kind: "credential_source" as const,
           namespaceId: directNamespaceId,
@@ -6835,7 +6976,7 @@ test(
               requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
             };
             const crmRoute = {
-              binary: "/usr/bin/curl",
+              binary: ANY_EXECUTABLE,
               host: "api.crm.example",
               ports: [{ from: 443, to: 443 }],
               requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/current" },
@@ -6855,7 +6996,7 @@ test(
                 },
               ],
             );
-            // The broad CRM grant may retain other ports, never raw access on 443.
+            // Neither host keeps raw access on the port of its HTTP route.
             assert.deepEqual(
               saved.credentialDeployment.networkAccessPolicy.allowed.filter(
                 ({ host, ports }) =>

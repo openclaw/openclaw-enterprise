@@ -1,7 +1,7 @@
 import type {
   CredentialSourceReference,
   GitHubAppInstallationCredentialSource,
-  SourceRegistrationInput,
+  GitHubAppSourceRegistrationInput,
 } from "@openclaw-enterprise/contracts";
 import {
   ResourceStateConflictError,
@@ -13,10 +13,9 @@ import {
 import { GITHUB_APP_INSTALLATION_STRATEGY } from "../../../backends/openshell/gateway-client.ts";
 import { createGitHubAppSourceIssuer, type GitHubAppSourceIssuer } from "../github-app-issuer.ts";
 import {
-  admitGitHubAppSourceScope,
+  requireConfiguredGitHubScope,
   requireInstallationTokenUrl,
   isGitHubAppSourceScopeCurrent,
-  qualifyGitHubAppSourceScopeWithCeiling,
 } from "../github-app-source.ts";
 import { buildGitHubAppSource } from "../source-metadata.ts";
 import type { OpenShellTokenServiceOptions } from "./driver.ts";
@@ -37,10 +36,6 @@ export class OpenShellGitHub {
     this.options = options;
     this.clients = clients;
     this.issuer = createGitHubAppSourceIssuer(options.githubAppIssuerOptions);
-  }
-
-  get registration() {
-    return this.options.githubApp && this.issuer.registration(this.options.githubApp.registry);
   }
 
   async verifyKey(appId: string, key: string, signal: AbortSignal) {
@@ -69,11 +64,10 @@ export class OpenShellGitHub {
     return { client: { ...client, tokenServiceInstanceId }, workspaceId, endpoint };
   }
 
-  private assertCurrent(source: Source) {
+  assertApproved(source: Source) {
     const config = this.options.githubApp;
     if (
       !config ||
-      source.state !== "ready" ||
       source.tokenServiceInstanceId !== this.options.tokenServiceInstanceId ||
       !isGitHubAppSourceScopeCurrent(source, config.registry, config.repositoryNetworkPolicyCeiling)
     ) {
@@ -82,8 +76,11 @@ export class OpenShellGitHub {
   }
 
   async assertScope(source: Source, clients: Clients) {
-    this.assertCurrent(source);
-    const client = await clients.find(source.clientId);
+    if (source.state !== "ready") {
+      throw new ResourceStateConflictError("The GitHub App Source is not ready.");
+    }
+    this.assertApproved(source);
+    const client = await clients.find(source.credentialClientId);
     if (this.checkedClient(client, source).workspaceId !== source.backendRef?.workspaceId) {
       ownershipConflict();
     }
@@ -91,16 +88,13 @@ export class OpenShellGitHub {
 
   source(
     ref: CredentialSourceReference,
-    input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
+    input: GitHubAppSourceRegistrationInput,
   ): GitHubAppInstallationCredentialSource {
     const config = this.options.githubApp;
     if (!config) {
       throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
     }
-    const scope = qualifyGitHubAppSourceScopeWithCeiling(
-      admitGitHubAppSourceScope(input, config.registry),
-      config.repositoryNetworkPolicyCeiling,
-    );
+    const scope = requireConfiguredGitHubScope(input, config);
     const repositories = scope.repositories.map(({ repository, repositoryId }) => {
       if (!repository.includes("/") || !repositoryId) {
         throw new TokenServiceSourceInputError(
@@ -127,7 +121,10 @@ export class OpenShellGitHub {
     workspace: string,
     signal: AbortSignal,
   ) {
-    const { client, endpoint } = this.checkedClient(await clients.lock(source.clientId), source);
+    const { client, endpoint } = this.checkedClient(
+      await clients.lock(source.credentialClientId),
+      source,
+    );
     const scope = source.scope;
     const privateKey = await this.clients.reference(client, workspace, endpoint, signal);
     return {

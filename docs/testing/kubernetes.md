@@ -28,6 +28,8 @@ The tests cover installation, cleanup, workspace boundaries, NetworkPolicy,
 sandboxing, and Keycloak. Model responses are fixtures. Failed cleanup retains
 state for `occ dev down`. See [hosted execution](README.md#run-the-hosted-local-installation-lane).
 
+See [Podman verification](ci.md#native-podman-advisory).
+
 ## Kubernetes HTTP fixture
 
 Use Kubernetes 1.35+, Docker, k3d, `kubectl`, and a
