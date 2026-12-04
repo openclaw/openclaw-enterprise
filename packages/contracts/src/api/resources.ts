@@ -976,7 +976,7 @@ export const AgentCallerPermissionsResponse = Type.Object(
         }),
         agentSourcesOperate: Type.Boolean({
           description:
-            "Whether the caller can use all current Configuration and Agent Sources and any Harness credential or ServiceAccount. Requires Agent update, Configuration read and readable Agent settings. OCC checks the submitted choices again on save.",
+            "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Secret or Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
         }),
         sandboxPolicyRead: Type.Boolean({
           description:
@@ -1002,7 +1002,7 @@ export const AgentSecretPermissionsResponse = Type.Object(
       {
         operateDenied: Type.Array(Type.String({ minLength: 1 }), {
           description:
-            "Readable Namespace Secrets the caller cannot operate, sorted by ID. Requires Namespace and Configuration read. Agent editors can choose any Harness Secret. A caller who can only deploy sees denials for the current Harness Secret. Other callers receive an empty list.",
+            "Sorted IDs of readable Namespace Secrets the caller cannot operate. Callers need Namespace and Configuration read to see any IDs. Agent editors see all such IDs. Deployers without Agent update see only the current Harness Secret if denied. Other callers receive an empty list. Binding a Harness Secret requires secret:operate on that Secret.",
         }),
         unreadableOperateDenied: Type.Integer({
           minimum: 0,
