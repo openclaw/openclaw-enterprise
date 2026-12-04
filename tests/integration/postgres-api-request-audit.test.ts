@@ -946,3 +946,95 @@ test(
     }
   },
 );
+
+test(
+  "policy changes after a lost COMMIT reply preserve the original disabled descriptor",
+  postgresRequestAudit,
+  async (t) => {
+    apiRequestAuditMigrationUrl();
+    assert.ok(databaseUrl);
+    const { PostgresPlatformState } = await import("../../packages/occ/src/index.ts");
+    const { pool, principal, controller, deployAgent, inject } = await createPostgresAgentApp(t, {
+      label: "policy-replay",
+      authSecret,
+      appOptions: { agentAuditCursorSecret: authSecret },
+    });
+    const { agent, namespace } = await deployAgent("Policy replay");
+    const url = "/installation/audit-capture-policy";
+    const switches = { allowNamespaceOverride: false, allowAuditDeletion: false };
+    const off = await inject("PUT", url, { ...switches, enabled: false });
+    assert.equal(off.statusCode, 200);
+    const version = off.json().data.version;
+    const id = `aud_${randomUUID()}`;
+    const proxy = await commitAckProxy(databaseUrl);
+    const saved = async () =>
+      (
+        await pool.query(
+          "SELECT original_status,policy_version,ref FROM occ.audit_content_descriptors WHERE event_id=$1",
+          [id],
+        )
+      ).rows;
+    const expected = [{ original_status: "disabled", policy_version: version, ref: null }];
+    let changed = false;
+    const writer = new PostgresPlatformState(
+      new pg.Pool({
+        connectionString: proxy.url,
+        max: 1,
+        // pg awaits this hook on reconnect. Flip the real policy after Postgres commits,
+        // before the delivery retry acquires its connection.
+        async onConnect() {
+          if (!proxy.observedCommit || changed) {
+            return;
+          }
+          assert.deepEqual(await saved(), expected);
+          const enabled = await inject("PUT", url, {
+            ...switches,
+            enabled: true,
+            maxItemBytes: 1024,
+            capacityBytes: 8192,
+            contentRetentionDays: 1,
+          });
+          assert.equal(enabled.statusCode, 200);
+          assert.notEqual(enabled.json().data.version, version);
+          changed = true;
+        },
+      }),
+      { auditDelivery: { retryDelayMs: 5 } },
+    );
+    try {
+      proxy.arm();
+      writer.observeProtectedAudit(
+        {
+          id,
+          installationId: controller.installation.id,
+          namespaceId: namespace.id,
+          actorId: principal.id,
+          action: "agent.message.received",
+          kind: "runtime_activity",
+          occurredAt: new Date().toISOString(),
+          resource: { kind: "agent", id: agent.id, namespaceId: namespace.id },
+          outcome: "success",
+          content: [{ kind: "message_input", status: "disabled", capturePolicyVersion: version }],
+        },
+        [],
+      );
+      await waitUntil(
+        "retry after the policy change",
+        () => writer.auditDelivery.health().queuedEvents === 0,
+      );
+      assert.ok(proxy.observedCommit && changed);
+      assert.deepEqual(await saved(), expected);
+      const health = writer.auditDelivery.health();
+      assert.equal(health.unconfirmedEvents, 0);
+      assert.equal(health.lostEvents, 0);
+      assert.equal(health.lostContentItems, 0);
+      assert.ok(proxy.commits >= 2);
+    } finally {
+      try {
+        await writer.close();
+      } finally {
+        await proxy.close();
+      }
+    }
+  },
+);
