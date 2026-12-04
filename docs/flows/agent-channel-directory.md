@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
 updated: 2026-12-04
-last_updated_session: authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7
+last_updated_session: authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -22,15 +22,10 @@ stores only the selected IDs.
 - Assumptions: the caller can create an Agent or update the exact Agent or
   Configuration, and can operate the selected same-Namespace Source. The
   Installation uses Kubernetes Compute with OCC TokenService or
-  [OpenShell TokenService with API operator access](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
+  [OpenShell TokenService with operator access](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
 - Source: `apps/controller/src/console/agents/slack-directory.mts:createSlackDirectoryField`,
   `packages/occ/src/setup-discovery.ts:SetupDiscovery.lookupChannelDirectory`,
   and `apps/controller/src/drivers/channel/slack.ts:SlackChannelDriver.lookupDirectory`.
-
-Helm tells each process whether it mounted that process's operator key.
-If only the Worker has one, OCC refuses OpenShell directory lookup before
-it tries to read the Source. The API also leaves OpenShell Client registration
-unavailable. Both processes still use the same Installation file.
 
 ## Flow
 
@@ -61,8 +56,10 @@ The request names `sourceId`, the channel `provider`, optional provider-owned
 treats a request without `provider` as a Slack lookup, so clients written before
 provider selection keep working. OCC checks Agent create or exact target update
 and `operate` on that same-Namespace Credential Source. It requires a ready
-static Source with Kubernetes Compute and a TokenService that supports API lookup. OCC rejects a missing, foreign, or unsupported Source
-before credential resolution or provider I/O.
+static Source. The [same check as Gateway delivery](../../packages/occ/src/controller-composition.ts)
+verifies the selected Compute and TokenService. For an OpenShell Source,
+OCC returns `409` if the Backend lacks `operatorTls`. It skips the token read
+and the Slack request.
 
 ### 2. Read and use the current value
 
@@ -91,8 +88,8 @@ OCC repeats exact authorization before the Source owner resolves the token.
 After resolution, OCC rechecks target and Source authorization, Source readiness,
 owner identity, and Compute qualification before it gives the token and the
 validated `context` in process to the ChannelDriver. With OpenShell custody,
-TokenService reads with the API's operator certificate. If access fails, the
-ChannelDriver receives no token. Lookup does not require Worker access.
+the API uses the shared operator identity for `GetProviderCredentials`.
+If the read fails, OCC skips the Channel Driver call.
 
 The bundled Slack implementation rejects a value without the `xoxb-` bot-token
 prefix before any provider request. It requires a bot identity from `auth.test` and pages through `users.list` or
@@ -184,6 +181,7 @@ view.
 
 ## Changelog
 
+- 2026-12-04 08:58: Trace directory lookup with shared OpenShell operator access. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-12-04 01:26: Distinguish API lookup from Worker delivery. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - d6e0b1fb9d87c85d1a502d8464b0d36c9c046f5a)
 
 - 2026-12-02 19:57: Trace OpenShell operator reads for authorized directory lookup. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)

@@ -3421,8 +3421,9 @@ test(
         "tls.crt",
         "tls.key",
       ]);
+      const containers = [...(pod.initContainers ?? []), ...pod.containers];
       const mountsFor = (volumeName) =>
-        [...(pod.initContainers ?? []), ...pod.containers].flatMap((container) =>
+        containers.flatMap((container) =>
           (container.volumeMounts ?? [])
             .filter(({ name }) => name === volumeName)
             .map((mount) => ({ container: container.name, ...mount })),
@@ -3453,8 +3454,9 @@ test(
         },
       ]);
       assert.equal(
-        pod.containers[0].env.find(({ name }) => name === "OCC_CHART_OPENSHELL_OPERATOR_DIR")
-          ?.value,
+        containers
+          .find(({ name }) => name === component)
+          .env.find(({ name }) => name === "OCC_CHART_OPENSHELL_OPERATOR_DIR")?.value,
         "/etc/openclaw/openshell-operator",
       );
     }

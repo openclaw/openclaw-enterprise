@@ -1,10 +1,9 @@
 # Plan an OpenClaw Enterprise upgrade
 
-Use this checklist to preserve data across controller, runtime, Helm chart, or
-Installation changes. Follow the [production](production-upgrade.md) or
-[persistent local k3d](local-k3d-image-upgrade.md) procedure. For custom
-Compose or Compose-and-k3d environments, use the checklist as an inventory.
-They have no supported in-place upgrade command.
+Follow the [production](production-upgrade.md) or
+[persistent local k3d](local-k3d-image-upgrade.md) procedure. Use this checklist
+for inventory only on custom Compose or Compose-and-k3d installations. They
+have no supported in-place upgrade command.
 
 ## Classify the release
 
@@ -15,6 +14,8 @@ They have no supported in-place upgrade command.
 - [ ] Diff the deployed and candidate source for database migrations, Helm
       templates, Installation schema, bundled Presets, Driver settings, runtime
       dependencies, and required Kubernetes assets.
+- [ ] Before preflight, review [Worker access to the OpenShell operator key](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
+      if you set `backend.openshell.operatorSecretName`.
 - [ ] Confirm the candidate image still ships every `/app/deploy/presets/` file
       that `presets.files` names; the image helper's startup preflight stops
       before quiescence on a missing one. The helper refuses Installation
@@ -26,11 +27,10 @@ They have no supported in-place upgrade command.
       an empty `NAMESPACE` column (a
       [split-layout tenant](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations));
       the image helper's preflight stops before quiescence.
-- [ ] Before the window, render the candidate chart with your live values
+- [ ] Before maintenance, render the candidate chart with live values
       (`helm template --is-upgrade`) and
-      [correct any value it refuses](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
-      The image helper renders again and runs its startup preflight before
-      stopping anything.
+      [correct refused values](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
+      The image helper renders again and runs startup preflight before Stop.
 - [ ] Classify the release as controller-only, runtime-only, or coordinated.
       Controller-only upgrades request no Agent deployments. The new worker
       can still restart existing Agent Pods once and interrupt repository-bound

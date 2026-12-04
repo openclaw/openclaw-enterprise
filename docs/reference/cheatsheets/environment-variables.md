@@ -59,8 +59,7 @@ console uses the current origin and has no separate environment settings.
 - `OCC_CHART_OPENSHELL_AUDIT` — Chart-set flag (`true`) on the API, worker, and initialization Job (`jobs.yaml`) when audit and Gateway routing are enabled and `controlPlaneAudit.openShellExporterSecret` is set. Enables the private OTLP receiver, startup check, and OpenShell Sandbox enrollment in `legacy` mode; not an operator input. See [OpenShell network decisions](../../guides/topics/openshell-audit.md).
 - `OCC_CHART_RUNTIME_AUDIT` — Chart-set service identity and ports for the private runtime audit listener when audit and Gateway routing are enabled; not an operator input. See [production settings](../settings/production.md#control-plane-audit).
 - `OCC_CHART_GATEWAY_ROUTING` — Chart-set private Gateway identity and hostnames. Startup refuses conflicting bundled Kubernetes Compute routing; not an operator input. See [production settings](../settings/production.md).
-- `OCC_CHART_OPENSHELL_OPERATOR_MOUNTED` — Helm tells each process whether it mounted that process’s [OpenShell operator Secret](../backends.md#openshell-gateway). Shared certificate paths alone do not grant access.
-- `OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR` — Helm sets this mount directory only when the Worker has its own [OpenShell operator Secret](../backends.md#openshell-gateway). Startup checks the shared `operatorTls` paths against it.
+- `OCC_CHART_OPENSHELL_OPERATOR_DIR` — Helm sets the shared [OpenShell operator certificate directory](../backends.md#openshell-gateway) for startup checks. It is empty when `backend.openshell.operatorSecretName` is unset.
 - `OCC_CHART_STRANDS_BOX_WORKER_READINESS` — Helm sets `enabled` when both `strandsBox.workerReadiness` and `gatewayRouting.enabled` are true. Otherwise it sets `disabled` and startup refuses the bundled [Strands Box Driver](../drivers/strands-box.md).
 
 ## PostgreSQL and migrations
