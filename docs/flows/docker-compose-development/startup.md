@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-03 03:40"
-last_updated_session: "authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e"
+updated: "2026-12-03 17:25"
+last_updated_session: "authoring-run/dff1341c-df11-468e-bb2f-52c6f7b20524"
 ---
 
 # Compose development startup
@@ -318,12 +318,11 @@ images. Unlisted sources or failed pulls keep the original reference and filter.
 `developmentStatusProxyCidr` requires one non-network IPv4 `cni0` source in the
 Pod CIDR and returns `/32`. Errors stop Installation writing and trigger cleanup.
 
-`internal/occdev/kubernetes.go:writeInstallation` then selects Kubernetes Compute,
-Configuration, and Secret Drivers with native IAM; without OpenShell,
-it adds both bundled Presets and the Codex Plugin Driver after the shared Codex
-sandbox check. Its runtime sets the transport Secret prefix, gateway
-storage class, and memory limits
-of 4 GiB per gateway and 6 GiB per Harness.
+`internal/occdev/kubernetes.go:writeInstallation` selects Kubernetes Compute,
+Configuration, and Secret Drivers with native IAM. It registers the OpenClaw
+and curated Codex catalogs. Without OpenShell, it enables default Presets.
+It sets the transport Secret prefix, Gateway storage class, and memory limits
+of 4 GiB per Gateway and 6 GiB per Harness.
 
 Compose installs OpenShell in k3d operator workspace mode; see the
 [OpenShell provisioning flow](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
@@ -420,6 +419,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 17:25: Enable both plugin catalogs. (authoring-run/dff1341c-df11-468e-bb2f-52c6f7b20524 - 2666246547)
 
 - 2026-12-03 03:40: Point the worker configuration step at its TypeScript implementation. (authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e - 56d550f5bb6c5fbf39eb87b8134467b390cb0d33)
 

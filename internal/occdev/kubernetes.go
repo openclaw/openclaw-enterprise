@@ -446,6 +446,10 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"configuration": map[string]any{"id": "config-kubernetes", "configuration": map[string]any{"authentication": auth}},
 			"iam":           map[string]any{"id": "native-iam", "configuration": map[string]any{}},
 			"secret":        map[string]any{"id": "secret-kubernetes", "configuration": map[string]any{"authentication": auth}},
+			"plugin": []map[string]any{
+				{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "openai-curated"}},
+				{"id": "occ-plugin", "configuration": map[string]any{}},
+			},
 			"compute": map[string]any{"id": "compute-kubernetes", "configuration": map[string]any{
 				"authentication": auth, "images": map[string]any{"gateway": reference, "agent": reference, "requireImmutableDigest": true},
 				"resources":                   map[string]any{"gateway": gatewayResources, "agent": harnessResources, "namespace": map[string]any{"quota": map[string]string{"pods": "20"}, "containerDefaults": resources}},
@@ -461,9 +465,6 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 	if codexSeccompProfile != "" {
 		compute := config["drivers"].(map[string]any)["compute"].(map[string]any)["configuration"].(map[string]any)
 		compute["runtime"].(map[string]any)["codexSeccompProfile"] = codexSeccompProfile
-	}
-	config["drivers"].(map[string]any)["plugin"] = []map[string]any{
-		{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "openai-curated"}},
 	}
 	if s.SandboxDriver == "none" {
 		config["presets"] = map[string]any{"includeDefaults": true}
