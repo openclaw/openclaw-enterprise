@@ -898,6 +898,39 @@ test(
           1,
         );
         assert.ok(outcomes.every((h) => h.lostEvents === 0 && h.unconfirmedEvents === 0));
+        // Lose the confirmation of a quota rejection. The accepted metadata
+        // and unavailable descriptor must survive, with exactly one content loss.
+        const lostReply = await commitAckProxy(databaseUrl!);
+        const full = new PostgresPlatformState(
+          new pg.Pool({ connectionString: lostReply.url, max: 1 }),
+          { auditDelivery: { retryDelayMs: 5 } },
+        );
+        try {
+          lostReply.arm();
+          const rejected = send(full);
+          await waitUntil(
+            "reconciliation of the quota rejection",
+            () => full.auditDelivery.health().queuedEvents === 0,
+          );
+          assert.ok(lostReply.observedCommit && lostReply.commits >= 2);
+          const disposition = await pool.query(
+            "SELECT ref,original_status FROM occ.audit_content_descriptors WHERE event_id=$1",
+            [rejected],
+          );
+          assert.deepEqual(disposition.rows, [{ ref: null, original_status: "unavailable" }]);
+          assert.equal(await used(), policy.capacityBytes);
+          const health = full.auditDelivery.health();
+          assert.equal(health.lostEvents, 0);
+          assert.equal(health.unconfirmedEvents, 0);
+          assert.equal(health.lostContentItems, 1);
+        } finally {
+          try {
+            await full.close();
+          } finally {
+            await lostReply.close();
+          }
+        }
+
         // Move only these fixture items beyond their expiry boundary.
         await migrator.query(
           `UPDATE occ.audit_content_descriptors SET expires_at=now()-interval '1 second'
