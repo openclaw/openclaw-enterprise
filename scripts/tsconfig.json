@@ -57,6 +57,7 @@
     "../deploy/helm/src/*.ts",
     "../deploy/runtime/native-tools/fetch.ts",
     "../deploy/runtime/*.mts",
+    "../deploy/runtime/image-build/*.mts",
     "../docs/snippets/openshell-quickstart/**/*.mts",
     "docs-site/compute-matrix.ts",
     "docs-site/serve.ts",

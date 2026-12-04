@@ -42,7 +42,7 @@ test(
     const fromWorkspace = createRequire(join(workspacePackage, "package.json"));
     const expected = dependencies.map((dependency) => fromWorkspace.resolve(dependency));
     const materialize = fileURLToPath(
-      new URL("../../deploy/runtime/materialize-ai.mts", import.meta.url),
+      new URL("../../deploy/runtime/image-build/materialize-ai.mts", import.meta.url),
     );
 
     // Reject a link outside the store before replacing the original workspace link.

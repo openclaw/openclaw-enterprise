@@ -7,8 +7,9 @@ ARG NODE_RUNTIME_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm-slim@sha256:
 # Refresh installed Debian packages; the pinned upstream images can predate
 # security updates. Keep the full toolchain out of the final runtime.
 FROM ${NODE_BASE_IMAGE} AS node-build-base
-RUN --mount=type=bind,source=deploy/runtime/check-node.mts,target=/tmp/check-node.mts \
-    node /tmp/check-node.mts
+# Podman 4.9 keys COPY on file contents, but can reuse a RUN after a bind input changes.
+COPY deploy/runtime/image-build/check-node.mts /tmp/check-node.mts
+RUN node /tmp/check-node.mts && rm /tmp/check-node.mts
 RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
 FROM node-build-base AS curl-packages
@@ -37,8 +38,8 @@ RUN --network=none \
     sh /tmp/install-native-tools.sh
 
 FROM ${NODE_RUNTIME_BASE_IMAGE} AS node-runtime-base
-RUN --mount=type=bind,source=deploy/runtime/check-node.mts,target=/tmp/check-node.mts \
-    node /tmp/check-node.mts
+COPY deploy/runtime/image-build/check-node.mts /tmp/check-node.mts
+RUN node /tmp/check-node.mts && rm /tmp/check-node.mts
 RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
 # The credential builds need only Node and pnpm. The slim runtime base is
@@ -254,8 +255,8 @@ FROM openclaw-patched-source AS openclaw-bridge-tests
 # Run the main selection together so the upstream runner compiles the tree once.
 # Recreate .artifacts inside each offline step so cache renames stay in the writable
 # layer. Keep it on disk: tmpfs competes with the compiler and tests for memory.
-RUN --network=none --mount=type=bind,source=deploy/runtime/bridge-tests.txt,target=/tmp/bridge-tests.txt \
-    set -eu; \
+COPY deploy/runtime/image-build/bridge-tests.txt /tmp/bridge-tests.txt
+RUN --network=none set -eu; \
     rm -rf .artifacts; mkdir .artifacts; \
     export OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false; \
     run_tests() { node --import ./scripts/tsx.mjs scripts/test-projects.mts "$@"; }; \
@@ -272,10 +273,9 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     node scripts/run-tsgo-core-test-shards.mjs --ci-graphs-json '["core","core-test-packages","core-test-config-cli","core-test-gateway-other","core-test-gateway-root","core-test-gateway-server","core-test-infra","core-test-services","core-test-commands-doctor","test-root-other","core-test-plugins-platform","core-test-ui-chat","core-test-ui-app","core-test-agents-root","core-test-agents-tools","core-test-gateway-methods","core-test-other"]' \
     && rm -rf .artifacts
 # The configs resolve their paths relative to the upstream .artifacts directory.
-RUN --network=none \
-    --mount=type=bind,source=deploy/runtime/tsconfig.changed-extensions-production.json,target=/tmp/tsconfig.changed-extensions-production.json \
-    --mount=type=bind,source=deploy/runtime/tsconfig.changed-extensions-test.json,target=/tmp/tsconfig.changed-extensions-test.json \
-    rm -rf .artifacts && mkdir .artifacts && \
+COPY deploy/runtime/image-build/tsconfig.changed-extensions-production.json \
+     deploy/runtime/image-build/tsconfig.changed-extensions-test.json /tmp/
+RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     cp /tmp/tsconfig.changed-extensions-production.json /tmp/tsconfig.changed-extensions-test.json .artifacts/ && \
     node scripts/run-tsgo.mjs -p .artifacts/tsconfig.changed-extensions-production.json --incremental --tsBuildInfoFile .artifacts/changed-extensions-production.tsbuildinfo && \
     node scripts/run-tsgo.mjs -p .artifacts/tsconfig.changed-extensions-test.json --incremental --tsBuildInfoFile .artifacts/changed-extensions-test.tsbuildinfo \
@@ -323,18 +323,18 @@ RUN rm -rf node_modules ui/node_modules \
 
 FROM openclaw-production-deps AS openclaw-runtime-assets
 COPY --from=openclaw-build-output /source/ ./
-RUN --mount=type=bind,source=deploy/runtime/materialize-ai.mts,target=/tmp/materialize-ai.mts \
-    node scripts/postinstall-bundled-plugins.mjs \
+RUN node scripts/postinstall-bundled-plugins.mjs \
     && OPENCLAW_EXTENSIONS=codex,slack node scripts/prune-docker-plugin-dist.mjs \
-    && find dist -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete \
-    && node /tmp/materialize-ai.mts \
+    && find dist -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete
+COPY deploy/runtime/image-build/materialize-ai.mts /tmp/materialize-ai.mts
+RUN node /tmp/materialize-ai.mts \
     && rm -rf node_modules/openclaw node_modules/.bin/openclaw node_modules/.pnpm/openclaw@*/node_modules/openclaw \
     # The sealed recovery entries inline fs-safe's relative helper lookup.
     && cp node_modules/@openclaw/fs-safe/dist/windows-security-helper.exe dist/windows-security-helper.exe \
     && node scripts/check-package-dist-imports.mjs /source \
     && node scripts/docker/verify-fs-safe-native.mjs --package-root /source --mode require
-RUN --mount=type=bind,source=deploy/runtime/link-plugin-dependencies.mts,target=/tmp/link-plugin-dependencies.mts \
-    node /tmp/link-plugin-dependencies.mts
+COPY deploy/runtime/image-build/link-plugin-dependencies.mts /tmp/link-plugin-dependencies.mts
+RUN node /tmp/link-plugin-dependencies.mts
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 COPY scripts/lib/openclaw-source.ts /tmp/lib/openclaw-source.ts
 COPY --from=openclaw-source /tmp/openclaw-source.json /tmp/openclaw-source.json
@@ -359,8 +359,8 @@ ENV PATH=/app/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 
 WORKDIR /app
 
-RUN --mount=type=bind,source=deploy/runtime/check-node.mts,target=/tmp/check-node.mts \
-    node /tmp/check-node.mts
+COPY deploy/runtime/image-build/check-node.mts /tmp/check-node.mts
+RUN node /tmp/check-node.mts && rm /tmp/check-node.mts
 
 COPY --from=native-tools /out/ /
 RUN --mount=type=bind,from=curl-packages,source=/out,target=/tmp/curl-packages \
@@ -477,12 +477,13 @@ RUN --mount=type=bind,source=deploy/runtime/repository-credentials/github-reposi
     && install -D -m 0444 /tmp/direct-credentials.md "$skill/SKILL.md" \
     && touch -d @0 "$skill/SKILL.md" "$skill"
 
+COPY deploy/runtime/image-build/record-build.mts /tmp/record-build.mts
 ARG OPENCLAW_COMMIT
 ARG OCC_BUILD_REVISION=""
 LABEL org.openclaw.image.revision=${OPENCLAW_COMMIT}
 LABEL org.opencontainers.image.revision=${OCC_BUILD_REVISION}
-RUN --mount=type=bind,source=deploy/runtime/record-build.mts,target=/tmp/record-build.mts \
-    node /tmp/record-build.mts /opt/oce/runtime "$OPENCLAW_COMMIT" "$OCC_BUILD_REVISION"
+RUN node /tmp/record-build.mts /opt/oce/runtime "$OPENCLAW_COMMIT" "$OCC_BUILD_REVISION" \
+    && rm /tmp/record-build.mts
 
 USER node
 RUN cd /usr/local/lib/oce && test ! -w . \

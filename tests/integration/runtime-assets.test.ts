@@ -237,7 +237,9 @@ test("Google packaging refuses substituted ClawHub skill bytes before installing
 
 test("runtime build metadata matches the packaged source before recording the OCE revision", async (t) => {
   const directory = await temporaryDirectory(t, "runtime-build-");
-  const script = fileURLToPath(new URL("../../deploy/runtime/record-build.mts", import.meta.url));
+  const script = fileURLToPath(
+    new URL("../../deploy/runtime/image-build/record-build.mts", import.meta.url),
+  );
   const source = "a".repeat(40);
   const revision = "b".repeat(40);
   const output = join(directory, "build.json");
@@ -286,7 +288,7 @@ test("bundled chunks resolve plugin dependencies after relocation without replac
     'console.log(require("shared"), require("@example/codex"), require("@example/slack"));',
   );
   const link = fileURLToPath(
-    new URL("../../deploy/runtime/link-plugin-dependencies.mts", import.meta.url),
+    new URL("../../deploy/runtime/image-build/link-plugin-dependencies.mts", import.meta.url),
   );
   execFileSync(process.execPath, [link], { cwd: root });
 

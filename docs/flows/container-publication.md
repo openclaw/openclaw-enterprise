@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: "2026-11-30"
-last_updated_session: "authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58"
+updated: "2026-12-04 23:40"
+last_updated_session: "authoring-run/aa159b57-5f10-4b39-939e-856ec24bd6fa"
 ---
 
 # Container publication flow
@@ -162,10 +162,12 @@ and SHA-256 for the selected architecture and [tool paths](../../deploy/runtime/
 `deploy/runtime/native-tools/install.sh` installs the verified files offline.
 Cargo adds `gcc` and `libc6-dev` from signed Debian repositories.
 
-`scripts/build-runtime-assets.ts` packages the pruned tree. After normalizing
-permissions, its `inventory` command records the path and SHA-256 of each
-download client's native executable alongside the contents digest and Codex
-identity. Missing files, unexpected paths, or scripts stop the build.
+`deploy/runtime/image-build/` owns the extracted build scripts and bridge inputs.
+[Staging](../release/staging-qualification.md#source-and-credential-constraints)
+checks these alongside the recipe. `scripts/build-runtime-assets.ts` packages the
+pruned tree. After permission normalization, `inventory` records each native
+download client’s path and SHA-256, the contents digest and Codex identity.
+Missing files, unexpected paths or scripts stop the build.
 `org.openclaw.image.revision` identifies the packaged OpenClaw source.
 `org.opencontainers.image.revision` and receipt `sourceSha` identify OCE.
 
@@ -302,6 +304,8 @@ owns package-write access and coordination.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-04 23:40: Track extracted runtime build inputs. (authoring-run/aa159b57-5f10-4b39-939e-856ec24bd6fa - fb29caf6cd19012bcae8ddce82fc7c0ec03ee260)
 
 - 2026-11-30 12:24: Trace standalone image preparation from an earlier main commit. (authoring-run/01a22e05-ea40-7e62-9a83-4c8f9d51c05e - eb35f28e88d7286c99f813110830189c4ed4b32f)
 
