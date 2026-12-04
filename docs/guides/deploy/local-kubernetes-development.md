@@ -5,8 +5,8 @@ Run PostgreSQL, the OpenClaw Control Plane (OCC), and Agents in OpenClaw Enterpr
 
 ## Start the profile
 
-[Install the tools](local-kubernetes-tools.md) for Node.js, pnpm, Go, k3d,
-kubectl, Helm, yq v4 and Docker or Podman. Kubernetes-only mode uses the engine
+[Install the tools](local-kubernetes-tools.md) for Node.js, pnpm, Go, Git, k3d,
+kubectl, Helm, and Docker or Podman. Kubernetes-only mode uses the engine
 for k3d and images.
 
 K3s needs the [cpuset controller](../operate/troubleshooting.md#local-k3s-cannot-find-the-cpuset-controller).

@@ -22,6 +22,8 @@ an outer checkout that could own a different stack.
 | `occ dev down --volumes`                        | Also removes Compose volumes. Docker Compute Namespace networks and local key files remain. Kubernetes cleanup already removes its volumes.                                        |
 
 `occ dev check` uses the current checkout's recorded state and loopback kubeconfig.
+If the state directory is absent it advises running `occ dev up` first; if the
+directory exists but state is missing it reports incomplete state.
 It requires an available Agent Sandbox controller replica and prints bounded
 rollout diagnostics on failure. A serving controller remains sufficient while
 its replacement starts. It does not

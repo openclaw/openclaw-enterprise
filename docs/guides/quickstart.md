@@ -23,8 +23,8 @@ For local OpenShell with native Git or Codex plugins, start with [Setup OCE on l
 ## Requirements
 
 - Linux or macOS, with commands run from the OCE repository root.
-- Docker Engine or [Podman](deploy/local-kubernetes-development.md#start-the-profile), k3d, kubectl, Helm, jq, Bash, and Python 3.
-- [Go 1.27.3](../../go.mod), [pnpm 11.15.1](../../package.json), and Node.js `>=24.22.1 <26 || >=26.12.1`.
+- Docker Engine or [Podman](deploy/local-kubernetes-development.md#start-the-profile), k3d, kubectl, Helm, and Git (plus Bash and `jq` for the post-startup shell commands below).
+- [Go 1.27.3](../../go.mod) and Node.js `>=24.22.1 <26 || >=26.12.1` (Node.js is optional when `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access`; `yq` and Python 3 are not required by `occ dev up`).
 - About 20 GB of free container-engine storage for the first build; on macOS, this must be inside the Docker or Podman VM.
 - Free local ports `3000` (API), `8443` (browser console), and `6443` (Kubernetes), or [configured alternatives](../reference/settings/development.md#required-development-controller-environment).
 - An OpenAI API key to [deploy an Agent](#deploy-an-agent); no model credential is needed to install the platform.
