@@ -70,6 +70,8 @@ OpenShell, an operator must set `--enable-secret-reveal true` on the Gateway.
 **This setting applies to the whole Gateway.** It lets authorized operators
 read the values of all accessible Workspace Secrets. Operators cannot limit
 it to the App key. The default is off. OCC never turns it on.
+The API checks access at deployment. The Worker checks again before activation.
+Give the Worker its own operator certificate only if you trust it with this access.
 
 OCC calls `RevealSecret` for the registered Workspace Secret over its operator
 mutual TLS connection. The long-lived private key enters OCC memory and gives

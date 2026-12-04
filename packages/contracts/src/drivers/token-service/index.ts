@@ -3,6 +3,7 @@ import type {
   CredentialClient,
   CredentialSource,
   CredentialSourceReference,
+  GitHubAppRepositorySelection,
   Namespace,
   OAuthCredentialSource,
   OAuthConnectionGrant,
@@ -60,53 +61,55 @@ export interface SourceLifecycleConfig {
 
 type SourceConfig = Readonly<Record<string, string>>;
 
+interface SourceRegistration {
+  readonly namespaceId: string;
+  readonly name: string;
+}
+
+export interface StaticSourceRegistrationInput extends SourceRegistration {
+  readonly type: "static";
+  readonly credentialClientId?: never;
+  readonly secret: string;
+  readonly lifecycleConfig: SourceLifecycleConfig;
+  readonly config: SourceConfig;
+  readonly connectionTemplateId?: string;
+}
+
+type RecordedConsentFields =
+  "revocationRequestedBy" | "revokedAt" | "requestedScopes" | "grantedScopes";
+
+interface OAuthSourceRegistration extends SourceRegistration {
+  readonly type: "oauth2-refresh-token";
+  readonly grant: OAuthConnectionGrant;
+}
+
+interface TemplateOAuthSourceRegistrationInput extends OAuthSourceRegistration {
+  readonly credentialClientId: CredentialClient["id"];
+  readonly connectionTemplateId: string;
+  readonly consent: Omit<OAuthTemplateSourceConsent, RecordedConsentFields>;
+}
+
+interface BuiltinCodexSourceRegistrationInput extends OAuthSourceRegistration {
+  readonly credentialClientId?: never;
+  readonly connectionTemplateId?: never;
+  readonly consent: Omit<OAuthBuiltinCodexSourceConsent, RecordedConsentFields>;
+}
+
+export type OAuthSourceRegistrationInput =
+  TemplateOAuthSourceRegistrationInput | BuiltinCodexSourceRegistrationInput;
+
+export interface GitHubAppSourceRegistrationInput extends SourceRegistration {
+  readonly type: "github-app-installation";
+  readonly credentialClientId: CredentialClient["id"];
+  readonly scope: GitHubAppRepositorySelection;
+  /** Retire a deployment Source after its last use. */
+  readonly deployment: boolean;
+  /** Recheck the reviewed policy version before publishing a Console-managed Source. */
+  readonly policyVersion?: string;
+}
+
 export type SourceRegistrationInput =
-  | {
-      readonly type: "static";
-      readonly credentialClientId?: never;
-      readonly namespaceId: string;
-      readonly name: string;
-      readonly secret: string;
-      readonly lifecycleConfig: SourceLifecycleConfig;
-      readonly config: SourceConfig;
-      readonly connectionTemplateId?: string;
-    }
-  | ({
-      readonly type: "oauth2-refresh-token";
-      readonly namespaceId: string;
-      readonly name: string;
-      readonly grant: OAuthConnectionGrant;
-    } & (
-      | {
-          readonly credentialClientId: CredentialClient["id"];
-          readonly connectionTemplateId: string;
-          readonly consent: Omit<
-            OAuthTemplateSourceConsent,
-            "revocationRequestedBy" | "revokedAt" | "requestedScopes" | "grantedScopes"
-          >;
-        }
-      | {
-          readonly credentialClientId?: never;
-          readonly connectionTemplateId?: never;
-          readonly consent: Omit<
-            OAuthBuiltinCodexSourceConsent,
-            "revocationRequestedBy" | "revokedAt" | "requestedScopes" | "grantedScopes"
-          >;
-        }
-    ))
-  | {
-      readonly type: "github-app-installation";
-      readonly namespaceId: string;
-      readonly name: string;
-      readonly credentialClientId: CredentialClient["id"];
-      readonly repositoryRefs: readonly string[];
-      /** Required when the Installation manages repository access in OCC. */
-      readonly installationId?: string;
-      /** Recheck the reviewed policy version before publishing a live Source. */
-      readonly policyVersion?: string;
-      /** Present only when deployment enrolls the Source. Constrain issuance and retire it after last use. */
-      readonly deploymentPermissions?: Readonly<Record<string, string>>;
-    };
+  StaticSourceRegistrationInput | OAuthSourceRegistrationInput | GitHubAppSourceRegistrationInput;
 
 export type SourceUpdate =
   | {

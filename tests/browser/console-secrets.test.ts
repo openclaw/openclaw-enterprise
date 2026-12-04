@@ -155,6 +155,7 @@ async function clientConsoleFixture(
     maximumDurationSeconds: 600,
     repositories: [],
   };
+  const githubApp = registry && { registry, repositoryNetworkPolicyCeiling: [] };
   const owner = new OCCTokenServiceDriver(
     "console-clients",
     controller.installation.id,
@@ -164,11 +165,11 @@ async function clientConsoleFixture(
     undefined,
     undefined,
     issuer,
-    registry && { registry, repositoryNetworkPolicyCeiling: [] },
+    githubApp,
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
-  bindGitHubApp(controller, owner, registry, issuer);
+  bindGitHubApp(controller, owner, githubApp, issuer);
   return fixture;
 }
 

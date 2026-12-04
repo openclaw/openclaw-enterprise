@@ -3,11 +3,7 @@ import type {
   LegacyCredentialSourceMetadata,
 } from "./credential-source-metadata.ts";
 import { ScopeViolationError } from "./errors.ts";
-import type {
-  GitHubAppRegistration,
-  TokenServiceDriver,
-  RepositoryNetworkGrant,
-} from "@openclaw-enterprise/contracts";
+import type { TokenServiceDriver, RepositoryNetworkGrant } from "@openclaw-enterprise/contracts";
 import {
   createControllerComposition,
   type ControllerComposition,
@@ -156,6 +152,7 @@ import { type AgentCredentialSourceInput } from "./agent-credential-withdrawal.t
 import { type HarnessResolver } from "./agent-harness-topology.ts";
 import type { RuntimeLogPage, RuntimeLogQuery } from "./runtime-logs/index.ts";
 import {
+  type ConfiguredGitHubApp,
   type CreateManagedCredentialSourceInput,
   type ManagedCredentialSources,
   type UpdateManagedCredentialSourceInput,
@@ -857,8 +854,8 @@ export class OpenClawController {
     );
   }
 
-  bindGitHubApp(owner: TokenServiceDriver, registration: GitHubAppRegistration | undefined) {
-    this.composition.credentials.managedCredentialSources.bindGitHubApp(owner, registration);
+  bindGitHubApp(owner: TokenServiceDriver, app: ConfiguredGitHubApp | undefined) {
+    this.composition.credentials.managedCredentialSources.bindGitHubApp(owner, app);
   }
 
   async listCredentialClients(principalId: string) {

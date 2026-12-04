@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
 import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { admitGitHubAppSourceScope } from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -342,6 +343,10 @@ test(
     assert.deepEqual(rotated.json().data.allowedTokenUrls, [tokenUrl]);
 
     // Reload the same store with a different registry installation. Existing keys stay pinned.
+    const githubApp = {
+      registry: { ...github.registry, githubInstallationId: "9999999" },
+      repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
+    };
     const changed = new OpenShellTokenServiceDriver({
       driverId: owner.id,
       tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
@@ -350,10 +355,7 @@ test(
       state,
       resolveNamespace: async (namespace) => ({ ...namespace, name: workspace }),
       githubAppIssuerOptions: github.issuerOptions,
-      githubApp: {
-        registry: { ...github.registry, githubInstallationId: "9999999" },
-        repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
-      },
+      githubApp,
     });
     await assert.rejects(
       changed.createSource(
@@ -362,7 +364,8 @@ test(
           name: "Unapproved installation",
           type: "github-app-installation",
           credentialClientId: clientId,
-          repositoryRefs: ["selected"],
+          scope: admitGitHubAppSourceScope(githubApp, namespaceId, ["selected"]),
+          deployment: false,
         },
         t.signal,
       ),
@@ -389,10 +392,10 @@ test(
       {
         type: "github-app-installation",
         credentialClientId: selected.clientId,
-        repositoryRefs: selected.repositoryRefs,
         namespaceId,
         name: "Abandoned deployment",
-        deploymentPermissions: { metadata: "read", contents: "read" },
+        scope: { ...manual.json().data.scope, permissions: { metadata: "read", contents: "read" } },
+        deployment: true,
       },
       t.signal,
     );
