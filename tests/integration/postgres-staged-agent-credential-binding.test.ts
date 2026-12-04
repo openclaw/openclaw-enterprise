@@ -5882,21 +5882,65 @@ test(
 
         // An explicitly unsupported Sandbox/Proxy pair fails closed cleanly (409), while default
         // OpenShell composition (supportsOpenShellCredentialDeployment) admits direct bindings (202).
+        let qualificationCalls = 0;
         const unsupportedController = buildStagedController({
-          supportsCredentialDeployment: () => false,
+          supportsCredentialDeployment: () => {
+            qualificationCalls += 1;
+            return false;
+          },
         });
         assert.equal(
           await unsupportedController.activateTokenServiceInstance(owner.id, storeIdentity),
           instanceId,
         );
+        const unsupportedApp = createApp(unsupportedController);
         const unsupportedPair = await directRequest(
           "POST",
           `${directBase}/agents/${openclawAgent.id}/deploy`,
           {},
           409,
-          createApp(unsupportedController),
+          unsupportedApp,
         );
+        assert.equal(qualificationCalls, 1);
         assert.match(unsupportedPair.error.message, /cannot enforce the credential source policy/);
+
+        // Guided provisioning also qualifies the staged model policy via supportsCredentialDeployment
+        // before queueing work or writing resources.
+        const unsupportedGuidedConfiguration = createTestConfigurationDriver({
+          id: "guided-unsupported-configuration",
+          exact: true,
+        });
+        const previousUnsupportedConfiguration =
+          unsupportedController.selectedDriver("configuration");
+        unsupportedController.registerDriver(unsupportedGuidedConfiguration);
+        unsupportedController.selectDriver("configuration", unsupportedGuidedConfiguration.id);
+        try {
+          const unsupportedGuided = await directRequest(
+            "POST",
+            `${directBase}/agents/provision`,
+            {
+              requestId: `req_${randomUUID()}`,
+              name: `Unsupported guided model ${randomUUID()}`,
+              executionMode: "dedicated",
+              configuration: { kind: "agent", values: openclawConfigValues },
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+            },
+            409,
+            unsupportedApp,
+          );
+          assert.equal(qualificationCalls, 2);
+          assert.equal(
+            unsupportedGuided.error.message,
+            "The staged model credential and network policy cannot be enforced.",
+          );
+          const unsupportedProvisioningWork = await pool.query(
+            "SELECT work_id FROM occ.agent_provisioning_work WHERE namespace_id=$1",
+            [directNamespaceId],
+          );
+          assert.deepEqual(unsupportedProvisioningWork.rows, []);
+        } finally {
+          unsupportedController.selectDriver("configuration", previousUnsupportedConfiguration.id);
+        }
 
         const admittedViaRealOpenShell = (
           await directRequest(

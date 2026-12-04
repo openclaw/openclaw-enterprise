@@ -592,7 +592,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       ),
       secretBindings,
     );
-    admitCredentialPolicy(stagedModel, stagedModel, new Map(), new Map(), []);
+    admitCredentialPolicy(stagedModel, stagedModel, new Map(), new Map(), []).qualify();
   }
 
   function admitModelCredentialBinding(
