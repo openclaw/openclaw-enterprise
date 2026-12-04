@@ -617,6 +617,15 @@ DECLARE
       THEN NEW.admitted_spec #> '{credential_deployment,networkAccessPolicy,allowed}' ELSE '[]'::jsonb END) AS rules(r)
     WHERE occ.github_actions_request_kind(r) = 'api'
   );
+  has_issue_creation boolean := EXISTS (
+    SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(NEW.admitted_spec #> '{credential_deployment,injectionPolicies}') = 'array'
+      THEN NEW.admitted_spec #> '{credential_deployment,injectionPolicies}' ELSE '[]'::jsonb END) AS injections(i)
+    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(i->'allowedRequests') = 'array'
+      THEN i->'allowedRequests' ELSE '[]'::jsonb END) AS requests(r)
+    WHERE i->>'bindingRef'='repository' AND r->>'subject'='agent' AND r->>'host'='api.github.com'
+      AND r #>> '{requestPolicy,type}'='http' AND r #>> '{requestPolicy,method}'='POST'
+      AND r #>> '{requestPolicy,path}' COLLATE "C" ~ '^/repositories/[1-9][0-9]{0,15}/issues$'
+  );
   matched integer;
   used_ids text[] := ARRAY[]::text[];
   derived_grants jsonb := '[]'::jsonb;
@@ -650,6 +659,14 @@ BEGIN
     IF source_scope IS NULL
       OR jsonb_array_length(NEW.admitted_spec#>'{repository_credentials,bindings}') <> jsonb_array_length(desired_access->'repositories') THEN
       RAISE EXCEPTION 'Revision repository Source must match the saved GitHub access' USING ERRCODE = '23514';
+    END IF;
+    -- The write permission applies to the token's entire verified repository set.
+    -- Every frozen binding is joined to one unique Source repository below.
+    IF has_issue_creation AND NOT has_actions AND (
+      source_scope #> '{permissions,issues}' IS DISTINCT FROM '"write"'::jsonb
+      OR jsonb_array_length(source_scope->'repositories') IS DISTINCT FROM jsonb_array_length(desired_access->'repositories')
+    ) THEN
+      RAISE EXCEPTION 'Issue creation requires Issues write on the exact repositories of the GitHub App Source' USING ERRCODE='23514';
     END IF;
     IF has_actions OR (source_scope->'permissions') ? 'actions' THEN
       IF NOT has_actions OR source_scope #> '{permissions,actions}' IS DISTINCT FROM '"read"'::jsonb
@@ -708,6 +725,9 @@ BEGIN
 
   IF has_actions AND source_scope IS NULL THEN
     RAISE EXCEPTION 'Actions require saved GitHub App access' USING ERRCODE='23514';
+  END IF;
+  IF has_issue_creation AND source_scope IS NULL THEN
+    RAISE EXCEPTION 'Issue creation requires saved GitHub App access' USING ERRCODE='23514';
   END IF;
   IF desired_grants IS NULL AND admitted_policy IS NULL THEN
     RETURN NEW;

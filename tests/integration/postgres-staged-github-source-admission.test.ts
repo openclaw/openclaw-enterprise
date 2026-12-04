@@ -6910,7 +6910,7 @@ function savedActionsCase(denyNamespace: boolean) {
       );
       assert.ok(revision?.credentialDeployment);
       if (withFiles) {
-        await checkSavedActionsAdmission(pool, namespaceId, id, revision.id);
+        await checkSavedActionsAdmission(t, pool, namespaceId, id, revision.id);
       }
       const policy = revision.credentialDeployment;
       const binding = policy.bindings.find(({ consumer }) => consumer.kind === "repository");
@@ -7324,6 +7324,7 @@ function savedActionsCase(denyNamespace: boolean) {
 // Exercise the persisted boundary using the ordinary saved Agent revision as the
 // positive control. Each insert runs in its own rolled-back transaction.
 async function checkSavedActionsAdmission(
+  t: TestContext,
   pool: pg.Pool,
   namespaceId: string,
   agentId: string,
@@ -7605,6 +7606,91 @@ async function checkSavedActionsAdmission(
         );
       }
       await client.query("ROLLBACK");
+    }
+
+    // Derive an issue-only revision from the real deployment and remove only Actions
+    // from its policy and Source. Each case checks the actual revision INSERT.
+    const keepOutsideActions = (rule: Request) =>
+      !rule.requestPolicy?.path.startsWith("/repositories/76/actions/") &&
+      !(rule.subject === "agent" && rule.requestPolicy?.path === "/**");
+    for (const mode of [
+      "matched",
+      "missing Issues",
+      "extra repository",
+      "missing pin",
+      "wrong pin",
+    ] as const) {
+      await t.test("issue-only revision: " + mode, async () => {
+        await client.query("BEGIN");
+        try {
+          const s = structuredClone(original);
+          s.credential_deployment.networkAccessPolicy.allowed =
+            network(s).filter(keepOutsideActions);
+          const injection = s.credential_deployment.injectionPolicies.find(
+            (item) => item.bindingRef === "repository",
+          )!;
+          injection.allowedRequests = injection.allowedRequests.filter(keepOutsideActions);
+          assert.ok(
+            injection.allowedRequests.some(
+              (request) => request.requestPolicy?.path === "/repositories/76/issues",
+            ),
+          );
+          const binding = s.credential_deployment.bindings.find(
+            (item) => item.bindingRef === "repository",
+          )!;
+          const oldId = binding.sourceRef.id;
+          const newId = "cs_" + randomUUID();
+          const cloned = await client.query(
+            `INSERT INTO occ.credential_sources SELECT (jsonb_populate_record(NULL::occ.credential_sources,
+              to_jsonb(c) || jsonb_build_object('id',$2::text,'name',$2::text,'github_app_scope',
+                CASE $3::text
+                  WHEN 'missing Issues' THEN github_app_scope #- '{permissions,actions}' #- '{permissions,issues}'
+                  WHEN 'extra repository' THEN jsonb_set(github_app_scope #- '{permissions,actions}',
+                    '{repositories}', (github_app_scope->'repositories') || '[{"repositoryId":"77","repository":"fixture/other"}]')
+                  ELSE github_app_scope #- '{permissions,actions}'
+                END))).*
+              FROM occ.credential_sources c WHERE id=$1`,
+            [oldId, newId, mode],
+          );
+          assert.equal(cloned.rowCount, 1);
+          s.credential_sources.find((entry) => entry.sourceId === oldId)!.sourceId = newId;
+          binding.sourceRef.id = newId;
+          if (mode === "missing pin") {
+            delete pin(s).repositoryId;
+          }
+          if (mode === "wrong pin") {
+            pin(s).repositoryId = "77";
+            pick(network(s), "/repositories/76/issues").requestPolicy.path =
+              "/repositories/77/issues";
+            pick(repository(s), "/repositories/76/issues").requestPolicy.path =
+              "/repositories/77/issues";
+          }
+          const shape = await client.query(
+            "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb,$2) AS valid",
+            [JSON.stringify(s), namespaceId],
+          );
+          assert.equal(shape.rows[0].valid, mode !== "missing pin");
+          if (mode === "matched") {
+            assert.equal((await insert(s)).rowCount, 1);
+          } else {
+            await assert.rejects(
+              () => insert(s),
+              (error: unknown) => {
+                const refusal = error as { code?: string; constraint?: string; where?: string };
+                assert.equal(refusal.code, "23514");
+                assert.ok(
+                  refusal.where?.includes("guard_sandbox_repository_policy_revision") ||
+                    (mode === "missing pin" &&
+                      refusal.constraint === "agent_revisions_execution_admission"),
+                );
+                return true;
+              },
+            );
+          }
+        } finally {
+          await client.query("ROLLBACK");
+        }
+      });
     }
   } finally {
     await client.query("ROLLBACK");
