@@ -27,7 +27,9 @@ file contains one `{ "name": "...", "template": { ... } }` object. Relative path
 beside the Installation YAML. Helm mounts only that YAML; use absolute paths to files
 shipped in the controller image. Missing, malformed, invalid, or duplicate-name files
 prevent startup (`PRESET_FILE_INVALID`), as do names violating the API Name rule (edge
-whitespace, control characters, line/paragraph separators, or over 200 characters).
+whitespace, control characters, line/paragraph separators, or over 200 characters) and
+templates with an invalid credential binding shape. Seeding also checks the target
+Namespace, launch settings, and Configuration Driver rules.
 A file named like a bundled default replaces it; the API logs
 `presets.bundled-default-shadowed`. The worker never applies defaults. API startup adds
 missing defaults to ready or provisioning Namespaces, including bootstrap; new Namespaces
