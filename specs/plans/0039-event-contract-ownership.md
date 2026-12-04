@@ -182,3 +182,7 @@ review and workload evidence. No export service or customer infrastructure is re
 - 2026-11-18 17:36: Refocus the draft on control-plane audit. (authoring-run/612e8009-6fb8-4bb3-8bca-d93dd03873a9 - cea7d46c6956c59ba9604a710022159930eb5aa4)
 
 M4 contract progress: the backend defines protected content descriptors and a single opt-in Installation policy with explicit retention and capacity bounds. Storage, independent content authorization, lifecycle enforcement, and producer coverage remain required before enablement.
+
+The protected-content primitive bounds input processing, strips attachment payloads
+and links recursively, and rejects unsupported retention timestamps. It is not yet
+wired to capture or policy endpoints.

@@ -75,6 +75,11 @@ metadata. Each descriptor contains:
 
 The M4 backend defines the kinds `message_input`, `message_output`, `http_message_list`, `model_request`, `model_response`, `model_error`, `tool_arguments`, `tool_result`, `review_explanation`, `channel_message_edit`, and `attachment_details`. A single enabled policy applies to all supported kinds. An enabled Installation policy must explicitly set content retention, item size, and total capacity; the backend supplies no new enablement defaults. Item size is additionally bounded by the delivery envelope.
 
+Policy saves reject retention that would produce an expiry outside the supported
+four-digit ISO timestamp range. Capture treats an unsupported timestamp or input
+as unavailable. Filtering runs under byte and traversal limits before serialization;
+attachment bytes and links are excluded even when nested inside another content kind.
+
 Later expiry or authorized deletion changes the separately stored content state; it
 does not rewrite the original event. A read reports that current state and must not
 return removed content.

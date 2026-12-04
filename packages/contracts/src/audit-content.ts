@@ -31,8 +31,11 @@ export const AuditContentDescriptorSchema = Type.Union([
 ]);
 export type AuditContentDescriptor = Static<typeof AuditContentDescriptorSchema>;
 
+// Absolute span of four-digit ISO years. Policy saves also check the expiry from
+// the current instant, which is necessarily a tighter bound.
+export const MAX_AUDIT_CONTENT_RETENTION_DAYS = 3652424;
 const bounds = {
-  contentRetentionDays: Type.Integer({ minimum: 1, maximum: 2147483647 }),
+  contentRetentionDays: Type.Integer({ minimum: 1, maximum: MAX_AUDIT_CONTENT_RETENTION_DAYS }),
   maxItemBytes: Type.Integer({ minimum: 1, maximum: 8388608 }),
   capacityBytes: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
 };

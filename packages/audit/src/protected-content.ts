@@ -19,6 +19,43 @@ export interface EffectiveCapturePolicy {
   readonly capacityBytes?: number;
 }
 
+const DAY_MS = 86_400_000;
+const LAST_ISO_TIMESTAMP = Date.parse("9999-12-31T23:59:59.999Z");
+function expiryTimestamp(days: number, now: Date): number | undefined {
+  const start = now.getTime();
+  const expiry = start + days * DAY_MS;
+  return Number.isSafeInteger(days) &&
+    days > 0 &&
+    Number.isFinite(start) &&
+    start >= 0 &&
+    Number.isSafeInteger(expiry) &&
+    expiry <= LAST_ISO_TIMESTAMP
+    ? expiry
+    : undefined;
+}
+
+/** Call at policy save; the schema's absolute bound cannot account for today's date. */
+export function validateInstallationAuditCapturePolicy(
+  policy: InstallationAuditCapturePolicy,
+  now = new Date(),
+): void {
+  if (!policy.enabled) {
+    return;
+  }
+  if (expiryTimestamp(policy.contentRetentionDays, now) === undefined) {
+    throw new RangeError("Audit content retention exceeds the supported timestamp range.");
+  }
+  if (
+    !Number.isSafeInteger(policy.maxItemBytes) ||
+    policy.maxItemBytes < 1 ||
+    policy.maxItemBytes > 8_388_608 ||
+    !Number.isSafeInteger(policy.capacityBytes) ||
+    policy.capacityBytes < policy.maxItemBytes
+  ) {
+    throw new RangeError("Audit content capacity must cover a supported item.");
+  }
+}
+
 /** Namespace policy can narrow capture only when the Installation permits an override. */
 export function effectiveCapturePolicy(
   installation?: VersionedPolicy<InstallationAuditCapturePolicy>,
@@ -33,8 +70,10 @@ export function effectiveCapturePolicy(
   if (!selected.enabled || override?.policy.enabled === false) {
     return Object.freeze({ version, enabled: false });
   }
-  if (selected.capacityBytes < selected.maxItemBytes) {
-    throw new RangeError("Audit content capacity must cover one item.");
+  try {
+    validateInstallationAuditCapturePolicy(selected);
+  } catch {
+    return Object.freeze({ version, enabled: false });
   }
   return Object.freeze({
     version,
@@ -74,55 +113,158 @@ const privateKey =
 const basic = /\bBasic\s+[A-Za-z0-9+/=]{8,}/giu;
 const urlCredential = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@[^\s]+/giu;
 
-function sanitizedText(value: string) {
-  // Preserve ordinary line breaks in protected content; redactAuditText removes controls.
-  return value
+const attachmentContainer = /^(?:attachments?|files?|media|images?|audio|video|documents?)$/iu;
+const attachmentWrapper = /^(?:metadata|details)$/iu;
+const attachmentType =
+  /^(?:(?:input|output)[_-])?(?:image|audio|video|file|document|attachment)(?:[_-]|$)/iu;
+const attachmentPayloadKey =
+  /^(?:(?:image|audio|video|file|attachment)[_-]?(?:url|data|bytes|content)|download[_-]?url|signed[_-]?url|base64|binary|bytes|raw[_-]?data|inline[_-]?data)$/iu;
+const signedUrl =
+  /\bhttps?:\/\/[^\s]+[?&](?:x-amz-[^=]+|signature|sig|token|key|credential|se|sp)=[^\s]+/giu;
+const dataUrl = /\bdata:[^\s,]{1,128}(?:;base64)?,[^\s]+/giu;
+const MAX_NODES = 10_000;
+const MAX_MEMBERS = 1024;
+interface SanitizeState {
+  remaining: number;
+  nodes: number;
+  redacted: boolean;
+  truncated: boolean;
+  seen: WeakSet<object>;
+}
+function ownData(object: object, key: string): unknown {
+  const property = Object.getOwnPropertyDescriptor(object, key);
+  return property && "value" in property ? property.value : undefined;
+}
+function isAttachment(object: object): boolean {
+  const type = ownData(object, "type");
+  if (typeof type === "string" && attachmentType.test(type)) {
+    return true;
+  }
+  return ["filename", "file_name", "mimeType", "mime_type"].some(
+    (key) => ownData(object, key) !== undefined,
+  );
+}
+function sanitizedText(value: string, state: SanitizeState): string {
+  // Slice before encoding or running regular expressions. No operation below sees
+  // an unbounded source string, even when a provider returns a huge result.
+  const candidate = value.slice(0, state.remaining + 1);
+  const bounded = cappedUtf8(candidate, state.remaining);
+  if (candidate.length < value.length || bounded.truncated) {
+    state.truncated = true;
+  }
+  state.remaining -= Buffer.byteLength(bounded.text);
+  const safe = bounded.text
     .split(/(\r?\n)/u)
     .map((part) => (part === "\n" || part === "\r\n" ? part : redactAuditText(part)))
     .join("")
     .replace(privateKey, REDACTED)
     .replace(basic, REDACTED)
     .replace(urlCredential, REDACTED)
+    .replace(signedUrl, REDACTED)
+    .replace(dataUrl, REDACTED)
     .replace(credentialAssignment, REDACTED);
+  state.redacted ||= safe !== bounded.text;
+  return safe;
 }
 function sanitize(
   value: unknown,
-  kind: AuditContentKind,
-  seen: WeakSet<object>,
+  attachment: boolean,
+  state: SanitizeState,
   depth: number,
 ): unknown {
-  if (depth > 16) {
+  if (++state.nodes > MAX_NODES || depth > 16 || state.remaining <= 0) {
+    state.truncated = true;
     return REDACTED;
   }
   if (typeof value === "string") {
-    return sanitizedText(value);
+    if (attachment) {
+      state.redacted = true;
+      return REDACTED;
+    }
+    return sanitizedText(value, state);
   }
   if (value === null || typeof value === "boolean" || typeof value === "number") {
     return value;
   }
   if (typeof value !== "object" || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    state.redacted = true;
     return REDACTED;
   }
-  if (seen.has(value)) {
+  if (state.seen.has(value)) {
+    state.redacted = true;
     return REDACTED;
   }
-  seen.add(value);
+  state.seen.add(value);
   if (Array.isArray(value)) {
-    return value.map((item) => sanitize(item, kind, seen, depth + 1));
+    const result: unknown[] = [];
+    for (
+      let i = 0;
+      i < Math.min(value.length, MAX_MEMBERS) && state.remaining > 0 && state.nodes < MAX_NODES;
+      i++
+    ) {
+      result.push(sanitize(ownData(value, String(i)), attachment, state, depth + 1));
+    }
+    if (result.length < value.length) {
+      state.truncated = true;
+    }
+    return result;
   }
+  const restricted = attachment || isAttachment(value);
   const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-  for (const [key, item] of Object.entries(value)) {
-    if (/^(?:__proto__|constructor|prototype)$/u.test(key)) {
+  let members = 0;
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) {
       continue;
     }
-    if (kind === "attachment_details" && !attachmentDetailKey.test(key)) {
+    if (++members > MAX_MEMBERS || state.remaining <= 0 || state.nodes >= MAX_NODES) {
+      state.truncated = true;
+      break;
+    }
+    if (key.length > 256 || /^(?:__proto__|constructor|prototype)$/u.test(key)) {
+      state.redacted = true;
       continue;
     }
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !("value" in descriptor)) {
+      state.redacted = true;
+      continue;
+    }
+    const item = descriptor.value;
+    if (attachmentPayloadKey.test(key)) {
+      state.redacted = true;
+      continue;
+    }
+    if (
+      restricted &&
+      !attachmentDetailKey.test(key) &&
+      !attachmentContainer.test(key) &&
+      !attachmentWrapper.test(key)
+    ) {
+      state.redacted = true;
+      continue;
+    }
+    if (
+      restricted &&
+      attachmentDetailKey.test(key) &&
+      !(typeof item === "string" || typeof item === "number")
+    ) {
+      state.redacted = true;
+      continue;
+    }
+    state.remaining -= Buffer.byteLength(key);
     if (credentialKey.test(key)) {
       out[key] = REDACTED;
+      state.redacted = true;
       continue;
     }
-    out[key] = sanitize(item, kind, seen, depth + 1);
+    out[key] = sanitize(
+      item,
+      restricted && attachmentDetailKey.test(key)
+        ? false
+        : restricted || attachmentContainer.test(key),
+      state,
+      depth + 1,
+    );
   }
   return out;
 }
@@ -175,41 +317,62 @@ export function auditContentCipher(secret: string) {
       if (!policy.enabled) {
         return { descriptor: { kind, status: "disabled", capturePolicyVersion: policy.version } };
       }
-      if (value === undefined || !policy.maxItemBytes || !policy.contentRetentionDays) {
-        return {
-          descriptor: { kind, status: "unavailable", capturePolicyVersion: policy.version },
-        };
+      const unavailable = (): ProtectedAuditContent => ({
+        descriptor: { kind, status: "unavailable", capturePolicyVersion: policy.version },
+      });
+      const max = policy.maxItemBytes;
+      const expires = expiryTimestamp(policy.contentRetentionDays ?? 0, now);
+      if (
+        value === undefined ||
+        !Number.isSafeInteger(max) ||
+        !max ||
+        max < 1 ||
+        max > 8_388_608 ||
+        expires === undefined
+      ) {
+        return unavailable();
       }
-      const safe = sanitize(value, kind, new WeakSet(), 0);
-      const json = typeof safe !== "string";
-      const text = json ? JSON.stringify(safe) : safe;
-      const bounded = cappedUtf8(text, policy.maxItemBytes);
-      const ref = randomUUID();
-      let original: string | undefined;
       try {
-        original = typeof value === "string" ? value : JSON.stringify(value);
+        const state: SanitizeState = {
+          remaining: max,
+          nodes: 0,
+          redacted: false,
+          truncated: false,
+          seen: new WeakSet(),
+        };
+        const safe = sanitize(value, kind === "attachment_details", state, 0);
+        const json = typeof safe !== "string";
+        const text = json ? JSON.stringify(safe) : safe;
+        const bounded = cappedUtf8(text, max);
+        const ref = randomUUID();
+        const descriptor: AuditContentDescriptor = {
+          kind,
+          status:
+            state.truncated || bounded.truncated
+              ? "truncated"
+              : state.redacted
+                ? "redacted"
+                : "captured",
+          capturePolicyVersion: policy.version,
+          ref,
+        };
+        const nonce = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", key, nonce);
+        cipher.setAAD(aad(scope, ref, kind, policy.version));
+        const encrypted = Buffer.concat([cipher.update(bounded.text, "utf8"), cipher.final()]);
+        return {
+          descriptor,
+          payload: {
+            descriptor,
+            keyId,
+            sealed: Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString("base64"),
+            expiresAt: new Date(expires).toISOString(),
+            mediaType: json && !bounded.truncated ? "application/json" : "text/plain",
+          },
+        };
       } catch {
-        /* Cyclic or non-JSON input was sanitized. */
+        return unavailable();
       }
-      const descriptor: AuditContentDescriptor = {
-        kind,
-        status: bounded.truncated ? "truncated" : text !== original ? "redacted" : "captured",
-        capturePolicyVersion: policy.version,
-        ref,
-      };
-      const nonce = randomBytes(12);
-      const cipher = createCipheriv("aes-256-gcm", key, nonce);
-      cipher.setAAD(aad(scope, ref, kind, policy.version));
-      const encrypted = Buffer.concat([cipher.update(bounded.text, "utf8"), cipher.final()]);
-      const payload = {
-        descriptor,
-        keyId,
-        sealed: Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString("base64"),
-        expiresAt: new Date(now.getTime() + policy.contentRetentionDays * 86_400_000).toISOString(),
-        mediaType:
-          json && !bounded.truncated ? ("application/json" as const) : ("text/plain" as const),
-      };
-      return { descriptor, payload };
     },
     open(scope: AuditContentScope, payload: SealedAuditContent): string {
       if (payload.keyId !== keyId || !("ref" in payload.descriptor) || !payload.descriptor.ref) {

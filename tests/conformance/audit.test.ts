@@ -21,6 +21,7 @@ import {
   BackgroundAuditDelivery,
   auditContentCipher,
   effectiveCapturePolicy,
+  validateInstallationAuditCapturePolicy,
   InMemoryAuditSink,
   createRuntimeAuditReplaySigner,
   normalizeRuntimeToolName,
@@ -2463,7 +2464,9 @@ test("protected content stays off by default, respects the Installation ceiling,
     authorization: "[REDACTED]",
     password: "[REDACTED]",
   });
-  assert.throws(() => cipher.open({ ...scope, agentId: "agt_other" }, protectedResult.payload!));
+  assert.throws(() => cipher.open({ ...scope, agentId: "agt_other" }, protectedResult.payload!), {
+    message: /authenticate data|bad decrypt/iu,
+  });
   const attachment = cipher.protect(
     scope,
     "attachment_details",
@@ -2485,4 +2488,124 @@ test("protected content stays off by default, respects the Installation ceiling,
   assert.equal(truncated.descriptor.status, "truncated");
   assert.ok(truncated.payload);
   assert.equal(cipher.open(scope, truncated.payload), "hi ");
+});
+
+test("nested attachments expose details only across message, model, and tool content", () => {
+  const cipher = auditContentCipher("test-only-secret-for-protected-audit-content-12345");
+  const scope = {
+    installationId: "ins_a",
+    namespaceId: "ns_a",
+    agentId: "agt_a",
+    eventId: "aud_nested",
+  };
+  const policy = {
+    version: "v1",
+    enabled: true,
+    contentRetentionDays: 1,
+    maxItemBytes: 4096,
+    capacityBytes: 8192,
+  };
+  const value = {
+    messages: [
+      {
+        content: [
+          { type: "text", text: "hello" },
+          {
+            type: "input_image",
+            filename: "photo.png",
+            image_url: { url: "https://example.test/private" },
+            data: "attachment-bytes",
+          },
+          { nested: { file_data: "untyped-file-bytes", image_url: "https://example.test/image" } },
+        ],
+        attachments: [
+          {
+            filename: "report.pdf",
+            size: 14,
+            downloadUrl: "https://example.test/download",
+            bytes: "raw-file-bytes",
+            metadata: { mimeType: "application/pdf", signedUrl: "signed-link" },
+          },
+        ],
+      },
+    ],
+  };
+  for (const kind of ["message_input", "model_request", "tool_result"] as const) {
+    const result = cipher.protect(scope, kind, value, policy);
+    assert.equal(result.descriptor.status, "redacted");
+    assert.ok(result.payload);
+    const opened = cipher.open(scope, result.payload);
+    assert.ok(opened.includes("photo.png") && opened.includes("report.pdf"));
+    for (const forbidden of [
+      "attachment-bytes",
+      "raw-file-bytes",
+      "untyped-file-bytes",
+      "https://",
+      "signed-link",
+      "image_url",
+      "downloadUrl",
+    ]) {
+      assert.equal(opened.includes(forbidden), false, forbidden);
+    }
+  }
+});
+
+test("retention respects supported ISO timestamps and oversized inputs are bounded before traversal", () => {
+  const now = new Date("9999-01-01T00:00:00.000Z");
+  const policy = {
+    enabled: true as const,
+    allowNamespaceOverride: false,
+    allowAuditDeletion: false,
+    contentRetentionDays: 364,
+    maxItemBytes: 128,
+    capacityBytes: 1024,
+  };
+  validateInstallationAuditCapturePolicy(policy, now);
+  assert.throws(
+    () => validateInstallationAuditCapturePolicy({ ...policy, contentRetentionDays: 365 }, now),
+    RangeError,
+  );
+  assert.equal(
+    Check(InstallationAuditCapturePolicySchema, { ...policy, contentRetentionDays: 2147483647 }),
+    false,
+  );
+  const cipher = auditContentCipher("test-only-secret-for-protected-audit-content-12345");
+  const scope = {
+    installationId: "ins_a",
+    namespaceId: "ns_a",
+    agentId: "agt_a",
+    eventId: "aud_boundary",
+  };
+  const unsupported = cipher.protect(
+    scope,
+    "message_input",
+    "hello",
+    { version: "v1", ...policy, contentRetentionDays: 365 },
+    now,
+  );
+  assert.equal(unsupported.descriptor.status, "unavailable");
+  const huge = cipher.protect(scope, "message_output", "x".repeat(10_000_000), {
+    version: "v1",
+    ...policy,
+  });
+  assert.equal(huge.descriptor.status, "truncated");
+  assert.ok(huge.payload);
+  assert.ok(Buffer.byteLength(cipher.open(scope, huge.payload)) <= 128);
+  let evaluated = false;
+  const input = Object.defineProperty({ filename: "safe.txt" }, "data", {
+    enumerable: true,
+    get() {
+      evaluated = true;
+      throw new Error("must not traverse");
+    },
+  });
+  const attachment = cipher.protect(
+    scope,
+    "tool_result",
+    { attachments: [input] },
+    { version: "v1", ...policy },
+  );
+  assert.equal(evaluated, false);
+  assert.ok(attachment.payload);
+  assert.equal(cipher.open(scope, attachment.payload).includes("safe.txt"), true);
 });

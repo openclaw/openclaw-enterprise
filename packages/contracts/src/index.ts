@@ -1837,6 +1837,7 @@ export interface AuditEvent extends Scope {
 export {
   AGENT_AUDIT_ACTIONS,
   AUDIT_CONTENT_KINDS,
+  MAX_AUDIT_CONTENT_RETENTION_DAYS,
   AuditContentDescriptorSchema,
   InstallationAuditCapturePolicySchema,
   NamespaceAuditCapturePolicySchema,
